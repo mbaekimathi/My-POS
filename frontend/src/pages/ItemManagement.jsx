@@ -8,8 +8,11 @@ import {
   PackagePlus,
   Pencil,
   Tag,
+  ToggleLeft,
+  ToggleRight,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import CodePromptModal from "../components/CodePromptModal";
 import ComboFormModal from "../components/ComboFormModal";
 import DashboardLayout from "../components/DashboardLayout";
 import ItemFormModal from "../components/ItemFormModal";
@@ -53,7 +56,7 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
   const [comboOpen, setComboOpen] = useState(false);
   const [editingCombo, setEditingCombo] = useState(null);
   const [reqOpen, setReqOpen] = useState(false);
-  const [busyId, setBusyId] = useState(null);
+  const [codeAction, setCodeAction] = useState(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -96,26 +99,84 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
     setModalOpen(true);
   };
 
-  const toggleSuspend = async (item) => {
-    setBusyId(item.id);
-    try {
-      const updated = await api(`/items/${item.id}/`, {
-        method: "PATCH",
-        body: { is_suspended: !item.is_suspended },
-      });
-      setItems((prev) =>
-        prev.map((i) => (i.id === item.id ? { ...i, ...updated } : i))
-      );
-      toast.success(
-        updated.is_suspended
-          ? `"${updated.name}" suspended.`
-          : `"${updated.name}" reactivated.`
-      );
-    } catch (err) {
-      toast.error(err.message);
-    } finally {
-      setBusyId(null);
+  const trackable = items.filter((i) => !i.components?.length);
+  const allTracked =
+    trackable.length > 0 && trackable.every((i) => i.track_stock);
+
+  const mergeItem = (updated) =>
+    setItems((prev) =>
+      prev.map((i) => (i.id === updated.id ? { ...i, ...updated } : i))
+    );
+
+  const codePrompt = () => {
+    if (!codeAction) return {};
+    if (codeAction.kind === "bulk") {
+      const target = !allTracked;
+      return {
+        title: target
+          ? "Enable stock tracking for all"
+          : "Disable stock tracking for all",
+        hint: `This turns stock tracking ${target ? "ON" : "OFF"} for all ${
+          trackable.length
+        } ${section === "COUNTER" ? "counter" : "shelf"} item${
+          trackable.length !== 1 ? "s" : ""
+        }. Enter your 6-digit code to confirm.`,
+        endpoint: "/items/track-stock/",
+        method: "POST",
+        extraBody: { section, track_stock: target },
+        submitLabel: "Sign & apply",
+        onDone: async () => {
+          toast.success(
+            `Stock tracking ${target ? "enabled" : "disabled"} on all items.`
+          );
+          setCodeAction(null);
+          await load();
+        },
+      };
     }
+    const { item, kind } = codeAction;
+    if (kind === "track") {
+      const target = !item.track_stock;
+      return {
+        title: `${target ? "Enable" : "Disable"} stock tracking`,
+        hint: `"${item.name}" — enter your 6-digit code to turn stock tracking ${
+          target ? "on" : "off"
+        }.`,
+        endpoint: `/items/${item.id}/`,
+        method: "PATCH",
+        extraBody: { track_stock: target },
+        submitLabel: "Sign & save",
+        onDone: (updated) => {
+          mergeItem(updated);
+          toast.success(
+            `Stock tracking ${
+              updated.track_stock ? "enabled" : "disabled"
+            } for "${updated.name}".`
+          );
+          setCodeAction(null);
+        },
+      };
+    }
+    const target = !item.is_suspended;
+    return {
+      title: target ? "Suspend item" : "Reactivate item",
+      hint: `"${item.name}" — enter your 6-digit code to ${
+        target ? "suspend" : "reactivate"
+      } it.`,
+      endpoint: `/items/${item.id}/`,
+      method: "PATCH",
+      extraBody: { is_suspended: target },
+      submitLabel: "Sign & save",
+      onDone: (updated) => {
+        mergeItem(updated);
+        toast.success(
+          updated.is_suspended
+            ? `"${updated.name}" suspended.`
+            : `"${updated.name}" reactivated.`
+        );
+        setCodeAction(null);
+      },
+    };
   };
 
   const grouped = items.reduce((acc, item) => {
@@ -187,6 +248,38 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
       </p>
     ) : null;
 
+  const trackSwitch = (item) =>
+    item.components?.length ? (
+      <span
+        className="text-xs text-slate-300 dark:text-slate-600"
+        title="Combinations track component stock"
+      >
+        —
+      </span>
+    ) : (
+      <button
+        type="button"
+        role="switch"
+        aria-checked={item.track_stock}
+        aria-label={`Stock tracking for ${item.name}`}
+        onClick={() => setCodeAction({ kind: "track", item })}
+        title={`Stock tracking ${item.track_stock ? "on" : "off"}${
+          item.updated_by_name
+            ? ` — last changed by ${item.updated_by_name}`
+            : ""
+        }`}
+        className={`relative mx-auto block h-5 w-9 rounded-full transition-colors duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+          item.track_stock ? "bg-indigo-600" : "bg-slate-300 dark:bg-white/15"
+        }`}
+      >
+        <span
+          className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all duration-200 ${
+            item.track_stock ? "left-[1.125rem]" : "left-0.5"
+          }`}
+        />
+      </button>
+    );
+
   const itemActions = (item) => (
     <>
       <button
@@ -199,9 +292,8 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
       </button>
       <button
         type="button"
-        onClick={() => toggleSuspend(item)}
-        disabled={busyId === item.id}
-        className={`rounded-lg p-2 transition-colors disabled:opacity-50 ${
+        onClick={() => setCodeAction({ kind: "suspend", item })}
+        className={`rounded-lg p-2 transition-colors ${
           item.is_suspended
             ? "text-slate-400 hover:bg-emerald-50 hover:text-emerald-500 dark:hover:bg-emerald-500/10"
             : "text-slate-400 hover:bg-amber-50 hover:text-amber-500 dark:hover:bg-amber-500/10"
@@ -211,9 +303,7 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
         }
         title={item.is_suspended ? "Reactivate" : "Suspend"}
       >
-        {busyId === item.id ? (
-          <Spinner className="h-4 w-4" />
-        ) : item.is_suspended ? (
+        {item.is_suspended ? (
           <CirclePlay className="h-4 w-4" />
         ) : (
           <CirclePause className="h-4 w-4" />
@@ -260,6 +350,21 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
               <h3 className="font-display font-semibold">Registered items</h3>
             </div>
             <div className="flex items-center gap-2">
+              {trackable.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setCodeAction({ kind: "bulk" })}
+                  title={`Turn stock tracking ${allTracked ? "off" : "on"} for every item`}
+                  className="flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-500 transition-colors hover:border-indigo-300 hover:text-indigo-600 dark:border-white/10 dark:text-slate-400 dark:hover:border-indigo-400 dark:hover:text-indigo-400"
+                >
+                  {allTracked ? (
+                    <ToggleRight className="h-4 w-4 text-indigo-500" />
+                  ) : (
+                    <ToggleLeft className="h-4 w-4" />
+                  )}
+                  {allTracked ? "Untrack all" : "Track all"}
+                </button>
+              )}
               {items.length > activeCount && (
                 <Badge tone="rose">{items.length - activeCount} suspended</Badge>
               )}
@@ -328,10 +433,27 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
                                   SN
                                 </span>
                               )}
-                              {item.track_stock && (
-                                <span className={`${chipCls} ${chipTones.qty}`}>
-                                  Qty {fmtNum(item.stock_qty)}
-                                </span>
+                              {!item.components?.length && (
+                                <button
+                                  type="button"
+                                  role="switch"
+                                  aria-checked={item.track_stock}
+                                  onClick={() =>
+                                    setCodeAction({ kind: "track", item })
+                                  }
+                                  title={`Stock tracking ${
+                                    item.track_stock ? "on" : "off"
+                                  }`}
+                                  className={`${chipCls} ${
+                                    item.track_stock
+                                      ? chipTones.qty
+                                      : "bg-slate-100 text-slate-400 ring-slate-400/20 dark:bg-white/5 dark:text-slate-500 dark:ring-white/10"
+                                  }`}
+                                >
+                                  {item.track_stock
+                                    ? `Qty ${fmtNum(item.stock_qty)}`
+                                    : "STOCK OFF"}
+                                </button>
                               )}
                             </div>
                             {item.description && (
@@ -364,6 +486,9 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
                       <th className="w-20 px-4 py-3.5 text-right font-semibold">
                         Stock
                       </th>
+                      <th className="w-24 px-4 py-3.5 text-center font-semibold">
+                        Tracking
+                      </th>
                       <th className="w-[92px] px-5 py-3.5 text-right font-semibold">
                         Actions
                       </th>
@@ -382,7 +507,7 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
                               : ""
                           }`}
                         >
-                          <td colSpan={5} className="px-5 py-2.5">
+                          <td colSpan={6} className="px-5 py-2.5">
                             <div className="flex items-center gap-2">
                               <Badge tone="violet">{categoryName}</Badge>
                               <span className="text-xs text-slate-400">
@@ -456,6 +581,9 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
                                 </span>
                               )}
                             </td>
+                            <td className="whitespace-nowrap px-4 py-3.5 text-center">
+                              {trackSwitch(item)}
+                            </td>
                             <td className="px-5 py-3.5">
                               <div className="flex items-center justify-end gap-1">
                                 {itemActions(item)}
@@ -513,6 +641,11 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
           toast.success("Requisition submitted successfully.");
         }}
         onItemRegistered={load}
+      />
+      <CodePromptModal
+        open={!!codeAction}
+        onClose={() => setCodeAction(null)}
+        {...codePrompt()}
       />
     </DashboardLayout>
   );

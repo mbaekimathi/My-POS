@@ -7,7 +7,7 @@ import { Button, Card } from "./ui";
 const inputCls =
   "w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-center text-lg font-bold tracking-[0.4em] text-slate-900 shadow-sm transition-all hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-4 focus:ring-indigo-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:hover:border-white/20 dark:focus:border-indigo-400";
 
-export default function CodePromptModal({ open, title, hint, endpoint, token, submitLabel = "Sign & submit", onClose, onDone }) {
+export default function CodePromptModal({ open, title, hint, endpoint, method = "POST", extraBody, token, submitLabel = "Sign & submit", onClose, onDone }) {
   const [code, setCode] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
@@ -38,8 +38,8 @@ export default function CodePromptModal({ open, title, hint, endpoint, token, su
     setSubmitting(true);
     try {
       const updated = await api(endpoint, {
-        method: "POST",
-        body: { code },
+        method,
+        body: { code, ...extraBody },
         token,
       });
       onDone?.(updated);

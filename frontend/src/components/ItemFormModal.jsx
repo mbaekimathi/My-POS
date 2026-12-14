@@ -87,6 +87,7 @@ export default function ItemFormModal({
   const [trackSerials, setTrackSerials] = useState(false);
   const [lowStockAlert, setLowStockAlert] = useState(false);
   const [lowStockLevel, setLowStockLevel] = useState("");
+  const [code, setCode] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState(null);
   const fileRef = useRef(null);
@@ -114,6 +115,7 @@ export default function ItemFormModal({
     setTrackSerials(editing?.track_serials ?? false);
     setLowStockAlert(editing?.low_stock_alert ?? false);
     setLowStockLevel(editing?.low_stock_level ?? "");
+    setCode("");
     pickImage(null);
     if (fileRef.current) fileRef.current.value = "";
     setFormError(null);
@@ -152,6 +154,12 @@ export default function ItemFormModal({
       setFormError({ message: "Please select or enter a category." });
       return;
     }
+    if (editing && !/^\d{6}$/.test(code)) {
+      setFormError({
+        data: { code: ["Enter your 6-digit code to save changes."] },
+      });
+      return;
+    }
     if (forSale && (!minPrice || Number(minPrice) < 0)) {
       setFormError({
         data: { min_selling_price: ["Enter the minimum selling price."] },
@@ -181,6 +189,7 @@ export default function ItemFormModal({
     }
     if (image) fd.append("image", image);
     else if (editing && clearImage) fd.append("image", "");
+    if (editing) fd.append("code", code);
 
     setSubmitting(true);
     try {
@@ -459,6 +468,23 @@ export default function ItemFormModal({
                 </p>
               )}
             </div>
+
+            {editing && (
+              <Input
+                label="Your 6-digit code"
+                name="code"
+                type="password"
+                inputMode="numeric"
+                maxLength={6}
+                value={code}
+                onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))}
+                placeholder="——————"
+                hint="Required to save changes — identifies who edited this item."
+                error={fieldError(formError, "code")}
+                required
+                autoComplete="off"
+              />
+            )}
 
             {formError?.message && !formError?.data && (
               <p className="text-sm text-rose-500">{formError.message}</p>

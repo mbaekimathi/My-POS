@@ -28,6 +28,7 @@ export default function ComboFormModal({
   const [name, setName] = useState("");
   const [price, setPrice] = useState("");
   const [lines, setLines] = useState([{ item: "", portions: "" }]);
+  const [code, setCode] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState(null);
 
@@ -45,6 +46,7 @@ export default function ComboFormModal({
           }))
         : [{ item: "", portions: "" }]
     );
+    setCode("");
     setFormError(null);
     setSubmitting(false);
     api(`/item-categories/?section=${section}`)
@@ -110,6 +112,12 @@ export default function ComboFormModal({
       setFormError({ message: "Portions must be more than zero." });
       return;
     }
+    if (editing && !/^\d{6}$/.test(code)) {
+      setFormError({
+        data: { code: ["Enter your 6-digit code to save changes."] },
+      });
+      return;
+    }
 
     const body = {
       section,
@@ -123,6 +131,7 @@ export default function ComboFormModal({
         portions: Number(l.portions),
       })),
     };
+    if (editing) body.code = code;
 
     setSubmitting(true);
     try {
@@ -316,6 +325,23 @@ export default function ComboFormModal({
                 </p>
               )}
             </div>
+
+            {editing && (
+              <Input
+                label="Your 6-digit code"
+                name="code"
+                type="password"
+                inputMode="numeric"
+                maxLength={6}
+                value={code}
+                onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))}
+                placeholder="——————"
+                hint="Required to save changes — identifies who edited this combination."
+                error={fieldError(formError, "code")}
+                required
+                autoComplete="off"
+              />
+            )}
 
             {formError?.message && !formError?.data && (
               <p className="text-sm text-rose-500">{formError.message}</p>

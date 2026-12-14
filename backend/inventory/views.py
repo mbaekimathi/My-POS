@@ -12,6 +12,8 @@ from accounts.permissions import SectionAccess
 from accounts.utils import date_range, filter_date_range
 from .models import (
     ItemCategory,
+    ItemComponent,
+    ItemSerial,
     ProductionLink,
     Requisition,
     RequisitionLine,
@@ -214,6 +216,57 @@ class StoreItemDetailView(generics.RetrieveUpdateDestroyAPIView):
     def get_queryset(self):
         return StoreItem.objects.select_related("category").prefetch_related(
             "serials", "components__item"
+        )
+
+
+class ItemTrackStockView(APIView):
+    """Bulk-enable/disable stock tracking for every non-combo item in a
+    section. Requires the 6-digit code of an approved user — recorded on
+    each item's `updated_by`."""
+
+    permission_classes = [SectionAccess("store")]
+
+    def post(self, request):
+        section = str(request.data.get("section") or "").upper()
+        if section not in Section.values:
+            return Response(
+                {"section": "Unknown section."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        actor = user_from_code(request.data.get("code"))
+        track_stock = str(request.data.get("track_stock")).lower() in (
+            "true",
+            "1",
+        )
+        item_ids = list(
+            StoreItem.objects.filter(section=section)
+            .exclude(pk__in=ItemComponent.objects.values("combo_id"))
+            .values_list("id", flat=True)
+        )
+        with transaction.atomic():
+            if track_stock:
+                StoreItem.objects.filter(
+                    id__in=item_ids, stock_qty__isnull=True
+                ).update(stock_qty=0)
+                updated = StoreItem.objects.filter(id__in=item_ids).update(
+                    track_stock=True, updated_by=actor
+                )
+            else:
+                updated = StoreItem.objects.filter(id__in=item_ids).update(
+                    track_stock=False,
+                    track_serials=False,
+                    low_stock_alert=False,
+                    low_stock_level=None,
+                    stock_qty=None,
+                    updated_by=actor,
+                )
+                ItemSerial.objects.filter(item_id__in=item_ids).delete()
+        return Response(
+            {
+                "updated": updated,
+                "track_stock": track_stock,
+                "by": actor.full_name,
+            }
         )
 
 

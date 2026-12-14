@@ -72,6 +72,10 @@ class StoreItemSerializer(serializers.ModelSerializer):
         write_only=True,
     )
     components = ItemComponentSerializer(many=True, required=False)
+    code = serializers.CharField(write_only=True, required=False, allow_blank=True)
+    updated_by_name = serializers.CharField(
+        source="updated_by.full_name", read_only=True
+    )
 
     class Meta:
         model = StoreItem
@@ -95,6 +99,8 @@ class StoreItemSerializer(serializers.ModelSerializer):
             "serials",
             "components",
             "is_suspended",
+            "code",
+            "updated_by_name",
             "created_at",
         ]
         read_only_fields = ["id", "created_at"]
@@ -177,7 +183,23 @@ class StoreItemSerializer(serializers.ModelSerializer):
                 )
         return components
 
+    # Updates that only touch these fields are stock-keeping operations
+    # (Stock page) — anything else is a settings change and requires the
+    # 6-digit code of an approved user, recorded on `updated_by`.
+    STOCK_ONLY_FIELDS = {"stock_qty", "serials", "code"}
+
     def validate(self, attrs):
+        code = attrs.pop("code", None)
+        self._actor = user_from_code(code) if code else None
+        if (
+            self.instance is not None
+            and self._actor is None
+            and set(self.initial_data) - self.STOCK_ONLY_FIELDS
+        ):
+            raise serializers.ValidationError(
+                {"code": "Enter your 6-digit code to change item settings."}
+            )
+
         section = attrs.get(
             "section", getattr(self.instance, "section", None)
         )
@@ -336,6 +358,8 @@ class StoreItemSerializer(serializers.ModelSerializer):
         return instance
 
     def update(self, instance, validated_data):
+        if getattr(self, "_actor", None) is not None:
+            validated_data["updated_by"] = self._actor
         serials = (
             validated_data.pop("serials", [])
             if self._serials_submitted()
@@ -810,9 +834,11 @@ def user_from_code(code):
 
     User = get_user_model()
     code = str(code or "").strip()
-    user = User.objects.filter(
-        login_code=code, status=User.Status.APPROVED
-    ).first()
+    user = (
+        User.objects.filter(login_code=code, status=User.Status.APPROVED).first()
+        if code.isdigit() and len(code) == 6
+        else None
+    )
     if user is None:
         raise serializers.ValidationError(
             {"code": "Invalid code. Enter the 6-digit code of an approved user."}

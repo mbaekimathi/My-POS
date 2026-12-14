@@ -71,7 +71,7 @@ export default function StockModal({ item, open, onClose, onSaved }) {
       const saved = await api(`/items/${item.id}/`, {
         method: "PATCH",
         body: serialTracked
-          ? { track_serials: true, serials }
+          ? { serials }
           : { stock_qty: stockQty === "" ? 0 : Number(stockQty) },
       });
       onSaved?.(saved);

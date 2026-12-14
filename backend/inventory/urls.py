@@ -2,6 +2,7 @@ from django.urls import path
 
 from .views import (
     ItemCategoryListCreateView,
+    ItemTrackStockView,
     ProductionLinkDetailView,
     ProductionLinkListCreateView,
     ProductionReportView,
@@ -128,6 +129,11 @@ urlpatterns = [
         name="production_link_detail",
     ),
     path("items/", StoreItemListCreateView.as_view(), name="store_items"),
+    path(
+        "items/track-stock/",
+        ItemTrackStockView.as_view(),
+        name="items_track_stock",
+    ),
     path("items/<int:pk>/", StoreItemDetailView.as_view(), name="store_item_detail"),
     path(
         "item-categories/",
