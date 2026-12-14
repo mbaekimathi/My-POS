@@ -406,6 +406,27 @@ same file holds the shared chart primitives (`Panel`, `ColChart`, `HBar`,
 `Heatmap`, `Empty`, `fmtNum`/`fmtDay`, `RawTable` for raw tabs); charts
 are hand-rolled Tailwind (no chart lib).
 
+## PWA (installable app)
+
+The app is a PWA: `public/manifest.webmanifest` (name/theme/icons),
+`public/sw.js` (service worker — precaches the app shell, SPA
+navigations are network-first with offline fallback to
+`/index.html`, static assets cache-first, `/api/*` always network).
+Icons are generated from the favicon design — regenerate with
+`node scripts/gen-pwa-icons.mjs` (no deps; writes `public/icons/` +
+`public/apple-touch-icon.png`). `initPwa()` in `main.jsx` registers
+the SW and captures `beforeinstallprompt`. `lib/pwa.js` exposes
+`isInstalled()` / `isIos()` / `canPromptInstall()` / `promptInstall()`
+/ `onInstallStateChange(cb)` / `requestInstallBanner()` (clears the
+3-day snooze and re-shows the banner via `INSTALL_BANNER_EVENT`).
+`components/InstallAppPrompt.jsx` is the global "Install My
+Accountant" bottom banner (mounted in `main.jsx`): native
+`beforeinstallprompt` on Chromium, Share → Add to Home Screen
+instructions on iOS; dismissing snoozes for 3 days
+(`ma_install_snooze_until`). `DashboardLayout` adds an "Install App"
+sidebar entry (above Sign Out) while the app isn't installed.
+Bump the `VERSION` const in `sw.js` when changing precached assets.
+
 ## Running the app
 
 - `start.ps1` (or `start.bat`) boots MariaDB (XAMPP) if needed, runs

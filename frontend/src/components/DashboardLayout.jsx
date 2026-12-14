@@ -1,16 +1,22 @@
 import {
   ArrowLeft,
+  Download,
   LayoutDashboard,
   Lock,
   LogOut,
   Menu,
   X,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, NavLink, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { useStoreRequests } from "../context/StoreRequestsContext";
 import { destinationFor, roleBase, ROLE_LABELS, ROLE_TONES } from "../lib/api";
+import {
+  isInstalled,
+  onInstallStateChange,
+  requestInstallBanner,
+} from "../lib/pwa";
 import Logo from "./Logo";
 import ProfileMenu from "./ProfileMenu";
 import StoreRequestBell from "./StoreRequestBell";
@@ -85,6 +91,12 @@ export default function DashboardLayout({ nav, footerNav, title, header, headerA
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
+  const [installed, setInstalled] = useState(isInstalled);
+
+  useEffect(
+    () => onInstallStateChange(() => setInstalled(isInstalled())),
+    []
+  );
 
   const handleLogout = () => {
     logout();
@@ -100,6 +112,15 @@ export default function DashboardLayout({ nav, footerNav, title, header, headerA
   ];
 
   const sharedBottom = [
+    ...(installed
+      ? []
+      : [
+          {
+            icon: Download,
+            label: "Install App",
+            onClick: requestInstallBanner,
+          },
+        ]),
     { icon: LogOut, label: "Sign Out", danger: true, onClick: handleLogout },
   ];
 
