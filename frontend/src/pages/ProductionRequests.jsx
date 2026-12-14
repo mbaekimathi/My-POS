@@ -210,7 +210,74 @@ export default function ProductionRequests() {
                 No items found.
               </p>
             ) : (
-              <div className="overflow-x-auto scroll-slim">
+              <>
+              {/* Mobile: compact list — fits the screen, no sideways scroll */}
+              <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
+                {visible.map((item) => {
+                  const st = stockStatus(item);
+                  const requestable = canRequest(item);
+                  return (
+                    <li
+                      key={item.id}
+                      className={`px-4 py-3 ${
+                        item.is_suspended ? "opacity-50" : ""
+                      }`}
+                    >
+                      <div className="flex items-center gap-3">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <p className="truncate text-sm font-semibold">
+                              {item.name}
+                            </p>
+                            {item.is_suspended && (
+                              <Badge tone="rose">SUSPENDED</Badge>
+                            )}
+                          </div>
+                          <p className="truncate text-xs text-slate-400">
+                            {item.category?.name ?? "UNCATEGORIZED"} ·{" "}
+                            {item.unit_of_measure}
+                          </p>
+                          <div className="mt-1 flex items-center gap-1.5">
+                            <Badge tone={st.tone}>{st.label}</Badge>
+                            <span className="text-[11px] tabular-nums text-slate-400">
+                              {item.track_stock
+                                ? `${fmtNum(item.stock_qty)} in stock`
+                                : "not tracked"}
+                            </span>
+                          </div>
+                        </div>
+                        {requestable ? (
+                          <div className="w-20 shrink-0">
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              inputMode="decimal"
+                              value={qty[item.id] ?? ""}
+                              onChange={(e) =>
+                                setQty((prev) => ({
+                                  ...prev,
+                                  [item.id]: e.target.value,
+                                }))
+                              }
+                              placeholder="0"
+                              aria-label={`Quantity for ${item.name}`}
+                              className={cellCls}
+                            />
+                          </div>
+                        ) : (
+                          <span className="w-20 shrink-0 text-center text-xs text-slate-300 dark:text-slate-600">
+                            —
+                          </span>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+
+              {/* Tablet / desktop: table */}
+              <div className="hidden overflow-x-auto scroll-slim sm:block">
                 <table className="w-full min-w-[30rem] text-left text-sm">
                   <thead>
                     <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
@@ -289,6 +356,7 @@ export default function ProductionRequests() {
                   </tbody>
                 </table>
               </div>
+              </>
             )}
           </Card>
 
@@ -371,7 +439,29 @@ export default function ProductionRequests() {
               No store requests yet — enter quantities above and send one.
             </p>
           ) : (
-            <div className="overflow-x-auto scroll-slim">
+            <>
+            {/* Mobile: compact expandable list */}
+            <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
+              {requests.map((r) => {
+                const open = !!expanded[r.id];
+                return (
+                  <RequestListItem
+                    key={r.id}
+                    r={r}
+                    open={open}
+                    onToggle={() =>
+                      setExpanded((prev) => ({
+                        ...prev,
+                        [r.id]: !prev[r.id],
+                      }))
+                    }
+                  />
+                );
+              })}
+            </ul>
+
+            {/* Tablet / desktop: table */}
+            <div className="hidden overflow-x-auto scroll-slim sm:block">
               <table className="w-full min-w-[40rem] text-left text-sm">
                 <thead>
                   <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
@@ -403,6 +493,7 @@ export default function ProductionRequests() {
                 </tbody>
               </table>
             </div>
+            </>
           )}
         </Card>
       </div>
@@ -482,5 +573,68 @@ function RequestRows({ r, open, onToggle }) {
         </tr>
       )}
     </>
+  );
+}
+
+function RequestListItem({ r, open, onToggle }) {
+  const totalQty = r.lines.reduce((s, l) => s + Number(l.qty), 0);
+  return (
+    <li>
+      <button
+        type="button"
+        onClick={onToggle}
+        className="w-full px-4 py-3 text-left"
+      >
+        <div className="flex items-center gap-3">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2">
+              <p className="font-display text-sm font-bold">{reqNo(r.id)}</p>
+              <Badge tone={STATUS_TONES[r.status] ?? "slate"}>{r.status}</Badge>
+            </div>
+            <p className="mt-0.5 truncate text-xs text-slate-400">
+              {r.lines.length} item{r.lines.length === 1 ? "" : "s"} ·{" "}
+              {fmtNum(totalQty)} qty · {fmtDT(r.created_at)}
+              {r.requested_by_name ? ` · ${r.requested_by_name}` : ""}
+            </p>
+          </div>
+          {open ? (
+            <ChevronUp className="h-4 w-4 shrink-0 text-slate-300 dark:text-slate-600" />
+          ) : (
+            <ChevronDown className="h-4 w-4 shrink-0 text-slate-300 dark:text-slate-600" />
+          )}
+        </div>
+      </button>
+      {open && (
+        <div className="border-t border-slate-100 bg-slate-50/60 px-4 py-3 dark:border-white/5 dark:bg-white/[0.02]">
+          <ul className="space-y-1">
+            {r.lines.map((l) => (
+              <li
+                key={l.id}
+                className="flex items-center justify-between gap-3 text-xs"
+              >
+                <span className="min-w-0 truncate font-semibold text-slate-600 dark:text-slate-300">
+                  {l.item_name}
+                  <span className="ml-1.5 font-normal text-slate-400">
+                    {l.section}
+                  </span>
+                </span>
+                <span className="shrink-0 tabular-nums text-slate-500 dark:text-slate-400">
+                  {fmtNum(l.qty)} {l.unit_of_measure}
+                </span>
+              </li>
+            ))}
+            {r.decided_at && (
+              <li className="pt-1 text-xs text-slate-400">
+                Decided {fmtDT(r.decided_at)}
+                {r.decided_by_name ? ` by ${r.decided_by_name}` : ""}
+              </li>
+            )}
+            {r.notes && (
+              <li className="pt-1 text-xs text-slate-400">Note: {r.notes}</li>
+            )}
+          </ul>
+        </div>
+      )}
+    </li>
   );
 }

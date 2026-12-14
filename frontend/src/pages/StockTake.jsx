@@ -239,7 +239,98 @@ export default function StockTake({ section = "COUNTER" }) {
               No tracked {sectionName.toLowerCase()} items found.
             </p>
           ) : (
-            <div className="overflow-x-auto scroll-slim">
+            <>
+            {/* Mobile: compact list — fits the screen, no sideways scroll */}
+            <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
+              {visible.map((item) => {
+                const variance = varianceFor(item);
+                const take = latest[item.id];
+                return (
+                  <li
+                    key={item.id}
+                    className={`px-4 py-3 ${
+                      item.is_suspended ? "opacity-50" : ""
+                    }`}
+                  >
+                    <div className="flex items-center gap-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <p className="truncate text-sm font-semibold">
+                            {item.name}
+                          </p>
+                          {item.is_suspended && (
+                            <Badge tone="rose">SUSPENDED</Badge>
+                          )}
+                        </div>
+                        <p className="truncate text-xs text-slate-400">
+                          {item.category?.name ?? "UNCATEGORIZED"} ·{" "}
+                          {item.unit_of_measure}
+                        </p>
+                        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] tabular-nums">
+                          <span className="text-slate-400">
+                            System {fmtNum(item.stock_qty)}
+                          </span>
+                          <span
+                            className={`font-bold ${
+                              variance === null
+                                ? "text-slate-300 dark:text-slate-600"
+                                : varianceCls(variance)
+                            }`}
+                          >
+                            {variance === null
+                              ? "—"
+                              : `${variance > 0 ? "+" : ""}${fmtNum(variance)}`}
+                          </span>
+                          {saving[item.id] ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-500" />
+                          ) : take ? (
+                            <span
+                              className="inline-flex items-center gap-1 font-semibold text-emerald-600 dark:text-emerald-400"
+                              title={`Counted by ${
+                                take.counted_by_name ?? "—"
+                              } · ${fmtDT(take.created_at)}`}
+                            >
+                              <Check className="h-3 w-3" />
+                              Saved{" "}
+                              {new Date(take.created_at).toLocaleTimeString(
+                                "en-GB",
+                                { hour: "2-digit", minute: "2-digit" }
+                              )}
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+                      <div className="w-20 shrink-0">
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          inputMode="decimal"
+                          value={counts[item.id] ?? ""}
+                          disabled={saving[item.id]}
+                          onChange={(e) =>
+                            setCounts((prev) => ({
+                              ...prev,
+                              [item.id]: e.target.value,
+                            }))
+                          }
+                          onBlur={() => save(item)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") e.target.blur();
+                          }}
+                          placeholder="0"
+                          aria-label={`Physical count for ${item.name}`}
+                          className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-sm text-right tabular-nums text-slate-900 shadow-sm transition-all placeholder:text-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/15 disabled:opacity-60 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:placeholder:text-slate-600 dark:focus:border-indigo-400"
+                        />
+                      </div>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+
+            {/* Tablet / desktop: table */}
+            <div className="hidden overflow-x-auto scroll-slim sm:block">
               <table className="w-full min-w-[40rem] text-left text-sm">
                 <thead>
                   <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
@@ -349,6 +440,7 @@ export default function StockTake({ section = "COUNTER" }) {
                 </tbody>
               </table>
             </div>
+            </>
           )}
         </Card>
 

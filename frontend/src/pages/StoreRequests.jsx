@@ -281,7 +281,54 @@ export default function StoreRequests() {
                   </h3>
                   <Badge tone="slate">{decided.length}</Badge>
                 </div>
-                <div className="overflow-x-auto scroll-slim">
+                {/* Mobile: compact list — fits the screen */}
+                <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
+                  {decided.map((r) => (
+                    <li key={r.id} className="px-4 py-3">
+                      <div className="flex items-center gap-3">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <p className="font-display text-sm font-bold">
+                              {reqNo(r.id)}
+                            </p>
+                            <Badge tone={STATUS_TONES[r.status] ?? "slate"}>
+                              {r.status}
+                            </Badge>
+                          </div>
+                          <p className="mt-0.5 truncate text-xs text-slate-400">
+                            {r.lines.length} item
+                            {r.lines.length === 1 ? "" : "s"} ·{" "}
+                            {fmtNum(
+                              r.lines.reduce(
+                                (s, l) => s + Number(l.qty),
+                                0
+                              )
+                            )}{" "}
+                            qty · {r.requested_by_name ?? "—"}
+                          </p>
+                          <p className="mt-0.5 truncate text-[11px] text-slate-400">
+                            Decided {fmtDT(r.decided_at)}
+                            {r.decided_by_name
+                              ? ` · ${r.decided_by_name}`
+                              : ""}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setViewing(r)}
+                          aria-label={`View items in ${reqNo(r.id)}`}
+                          title="View requested items"
+                          className="shrink-0 rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-indigo-600 dark:hover:bg-white/10 dark:hover:text-indigo-400"
+                        >
+                          <Eye className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+
+                {/* Tablet / desktop: table */}
+                <div className="hidden overflow-x-auto scroll-slim sm:block">
                   <table className="w-full min-w-[36rem] text-left text-sm">
                     <thead>
                       <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">

@@ -464,7 +464,122 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
                   No items found.
                 </p>
               ) : (
-                <div className="overflow-x-auto scroll-slim">
+                <>
+                {/* Mobile: compact list — fits the screen, no sideways scroll */}
+                <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
+                  {visible.map((item) => {
+                    const st = stockStatus(item);
+                    const movable = canMove(item);
+                    const over =
+                      movable &&
+                      tab !== "STOCK_IN" &&
+                      Number(qty[item.id]) > Number(item.stock_qty ?? 0);
+                    return (
+                      <li
+                        key={item.id}
+                        className={`px-4 py-3 ${
+                          item.is_suspended ? "opacity-50" : ""
+                        }`}
+                      >
+                        <div className="flex items-center gap-3">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2">
+                              <p className="truncate text-sm font-semibold">
+                                {item.name}
+                              </p>
+                              {item.is_suspended && (
+                                <Badge tone="rose">SUSPENDED</Badge>
+                              )}
+                            </div>
+                            <p className="truncate text-xs text-slate-400">
+                              {item.category?.name ?? "UNCATEGORIZED"} ·{" "}
+                              {item.unit_of_measure}
+                            </p>
+                            <div className="mt-1 flex items-center gap-1.5">
+                              <Badge tone={st.tone}>{st.label}</Badge>
+                              <span className="text-[11px] tabular-nums text-slate-400">
+                                {item.track_stock
+                                  ? `${fmtNum(item.stock_qty)} in stock`
+                                  : "not tracked"}
+                              </span>
+                            </div>
+                          </div>
+                          {item.track_stock && item.track_serials ? (
+                            <button
+                              type="button"
+                              onClick={() => setAdjusting(item)}
+                              className="shrink-0 rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-indigo-50 hover:text-indigo-500 dark:hover:bg-indigo-500/10"
+                              aria-label={`Manage serials for ${item.name}`}
+                              title="Tracked by serial numbers — manage serials"
+                            >
+                              <PackagePlus className="h-4 w-4" />
+                            </button>
+                          ) : movable ? (
+                            <div className="w-20 shrink-0">
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                inputMode="decimal"
+                                value={qty[item.id] ?? ""}
+                                onChange={(e) =>
+                                  setQty((prev) => ({
+                                    ...prev,
+                                    [item.id]: e.target.value,
+                                  }))
+                                }
+                                placeholder="0"
+                                aria-label={`Quantity for ${item.name}`}
+                                className={cellCls(
+                                  theme,
+                                  over
+                                    ? "border-rose-400 dark:border-rose-500"
+                                    : ""
+                                )}
+                              />
+                            </div>
+                          ) : (
+                            <span className="w-20 shrink-0 text-center text-xs text-slate-300 dark:text-slate-600">
+                              —
+                            </span>
+                          )}
+                        </div>
+                        {tab === "STOCK_IN" && movable && (
+                          <div className="mt-2 flex items-center justify-end gap-2">
+                            <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                              Buying price · {item.unit_of_measure}
+                            </span>
+                            <div className="w-24 shrink-0">
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                inputMode="decimal"
+                                value={
+                                  price[item.id] ??
+                                  item.last_buying_price ??
+                                  ""
+                                }
+                                onChange={(e) =>
+                                  setPrice((prev) => ({
+                                    ...prev,
+                                    [item.id]: e.target.value,
+                                  }))
+                                }
+                                placeholder="0.00"
+                                aria-label={`Buying price for ${item.name}`}
+                                className={cellCls(theme)}
+                              />
+                            </div>
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+
+                {/* Tablet / desktop: table */}
+                <div className="hidden overflow-x-auto scroll-slim sm:block">
                   <table className="w-full min-w-[34rem] text-left text-sm">
                     <thead>
                       <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
@@ -611,6 +726,7 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
                     </tbody>
                   </table>
                 </div>
+                </>
               )}
             </Card>
 
