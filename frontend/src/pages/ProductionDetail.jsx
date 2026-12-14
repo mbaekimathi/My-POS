@@ -11,6 +11,7 @@ import { Badge, Button, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { api, roleBase } from "../lib/api";
+import { iso } from "../lib/dateRange";
 import { productionNav } from "../lib/storeNav";
 
 const fmtNum = (v) =>
@@ -41,22 +42,26 @@ export default function ProductionDetail({ section = "SHELF" }) {
   const [links, setLinks] = useState([]);
   const [moves, setMoves] = useState([]);
   const [soldMap, setSoldMap] = useState({});
+  const [soldTodayMap, setSoldTodayMap] = useState({});
+  const [prodMap, setProdMap] = useState({});
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
 
   const [useQty, setUseQty] = useState("");
-  const [useQtys, setUseQtys] = useState({});
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState(null);
 
   const load = useCallback(async () => {
     setLoading(true);
+    const today = iso(new Date());
     try {
-      const [itemData, linkData, sales, produced, traded] =
+      const [itemData, linkData, sales, salesToday, report, produced, traded] =
         await Promise.all([
           api("/items/"),
           api("/production-links/"),
           api("/branches/sales-summary/"),
+          api(`/branches/sales-summary/?from=${today}&to=${today}`),
+          api("/production-report/"),
           api(`/stock-movements/?kind=PRODUCED&item=${id}`),
           api(
             `/stock-movements/?kind=TRADE_OUT&trade_reason=PRODUCTION&item=${id}`
@@ -67,6 +72,10 @@ export default function ProductionDetail({ section = "SHELF" }) {
       setSoldMap(
         Object.fromEntries(sales.map((r) => [r.item, Number(r.qty)]))
       );
+      setSoldTodayMap(
+        Object.fromEntries(salesToday.map((r) => [r.item, Number(r.qty)]))
+      );
+      setProdMap(Object.fromEntries(report.map((r) => [r.id, r])));
       setMoves(
         [...produced, ...traded].sort(
           (a, b) => new Date(b.created_at) - new Date(a.created_at)
@@ -102,6 +111,14 @@ export default function ProductionDetail({ section = "SHELF" }) {
   );
 
   const soldQty = isShelf ? 0 : soldMap[id] ?? 0;
+  const soldToday = isShelf ? 0 : soldTodayMap[id] ?? 0;
+  const stockedIn = Number(prodMap[id]?.produced ?? 0);
+  const inStock = Number(item?.stock_qty ?? 0);
+  // Counter items: portions needed to cover today's sales, spread evenly
+  // across the linked shelf items — each row's "use" is share / yield
+  // (no manual input), so a run produces exactly `needed` portions.
+  const needed = isShelf ? 0 : Math.max(0, soldToday - inStock);
+  const neededShare = itemLinks.length ? needed / itemLinks.length : 0;
 
   // Breakdown rows — one per link, viewed from this item's side.
   const rows = useMemo(
@@ -110,17 +127,34 @@ export default function ProductionDetail({ section = "SHELF" }) {
         const otherId = isShelf ? l.counter_item : l.shelf_item;
         const other = itemsById[otherId];
         const sold = isShelf ? soldMap[l.counter_item] ?? 0 : soldQty;
+        const yieldQty = Number(l.yield_qty) || 0;
         return {
           link: l,
           other,
           otherId,
           sold,
+          // linked counter item's stock / produced totals (shelf view)
+          otherStock: Number(other?.stock_qty ?? 0),
+          otherProduced: Number(prodMap[l.counter_item]?.produced ?? 0),
           // shelf units implied by the sold portions via this link
-          usage: sold / Number(l.yield_qty),
-          qty: isShelf ? Number(useQty) || 0 : Number(useQtys[otherId]) || 0,
+          usage: yieldQty ? sold / yieldQty : 0,
+          qty: isShelf
+            ? Number(useQty) || 0
+            : yieldQty
+              ? neededShare / yieldQty
+              : 0,
         };
       }),
-    [itemLinks, itemsById, isShelf, soldMap, soldQty, useQty, useQtys]
+    [
+      itemLinks,
+      itemsById,
+      isShelf,
+      soldMap,
+      soldQty,
+      useQty,
+      neededShare,
+      prodMap,
+    ]
   );
 
   const totalUsage = rows.reduce((s, r) => s + r.usage, 0);
@@ -146,7 +180,7 @@ export default function ProductionDetail({ section = "SHELF" }) {
         qty: r.qty,
       }));
     if (lines.length === 0) {
-      setFormError("Enter a quantity to use for at least one shelf item.");
+      setFormError("Nothing to produce — no portions are needed.");
       return;
     }
     setSubmitting(true);
@@ -154,7 +188,6 @@ export default function ProductionDetail({ section = "SHELF" }) {
       await api("/production-runs/", { method: "POST", body: { lines } });
       toast.success("Production recorded — counter stock updated.");
       setUseQty("");
-      setUseQtys({});
       await load();
     } catch (err) {
       setFormError(firstErr(err.data) ?? err.message);
@@ -189,7 +222,7 @@ export default function ProductionDetail({ section = "SHELF" }) {
               {item &&
                 (isShelf
                   ? `${fmtNum(item.stock_qty)} ${item.unit_of_measure} in stock · ${fmtNum(totalUsage)} ${item.unit_of_measure} used by sold portions`
-                  : `${fmtNum(item.stock_qty)} ${item.unit_of_measure} in stock · ${fmtNum(soldQty)} ${item.unit_of_measure} sold`)}
+                  : `${fmtNum(inStock)} ${item.unit_of_measure} in stock · ${fmtNum(soldToday)} sold today · ${fmtNum(stockedIn)} stocked in`)}
             </p>
           </div>
           {item?.is_suspended && <Badge tone="rose">SUSPENDED</Badge>}
@@ -214,11 +247,22 @@ export default function ProductionDetail({ section = "SHELF" }) {
             {/* Breakdown of linked items */}
             <Card className="overflow-hidden">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 px-4 py-4 sm:px-5 dark:border-white/5">
-                <h3 className="font-display font-semibold">
-                  {isShelf
-                    ? `1 ${item.unit_of_measure} produces`
-                    : "Produced from"}
-                </h3>
+                <div>
+                  <h3 className="font-display font-semibold">
+                    {isShelf
+                      ? `1 ${item.unit_of_measure} produces`
+                      : "Produced from"}
+                  </h3>
+                  {!isShelf && (
+                    <p className="mt-0.5 text-xs text-slate-400">
+                      {fmtNum(soldToday)} sold today − {fmtNum(inStock)} in
+                      stock →{" "}
+                      {needed > 0
+                        ? `${fmtNum(needed)} ${item.unit_of_measure} to produce`
+                        : "nothing to produce"}
+                    </p>
+                  )}
+                </div>
                 <div className="flex items-center gap-2">
                   {isShelf && (
                     <>
@@ -259,7 +303,17 @@ export default function ProductionDetail({ section = "SHELF" }) {
                 </p>
               ) : (
                 <ul className="divide-y divide-slate-100 dark:divide-white/5">
-                  {rows.map(({ link, other, otherId, sold, usage, qty }) => {
+                  {rows.map(
+                    ({
+                      link,
+                      other,
+                      otherId,
+                      sold,
+                      otherStock,
+                      otherProduced,
+                      usage,
+                      qty,
+                    }) => {
                     const over =
                       !isShelf &&
                       other?.track_stock &&
@@ -286,8 +340,10 @@ export default function ProductionDetail({ section = "SHELF" }) {
                             {isShelf ? (
                               <>
                                 {fmtNum(link.yield_qty)} {link.counter_unit} per{" "}
-                                {link.shelf_unit} · {fmtNum(sold)} sold →{" "}
-                                {fmtNum(usage)} {link.shelf_unit} used
+                                {link.shelf_unit} · {fmtNum(otherStock)} in
+                                stock · {fmtNum(otherProduced)} stocked in ·{" "}
+                                {fmtNum(sold)} sold → {fmtNum(usage)}{" "}
+                                {link.shelf_unit} used
                               </>
                             ) : (
                               <>
@@ -302,29 +358,23 @@ export default function ProductionDetail({ section = "SHELF" }) {
                         </Link>
 
                         {!isShelf && (
-                          <div className="flex items-center gap-2 text-xs text-slate-400">
-                            <span>Use</span>
-                            <input
-                              type="number"
-                              min="0"
-                              step="0.01"
-                              inputMode="decimal"
-                              value={useQtys[otherId] ?? ""}
-                              onChange={(e) =>
-                                setUseQtys((prev) => ({
-                                  ...prev,
-                                  [otherId]: e.target.value,
-                                }))
-                              }
-                              placeholder="0"
-                              className={`${qtyCls} ${
+                          <div
+                            className="flex items-center gap-2 text-xs text-slate-400"
+                            title={`${fmtNum(neededShare)} ${item.unit_of_measure} needed ÷ ${fmtNum(link.yield_qty)} ${link.counter_unit}/${link.shelf_unit}`}
+                          >
+                            <span className="font-semibold uppercase tracking-wide">
+                              Use
+                            </span>
+                            <span
+                              className={`rounded-lg bg-slate-100 px-2.5 py-1 font-display text-sm font-bold tabular-nums dark:bg-white/10 ${
                                 over
-                                  ? "border-rose-400 dark:border-rose-500"
-                                  : ""
+                                  ? "text-rose-500"
+                                  : "text-slate-700 dark:text-slate-200"
                               }`}
-                              aria-label={`Use ${other?.name}`}
-                            />
-                            <span className="w-10 truncate font-semibold text-slate-500 dark:text-slate-300">
+                            >
+                              {fmtNum(qty)}
+                            </span>
+                            <span className="truncate font-semibold text-slate-500 dark:text-slate-300">
                               {link.shelf_unit}
                             </span>
                           </div>
@@ -351,7 +401,7 @@ export default function ProductionDetail({ section = "SHELF" }) {
                   <div className="min-w-0 flex-1">
                     {overStock ? (
                       <p className="text-xs font-medium text-rose-500">
-                        Not enough shelf stock for the quantities entered.
+                        Not enough shelf stock for the required quantities.
                       </p>
                     ) : formError ? (
                       <p className="text-xs font-medium text-rose-500">
@@ -361,7 +411,9 @@ export default function ProductionDetail({ section = "SHELF" }) {
                       <p className="text-xs text-slate-400">
                         {isShelf
                           ? "Deducts the shelf item and stocks each linked counter item."
-                          : `Deducts the shelf items and produces +${fmtNum(totalProduced)} ${item.unit_of_measure} of ${item.name}.`}
+                          : needed > 0
+                            ? `${fmtNum(soldToday)} sold today − ${fmtNum(inStock)} in stock — deducts the shelf items and produces +${fmtNum(totalProduced)} ${item.unit_of_measure} of ${item.name}.`
+                            : `Counter stock already covers today's sales — nothing to produce.`}
                       </p>
                     )}
                   </div>
@@ -381,14 +433,9 @@ export default function ProductionDetail({ section = "SHELF" }) {
             {/* Activity for this item */}
             <Card className="mt-6 overflow-hidden">
               <div className="flex items-center justify-between border-b border-slate-200/80 px-4 py-4 sm:px-5 dark:border-white/5">
-                <div>
-                  <h3 className="font-display font-semibold">
-                    Production activity
-                  </h3>
-                  <p className="mt-1 text-[11px] font-medium text-amber-600/80 sm:hidden dark:text-amber-400/80">
-                    Swipe sideways to view all columns
-                  </p>
-                </div>
+                <h3 className="font-display font-semibold">
+                  Production activity
+                </h3>
                 <Badge tone="amber">{moves.length}</Badge>
               </div>
               {moves.length === 0 ? (
@@ -396,7 +443,48 @@ export default function ProductionDetail({ section = "SHELF" }) {
                   No production activity for {item.name} yet.
                 </p>
               ) : (
-                <div className="overflow-x-auto scroll-slim">
+                <>
+                {/* Mobile: compact list — fits the screen */}
+                <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
+                  {moves.map((m) => (
+                    <li key={`${m.kind}-${m.id}`} className="px-4 py-3">
+                      <div className="flex items-center gap-3">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <Badge
+                              tone={
+                                m.kind === "PRODUCED" ? "emerald" : "amber"
+                              }
+                            >
+                              {m.kind === "PRODUCED" ? "PRODUCED" : "USED"}
+                            </Badge>
+                            <p className="truncate text-xs text-slate-400">
+                              {m.kind === "PRODUCED"
+                                ? m.reason
+                                : (m.trade_party_name ?? "—")}
+                            </p>
+                          </div>
+                          <p className="mt-0.5 truncate text-[11px] text-slate-400">
+                            {new Date(m.created_at).toLocaleString(undefined, {
+                              dateStyle: "medium",
+                              timeStyle: "short",
+                            })}{" "}
+                            · {m.created_by_name ?? "—"}
+                          </p>
+                        </div>
+                        <p className="shrink-0 font-display text-sm font-bold tabular-nums">
+                          {fmtNum(m.qty)}{" "}
+                          <span className="text-[10px] font-normal text-slate-400">
+                            {m.unit_of_measure}
+                          </span>
+                        </p>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+
+                {/* Tablet / desktop: table */}
+                <div className="hidden overflow-x-auto scroll-slim sm:block">
                   <table className="w-full min-w-[34rem] text-left text-sm">
                     <thead>
                       <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
@@ -451,6 +539,7 @@ export default function ProductionDetail({ section = "SHELF" }) {
                     </tbody>
                   </table>
                 </div>
+                </>
               )}
             </Card>
           </>

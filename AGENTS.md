@@ -318,6 +318,21 @@ Frontend: `/{role}/production-management/product-stock-in`
 qty inputs → `CodePromptModal` for the code; the history table lists
 `/stock-movements/?kind=PRODUCED` filtered by the reason prefix.
 
+### Production detail pages
+
+`/{role}/production-management/shelf/:itemId` and
+`/{role}/production-management/counter/:itemId` share
+`ProductionDetail.jsx` (`section` prop decides which side of the
+`ProductionLink`s is shown). Shelf pages keep a manual "Use" input (1
+shelf unit → `yield_qty` portions of every linked counter item) and show
+each linked counter item's stock, all-time stocked-in (`produced` from
+`/production-report/`) and all-time sold. Counter pages have NO qty
+inputs — the portions to produce are derived: `max(0, sold today −
+stock_qty)`, split evenly across the linked shelf items and converted to
+shelf units via `÷ yield_qty`, so a run produces exactly the needed
+portions. "Sold today" comes from `GET /api/branches/sales-summary/`,
+which accepts optional `?from=&to=` (YYYY-MM-DD) date filtering.
+
 ### Stock movements
 
 `track_stock` on `StoreItem` is an enforcement toggle, not a counting

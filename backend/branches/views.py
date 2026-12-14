@@ -257,12 +257,16 @@ class BranchItemsView(APIView):
 
 
 class SalesSummaryView(APIView):
-    """Per-item quantities sold across all branches (stock-moving kinds only)."""
+    """Per-item quantities sold across all branches (stock-moving kinds only).
+    Optional ?from=&to= (YYYY-MM-DD) scopes sales to a date range."""
 
     permission_classes = [SectionAccess("production")]
 
     def get(self, request):
         qs = SaleLine.objects.exclude(sale__kind=Sale.Kind.QUOTATION)
+        qs = filter_date_range(
+            qs, *date_range(request), "sale__created_at"
+        )
         ids = branch_scope_ids(request.user)
         if ids is not None:
             qs = qs.filter(sale__branch_id__in=ids)
