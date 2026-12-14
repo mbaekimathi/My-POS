@@ -1,6 +1,7 @@
 import {
   Boxes,
   Package,
+  Search,
   ShoppingBasket,
   Tag,
   Truck,
@@ -25,6 +26,9 @@ const TABS = [
 const chipCls =
   "rounded-md px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ring-1 ring-inset";
 
+const fieldCls =
+  "w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 shadow-sm transition-all placeholder:text-slate-400 hover:border-slate-300 focus:outline-none focus:ring-4 focus:border-indigo-500 focus:ring-indigo-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:placeholder:text-slate-500 dark:hover:border-white/20 dark:focus:border-indigo-400";
+
 export default function StoreManagement() {
   const { user } = useAuth();
   const toast = useToast();
@@ -38,6 +42,7 @@ export default function StoreManagement() {
       ? "SHELF"
       : "COUNTER"
   );
+  const [search, setSearch] = useState("");
 
   const nav = [
     {
@@ -78,7 +83,16 @@ export default function StoreManagement() {
     sessionStorage.setItem(LAST_STORE_SECTION_KEY, section);
   }, [section]);
 
-  const visible = items.filter((i) => i.section === section);
+  const query = search.trim().toUpperCase();
+  const visible = items
+    .filter((i) => i.section === section)
+    .filter(
+      (i) =>
+        !query ||
+        i.name.includes(query) ||
+        (i.description ?? "").toUpperCase().includes(query) ||
+        (i.category?.name ?? "").includes(query)
+    );
   const grouped = visible.reduce((acc, item) => {
     const key = item.category?.name ?? "UNCATEGORIZED";
     (acc[key] ??= []).push(item);
@@ -103,7 +117,7 @@ export default function StoreManagement() {
         </div>
 
         <Card className="overflow-hidden">
-          <div className="flex items-center justify-between border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
+          <div className="flex flex-wrap items-center gap-3 border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
             <div className="flex gap-1 rounded-xl border border-slate-200 p-1 dark:border-white/10">
               {TABS.map((t) => {
                 const Icon = t.icon;
@@ -112,7 +126,10 @@ export default function StoreManagement() {
                   <button
                     key={t.key}
                     type="button"
-                    onClick={() => setSection(t.key)}
+                    onClick={() => {
+                      setSection(t.key);
+                      setSearch("");
+                    }}
                     className={`flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors ${
                       active
                         ? "bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/30"
@@ -124,6 +141,20 @@ export default function StoreManagement() {
                   </button>
                 );
               })}
+            </div>
+            <div className="relative min-w-44 flex-1">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value.toUpperCase())}
+                placeholder={
+                  section === "SHELF"
+                    ? "SEARCH SHELF ITEMS"
+                    : "SEARCH COUNTER ITEMS"
+                }
+                autoComplete="off"
+                className={`${fieldCls} py-2 pl-9 uppercase`}
+              />
             </div>
             <Badge tone="indigo">{visible.length}</Badge>
           </div>
@@ -138,8 +169,9 @@ export default function StoreManagement() {
             <div className="flex flex-col items-center gap-2 px-6 py-16 text-center">
               <Package className="h-10 w-10 text-slate-300 dark:text-slate-600" />
               <p className="text-sm font-medium text-slate-500 dark:text-slate-400">
-                No {section === "COUNTER" ? "counter" : "shelf"} items
-                registered yet.
+                {query
+                  ? `No ${section === "COUNTER" ? "counter" : "shelf"} items match "${search.trim()}".`
+                  : `No ${section === "COUNTER" ? "counter" : "shelf"} items registered yet.`}
               </p>
             </div>
           ) : (
