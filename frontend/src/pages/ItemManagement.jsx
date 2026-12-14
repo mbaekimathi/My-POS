@@ -18,6 +18,7 @@ import ComboFormModal from "../components/ComboFormModal";
 import DashboardLayout from "../components/DashboardLayout";
 import ItemFormModal from "../components/ItemFormModal";
 import RequisitionModal from "../components/RequisitionModal";
+import StockSettingsCard from "../components/StockSettingsCard";
 import { Badge, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
@@ -474,7 +475,7 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
                               >
                                 {item.track_stock
                                   ? `Qty ${fmtNum(item.stock_qty)}`
-                                  : "STOCK OFF"}
+                                  : `Qty ${fmtNum(item.stock_qty)} · OFF`}
                               </button>
                             </div>
                             {item.description && (
@@ -584,23 +585,15 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
                               )}
                             </td>
                             <td className="whitespace-nowrap px-4 py-3.5 text-right text-xs font-medium tabular-nums text-amber-600 dark:text-amber-400">
-                              {item.track_stock ? (
-                                <>
-                                  {item.track_serials && (
-                                    <span
-                                      className="mr-1.5 rounded bg-slate-100 px-1 py-0.5 text-[9px] font-bold text-slate-500 dark:bg-white/10 dark:text-slate-300"
-                                      title="Serial tracked"
-                                    >
-                                      SN
-                                    </span>
-                                  )}
-                                  {fmtNum(item.stock_qty)}
-                                </>
-                              ) : (
-                                <span className="text-slate-300 dark:text-slate-600">
-                                  —
+                              {item.track_serials && (
+                                <span
+                                  className="mr-1.5 rounded bg-slate-100 px-1 py-0.5 text-[9px] font-bold text-slate-500 dark:bg-white/10 dark:text-slate-300"
+                                  title="Serial tracked"
+                                >
+                                  SN
                                 </span>
                               )}
+                              {fmtNum(item.stock_qty)}
                             </td>
                             <td className="whitespace-nowrap px-4 py-3.5 text-center">
                               {trackSwitch(item)}
@@ -620,6 +613,12 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
             </>
           )}
         </Card>
+
+        {!user?.role?.startsWith("BRANCH_") && (
+          <div className="mt-5">
+            <StockSettingsCard section={section} />
+          </div>
+        )}
       </div>
 
       <ItemFormModal

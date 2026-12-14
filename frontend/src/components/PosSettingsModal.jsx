@@ -143,15 +143,24 @@ function ToggleRow({ label, hint, checked, onChange }) {
   );
 }
 
-export default function PosSettingsModal({ branch, token, onClose, onSaved }) {
-  const [tab, setTab] = useState("details");
+export default function PosSettingsModal({ branch, token, onClose, onSaved, defaults }) {
+  // `defaults` = the global POS defaults object → the modal edits the
+  // dashboard-level defaults every branch inherits until it saves
+  // custom settings (no branch identity tab, staff JWT).
+  const isDefaults = defaults != null;
+  const sections = isDefaults
+    ? SECTIONS.filter((s) => s.id !== "details")
+    : SECTIONS;
+  const [tab, setTab] = useState(isDefaults ? "theme" : "details");
   const [details, setDetails] = useState({
     name: branch?.name ?? "",
     location: branch?.location ?? "",
     email: branch?.email ?? "",
     contact: branch?.contact ?? "",
   });
-  const [cfg, setCfg] = useState(() => posSettingsOf(branch));
+  const [cfg, setCfg] = useState(() =>
+    posSettingsOf(isDefaults ? { settings: defaults } : branch)
+  );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
   const [pickMsg, setPickMsg] = useState(null);
@@ -234,7 +243,7 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved }) {
   };
 
   const save = async () => {
-    if (!branch?.id) {
+    if (!isDefaults && !branch?.id) {
       setError("Branch details are still loading — try again in a moment.");
       return;
     }
@@ -246,11 +255,16 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved }) {
     setSaving(true);
     setError(null);
     try {
-      const updated = await api(`/branches/${branch.id}/settings/`, {
-        method: "PATCH",
-        token,
-        body: { ...details, settings: cfg },
-      });
+      const updated = isDefaults
+        ? await api("/branches/pos-defaults/", {
+            method: "PATCH",
+            body: { settings: cfg },
+          })
+        : await api(`/branches/${branch.id}/settings/`, {
+            method: "PATCH",
+            token,
+            body: { ...details, settings: cfg },
+          });
       onSaved?.(updated);
     } catch (err) {
       setError(err.message);
@@ -365,16 +379,16 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved }) {
     );
   };
 
-  const active = SECTIONS.find((s) => s.id === tab);
+  const active = sections.find((s) => s.id === tab);
 
   return createPortal(
-    <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
+    <div className="fixed inset-x-0 top-0 z-[60] flex h-dvh items-center justify-center p-4">
       <div
         className="absolute inset-0 bg-slate-950/60 backdrop-blur-sm"
         onClick={onClose}
       />
       <div className="relative w-full max-w-5xl animate-menu-pop">
-        <Card className="flex h-[92vh] max-h-[820px] flex-col overflow-hidden">
+        <Card className="flex h-[92dvh] max-h-[820px] flex-col overflow-hidden">
           {/* header */}
           <div className="flex items-center justify-between border-b border-slate-200/80 px-4 py-4 sm:px-6 dark:border-white/5">
             <div className="flex min-w-0 items-center gap-3.5">
@@ -383,11 +397,14 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved }) {
               </span>
               <div className="min-w-0">
                 <h3 className="truncate font-display text-lg font-bold">
-                  Point of Sale Settings
+                  {isDefaults
+                    ? "Default POS Settings"
+                    : "Point of Sale Settings"}
                 </h3>
                 <p className="truncate text-xs text-slate-400">
-                  {branch?.name ?? "Branch"} · saved for everyone using
-                  this branch
+                  {isDefaults
+                    ? "Every branch starts with these — until it saves custom settings"
+                    : `${branch?.name ?? "Branch"} · saved for everyone using this branch`}
                 </p>
               </div>
             </div>
@@ -411,7 +428,7 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved }) {
                     {g}
                   </p>
                   <div className="space-y-1">
-                    {SECTIONS.filter((s) => s.group === g).map(
+                    {sections.filter((s) => s.group === g).map(
                       ({ id, label, icon: Icon }) => (
                         <button
                           key={id}
@@ -977,7 +994,7 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved }) {
                 ) : (
                   <>
                     <Settings2 className="h-4 w-4" />
-                    Save settings
+                    {isDefaults ? "Save defaults" : "Save settings"}
                   </>
                 )}
               </Button>

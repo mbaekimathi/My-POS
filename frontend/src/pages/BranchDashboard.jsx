@@ -132,7 +132,7 @@ function SerialPickerModal({ item, taken, onClose, onAdd, t = POS_THEMES.indigo 
   };
 
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div className="fixed inset-x-0 top-0 z-50 flex h-dvh items-center justify-center p-4">
       <div
         className="absolute inset-0 bg-slate-950/50 backdrop-blur-sm"
         onClick={onClose}
@@ -334,6 +334,55 @@ export default function BranchDashboard() {
   useEffect(() => {
     if (token) loadItems(token);
   }, [token, loadItems]);
+
+  // Live stock — poll the counter items so stock-ins, production runs
+  // and sales at other tills show up without refreshing the page.
+  // Non-auth failures are swallowed so a transient error never blanks
+  // the grid; 401/403 still signs the branch session out.
+  useEffect(() => {
+    if (!token) return;
+    const refresh = async () => {
+      try {
+        setItems(await api(`/branches/${branchId}/items/`, { token }));
+      } catch (err) {
+        if (err.status === 401 || err.status === 403) {
+          sessionStorage.removeItem(tokenKey);
+          setToken(null);
+          setItems(null);
+        }
+      }
+    };
+    const tick = () => {
+      if (!document.hidden) refresh();
+    };
+    const id = setInterval(tick, 10000);
+    document.addEventListener("visibilitychange", tick);
+    window.addEventListener("focus", tick);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener("visibilitychange", tick);
+      window.removeEventListener("focus", tick);
+    };
+  }, [token, branchId, tokenKey]);
+
+  // Merge freshly polled items into the cart lines so stock limits and
+  // serial availability stay accurate against live data.
+  useEffect(() => {
+    if (!items) return;
+    const byId = Object.fromEntries(items.map((i) => [i.id, i]));
+    setCart((prev) => {
+      if (prev.length === 0) return prev;
+      let changed = false;
+      const next = prev.map((l) => {
+        const fresh = byId[l.item.id];
+        if (!fresh || fresh === l.item) return l;
+        changed = true;
+        return { ...l, item: fresh };
+      });
+      return changed ? next : prev;
+    });
+    setSerialItem((s) => (s ? (byId[s.id] ?? s) : s));
+  }, [items]);
 
   // Branch clock shown on the POS banner.
   useEffect(() => {

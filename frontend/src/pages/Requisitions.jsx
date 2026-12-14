@@ -18,7 +18,8 @@ import { useDateRange, withRange } from "../lib/dateRange";
 import RequisitionModal from "../components/RequisitionModal";
 import { Badge, Button, Card, ErrorState, Spinner } from "../components/ui";
 import { useToast } from "../context/ToastContext";
-import { api, apiBlob } from "../lib/api";
+import { api } from "../lib/api";
+import { downloadPdf, printPdf, sharePdf } from "../lib/pdf";
 import { LAST_STORE_SECTION_KEY } from "../lib/storeNav";
 
 const fmtNum = (v) =>
@@ -119,16 +120,11 @@ export default function Requisitions() {
     setSelected((prev) => (prev?.id === updated.id ? updated : prev));
   };
 
-  const downloadPdf = async (req) => {
-    setPdfAction("download");
+  const runPdf = async (action, fn, messages = {}) => {
+    setPdfAction(action);
     try {
-      const blob = await apiBlob(`/requisitions/${req.id}/pdf/`);
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${reqNo(req.id)}.pdf`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      const msg = messages[await fn()];
+      if (msg) toast.success(msg);
     } catch (err) {
       toast.error(err.message);
     } finally {
@@ -136,58 +132,36 @@ export default function Requisitions() {
     }
   };
 
-  const printPdf = async (req) => {
-    setPdfAction("print");
-    try {
-      const blob = await apiBlob(`/requisitions/${req.id}/pdf/`);
-      const url = URL.createObjectURL(blob);
-      const w = window.open(url, "_blank");
-      if (w) {
-        w.addEventListener("load", () => {
-          try {
-            w.print();
-          } catch {
-            /* viewer handles printing */
-          }
-        });
-      }
-    } catch (err) {
-      toast.error(err.message);
-    } finally {
-      setPdfAction(null);
-    }
-  };
+  const reqPath = (req) => `/requisitions/${req.id}/pdf/`;
+  const reqFile = (req) => `${reqNo(req.id)}.pdf`;
 
-  const shareReq = async (req) => {
-    setPdfAction("share");
+  const downloadReq = (req) =>
+    runPdf("download", () => downloadPdf(reqPath(req), reqFile(req)), {
+      downloaded: `${reqNo(req.id)} downloaded.`,
+    });
+
+  const printReq = (req) =>
+    runPdf("print", () => printPdf(reqPath(req), reqFile(req)), {
+      printed: "Sent to the printer.",
+      shared: "Use the share sheet to print or save the PDF.",
+      downloaded:
+        "Printing isn't available on this browser — the PDF was downloaded instead.",
+    });
+
+  const shareReq = (req) => {
     const no = reqNo(req.id);
     const text = `${no} · ${req.department || "—"} · ${req.status} · Total ${fmtNum(
       reqTotal(req)
     )} · Generated ${fmtDT(req.created_at)}`;
-    try {
-      try {
-        const blob = await apiBlob(`/requisitions/${req.id}/pdf/`);
-        const file = new File([blob], `${no}.pdf`, {
-          type: "application/pdf",
-        });
-        if (navigator.canShare?.({ files: [file] })) {
-          await navigator.share({ files: [file], title: no, text });
-          return;
-        }
-      } catch {
-        /* fall through to text share */
+    return runPdf(
+      "share",
+      () => sharePdf(reqPath(req), reqFile(req), { title: no, text }),
+      {
+        copied: `${no} details copied to clipboard.`,
+        downloaded:
+          "Sharing isn't available on this browser — the PDF was downloaded instead.",
       }
-      if (navigator.share) {
-        await navigator.share({ title: no, text });
-        return;
-      }
-      await navigator.clipboard.writeText(text);
-      toast.success(`${no} details copied to clipboard.`);
-    } catch (err) {
-      if (err.name !== "AbortError") toast.error(err.message);
-    } finally {
-      setPdfAction(null);
-    }
+    );
   };
 
   /* ---------- detail view ---------- */
@@ -232,7 +206,7 @@ export default function Requisitions() {
               variant="secondary"
               size="sm"
               loading={pdfAction === "download"}
-              onClick={() => downloadPdf(req)}
+              onClick={() => downloadReq(req)}
             >
               <FileDown className="h-3.5 w-3.5" />
               Download
@@ -241,7 +215,7 @@ export default function Requisitions() {
               variant="secondary"
               size="sm"
               loading={pdfAction === "print"}
-              onClick={() => printPdf(req)}
+              onClick={() => printReq(req)}
             >
               <Printer className="h-3.5 w-3.5" />
               Print

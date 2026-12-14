@@ -30,6 +30,7 @@ from inventory.models import (
 )
 from accounts.permissions import SectionAccess
 from accounts.utils import date_range, day_end, day_start, filter_date_range
+from inventory.views import _pdf_response
 from inventory.serializers import (
     StockMovementSerializer,
     StoreItemSerializer,
@@ -42,6 +43,7 @@ from .models import (
     Client,
     CustomerPrepayment,
     Expense,
+    PosDefaultSettings,
     Sale,
     SaleLine,
     SalePayment,
@@ -188,6 +190,33 @@ class BranchSignInView(APIView):
                 "branch": BranchSerializer(branch).data,
             }
         )
+
+
+class PosDefaultsView(APIView):
+    """Global POS defaults edited from the dashboard Settings tab.
+    Every branch inherits them until it saves custom settings."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        return Response({"settings": PosDefaultSettings.get().data})
+
+    def patch(self, request):
+        if request.user.is_branch_role:
+            raise PermissionDenied(
+                "Only company staff can edit the default POS settings."
+            )
+        data = request.data.get("settings")
+        if not isinstance(data, dict):
+            return Response(
+                {"settings": ["Settings must be an object."]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        obj = PosDefaultSettings.get()
+        obj.data = data
+        obj.updated_by = request.user
+        obj.save()
+        return Response({"settings": obj.data})
 
 
 class BranchItemsView(APIView):
@@ -739,9 +768,17 @@ class ReceiptDetailView(APIView):
 def _cancel_sale(sale, user):
     """Restore the stock a sale moved and mark it cancelled by `user`."""
     if sale.kind != Sale.Kind.QUOTATION:
+        pos_out = f"POS {sale.kind} {sale.receipt_no}"
         for line in sale.lines.select_related("item"):
             item = line.item
-            if item.track_stock:
+            # Put stock back only when the sale actually deducted it —
+            # untracked sales made before stock was always counted moved
+            # nothing and logged no POS movement.
+            if StockMovement.objects.filter(
+                item=item,
+                kind=StockMovement.Kind.STOCK_OUT,
+                reason=pos_out,
+            ).exists():
                 if item.track_serials:
                     for serial_number in line.serials:
                         ItemSerial.objects.get_or_create(
@@ -764,7 +801,15 @@ def _cancel_sale(sale, user):
                 component = StoreItem.objects.filter(
                     pk=comp.get("item")
                 ).first()
-                if component is None or not component.track_stock:
+                if (
+                    component is None
+                    or component.track_serials
+                    or not StockMovement.objects.filter(
+                        item=component,
+                        kind=StockMovement.Kind.STOCK_OUT,
+                        reason=f"{pos_out} ({line.item_name})",
+                    ).exists()
+                ):
                     continue
                 restore = (
                     Decimal(str(comp.get("portions") or 0)) * line.qty
@@ -1416,6 +1461,242 @@ class DailyReportListView(APIView):
         )
 
 
+def _daily_report_payload(request, day):
+    branch = request.query_params.get("branch")
+    ids = branch_scope_ids(request.user)
+    modes = SalePayment.Mode.values
+    rows = {
+        key: dict.fromkeys(modes, Decimal("0"))
+        for key in (
+            "opening_float",
+            "sales",
+            "credits",
+            "prepayments",
+            "returns",
+            "expenses",
+            "banking",
+        )
+    }
+
+    # Payments received this day, split by receipt kind.
+    pay_qs = SalePayment.objects.filter(
+        created_at__date=day
+    ).select_related("sale", "sale__client", "created_by")
+    if ids is not None:
+        pay_qs = pay_qs.filter(sale__branch_id__in=ids)
+    if branch:
+        pay_qs = pay_qs.filter(sale__branch_id=branch)
+    sale_payments, credit_payments = [], []
+    for p in pay_qs:
+        row = {
+            "id": p.id,
+            "sale": p.sale_id,
+            "receipt_no": p.sale.receipt_no,
+            "client_name": (
+                p.sale.client.name if p.sale.client else None
+            ),
+            "mode": p.mode,
+            "mpesa_code": p.mpesa_code,
+            "amount": p.amount,
+            "created_at": p.created_at,
+            "receipt_date": p.sale.created_at,
+            "sale_cancelled": p.sale.is_cancelled,
+        }
+        if p.sale.kind == Sale.Kind.SALE:
+            rows["sales"][p.mode] += p.amount
+            sale_payments.append(row)
+        elif p.sale.kind == Sale.Kind.CREDIT:
+            rows["credits"][p.mode] += p.amount
+            credit_payments.append(row)
+
+    # Returns: payments on receipts cancelled this day.
+    ret_qs = SalePayment.objects.filter(
+        sale__cancelled_at__date=day
+    ).select_related("sale")
+    if ids is not None:
+        ret_qs = ret_qs.filter(sale__branch_id__in=ids)
+    if branch:
+        ret_qs = ret_qs.filter(sale__branch_id=branch)
+    for p in ret_qs:
+        rows["returns"][p.mode] += p.amount
+
+    cancelled_qs = Sale.objects.filter(
+        cancelled_at__date=day
+    ).select_related(
+        "branch", "client", "served_by", "cancelled_by"
+    ).prefetch_related("lines", "payments")
+    if ids is not None:
+        cancelled_qs = cancelled_qs.filter(branch_id__in=ids)
+    if branch:
+        cancelled_qs = cancelled_qs.filter(branch_id=branch)
+
+    # Till sessions opened this day.
+    sess_qs = TillSession.objects.filter(
+        opened_at__date=day
+    ).select_related("branch", "opened_by", "closed_by")
+    if ids is not None:
+        sess_qs = sess_qs.filter(branch_id__in=ids)
+    if branch:
+        sess_qs = sess_qs.filter(branch_id=branch)
+    for s in sess_qs:
+        for m, amount in s.floats.items():
+            if m in modes:
+                rows["opening_float"][m] += Decimal(str(amount))
+
+    # Banking / owner drawings this day (amount + transaction cost).
+    draw_qs = TillDrawing.objects.filter(
+        created_at__date=day
+    ).select_related("branch", "created_by")
+    if ids is not None:
+        draw_qs = draw_qs.filter(branch_id__in=ids)
+    if branch:
+        draw_qs = draw_qs.filter(branch_id=branch)
+    for d in draw_qs:
+        rows["banking"][d.mode] += d.amount + d.transaction_cost
+
+    # Expenses and prepayments paid this day.
+    expenses_qs = Expense.objects.filter(
+        created_at__date=day
+    ).select_related("supplier", "branch", "created_by")
+    prepay_qs = CustomerPrepayment.objects.filter(
+        created_at__date=day
+    ).select_related("client", "branch", "created_by")
+    if ids is not None:
+        expenses_qs = expenses_qs.filter(branch_id__in=ids)
+        prepay_qs = prepay_qs.filter(branch_id__in=ids)
+    if branch:
+        expenses_qs = expenses_qs.filter(branch_id=branch)
+        prepay_qs = prepay_qs.filter(branch_id=branch)
+    for e in expenses_qs:
+        rows["expenses"][e.mode] += e.amount
+    for p in prepay_qs:
+        rows["prepayments"][p.mode] += p.amount
+
+    # Receipts issued this day that are not cancelled.
+    day_sales = (
+        Sale.objects.filter(
+            created_at__date=day, cancelled_at__isnull=True
+        )
+        .select_related("branch", "client", "served_by")
+        .prefetch_related("lines", "payments")
+    )
+    if ids is not None:
+        day_sales = day_sales.filter(branch_id__in=ids)
+    if branch:
+        day_sales = day_sales.filter(branch_id=branch)
+    day_sales = list(day_sales)
+
+    pending_receipts = [
+        s
+        for s in day_sales
+        if s.kind == Sale.Kind.SALE and s.balance > 0
+    ]
+    credit_receipts = [
+        s for s in day_sales if s.kind == Sale.Kind.CREDIT
+    ]
+    pending_total = sum(s.balance for s in pending_receipts)
+    credit_total = sum(s.balance for s in credit_receipts)
+
+    # Items sold this day (non-cancelled sales and credits).
+    items_qs = SaleLine.objects.filter(
+        sale__created_at__date=day,
+        sale__cancelled_at__isnull=True,
+        sale__kind__in=[Sale.Kind.SALE, Sale.Kind.CREDIT],
+    )
+    if ids is not None:
+        items_qs = items_qs.filter(sale__branch_id__in=ids)
+    if branch:
+        items_qs = items_qs.filter(sale__branch_id=branch)
+    items_sold = list(
+        items_qs.values("item", "item_name", "unit_of_measure")
+        .annotate(
+            sold_qty=Sum("qty"),
+            amount=Sum(
+                F("qty") * F("unit_price"),
+                output_field=DecimalField(),
+            ),
+        )
+        .order_by("item_name")
+    )
+
+    # Employee sales performance for the day.
+    emp_sales = (
+        Sale.objects.filter(pk__in=[s.pk for s in day_sales])
+        .values(
+            "served_by",
+            "served_by__first_name",
+            "served_by__last_name",
+        )
+        .annotate(receipts=Count("id"), sales_total=Sum("total"))
+    )
+    qty_by_user = {
+        r["sale__served_by"]: r["qty"]
+        for r in items_qs.values("sale__served_by").annotate(
+            qty=Sum("qty")
+        )
+    }
+    employees = sorted(
+        (
+            {
+                "name": (
+                    f"{r['served_by__first_name'] or ''} "
+                    f"{r['served_by__last_name'] or ''}"
+                ).strip()
+                or "Unknown",
+                "receipts": r["receipts"],
+                "items_qty": qty_by_user.get(r["served_by"])
+                or Decimal("0"),
+                "sales_total": r["sales_total"] or Decimal("0"),
+            }
+            for r in emp_sales
+        ),
+        key=lambda e: e["sales_total"],
+        reverse=True,
+    )
+
+    expected = {
+        m: rows["opening_float"][m]
+        + rows["sales"][m]
+        + rows["credits"][m]
+        + rows["prepayments"][m]
+        - rows["returns"][m]
+        - rows["expenses"][m]
+        - rows["banking"][m]
+        for m in modes
+    }
+
+    return {
+        "date": str(day),
+        "modes": modes,
+        "rows": {**rows, "expected": expected},
+        "pending_receipts": pending_total,
+        "credit_balance": credit_total,
+        "items_sold": items_sold,
+        "sale_payments": sale_payments,
+        "pending_sale_receipts": SaleSerializer(
+            pending_receipts, many=True
+        ).data,
+        "credit_payments": credit_payments,
+        "credit_receipts": SaleSerializer(
+            credit_receipts, many=True
+        ).data,
+        "returns": SaleSerializer(cancelled_qs, many=True).data,
+        "expenses": ExpenseSerializer(
+            expenses_qs, many=True
+        ).data,
+        "prepayments": CustomerPrepaymentSerializer(
+            prepay_qs, many=True
+        ).data,
+        "drawings": TillDrawingSerializer(
+            draw_qs, many=True
+        ).data,
+        "till_sessions": TillSessionSerializer(
+            sess_qs, many=True
+        ).data,
+        "employees": employees,
+    }
+
+
 class DailyReportDetailView(APIView):
     """Money flow for one day, split by payment channel, plus the
     itemized receipts and activity behind each figure."""
@@ -1430,242 +1711,35 @@ class DailyReportDetailView(APIView):
                 {"detail": "Invalid date. Use YYYY-MM-DD."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        return Response(_daily_report_payload(request, day))
 
+
+class DailyReportPdfView(APIView):
+    """Same daily report rendered as a downloadable/printable PDF."""
+
+    permission_classes = [SectionAccess("accounts")]
+
+    def get(self, request, date):
+        try:
+            day = datetime.date.fromisoformat(date)
+        except ValueError:
+            return Response(
+                {"detail": "Invalid date. Use YYYY-MM-DD."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        payload = _daily_report_payload(request, day)
+        branch_name = None
         branch = request.query_params.get("branch")
-        ids = branch_scope_ids(request.user)
-        modes = SalePayment.Mode.values
-        rows = {
-            key: dict.fromkeys(modes, Decimal("0"))
-            for key in (
-                "opening_float",
-                "sales",
-                "credits",
-                "prepayments",
-                "returns",
-                "expenses",
-                "banking",
-            )
-        }
-
-        # Payments received this day, split by receipt kind.
-        pay_qs = SalePayment.objects.filter(
-            created_at__date=day
-        ).select_related("sale", "sale__client", "created_by")
-        if ids is not None:
-            pay_qs = pay_qs.filter(sale__branch_id__in=ids)
         if branch:
-            pay_qs = pay_qs.filter(sale__branch_id=branch)
-        sale_payments, credit_payments = [], []
-        for p in pay_qs:
-            row = {
-                "id": p.id,
-                "sale": p.sale_id,
-                "receipt_no": p.sale.receipt_no,
-                "client_name": (
-                    p.sale.client.name if p.sale.client else None
-                ),
-                "mode": p.mode,
-                "mpesa_code": p.mpesa_code,
-                "amount": p.amount,
-                "created_at": p.created_at,
-                "receipt_date": p.sale.created_at,
-                "sale_cancelled": p.sale.is_cancelled,
-            }
-            if p.sale.kind == Sale.Kind.SALE:
-                rows["sales"][p.mode] += p.amount
-                sale_payments.append(row)
-            elif p.sale.kind == Sale.Kind.CREDIT:
-                rows["credits"][p.mode] += p.amount
-                credit_payments.append(row)
+            b = Branch.objects.filter(pk=branch).first()
+            branch_name = b.name if b else branch
 
-        # Returns: payments on receipts cancelled this day.
-        ret_qs = SalePayment.objects.filter(
-            sale__cancelled_at__date=day
-        ).select_related("sale")
-        if ids is not None:
-            ret_qs = ret_qs.filter(sale__branch_id__in=ids)
-        if branch:
-            ret_qs = ret_qs.filter(sale__branch_id=branch)
-        for p in ret_qs:
-            rows["returns"][p.mode] += p.amount
+        def build():
+            from inventory.pdf import build_daily_report_pdf
 
-        cancelled_qs = Sale.objects.filter(
-            cancelled_at__date=day
-        ).select_related(
-            "branch", "client", "served_by", "cancelled_by"
-        ).prefetch_related("lines", "payments")
-        if ids is not None:
-            cancelled_qs = cancelled_qs.filter(branch_id__in=ids)
-        if branch:
-            cancelled_qs = cancelled_qs.filter(branch_id=branch)
+            return build_daily_report_pdf(payload, branch_name=branch_name)
 
-        # Till sessions opened this day.
-        sess_qs = TillSession.objects.filter(
-            opened_at__date=day
-        ).select_related("branch", "opened_by", "closed_by")
-        if ids is not None:
-            sess_qs = sess_qs.filter(branch_id__in=ids)
-        if branch:
-            sess_qs = sess_qs.filter(branch_id=branch)
-        for s in sess_qs:
-            for m, amount in s.floats.items():
-                if m in modes:
-                    rows["opening_float"][m] += Decimal(str(amount))
-
-        # Banking / owner drawings this day (amount + transaction cost).
-        draw_qs = TillDrawing.objects.filter(
-            created_at__date=day
-        ).select_related("branch", "created_by")
-        if ids is not None:
-            draw_qs = draw_qs.filter(branch_id__in=ids)
-        if branch:
-            draw_qs = draw_qs.filter(branch_id=branch)
-        for d in draw_qs:
-            rows["banking"][d.mode] += d.amount + d.transaction_cost
-
-        # Expenses and prepayments paid this day.
-        expenses_qs = Expense.objects.filter(
-            created_at__date=day
-        ).select_related("supplier", "branch", "created_by")
-        prepay_qs = CustomerPrepayment.objects.filter(
-            created_at__date=day
-        ).select_related("client", "branch", "created_by")
-        if ids is not None:
-            expenses_qs = expenses_qs.filter(branch_id__in=ids)
-            prepay_qs = prepay_qs.filter(branch_id__in=ids)
-        if branch:
-            expenses_qs = expenses_qs.filter(branch_id=branch)
-            prepay_qs = prepay_qs.filter(branch_id=branch)
-        for e in expenses_qs:
-            rows["expenses"][e.mode] += e.amount
-        for p in prepay_qs:
-            rows["prepayments"][p.mode] += p.amount
-
-        # Receipts issued this day that are not cancelled.
-        day_sales = (
-            Sale.objects.filter(
-                created_at__date=day, cancelled_at__isnull=True
-            )
-            .select_related("branch", "client", "served_by")
-            .prefetch_related("lines", "payments")
-        )
-        if ids is not None:
-            day_sales = day_sales.filter(branch_id__in=ids)
-        if branch:
-            day_sales = day_sales.filter(branch_id=branch)
-        day_sales = list(day_sales)
-
-        pending_receipts = [
-            s
-            for s in day_sales
-            if s.kind == Sale.Kind.SALE and s.balance > 0
-        ]
-        credit_receipts = [
-            s for s in day_sales if s.kind == Sale.Kind.CREDIT
-        ]
-        pending_total = sum(s.balance for s in pending_receipts)
-        credit_total = sum(s.balance for s in credit_receipts)
-
-        # Items sold this day (non-cancelled sales and credits).
-        items_qs = SaleLine.objects.filter(
-            sale__created_at__date=day,
-            sale__cancelled_at__isnull=True,
-            sale__kind__in=[Sale.Kind.SALE, Sale.Kind.CREDIT],
-        )
-        if ids is not None:
-            items_qs = items_qs.filter(sale__branch_id__in=ids)
-        if branch:
-            items_qs = items_qs.filter(sale__branch_id=branch)
-        items_sold = list(
-            items_qs.values("item", "item_name", "unit_of_measure")
-            .annotate(
-                sold_qty=Sum("qty"),
-                amount=Sum(
-                    F("qty") * F("unit_price"),
-                    output_field=DecimalField(),
-                ),
-            )
-            .order_by("item_name")
-        )
-
-        # Employee sales performance for the day.
-        emp_sales = (
-            Sale.objects.filter(pk__in=[s.pk for s in day_sales])
-            .values(
-                "served_by",
-                "served_by__first_name",
-                "served_by__last_name",
-            )
-            .annotate(receipts=Count("id"), sales_total=Sum("total"))
-        )
-        qty_by_user = {
-            r["sale__served_by"]: r["qty"]
-            for r in items_qs.values("sale__served_by").annotate(
-                qty=Sum("qty")
-            )
-        }
-        employees = sorted(
-            (
-                {
-                    "name": (
-                        f"{r['served_by__first_name'] or ''} "
-                        f"{r['served_by__last_name'] or ''}"
-                    ).strip()
-                    or "Unknown",
-                    "receipts": r["receipts"],
-                    "items_qty": qty_by_user.get(r["served_by"])
-                    or Decimal("0"),
-                    "sales_total": r["sales_total"] or Decimal("0"),
-                }
-                for r in emp_sales
-            ),
-            key=lambda e: e["sales_total"],
-            reverse=True,
-        )
-
-        expected = {
-            m: rows["opening_float"][m]
-            + rows["sales"][m]
-            + rows["credits"][m]
-            + rows["prepayments"][m]
-            - rows["returns"][m]
-            - rows["expenses"][m]
-            - rows["banking"][m]
-            for m in modes
-        }
-
-        return Response(
-            {
-                "date": str(day),
-                "modes": modes,
-                "rows": {**rows, "expected": expected},
-                "pending_receipts": pending_total,
-                "credit_balance": credit_total,
-                "items_sold": items_sold,
-                "sale_payments": sale_payments,
-                "pending_sale_receipts": SaleSerializer(
-                    pending_receipts, many=True
-                ).data,
-                "credit_payments": credit_payments,
-                "credit_receipts": SaleSerializer(
-                    credit_receipts, many=True
-                ).data,
-                "returns": SaleSerializer(cancelled_qs, many=True).data,
-                "expenses": ExpenseSerializer(
-                    expenses_qs, many=True
-                ).data,
-                "prepayments": CustomerPrepaymentSerializer(
-                    prepay_qs, many=True
-                ).data,
-                "drawings": TillDrawingSerializer(
-                    draw_qs, many=True
-                ).data,
-                "till_sessions": TillSessionSerializer(
-                    sess_qs, many=True
-                ).data,
-                "employees": employees,
-            }
-        )
+        return _pdf_response(f"daily-report-{day}.pdf", build)
 
 
 class AnalyticsView(APIView):

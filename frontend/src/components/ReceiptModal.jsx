@@ -297,7 +297,7 @@ export default function ReceiptModal({
   const paid = Number(sale.amount_paid ?? 0);
 
   return createPortal(
-    <div className="fixed inset-0 z-[70] flex items-center justify-center p-4">
+    <div className="fixed inset-x-0 top-0 z-[70] flex h-dvh items-center justify-center p-4">
       <div
         className="absolute inset-0 bg-slate-950/60 backdrop-blur-sm"
         onClick={onClose}
@@ -305,7 +305,7 @@ export default function ReceiptModal({
       <div className="relative w-full max-w-sm animate-menu-pop">
         <div
           id="pos-receipt"
-          className={`scroll-slim max-h-[80vh] overflow-y-auto rounded-lg bg-white px-5 py-5 font-sans text-[13px] leading-snug text-slate-900 shadow-2xl ${
+          className={`scroll-slim max-h-[80dvh] overflow-y-auto rounded-lg bg-white px-5 py-5 font-sans text-[13px] leading-snug text-slate-900 shadow-2xl ${
             paper === "58" ? "receipt-58" : ""
           }`}
         >

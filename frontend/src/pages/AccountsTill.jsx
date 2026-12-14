@@ -89,7 +89,7 @@ export default function AccountsTill() {
           <select
             value={branch}
             onChange={(e) => setBranch(e.target.value)}
-            className={selectCls}
+            className={`${selectCls} w-full sm:w-auto`}
             aria-label="Filter by branch"
           >
             <option value="">All branches</option>
@@ -99,7 +99,11 @@ export default function AccountsTill() {
               </option>
             ))}
           </select>
-          <Button size="sm" onClick={() => setModal("till")}>
+          <Button
+            size="sm"
+            className="w-full sm:w-auto"
+            onClick={() => setModal("till")}
+          >
             <Plus className="h-4 w-4" />
             Open new till
           </Button>
@@ -122,71 +126,115 @@ export default function AccountsTill() {
                 No till sessions recorded yet.
               </p>
             ) : (
-              <div className="overflow-x-auto scroll-slim">
-                <table className="w-full min-w-[44rem] text-sm">
-                  <thead>
-                    <tr className="border-b border-slate-200/80 bg-slate-50/60 text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
-                      <th className={`${thCls} pl-5`}>Branch</th>
-                      <th className={thCls}>Opened</th>
-                      <th className={thCls}>Closed</th>
-                      <th className={thCls}>Employee</th>
-                      <th className={thRight}>Variance</th>
-                      <th className={`${thCls} pr-5`}>Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-white/5">
-                    {sessions.map((s) => (
-                      <tr
-                        key={s.id}
-                        onClick={() =>
-                          navigate(`${base}/accounts/till/${s.id}`)
-                        }
-                        className="cursor-pointer transition-colors hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
-                      >
-                        <td className="px-4 py-3 pl-5 font-semibold">
+              <>
+                {/* Mobile: compact cards — fits the screen, no sideways scroll */}
+                <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
+                  {sessions.map((s) => (
+                    <li
+                      key={s.id}
+                      onClick={() => navigate(`${base}/accounts/till/${s.id}`)}
+                      className="cursor-pointer px-4 py-3.5 transition-colors hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
+                    >
+                      <div className="flex items-center gap-2">
+                        <p className="min-w-0 flex-1 truncate text-sm font-semibold">
                           {s.branch_name ?? "GENERAL"}
-                        </td>
-                        <td className="px-4 py-3 tabular-nums text-slate-500 dark:text-slate-400">
-                          {fmtDT(s.opened_at)}
-                        </td>
-                        <td className="px-4 py-3 tabular-nums text-slate-500 dark:text-slate-400">
-                          {s.closed_at ? fmtDT(s.closed_at) : "—"}
-                        </td>
-                        <td className="px-4 py-3 text-slate-500 dark:text-slate-400">
-                          {s.opened_by_name ?? "—"}
-                        </td>
-                        <td className="px-4 py-3 text-right font-semibold tabular-nums">
-                          {s.variance == null ? (
-                            <span className="text-slate-300 dark:text-slate-600">
-                              —
-                            </span>
-                          ) : Number(s.variance) === 0 ? (
-                            <span className="text-slate-500 dark:text-slate-400">
-                              0.00
-                            </span>
-                          ) : (
-                            <span
-                              className={
-                                Number(s.variance) > 0
+                        </p>
+                        {s.variance != null && (
+                          <span
+                            className={`text-sm font-semibold tabular-nums ${
+                              Number(s.variance) === 0
+                                ? "text-slate-500 dark:text-slate-400"
+                                : Number(s.variance) > 0
                                   ? "text-emerald-600 dark:text-emerald-400"
                                   : "text-rose-600 dark:text-rose-400"
-                              }
-                            >
-                              {Number(s.variance) > 0 ? "+" : ""}
-                              {fmtNum(s.variance)}
-                            </span>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 pr-5">
-                          <Badge tone={s.is_open ? "emerald" : "slate"}>
-                            {s.is_open ? "OPEN" : "CLOSED"}
-                          </Badge>
-                        </td>
+                            }`}
+                          >
+                            {Number(s.variance) > 0 ? "+" : ""}
+                            {fmtNum(s.variance)}
+                          </span>
+                        )}
+                        <Badge tone={s.is_open ? "emerald" : "slate"}>
+                          {s.is_open ? "OPEN" : "CLOSED"}
+                        </Badge>
+                      </div>
+                      <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-slate-400">
+                        <span>opened {fmtDT(s.opened_at)}</span>
+                        <span>
+                          closed {s.closed_at ? fmtDT(s.closed_at) : "—"}
+                        </span>
+                        <span>by {s.opened_by_name ?? "—"}</span>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+
+                {/* Tablet / desktop: table */}
+                <div className="hidden overflow-x-auto scroll-slim sm:block">
+                  <table className="w-full min-w-[44rem] text-sm">
+                    <thead>
+                      <tr className="border-b border-slate-200/80 bg-slate-50/60 text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
+                        <th className={`${thCls} pl-5`}>Branch</th>
+                        <th className={thCls}>Opened</th>
+                        <th className={thCls}>Closed</th>
+                        <th className={thCls}>Employee</th>
+                        <th className={thRight}>Variance</th>
+                        <th className={`${thCls} pr-5`}>Status</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+                      {sessions.map((s) => (
+                        <tr
+                          key={s.id}
+                          onClick={() =>
+                            navigate(`${base}/accounts/till/${s.id}`)
+                          }
+                          className="cursor-pointer transition-colors hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
+                        >
+                          <td className="px-4 py-3 pl-5 font-semibold">
+                            {s.branch_name ?? "GENERAL"}
+                          </td>
+                          <td className="px-4 py-3 tabular-nums text-slate-500 dark:text-slate-400">
+                            {fmtDT(s.opened_at)}
+                          </td>
+                          <td className="px-4 py-3 tabular-nums text-slate-500 dark:text-slate-400">
+                            {s.closed_at ? fmtDT(s.closed_at) : "—"}
+                          </td>
+                          <td className="px-4 py-3 text-slate-500 dark:text-slate-400">
+                            {s.opened_by_name ?? "—"}
+                          </td>
+                          <td className="px-4 py-3 text-right font-semibold tabular-nums">
+                            {s.variance == null ? (
+                              <span className="text-slate-300 dark:text-slate-600">
+                                —
+                              </span>
+                            ) : Number(s.variance) === 0 ? (
+                              <span className="text-slate-500 dark:text-slate-400">
+                                0.00
+                              </span>
+                            ) : (
+                              <span
+                                className={
+                                  Number(s.variance) > 0
+                                    ? "text-emerald-600 dark:text-emerald-400"
+                                    : "text-rose-600 dark:text-rose-400"
+                                }
+                              >
+                                {Number(s.variance) > 0 ? "+" : ""}
+                                {fmtNum(s.variance)}
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 pr-5">
+                            <Badge tone={s.is_open ? "emerald" : "slate"}>
+                              {s.is_open ? "OPEN" : "CLOSED"}
+                            </Badge>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
           </Card>
         )}

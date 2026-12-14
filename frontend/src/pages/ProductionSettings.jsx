@@ -2,14 +2,17 @@ import {
   ArrowLeftRight,
   Boxes,
   Check,
+  ChevronDown,
   Link2,
   Plus,
   Search,
   Settings2,
   ShoppingBasket,
   Trash2,
+  X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import DashboardLayout from "../components/DashboardLayout";
 import { Badge, Button, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
@@ -30,6 +33,20 @@ const fieldCls =
 
 const qtyCls =
   "w-28 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm text-right tabular-nums text-slate-900 shadow-sm transition-all focus:outline-none focus:ring-2 focus:border-amber-500 focus:ring-amber-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:focus:border-amber-400";
+
+function CheckSquare({ checked }) {
+  return (
+    <span
+      className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors ${
+        checked
+          ? "border-amber-500 bg-amber-500 text-white"
+          : "border-slate-300 bg-white dark:border-white/20 dark:bg-white/5"
+      }`}
+    >
+      {checked && <Check className="h-3 w-3" strokeWidth={3} />}
+    </span>
+  );
+}
 
 function firstErr(d) {
   if (!d) return null;
@@ -55,9 +72,17 @@ export default function ProductionSettings() {
   const [selected, setSelected] = useState({ SHELF: null, COUNTER: null });
   const [drafts, setDrafts] = useState({});
   const [busyLink, setBusyLink] = useState(null);
-  const [newItemId, setNewItemId] = useState("");
+  const [newItemIds, setNewItemIds] = useState(new Set());
+  const [newYields, setNewYields] = useState({});
+  const [itemQuery, setItemQuery] = useState("");
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [highlight, setHighlight] = useState(-1);
+  const [dropPos, setDropPos] = useState(null);
+  const pickerRef = useRef(null);
+  const dropRef = useRef(null);
   const [newQty, setNewQty] = useState("");
   const [adding, setAdding] = useState(false);
+  const [busyNew, setBusyNew] = useState(null);
   const [formError, setFormError] = useState(null);
 
   const load = useCallback(async () => {
@@ -151,10 +176,99 @@ export default function ProductionSettings() {
   );
 
   useEffect(() => {
-    setNewItemId("");
+    setNewItemIds(new Set());
+    setNewYields({});
+    setItemQuery("");
+    setPickerOpen(false);
     setNewQty("");
     setFormError(null);
   }, [selectedId, tab]);
+
+  const candidateQuery = itemQuery.trim().toUpperCase();
+  const filteredCandidates = useMemo(
+    () =>
+      candidates.filter(
+        (i) =>
+          !candidateQuery ||
+          i.name.includes(candidateQuery) ||
+          (i.category?.name ?? "").includes(candidateQuery)
+      ),
+    [candidates, candidateQuery]
+  );
+
+  const updateDropPos = useCallback(() => {
+    const rect = pickerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const spaceBelow = window.innerHeight - rect.bottom - 8;
+    const spaceAbove = rect.top - 8;
+    const up = spaceBelow < 180 && spaceAbove > spaceBelow;
+    setDropPos({
+      left: rect.left,
+      width: rect.width,
+      ...(up
+        ? { bottom: window.innerHeight - rect.top + 6 }
+        : { top: rect.bottom + 6 }),
+      maxHeight: Math.max(
+        140,
+        Math.min(288, (up ? spaceAbove : spaceBelow) - 6)
+      ),
+    });
+  }, []);
+
+  useEffect(() => {
+    const onDoc = (e) => {
+      if (
+        !pickerRef.current?.contains(e.target) &&
+        !dropRef.current?.contains(e.target)
+      ) {
+        setPickerOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDoc);
+    return () => document.removeEventListener("mousedown", onDoc);
+  }, []);
+
+  useEffect(() => {
+    if (!pickerOpen) return;
+    updateDropPos();
+    window.addEventListener("resize", updateDropPos);
+    window.addEventListener("scroll", updateDropPos, true);
+    return () => {
+      window.removeEventListener("resize", updateDropPos);
+      window.removeEventListener("scroll", updateDropPos, true);
+    };
+  }, [pickerOpen, updateDropPos]);
+
+  const allFilteredChecked =
+    filteredCandidates.length > 0 &&
+    filteredCandidates.every((i) => newItemIds.has(i.id));
+
+  const toggleCandidate = (item) => {
+    setNewItemIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(item.id)) next.delete(item.id);
+      else next.add(item.id);
+      return next;
+    });
+    setNewYields((prev) => {
+      if (!(item.id in prev)) return prev;
+      const next = { ...prev };
+      delete next[item.id];
+      return next;
+    });
+  };
+
+  const toggleAllFiltered = () => {
+    setNewItemIds((prev) => {
+      const next = new Set(prev);
+      if (allFilteredChecked) {
+        for (const i of filteredCandidates) next.delete(i.id);
+      } else {
+        for (const i of filteredCandidates) next.add(i.id);
+      }
+      return next;
+    });
+  };
 
   const saveLink = async (link) => {
     const raw = drafts[link.id];
@@ -200,33 +314,77 @@ export default function ProductionSettings() {
     }
   };
 
+  const yieldFor = (id) => Number(newYields[id] ?? newQty);
+
+  const linkBody = (id, qty) =>
+    tab === "SHELF"
+      ? { shelf_item: selectedId, counter_item: id, yield_qty: qty }
+      : { shelf_item: id, counter_item: selectedId, yield_qty: qty };
+
+  const addOneLink = async (id) => {
+    const qty = yieldFor(id);
+    if (!(qty > 0)) {
+      setFormError(
+        `Enter a yield for ${itemsById[id]?.name ?? "this item"} (or set the default yield above).`
+      );
+      return;
+    }
+    setBusyNew(id);
+    setFormError(null);
+    try {
+      const created = await api("/production-links/", {
+        method: "POST",
+        body: linkBody(id, qty),
+      });
+      setLinks((prev) => [...prev, created]);
+      toggleCandidate({ id });
+      toast.success("Item linked.");
+    } catch (err) {
+      setFormError(firstErr(err.data) ?? err.message);
+    } finally {
+      setBusyNew(null);
+    }
+  };
+
   const addLink = async () => {
-    const qty = Number(newQty);
-    if (!newItemId) {
+    if (newItemIds.size === 0) {
       setFormError("Select an item to link.");
       return;
     }
-    if (!(qty > 0)) {
-      setFormError("Enter a yield greater than zero.");
+    const missing = [...newItemIds].filter((id) => !(yieldFor(id) > 0));
+    if (missing.length) {
+      const names = missing
+        .slice(0, 3)
+        .map((id) => itemsById[id]?.name ?? `#${id}`)
+        .join(", ");
+      setFormError(
+        `Enter a yield for: ${names}${missing.length > 3 ? ` and ${missing.length - 3} more` : ""}.`
+      );
       return;
     }
     setAdding(true);
     setFormError(null);
-    const body =
-      tab === "SHELF"
-        ? { shelf_item: selectedId, counter_item: Number(newItemId), yield_qty: qty }
-        : { shelf_item: Number(newItemId), counter_item: selectedId, yield_qty: qty };
     try {
-      const created = await api("/production-links/", {
-        method: "POST",
-        body,
-      });
-      setLinks((prev) => [...prev, created]);
-      setNewItemId("");
+      const created = await Promise.all(
+        [...newItemIds].map((id) =>
+          api("/production-links/", {
+            method: "POST",
+            body: linkBody(id, yieldFor(id)),
+          })
+        )
+      );
+      setLinks((prev) => [...prev, ...created]);
+      setNewItemIds(new Set());
+      setNewYields({});
+      setItemQuery("");
       setNewQty("");
-      toast.success("Items linked.");
+      toast.success(
+        created.length > 1 ? `${created.length} items linked.` : "Item linked."
+      );
     } catch (err) {
       setFormError(firstErr(err.data) ?? err.message);
+      // Some links may have been created before the failure — resync.
+      api("/production-links/").then(setLinks).catch(() => {});
     } finally {
       setAdding(false);
     }
@@ -499,20 +657,142 @@ export default function ProductionSettings() {
                       Link a {tab === "SHELF" ? "counter" : "shelf"} item
                     </p>
                     <div className="flex flex-wrap items-center gap-2.5">
-                      <select
-                        value={newItemId}
-                        onChange={(e) => setNewItemId(e.target.value)}
-                        className={`${fieldCls} min-w-52 flex-1`}
-                      >
-                        <option value="">
-                          Select {tab === "SHELF" ? "counter" : "shelf"} item…
-                        </option>
-                        {candidates.map((i) => (
-                          <option key={i.id} value={i.id}>
-                            {i.name} ({i.unit_of_measure})
-                          </option>
-                        ))}
-                      </select>
+                      <div ref={pickerRef} className="relative min-w-52 flex-1">
+                        <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                        <input
+                          value={itemQuery}
+                          onChange={(e) => {
+                            setItemQuery(e.target.value.toUpperCase());
+                            setPickerOpen(true);
+                            setHighlight(-1);
+                          }}
+                          onFocus={() => setPickerOpen(true)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Escape") {
+                              setPickerOpen(false);
+                            } else if (e.key === "ArrowDown") {
+                              e.preventDefault();
+                              setPickerOpen(true);
+                              setHighlight((h) =>
+                                Math.min(h + 1, filteredCandidates.length - 1)
+                              );
+                            } else if (e.key === "ArrowUp") {
+                              e.preventDefault();
+                              setHighlight((h) => Math.max(h - 1, 0));
+                            } else if (e.key === "Enter" && pickerOpen) {
+                              e.preventDefault();
+                              const target =
+                                filteredCandidates[highlight] ??
+                                filteredCandidates[0];
+                              if (target) toggleCandidate(target);
+                            }
+                          }}
+                          placeholder={`Search ${tab === "SHELF" ? "counter" : "shelf"} items…`}
+                          autoComplete="off"
+                          role="combobox"
+                          aria-expanded={pickerOpen}
+                          className={`${fieldCls} pl-9 pr-14 uppercase`}
+                        />
+                        {itemQuery && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setItemQuery("");
+                              setHighlight(-1);
+                            }}
+                            className="absolute right-9 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-white/10 dark:hover:text-slate-200"
+                            aria-label="Clear search"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setPickerOpen((o) => !o)}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 transition-colors hover:text-slate-600 dark:hover:text-slate-200"
+                          aria-label="Toggle item list"
+                        >
+                          <ChevronDown
+                            className={`h-4 w-4 transition-transform ${pickerOpen ? "rotate-180" : ""}`}
+                          />
+                        </button>
+                        {pickerOpen &&
+                          dropPos &&
+                          createPortal(
+                            <ul
+                              ref={dropRef}
+                              style={{
+                                position: "fixed",
+                                left: dropPos.left,
+                                width: dropPos.width,
+                                top: dropPos.top,
+                                bottom: dropPos.bottom,
+                                maxHeight: dropPos.maxHeight,
+                              }}
+                              className="z-50 overflow-y-auto rounded-xl border border-slate-200 bg-white py-1 shadow-lg shadow-slate-900/10 scroll-slim dark:border-white/10 dark:bg-[#0d1526]"
+                            >
+                            {filteredCandidates.length === 0 ? (
+                              <li className="px-3.5 py-6 text-center text-xs text-slate-400">
+                                No matching items.
+                              </li>
+                            ) : (
+                              <>
+                                {filteredCandidates.length > 1 && (
+                                  <li className="border-b border-slate-100 dark:border-white/5">
+                                    <button
+                                      type="button"
+                                      onMouseDown={(e) => {
+                                        e.preventDefault();
+                                        toggleAllFiltered();
+                                      }}
+                                      className="flex w-full items-center gap-2 px-3.5 py-2 text-left text-xs font-semibold text-amber-600 transition-colors hover:bg-amber-50 dark:text-amber-400 dark:hover:bg-amber-500/10"
+                                    >
+                                      <CheckSquare
+                                        checked={allFilteredChecked}
+                                      />
+                                      {allFilteredChecked
+                                        ? "Clear all"
+                                        : `Select all ${filteredCandidates.length}`}
+                                    </button>
+                                  </li>
+                                )}
+                                {filteredCandidates.map((i, idx) => {
+                                  const checked = newItemIds.has(i.id);
+                                  return (
+                                    <li key={i.id}>
+                                      <button
+                                        type="button"
+                                        onMouseDown={(e) => {
+                                          e.preventDefault();
+                                          toggleCandidate(i);
+                                        }}
+                                        onMouseEnter={() => setHighlight(idx)}
+                                        className={`flex w-full items-center gap-3 px-3.5 py-2 text-left transition-colors ${
+                                          idx === highlight || checked
+                                            ? "bg-amber-50 dark:bg-amber-500/10"
+                                            : "hover:bg-slate-50 dark:hover:bg-white/5"
+                                        }`}
+                                      >
+                                        <CheckSquare checked={checked} />
+                                        <div className="min-w-0 flex-1">
+                                          <p className="truncate text-sm font-semibold">
+                                            {i.name}
+                                          </p>
+                                          <p className="truncate text-xs text-slate-400">
+                                            {i.category?.name ?? "UNCATEGORIZED"}{" "}
+                                            · {i.unit_of_measure}
+                                          </p>
+                                        </div>
+                                      </button>
+                                    </li>
+                                  );
+                                })}
+                              </>
+                            )}
+                            </ul>,
+                            document.body
+                          )}
+                      </div>
                       <div className="flex items-center gap-2">
                         <input
                           type="number"
@@ -523,19 +803,87 @@ export default function ProductionSettings() {
                           onChange={(e) => setNewQty(e.target.value)}
                           onKeyDown={(e) => e.key === "Enter" && addLink()}
                           placeholder="YIELD"
+                          title="Default yield — applied to every selected item that doesn't have its own yield below"
                           className={qtyCls}
-                          aria-label="Yield per shelf unit"
+                          aria-label="Default yield for all selected items"
                         />
                         <Button
                           size="sm"
                           onClick={addLink}
                           loading={adding}
+                          disabled={newItemIds.size === 0}
                           className="bg-gradient-to-r from-amber-500 to-orange-600 shadow-amber-600/30 hover:from-amber-400 hover:to-orange-500 hover:shadow-amber-600/40"
                         >
                           <Plus className="h-4 w-4" /> Link
+                          {newItemIds.size > 1 && ` ${newItemIds.size}`}
                         </Button>
                       </div>
                     </div>
+                    {newItemIds.size > 0 && (
+                      <ul className="mt-2.5 max-h-64 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200 scroll-slim dark:divide-white/5 dark:border-white/10">
+                        {[...newItemIds]
+                          .map((id) => itemsById[id])
+                          .filter(Boolean)
+                          .sort((a, b) => a.name.localeCompare(b.name))
+                          .map((i) => (
+                            <li
+                              key={i.id}
+                              className="flex items-center gap-3 px-3.5 py-2"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <p className="truncate text-xs font-semibold">
+                                  {i.name}
+                                </p>
+                                <p className="truncate text-[11px] text-slate-400">
+                                  {i.category?.name ?? "UNCATEGORIZED"} ·{" "}
+                                  {i.unit_of_measure}
+                                </p>
+                              </div>
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                inputMode="decimal"
+                                value={newYields[i.id] ?? ""}
+                                onChange={(e) =>
+                                  setNewYields((prev) => ({
+                                    ...prev,
+                                    [i.id]: e.target.value,
+                                  }))
+                                }
+                                onKeyDown={(e) =>
+                                  e.key === "Enter" && addOneLink(i.id)
+                                }
+                                placeholder={newQty || "YIELD"}
+                                className="w-24 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm text-right tabular-nums text-slate-900 shadow-sm transition-all placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:border-amber-500 focus:ring-amber-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:focus:border-amber-400"
+                                aria-label={`Yield for ${i.name}`}
+                              />
+                              <button
+                                type="button"
+                                onClick={() => addOneLink(i.id)}
+                                disabled={busyNew === i.id}
+                                title={`Link ${i.name}`}
+                                aria-label={`Link ${i.name}`}
+                                className="rounded-lg bg-gradient-to-r from-amber-500 to-orange-600 p-1.5 text-white shadow-sm shadow-amber-600/30 transition-all hover:from-amber-400 hover:to-orange-500 disabled:opacity-60"
+                              >
+                                {busyNew === i.id ? (
+                                  <Spinner className="h-3.5 w-3.5" />
+                                ) : (
+                                  <Link2 className="h-3.5 w-3.5" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => toggleCandidate(i)}
+                                className="rounded-full p-1 text-slate-400 transition-colors hover:bg-rose-50 hover:text-rose-500 dark:hover:bg-rose-500/10"
+                                aria-label={`Remove ${i.name}`}
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </li>
+                          ))}
+                      </ul>
+                    )}
                     {selectedItem && tab === "SHELF" && (
                       <p className="mt-2 text-xs text-slate-400">
                         Every 1 {selectedItem.unit_of_measure} of{" "}

@@ -40,6 +40,7 @@ import ProductionDetail from "./pages/ProductionDetail";
 import ProductionManagement from "./pages/ProductionManagement";
 import ProductionReport from "./pages/ProductionReport";
 import ProductionRequests from "./pages/ProductionRequests";
+import ProductionStockIn from "./pages/ProductionStockIn";
 import ProductionSettings from "./pages/ProductionSettings";
 import Profile from "./pages/Profile";
 import Requisitions from "./pages/Requisitions";
@@ -48,6 +49,7 @@ import Signup from "./pages/Signup";
 import Stock from "./pages/Stock";
 import StockMovementReport from "./pages/StockMovementReport";
 import StockReport from "./pages/StockReport";
+import StockSettings from "./pages/StockSettings";
 import StockTake from "./pages/StockTake";
 import StoreManagement from "./pages/StoreManagement";
 import StoreRequests from "./pages/StoreRequests";
@@ -130,6 +132,14 @@ export default function App() {
         <Route
           path="store-management/stock"
           element={<StockRedirect />}
+        />
+        <Route
+          path="store-management/counter-stock-settings"
+          element={<StockSettings section="COUNTER" />}
+        />
+        <Route
+          path="store-management/shelf-stock-settings"
+          element={<StockSettings section="SHELF" />}
         />
         <Route
           path="store-management/counter-stock-in"
@@ -247,6 +257,10 @@ export default function App() {
         <Route
           path="production-management/requests"
           element={<ProductionRequests />}
+        />
+        <Route
+          path="production-management/product-stock-in"
+          element={<ProductionStockIn />}
         />
         <Route
           path="production-management/settings"

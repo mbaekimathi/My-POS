@@ -844,3 +844,443 @@ def build_requisition_pdf(req):
     doc.build(_story(req), canvasmaker=maker)
     buf.seek(0)
     return buf
+
+
+# ---------------------------------------------------------------------------
+# Daily report (money flow + itemized activity for one day)
+# ---------------------------------------------------------------------------
+
+_DAILY_FLOW_ROWS = [
+    ("opening_float", "Opening float", 1),
+    ("sales", "Sales collected", 1),
+    ("credits", "Credit payments collected", 1),
+    ("prepayments", "Customer prepayments collected", 1),
+    ("returns", "Returns paid", -1),
+    ("expenses", "Expenses paid", -1),
+    ("banking", "Banking (Owner drawing)", -1),
+]
+
+_SECTION_TITLE = ParagraphStyle(
+    "sec_title", fontName="Helvetica-Bold", fontSize=10.5,
+    textColor=INDIGO_DEEP, leading=13,
+)
+_SECTION_TOTAL = ParagraphStyle(
+    "sec_total", fontName="Helvetica-Bold", fontSize=10.5,
+    textColor=SLATE, leading=13, alignment=2,
+)
+
+
+def _to_dt(v):
+    """Accept a datetime/date or an ISO-8601 serializer string."""
+    if isinstance(v, datetime.datetime):
+        return v
+    if isinstance(v, datetime.date):
+        return datetime.datetime.combine(v, datetime.time())
+    if isinstance(v, str):
+        try:
+            return datetime.datetime.fromisoformat(v.replace("Z", "+00:00"))
+        except ValueError:
+            try:
+                return datetime.datetime.combine(
+                    datetime.date.fromisoformat(v), datetime.time()
+                )
+            except ValueError:
+                return None
+    return None
+
+
+def _fmt_time(v):
+    dt = _to_dt(v)
+    return dt.strftime("%H:%M") if dt else "—"
+
+
+def _fmt_dval(v):
+    dt = _to_dt(v)
+    return dt.strftime("%d %b %Y") if dt else (v or "—")
+
+
+def _fmt_floats(floats, mode_labels):
+    parts = [
+        f"{mode_labels.get(m, m)} {_fmt_num(v)}"
+        for m, v in (floats or {}).items()
+        if float(v or 0)
+    ]
+    return " · ".join(parts) or "—"
+
+
+def _num(v):
+    return float(v or 0)
+
+
+def _section_heading(title, count, total):
+    label = _esc(title)
+    if count is not None:
+        label += f'  <font size="8" color="#94a3b8">· {count}</font>'
+    right = _fmt_num(total) if total is not None else ""
+    tbl = Table(
+        [[Paragraph(label, _SECTION_TITLE),
+          Paragraph(right, _SECTION_TOTAL)]],
+        colWidths=[CONTENT_W * 0.7, CONTENT_W * 0.3],
+        style=TableStyle(
+            [
+                ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                ("TOPPADDING", (0, 0), (-1, -1), 0),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ]
+        ),
+    )
+    tbl.keepWithNext = True
+    return tbl
+
+
+def _empty_note(title):
+    return Paragraph(
+        f"Nothing recorded under {_esc(title.lower())} this day.", FOOT
+    )
+
+
+def _payment_rows(items, mode_labels):
+    rows = []
+    for p in items:
+        channel = mode_labels.get(p["mode"], p["mode"])
+        if p.get("mpesa_code"):
+            channel += f" · {p['mpesa_code']}"
+        receipt = _esc(p["receipt_no"])
+        if p.get("sale_cancelled"):
+            receipt += ' <font color="#e11d48" size="6.5">· CANCELLED</font>'
+        rows.append(
+            [
+                Paragraph(receipt, BODY),
+                Paragraph(_esc(p.get("client_name") or "—"), BODY),
+                Paragraph(_esc(channel), BODY),
+                _fmt_dval(p.get("receipt_date")),
+                _fmt_time(p.get("created_at")),
+                _fmt_num(p.get("amount")),
+            ]
+        )
+    return rows
+
+
+_PAYMENT_TABLE = (
+    ["RECEIPT", "CLIENT", "CHANNEL", "RECEIPT DATE", "PAID AT", "AMOUNT"],
+    [0.13, 0.22, 0.25, 0.13, 0.09, 0.18],
+    ["LEFT", "LEFT", "LEFT", "LEFT", "LEFT", "RIGHT"],
+)
+
+
+def build_daily_report_pdf(report, branch_name=None):
+    from branches.models import SalePayment
+
+    modes = report["modes"]
+    mode_labels = {m.value: m.label for m in SalePayment.Mode}
+    rows = report["rows"]
+
+    story = [
+        _report_band("DAILY REPORT"),
+        Spacer(1, 5 * mm),
+        _meta_strip(
+            [
+                ("DATE", _fmt_d(report["date"])),
+                ("BRANCH", branch_name or "All branches"),
+                ("GENERATED", _fmt_dtm(timezone.localtime())),
+                (
+                    "EXPECTED IN TILL",
+                    _fmt_num(sum(_num(v) for v in rows["expected"].values())),
+                ),
+            ]
+        ),
+        Spacer(1, 6 * mm),
+    ]
+
+    # ---- Money flow matrix (flows x payment channels) ----
+    n = len(modes)
+    flow_widths = [0.16] + [0.60 / n] * n + [0.13, 0.11]
+    flow_headers = (
+        ["FLOW"]
+        + [mode_labels.get(m, m).upper() for m in modes]
+        + ["PENDING RECEIPTS", "CREDITS"]
+    )
+    flow_rows = []
+    for key, label, sign in _DAILY_FLOW_ROWS:
+        row = [Paragraph(_esc(label), BODY)]
+        for m in modes:
+            v = _num(rows.get(key, {}).get(m))
+            row.append(("−" if sign < 0 else "") + _fmt_num(v) if v else "—")
+        row.append(
+            _fmt_num(report["pending_receipts"]) if key == "sales" else "—"
+        )
+        row.append(
+            _fmt_num(report["credit_balance"]) if key == "credits" else "—"
+        )
+        flow_rows.append(row)
+    story.append(_section_heading("Money flow", None, None))
+    story.append(
+        _report_table(
+            flow_headers,
+            flow_rows,
+            flow_widths,
+            ["LEFT"] + ["RIGHT"] * (n + 2),
+            [
+                (
+                    ["EXPECTED IN TILL"]
+                    + [_fmt_num(rows["expected"].get(m)) for m in modes]
+                    + ["", ""],
+                    0,
+                )
+            ],
+        )
+    )
+    story.append(Spacer(1, 5 * mm))
+
+    def section(title, count, total, headers, data_rows, widths, aligns,
+                footers=()):
+        story.append(_section_heading(title, count, total))
+        if data_rows:
+            story.append(
+                _report_table(headers, data_rows, widths, aligns, footers)
+            )
+        else:
+            story.append(_empty_note(title))
+        story.append(Spacer(1, 5 * mm))
+
+    # ---- Items sold ----
+    items = report["items_sold"]
+    items_total = sum(_num(i["amount"]) for i in items)
+    section(
+        "Items sold",
+        len(items),
+        items_total,
+        ["ITEM", "UOM", "QTY SOLD", "AMOUNT"],
+        [
+            [
+                Paragraph(_esc(i["item_name"]), BODY),
+                i["unit_of_measure"],
+                _fmt_num(i["sold_qty"]),
+                _fmt_num(i["amount"]),
+            ]
+            for i in items
+        ],
+        [0.55, 0.12, 0.15, 0.18],
+        ["LEFT", "CENTER", "RIGHT", "RIGHT"],
+        [(["TOTAL", "", "", _fmt_num(items_total)], 2)],
+    )
+
+    # ---- Payments received (sales & credit collections) ----
+    headers, widths, aligns = _PAYMENT_TABLE
+    section(
+        "Sales collected",
+        len(report["sale_payments"]),
+        sum(_num(rows["sales"].get(m)) for m in modes),
+        headers,
+        _payment_rows(report["sale_payments"], mode_labels),
+        widths,
+        aligns,
+    )
+    section(
+        "Pending receipts",
+        len(report["pending_sale_receipts"]),
+        report["pending_receipts"],
+        ["RECEIPT", "CLIENT", "SERVED BY", "TIME", "TOTAL", "PAID",
+         "BALANCE"],
+        [
+            [
+                Paragraph(_esc(s["receipt_no"]), BODY),
+                Paragraph(_esc(s.get("client_name") or "—"), BODY),
+                Paragraph(_esc(s.get("served_by_name") or "—"), BODY),
+                _fmt_time(s.get("created_at")),
+                _fmt_num(s.get("total")),
+                _fmt_num(s.get("amount_paid")),
+                _fmt_num(s.get("balance")),
+            ]
+            for s in report["pending_sale_receipts"]
+        ],
+        [0.15, 0.21, 0.18, 0.08, 0.13, 0.12, 0.13],
+        ["LEFT", "LEFT", "LEFT", "LEFT", "RIGHT", "RIGHT", "RIGHT"],
+    )
+    section(
+        "Credit payments collected",
+        len(report["credit_payments"]),
+        sum(_num(rows["credits"].get(m)) for m in modes),
+        headers,
+        _payment_rows(report["credit_payments"], mode_labels),
+        widths,
+        aligns,
+    )
+
+    status_labels = {
+        "PENDING": "Pending",
+        "PARTIAL": "Partial",
+        "CONFIRMED": "Cleared",
+    }
+    section(
+        "Credits issued this day",
+        len(report["credit_receipts"]),
+        report["credit_balance"],
+        ["RECEIPT", "CLIENT", "STATUS", "TIME", "TOTAL", "COLLECTED",
+         "BALANCE"],
+        [
+            [
+                Paragraph(_esc(s["receipt_no"]), BODY),
+                Paragraph(_esc(s.get("client_name") or "—"), BODY),
+                status_labels.get(s.get("payment_status"),
+                                  s.get("payment_status") or "—"),
+                _fmt_time(s.get("created_at")),
+                _fmt_num(s.get("total")),
+                _fmt_num(s.get("amount_paid")),
+                _fmt_num(s.get("balance")),
+            ]
+            for s in report["credit_receipts"]
+        ],
+        [0.15, 0.21, 0.11, 0.08, 0.15, 0.15, 0.15],
+        ["LEFT", "LEFT", "LEFT", "LEFT", "RIGHT", "RIGHT", "RIGHT"],
+    )
+
+    section(
+        "Returns paid (cancelled receipts)",
+        len(report["returns"]),
+        sum(_num(s["amount_paid"]) for s in report["returns"]),
+        ["RECEIPT", "TYPE", "CLIENT", "CANCELLED BY", "AT", "RETURNED"],
+        [
+            [
+                Paragraph(_esc(s["receipt_no"]), BODY),
+                s.get("kind") or "—",
+                Paragraph(_esc(s.get("client_name") or "—"), BODY),
+                Paragraph(_esc(s.get("cancelled_by_name") or "—"), BODY),
+                _fmt_time(s.get("cancelled_at")),
+                _fmt_num(s.get("amount_paid")),
+            ]
+            for s in report["returns"]
+        ],
+        [0.15, 0.13, 0.24, 0.20, 0.10, 0.18],
+        ["LEFT", "LEFT", "LEFT", "LEFT", "LEFT", "RIGHT"],
+    )
+
+    section(
+        "Customer prepayments",
+        len(report["prepayments"]),
+        sum(_num(rows["prepayments"].get(m)) for m in modes),
+        ["CLIENT", "PHONE", "BRANCH", "CHANNEL", "NOTE", "TIME", "AMOUNT"],
+        [
+            [
+                Paragraph(_esc(p.get("client_name") or "—"), BODY),
+                p.get("client_phone") or "—",
+                p.get("branch_name") or "—",
+                mode_labels.get(p["mode"], p["mode"]),
+                Paragraph(_esc(p.get("note") or "—"), FOOT),
+                _fmt_time(p.get("created_at")),
+                _fmt_num(p.get("amount")),
+            ]
+            for p in report["prepayments"]
+        ],
+        [0.15, 0.11, 0.13, 0.13, 0.21, 0.08, 0.19],
+        ["LEFT", "LEFT", "LEFT", "LEFT", "LEFT", "LEFT", "RIGHT"],
+    )
+
+    section(
+        "Expenses paid",
+        len(report["expenses"]),
+        sum(_num(rows["expenses"].get(m)) for m in modes),
+        ["SUPPLIER", "BRANCH", "DESCRIPTION", "CHANNEL", "BY", "TIME",
+         "AMOUNT"],
+        [
+            [
+                Paragraph(_esc(e.get("supplier_name") or "—"), BODY),
+                e.get("branch_name") or "—",
+                Paragraph(_esc(e.get("description") or "—"), FOOT),
+                mode_labels.get(e["mode"], e["mode"]),
+                e.get("created_by_name") or "—",
+                _fmt_time(e.get("created_at")),
+                _fmt_num(e.get("amount")),
+            ]
+            for e in report["expenses"]
+        ],
+        [0.16, 0.12, 0.22, 0.12, 0.13, 0.08, 0.17],
+        ["LEFT", "LEFT", "LEFT", "LEFT", "LEFT", "LEFT", "RIGHT"],
+    )
+
+    section(
+        "Banking & owner drawings",
+        len(report["drawings"]),
+        sum(_num(rows["banking"].get(m)) for m in modes),
+        ["TYPE", "BRANCH", "CHANNEL", "NOTE", "TIME", "AMOUNT", "TXN COST",
+         "TOTAL OUT"],
+        [
+            [
+                "Owner drawing" if d.get("kind") == "OWNER_DRAWING"
+                else "Banking",
+                d.get("branch_name") or "—",
+                mode_labels.get(d["mode"], d["mode"]),
+                Paragraph(_esc(d.get("note") or "—"), FOOT),
+                _fmt_time(d.get("created_at")),
+                _fmt_num(d.get("amount")),
+                _fmt_num(d.get("transaction_cost"))
+                if _num(d.get("transaction_cost"))
+                else "—",
+                _fmt_num(d.get("total_deducted")),
+            ]
+            for d in report["drawings"]
+        ],
+        [0.12, 0.12, 0.12, 0.20, 0.08, 0.12, 0.10, 0.14],
+        ["LEFT", "LEFT", "LEFT", "LEFT", "LEFT", "RIGHT", "RIGHT", "RIGHT"],
+    )
+
+    section(
+        "Till sessions opened",
+        len(report["till_sessions"]),
+        None,
+        ["BRANCH", "STATUS", "FLOAT CHANNELS", "OPENED BY", "OPENED AT",
+         "FLOAT"],
+        [
+            [
+                s.get("branch_name") or "GENERAL",
+                "OPEN" if s.get("is_open") else "CLOSED",
+                Paragraph(
+                    _esc(_fmt_floats(s.get("floats"), mode_labels)), FOOT
+                ),
+                s.get("opened_by_name") or "—",
+                _fmt_time(s.get("opened_at")),
+                _fmt_num(s.get("opening_float")),
+            ]
+            for s in report["till_sessions"]
+        ],
+        [0.16, 0.10, 0.32, 0.15, 0.10, 0.17],
+        ["LEFT", "LEFT", "LEFT", "LEFT", "LEFT", "RIGHT"],
+    )
+
+    employees = report["employees"]
+    emp_total = sum(_num(e["sales_total"]) for e in employees)
+    section(
+        "Employee sales performance",
+        len(employees),
+        emp_total,
+        ["EMPLOYEE", "RECEIPTS", "ITEMS SOLD", "SALES VALUE"],
+        [
+            [
+                Paragraph(_esc(e["name"]), BODY),
+                str(e["receipts"]),
+                _fmt_num(e["items_qty"]),
+                _fmt_num(e["sales_total"]),
+            ]
+            for e in employees
+        ],
+        [0.46, 0.16, 0.18, 0.20],
+        ["LEFT", "RIGHT", "RIGHT", "RIGHT"],
+        [(["TOTAL", "", "", _fmt_num(emp_total)], 2)],
+    )
+
+    buf = io.BytesIO()
+    SimpleDocTemplate(
+        buf,
+        pagesize=A4,
+        leftMargin=MARGIN,
+        rightMargin=MARGIN,
+        topMargin=MARGIN,
+        bottomMargin=MARGIN + FOOTER_H,
+        title=f"Daily Report {report['date']}",
+        author="MY-ACCOUNTANT Store Management",
+        subject=f"Daily Report {report['date']}",
+    ).build(story, onFirstPage=_report_footer, onLaterPages=_report_footer)
+    buf.seek(0)
+    return buf

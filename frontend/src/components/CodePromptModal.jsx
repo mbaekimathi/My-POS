@@ -1,5 +1,5 @@
 import { KeyRound, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../lib/api";
 import { Button, Card } from "./ui";
@@ -11,12 +11,14 @@ export default function CodePromptModal({ open, title, hint, endpoint, method = 
   const [code, setCode] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
+  const inFlight = useRef(false);
 
   useEffect(() => {
     if (!open) return;
     setCode("");
     setError(null);
     setSubmitting(false);
+    inFlight.current = false;
   }, [open]);
 
   useEffect(() => {
@@ -28,32 +30,40 @@ export default function CodePromptModal({ open, title, hint, endpoint, method = 
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
 
-  const submit = async (e) => {
-    e.preventDefault();
+  const attempt = async (value) => {
+    if (inFlight.current) return;
     setError(null);
-    if (!/^\d{6}$/.test(code)) {
+    if (!/^\d{6}$/.test(value)) {
       setError("Enter your 6-digit code.");
       return;
     }
+    inFlight.current = true;
     setSubmitting(true);
     try {
       const updated = await api(endpoint, {
         method,
-        body: { code, ...extraBody },
+        body: { code: value, ...extraBody },
         token,
       });
       onDone?.(updated);
     } catch (err) {
       setError(err.message);
+      setCode("");
     } finally {
+      inFlight.current = false;
       setSubmitting(false);
     }
+  };
+
+  const submit = (e) => {
+    e.preventDefault();
+    attempt(code);
   };
 
   if (!open) return null;
 
   return createPortal(
-    <div className="fixed inset-0 z-[80] flex items-center justify-center p-4">
+    <div className="fixed inset-x-0 top-0 z-[80] flex h-dvh items-center justify-center p-4">
       <div
         className="absolute inset-0 bg-slate-950/50 backdrop-blur-sm"
         onClick={onClose}
@@ -83,10 +93,15 @@ export default function CodePromptModal({ open, title, hint, endpoint, method = 
               inputMode="numeric"
               maxLength={6}
               value={code}
-              onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))}
+              onChange={(e) => {
+                const v = e.target.value.replace(/\D/g, "");
+                setCode(v);
+                if (v.length === 6) attempt(v);
+              }}
               placeholder="——————"
               autoComplete="off"
               autoFocus
+              disabled={submitting}
               className={inputCls}
             />
             {error && <p className="text-sm text-rose-500">{error}</p>}

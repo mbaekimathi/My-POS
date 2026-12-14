@@ -7,6 +7,7 @@ from .views import (
     ProductionLinkListCreateView,
     ProductionReportView,
     ProductionRunView,
+    ProductionStockInView,
     PurchaseReportPdfView,
     RequisitionApproveView,
     RequisitionDetailView,
@@ -14,9 +15,11 @@ from .views import (
     RequisitionListCreateView,
     RequisitionPdfView,
     RequisitionsReportPdfView,
+    StockMovementDetailView,
     StockMovementListCreateView,
     StockMovementReportPdfView,
     StockReportView,
+    StockSettingsView,
     StockTakeListCreateView,
     StoreItemDetailView,
     StoreItemListCreateView,
@@ -39,9 +42,19 @@ urlpatterns = [
         name="trade_parties",
     ),
     path(
+        "stock-settings/",
+        StockSettingsView.as_view(),
+        name="stock_settings",
+    ),
+    path(
         "stock-movements/",
         StockMovementListCreateView.as_view(),
         name="stock_movements",
+    ),
+    path(
+        "stock-movements/<int:pk>/",
+        StockMovementDetailView.as_view(),
+        name="stock_movement_detail",
     ),
     path(
         "stock-report/",
@@ -117,6 +130,11 @@ urlpatterns = [
         "production-runs/",
         ProductionRunView.as_view(),
         name="production_runs",
+    ),
+    path(
+        "production-stock-in/",
+        ProductionStockInView.as_view(),
+        name="production_stock_in",
     ),
     path(
         "production-report/",

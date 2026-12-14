@@ -1,4 +1,5 @@
 import {
+  ChevronRight,
   ExternalLink,
   FileDown,
   FileText,
@@ -39,6 +40,8 @@ export default function PdfReport({
   columns = [],
   totals,
   rowKey = (row) => row.id,
+  onRowClick,
+  refreshKey = 0,
   emptyLabel = "No entries yet.",
   listLimit = 2000,
 }) {
@@ -71,7 +74,8 @@ export default function PdfReport({
     } finally {
       setLoading(false);
     }
-  }, [listEndpoint, section, listLimit, range, toast]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [listEndpoint, section, listLimit, range, toast, refreshKey]);
 
   useEffect(() => {
     load();
@@ -84,13 +88,11 @@ export default function PdfReport({
       range.to
     );
 
-  const run = (key, fn) => async () => {
+  const run = (key, fn, messages = {}) => async () => {
     setBusy(key);
     try {
-      const result = await fn();
-      if (result === "copied") {
-        toast.success("Report details copied to clipboard.");
-      }
+      const msg = messages[await fn()];
+      if (msg) toast.success(msg);
     } catch (err) {
       toast.error(err.message);
     } finally {
@@ -103,7 +105,10 @@ export default function PdfReport({
       <Button
         size="sm"
         loading={busy === "open"}
-        onClick={run("open", () => openPdf(pdfPath()))}
+        onClick={run("open", () => openPdf(pdfPath(), filename), {
+          downloaded:
+            "Couldn't open a preview tab — the report was downloaded instead.",
+        })}
       >
         <ExternalLink className="h-3.5 w-3.5" />
         Open Report
@@ -113,8 +118,11 @@ export default function PdfReport({
         size="sm"
         loading={busy === "share"}
         onClick={run("share", () =>
-          sharePdf(pdfPath(), filename, { title })
-        )}
+          sharePdf(pdfPath(), filename, { title }), {
+          copied: "Report details copied to clipboard.",
+          downloaded:
+            "Sharing isn't available on this browser — the PDF was downloaded instead.",
+        })}
       >
         <Share2 className="h-3.5 w-3.5" />
         Share
@@ -124,8 +132,9 @@ export default function PdfReport({
         size="sm"
         loading={busy === "download"}
         onClick={run("download", () =>
-          downloadPdf(pdfPath(), filename)
-        )}
+          downloadPdf(pdfPath(), filename), {
+          downloaded: "Report downloaded.",
+        })}
       >
         <FileDown className="h-3.5 w-3.5" />
         Download
@@ -134,7 +143,12 @@ export default function PdfReport({
         variant="secondary"
         size="sm"
         loading={busy === "print"}
-        onClick={run("print", () => printPdf(pdfPath()))}
+        onClick={run("print", () => printPdf(pdfPath(), filename), {
+          printed: "Report sent to the printer.",
+          shared: "Use the share sheet to print or save the report.",
+          downloaded:
+            "Printing isn't available on this browser — the PDF was downloaded instead.",
+        })}
       >
         <Printer className="h-3.5 w-3.5" />
         Print
@@ -226,7 +240,54 @@ export default function PdfReport({
           </Card>
         ) : (
           <Card className="overflow-hidden p-0">
-            <div className="overflow-x-auto scroll-slim">
+            {/* Mobile: stacked cards — fits the screen, no sideways scroll */}
+            <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
+              {rows.map((row, i) => (
+                <li
+                  key={rowKey(row, i)}
+                  onClick={
+                    onRowClick ? () => onRowClick(row) : undefined
+                  }
+                  className={`px-4 py-3 ${
+                    onRowClick
+                      ? "cursor-pointer transition-colors active:bg-slate-50 dark:active:bg-white/[0.04]"
+                      : ""
+                  }`}
+                >
+                  <div className="flex items-start gap-2">
+                    <div className="grid min-w-0 flex-1 grid-cols-2 gap-x-3 gap-y-2">
+                      {columns
+                        .filter((c) => c.label)
+                        .map((c) => ({ c, v: c.render(row) }))
+                        .filter(({ v }) => v !== "" && v != null)
+                        .map(({ c, v }) => (
+                          <div
+                            key={c.label}
+                            className={`min-w-0 ${
+                              CELL_ALIGN[c.align] ?? ""
+                            }`}
+                          >
+                            <p className="text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:text-slate-500">
+                              {c.label}
+                            </p>
+                            <div
+                              className={`mt-0.5 text-xs leading-snug ${c.tdCls ?? ""}`}
+                            >
+                              {v}
+                            </div>
+                          </div>
+                        ))}
+                    </div>
+                    {onRowClick && (
+                      <ChevronRight className="mt-0.5 h-4 w-4 shrink-0 text-slate-300 dark:text-slate-600" />
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+
+            {/* Tablet / desktop: table */}
+            <div className="hidden overflow-x-auto scroll-slim sm:block">
               <table className="w-full min-w-[56rem] text-sm">
                 <thead>
                   <tr className="border-b border-slate-200/80 bg-slate-50/60 text-left text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
@@ -246,7 +307,12 @@ export default function PdfReport({
                   {rows.map((row, i) => (
                     <tr
                       key={rowKey(row, i)}
-                      className="transition-colors hover:bg-slate-50/70 dark:hover:bg-white/[0.03]"
+                      onClick={
+                        onRowClick ? () => onRowClick(row) : undefined
+                      }
+                      className={`transition-colors hover:bg-slate-50/70 dark:hover:bg-white/[0.03] ${
+                        onRowClick ? "cursor-pointer" : ""
+                      }`}
                     >
                       {columns.map((c, ci) => (
                         <td
@@ -292,6 +358,42 @@ export default function PdfReport({
                 )}
               </table>
             </div>
+            {footerCells && (
+              <div className="border-t-2 border-slate-200 px-4 py-3 sm:hidden dark:border-white/10">
+                {(() => {
+                  let col = 0;
+                  return footerCells.map((cell, i) => {
+                    const isObj =
+                      cell && typeof cell === "object" && "content" in cell;
+                    const span = isObj ? (cell.span ?? 1) : 1;
+                    const content = isObj ? cell.content : cell;
+                    const label = span > 1 ? null : columns[col]?.label;
+                    col += span;
+                    if (content === "" || content == null) return null;
+                    return span > 1 || !label ? (
+                      <p
+                        key={i}
+                        className="font-display text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400"
+                      >
+                        {content}
+                      </p>
+                    ) : (
+                      <div
+                        key={i}
+                        className="flex items-center justify-between gap-3"
+                      >
+                        <span className="text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:text-slate-500">
+                          {label}
+                        </span>
+                        <span className="font-display text-xs font-bold tabular-nums">
+                          {content}
+                        </span>
+                      </div>
+                    );
+                  });
+                })()}
+              </div>
+            )}
             {rows.length >= listLimit && (
               <p className="border-t border-slate-200/80 px-5 py-2.5 text-xs text-slate-400 dark:border-white/5">
                 Showing the latest {listLimit.toLocaleString()} entries —

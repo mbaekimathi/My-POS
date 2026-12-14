@@ -4,9 +4,13 @@ import {
   Ban,
   CalendarDays,
   CreditCard,
+  ExternalLink,
+  FileDown,
   HandCoins,
   PackageOpen,
   PiggyBank,
+  Printer,
+  Share2,
   ShoppingCart,
   Timer,
   UserRound,
@@ -17,11 +21,12 @@ import { useCallback, useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import DashboardLayout from "../components/DashboardLayout";
 import { PAYMENT_MODES } from "../components/DrawingModal";
-import { Badge, Card, ErrorState, Spinner } from "../components/ui";
+import { Badge, Button, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { accountsNav } from "../lib/accountsNav";
 import { api, roleBase } from "../lib/api";
+import { downloadPdf, openPdf, printPdf, sharePdf } from "../lib/pdf";
 import { KIND_TONES, STATUS_LABELS, STATUS_TONES } from "./Receipts";
 
 const fmtNum = (v) =>
@@ -95,7 +100,7 @@ function ReceiptLink({ to, children, cancelled }) {
   );
 }
 
-function Section({ icon: Icon, title, items, total, tone, children }) {
+function Section({ icon: Icon, title, items, total, tone, mobile, children }) {
   return (
     <Card className="overflow-hidden p-0">
       <div className="flex items-center justify-between gap-3 border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
@@ -119,13 +124,26 @@ function Section({ icon: Icon, title, items, total, tone, children }) {
           Nothing recorded under {title.toLowerCase()} this day.
         </p>
       ) : (
-        <div className="overflow-x-auto scroll-slim">
-          <table className="w-full min-w-[44rem] text-sm">{children}</table>
-        </div>
+        <>
+          {/* Mobile: compact cards — fits the screen, no sideways scroll */}
+          {mobile}
+          {/* Tablet / desktop: table */}
+          <div className="hidden overflow-x-auto scroll-slim sm:block">
+            <table className="w-full min-w-[44rem] text-sm">{children}</table>
+          </div>
+        </>
       )}
     </Card>
   );
 }
+
+const mli = "px-4 py-3";
+const mmeta =
+  "mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-slate-400";
+const mamt = "ml-auto shrink-0 font-semibold tabular-nums";
+const mlist =
+  "divide-y divide-slate-100 sm:hidden dark:divide-white/5";
+const msep = <span aria-hidden="true">·</span>;
 
 function PaymentRows({ items, base }) {
   return (
@@ -277,6 +295,112 @@ function CreditRows({ items, base }) {
   );
 }
 
+function PaymentCards({ items, base }) {
+  return (
+    <ul className={mlist}>
+      {items.map((p) => (
+        <li key={p.id} className={mli}>
+          <div className="flex items-center gap-2">
+            <ReceiptLink
+              to={`${base}/accounts/receipts/${p.sale}`}
+              cancelled={p.sale_cancelled}
+            >
+              {p.receipt_no}
+            </ReceiptLink>
+            {p.sale_cancelled && <Badge tone="rose">Cancelled</Badge>}
+            <span className={mamt}>{fmtNum(p.amount)}</span>
+          </div>
+          <p className={mmeta}>
+            <span className="truncate font-medium text-slate-500 dark:text-slate-400">
+              {p.client_name ?? "—"}
+            </span>
+            {msep}
+            <span>
+              {MODE_LABELS[p.mode] ?? p.mode}
+              {p.mpesa_code ? ` ${p.mpesa_code}` : ""}
+            </span>
+            {msep}
+            <span>
+              {fmtDate(p.receipt_date)} · paid {fmtTime(p.created_at)}
+            </span>
+          </p>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function PendingSaleCards({ items, base }) {
+  return (
+    <ul className={mlist}>
+      {items.map((s) => (
+        <li key={s.id} className={mli}>
+          <div className="flex items-center gap-2">
+            <ReceiptLink to={`${base}/accounts/receipts/${s.id}`}>
+              {s.receipt_no}
+            </ReceiptLink>
+            <span className={`${mamt} text-amber-600 dark:text-amber-400`}>
+              {fmtNum(s.balance)}
+            </span>
+          </div>
+          <p className={mmeta}>
+            <span className="truncate font-medium text-slate-500 dark:text-slate-400">
+              {s.client_name ?? "—"}
+            </span>
+            {msep}
+            <span>{s.served_by_name ?? "—"}</span>
+            {msep}
+            <span>{fmtTime(s.created_at)}</span>
+            {msep}
+            <span>total {fmtNum(s.total)}</span>
+            {msep}
+            <span className="text-emerald-600 dark:text-emerald-400">
+              paid {fmtNum(s.amount_paid)}
+            </span>
+          </p>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function CreditCards({ items, base }) {
+  return (
+    <ul className={mlist}>
+      {items.map((s) => (
+        <li key={s.id} className={mli}>
+          <div className="flex items-center gap-2">
+            <ReceiptLink to={`${base}/accounts/receipts/${s.id}`}>
+              {s.receipt_no}
+            </ReceiptLink>
+            <Badge tone={STATUS_TONES[s.payment_status] ?? "slate"}>
+              {s.payment_status === "CONFIRMED"
+                ? "Cleared"
+                : STATUS_LABELS[s.payment_status] ?? s.payment_status}
+            </Badge>
+            <span className={`${mamt} text-amber-600 dark:text-amber-400`}>
+              {fmtNum(s.balance)}
+            </span>
+          </div>
+          <p className={mmeta}>
+            <span className="truncate font-medium text-slate-500 dark:text-slate-400">
+              {s.client_name ?? "—"}
+            </span>
+            {msep}
+            <span>{fmtTime(s.created_at)}</span>
+            {msep}
+            <span>total {fmtNum(s.total)}</span>
+            {msep}
+            <span className="text-emerald-600 dark:text-emerald-400">
+              collected {fmtNum(s.amount_paid)}
+            </span>
+          </p>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export default function AccountsReportDetail() {
   const { user } = useAuth();
   const toast = useToast();
@@ -290,6 +414,24 @@ export default function AccountsReportDetail() {
   const [report, setReport] = useState(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
+  const [busy, setBusy] = useState(null);
+
+  const pdfPath = () =>
+    `/reports/daily/${date}/pdf/${branch ? `?branch=${branch}` : ""}`;
+  const pdfFile = `daily-report-${date}.pdf`;
+  const pdfTitle = `Daily Report ${fmtD(date)}`;
+
+  const run = (key, fn, messages = {}) => async () => {
+    setBusy(key);
+    try {
+      const msg = messages[await fn()];
+      if (msg) toast.success(msg);
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -321,11 +463,11 @@ export default function AccountsReportDetail() {
   return (
     <DashboardLayout nav={nav} title="Daily Report">
       <div className="mx-auto max-w-6xl">
-        <div className="mb-6 flex items-start gap-3.5">
+        <div className="mb-6 flex flex-wrap items-start gap-3.5">
           <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/25">
             <CalendarDays className="h-5.5 w-5.5" />
           </span>
-          <div>
+          <div className="min-w-0 flex-1">
             <h2 className="font-display text-xl font-bold sm:text-2xl">
               {fmtD(date)}
             </h2>
@@ -333,6 +475,59 @@ export default function AccountsReportDetail() {
               Money flow for the day by channel, with the receipts behind
               every figure.
             </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              loading={busy === "open"}
+              onClick={run("open", () => openPdf(pdfPath(), pdfFile), {
+                downloaded:
+                  "Couldn't open a preview tab — the report was downloaded instead.",
+              })}
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              Open Report
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={busy === "share"}
+              onClick={run("share", () =>
+                sharePdf(pdfPath(), pdfFile, { title: pdfTitle }), {
+                copied: "Report details copied to clipboard.",
+                downloaded:
+                  "Sharing isn't available on this browser — the PDF was downloaded instead.",
+              })}
+            >
+              <Share2 className="h-3.5 w-3.5" />
+              Share
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={busy === "download"}
+              onClick={run("download", () =>
+                downloadPdf(pdfPath(), pdfFile), {
+                downloaded: "Report downloaded.",
+              })}
+            >
+              <FileDown className="h-3.5 w-3.5" />
+              Download
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={busy === "print"}
+              onClick={run("print", () => printPdf(pdfPath(), pdfFile), {
+                printed: "Report sent to the printer.",
+                shared: "Use the share sheet to print or save the report.",
+                downloaded:
+                  "Printing isn't available on this browser — the PDF was downloaded instead.",
+              })}
+            >
+              <Printer className="h-3.5 w-3.5" />
+              Print
+            </Button>
           </div>
         </div>
 
@@ -353,7 +548,90 @@ export default function AccountsReportDetail() {
                 </span>
                 <h3 className="font-display font-bold">Money flow</h3>
               </div>
-              <div className="overflow-x-auto scroll-slim">
+              {/* Mobile: stacked flow rows — no sideways scroll */}
+              <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
+                {FLOW_ROWS.map(({ key, label, sign }) => {
+                  const parts = modes
+                    .map((m) => [m, Number(rows[key]?.[m] ?? 0)])
+                    .filter(([, v]) => v);
+                  const total = parts.reduce((t, [, v]) => t + v, 0);
+                  const extra =
+                    key === "sales"
+                      ? ["Pending receipts", report.pending_receipts]
+                      : key === "credits"
+                        ? ["Credits balance", report.credit_balance]
+                        : null;
+                  return (
+                    <li key={key} className="px-5 py-3">
+                      <div className="flex items-baseline justify-between gap-3">
+                        <p className="text-sm font-medium">{label}</p>
+                        <p
+                          className={`font-semibold tabular-nums ${
+                            sign < 0 && total
+                              ? "text-rose-600 dark:text-rose-400"
+                              : ""
+                          }`}
+                        >
+                          {sign < 0 && total ? "−" : ""}
+                          {fmtNum(total)}
+                        </p>
+                      </div>
+                      <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-slate-400">
+                        {parts.length ? (
+                          parts.map(([m, v]) => (
+                            <span key={m}>
+                              {MODE_LABELS[m] ?? m}{" "}
+                              <span
+                                className={
+                                  sign < 0
+                                    ? "text-rose-500 dark:text-rose-400"
+                                    : "font-medium text-slate-500 dark:text-slate-300"
+                                }
+                              >
+                                {sign < 0 ? "−" : ""}
+                                {fmtNum(v)}
+                              </span>
+                            </span>
+                          ))
+                        ) : (
+                          <span>—</span>
+                        )}
+                        {extra && Number(extra[1]) ? (
+                          <span className="text-amber-600 dark:text-amber-400">
+                            {extra[0]} {fmtNum(extra[1])}
+                          </span>
+                        ) : null}
+                      </p>
+                    </li>
+                  );
+                })}
+                <li className="border-t-2 border-slate-200 bg-slate-50/60 px-5 py-3 dark:border-white/10 dark:bg-white/[0.03]">
+                  <div className="flex items-baseline justify-between gap-3">
+                    <p className="font-display font-bold">Expected in till</p>
+                    <p className="font-display font-bold tabular-nums">
+                      {fmtNum(
+                        modes.reduce(
+                          (t, m) => t + Number(rows.expected?.[m] ?? 0),
+                          0
+                        )
+                      )}
+                    </p>
+                  </div>
+                  <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-slate-400">
+                    {modes.map((m) => (
+                      <span key={m}>
+                        {MODE_LABELS[m] ?? m}{" "}
+                        <span className="font-semibold text-slate-600 dark:text-slate-300">
+                          {fmtNum(rows.expected?.[m] ?? 0)}
+                        </span>
+                      </span>
+                    ))}
+                  </p>
+                </li>
+              </ul>
+
+              {/* Tablet / desktop: matrix table */}
+              <div className="hidden overflow-x-auto scroll-slim sm:block">
                 <table className="w-full min-w-[52rem] text-sm">
                   <thead>
                     <tr className={theadCls}>
@@ -442,6 +720,25 @@ export default function AccountsReportDetail() {
               tone="from-emerald-500 to-teal-600"
               items={report.items_sold}
               total={itemsTotal}
+              mobile={
+                <ul className={mlist}>
+                  {report.items_sold.map((i) => (
+                    <li key={i.item} className={mli}>
+                      <div className="flex items-center gap-2">
+                        <p className="min-w-0 flex-1 truncate text-sm font-semibold">
+                          {i.item_name}
+                        </p>
+                        <span className={mamt}>{fmtNum(i.amount)}</span>
+                      </div>
+                      <p className={mmeta}>
+                        <span>{i.unit_of_measure}</span>
+                        {msep}
+                        <span>qty {fmtNum(i.sold_qty)}</span>
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              }
             >
               <thead>
                 <tr className={theadCls}>
@@ -476,6 +773,9 @@ export default function AccountsReportDetail() {
                 (t, m) => t + Number(rows.sales?.[m] ?? 0),
                 0
               )}
+              mobile={
+                <PaymentCards items={report.sale_payments} base={base} />
+              }
             >
               <PaymentRows items={report.sale_payments} base={base} />
             </Section>
@@ -486,6 +786,12 @@ export default function AccountsReportDetail() {
               tone="from-amber-500 to-orange-600"
               items={report.pending_sale_receipts}
               total={report.pending_receipts}
+              mobile={
+                <PendingSaleCards
+                  items={report.pending_sale_receipts}
+                  base={base}
+                />
+              }
             >
               <PendingSaleRows
                 items={report.pending_sale_receipts}
@@ -502,6 +808,9 @@ export default function AccountsReportDetail() {
                 (t, m) => t + Number(rows.credits?.[m] ?? 0),
                 0
               )}
+              mobile={
+                <PaymentCards items={report.credit_payments} base={base} />
+              }
             >
               <PaymentRows items={report.credit_payments} base={base} />
             </Section>
@@ -512,6 +821,9 @@ export default function AccountsReportDetail() {
               tone="from-violet-500 to-purple-600"
               items={report.credit_receipts}
               total={report.credit_balance}
+              mobile={
+                <CreditCards items={report.credit_receipts} base={base} />
+              }
             >
               <CreditRows items={report.credit_receipts} base={base} />
             </Section>
@@ -525,6 +837,39 @@ export default function AccountsReportDetail() {
                 (t, s) => t + Number(s.amount_paid),
                 0
               )}
+              mobile={
+                <ul className={mlist}>
+                  {report.returns.map((s) => (
+                    <li key={s.id} className={mli}>
+                      <div className="flex items-center gap-2">
+                        <ReceiptLink
+                          to={`${base}/accounts/receipts/${s.id}`}
+                          cancelled
+                        >
+                          {s.receipt_no}
+                        </ReceiptLink>
+                        <Badge tone={KIND_TONES[s.kind] ?? "slate"}>
+                          {s.kind}
+                        </Badge>
+                        <span
+                          className={`${mamt} text-rose-600 dark:text-rose-400`}
+                        >
+                          {fmtNum(s.amount_paid)}
+                        </span>
+                      </div>
+                      <p className={mmeta}>
+                        <span className="truncate font-medium text-slate-500 dark:text-slate-400">
+                          {s.client_name ?? "—"}
+                        </span>
+                        {msep}
+                        <span>by {s.cancelled_by_name ?? "—"}</span>
+                        {msep}
+                        <span>{fmtTime(s.cancelled_at)}</span>
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              }
             >
               <thead>
                 <tr className={theadCls}>
@@ -578,6 +923,35 @@ export default function AccountsReportDetail() {
                 (t, m) => t + Number(rows.prepayments?.[m] ?? 0),
                 0
               )}
+              mobile={
+                <ul className={mlist}>
+                  {report.prepayments.map((p) => (
+                    <li key={p.id} className={mli}>
+                      <div className="flex items-center gap-2">
+                        <p className="min-w-0 flex-1 truncate text-sm font-semibold">
+                          {p.client_name}
+                        </p>
+                        <span className={mamt}>{fmtNum(p.amount)}</span>
+                      </div>
+                      <p className={mmeta}>
+                        <span>{p.client_phone}</span>
+                        {msep}
+                        <span>{p.branch_name ?? "—"}</span>
+                        {msep}
+                        <span>{MODE_LABELS[p.mode] ?? p.mode}</span>
+                        {p.note && (
+                          <>
+                            {msep}
+                            <span className="truncate">{p.note}</span>
+                          </>
+                        )}
+                        {msep}
+                        <span>{fmtTime(p.created_at)}</span>
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              }
             >
               <thead>
                 <tr className={theadCls}>
@@ -622,6 +996,39 @@ export default function AccountsReportDetail() {
                 (t, m) => t + Number(rows.expenses?.[m] ?? 0),
                 0
               )}
+              mobile={
+                <ul className={mlist}>
+                  {report.expenses.map((e) => (
+                    <li key={e.id} className={mli}>
+                      <div className="flex items-center gap-2">
+                        <p className="min-w-0 flex-1 truncate text-sm font-semibold">
+                          {e.supplier_name}
+                        </p>
+                        <span
+                          className={`${mamt} text-rose-600 dark:text-rose-400`}
+                        >
+                          {fmtNum(e.amount)}
+                        </span>
+                      </div>
+                      <p className={mmeta}>
+                        <span>{e.branch_name ?? "—"}</span>
+                        {msep}
+                        <span>{MODE_LABELS[e.mode] ?? e.mode}</span>
+                        {e.description && (
+                          <>
+                            {msep}
+                            <span className="truncate">{e.description}</span>
+                          </>
+                        )}
+                        {msep}
+                        <span>{e.created_by_name ?? "—"}</span>
+                        {msep}
+                        <span>{fmtTime(e.created_at)}</span>
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              }
             >
               <thead>
                 <tr className={theadCls}>
@@ -666,6 +1073,46 @@ export default function AccountsReportDetail() {
                 (t, m) => t + Number(rows.banking?.[m] ?? 0),
                 0
               )}
+              mobile={
+                <ul className={mlist}>
+                  {report.drawings.map((d) => (
+                    <li key={d.id} className={mli}>
+                      <div className="flex items-center gap-2">
+                        <p className="min-w-0 flex-1 truncate text-sm font-semibold">
+                          {d.kind === "OWNER_DRAWING"
+                            ? "Owner drawing"
+                            : "Banking"}
+                        </p>
+                        <span
+                          className={`${mamt} text-rose-600 dark:text-rose-400`}
+                        >
+                          {fmtNum(d.total_deducted)}
+                        </span>
+                      </div>
+                      <p className={mmeta}>
+                        <span>{d.branch_name ?? "—"}</span>
+                        {msep}
+                        <span>{MODE_LABELS[d.mode] ?? d.mode}</span>
+                        {d.note && (
+                          <>
+                            {msep}
+                            <span className="truncate">{d.note}</span>
+                          </>
+                        )}
+                        {msep}
+                        <span>{fmtTime(d.created_at)}</span>
+                        {msep}
+                        <span>
+                          {fmtNum(d.amount)}
+                          {Number(d.transaction_cost)
+                            ? ` +${fmtNum(d.transaction_cost)} fee`
+                            : ""}
+                        </span>
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              }
             >
               <thead>
                 <tr className={theadCls}>
@@ -716,6 +1163,34 @@ export default function AccountsReportDetail() {
               title="Till sessions opened"
               tone="from-slate-500 to-slate-600"
               items={report.till_sessions}
+              mobile={
+                <ul className={mlist}>
+                  {report.till_sessions.map((s) => (
+                    <li key={s.id} className={mli}>
+                      <div className="flex items-center gap-2">
+                        <p className="min-w-0 flex-1 truncate text-sm font-semibold">
+                          {s.branch_name ?? "GENERAL"}
+                        </p>
+                        <Badge tone={s.is_open ? "emerald" : "slate"}>
+                          {s.is_open ? "OPEN" : "CLOSED"}
+                        </Badge>
+                        <span className={mamt}>
+                          {fmtNum(s.opening_float)}
+                        </span>
+                      </div>
+                      <p className={mmeta}>
+                        <span className="truncate">
+                          {fmtFloats(s.floats)}
+                        </span>
+                        {msep}
+                        <span>by {s.opened_by_name ?? "—"}</span>
+                        {msep}
+                        <span>{fmtTime(s.opened_at)}</span>
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              }
             >
               <thead>
                 <tr className={theadCls}>
@@ -762,6 +1237,27 @@ export default function AccountsReportDetail() {
                 (t, e) => t + Number(e.sales_total),
                 0
               )}
+              mobile={
+                <ul className={mlist}>
+                  {report.employees.map((e) => (
+                    <li key={e.name} className={mli}>
+                      <div className="flex items-center gap-2">
+                        <p className="min-w-0 flex-1 truncate text-sm font-semibold">
+                          {e.name}
+                        </p>
+                        <span className={mamt}>
+                          {fmtNum(e.sales_total)}
+                        </span>
+                      </div>
+                      <p className={mmeta}>
+                        <span>{e.receipts} receipts</span>
+                        {msep}
+                        <span>{fmtNum(e.items_qty)} items sold</span>
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              }
             >
               <thead>
                 <tr className={theadCls}>

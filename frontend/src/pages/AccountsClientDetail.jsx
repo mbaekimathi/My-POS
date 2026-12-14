@@ -206,62 +206,102 @@ export default function AccountsClientDetail() {
                 No receipts recorded for this client.
               </p>
             ) : (
-              <div className="overflow-x-auto scroll-slim">
-                <table className="w-full min-w-[44rem] text-left text-sm">
-                  <thead>
-                    <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
-                      <th className="px-5 py-3 font-semibold">Receipt</th>
-                      <th className="px-4 py-3 font-semibold">Type</th>
-                      <th className="px-4 py-3 font-semibold">Branch</th>
-                      <th className="px-4 py-3 font-semibold">Date</th>
-                      <th className="px-4 py-3 text-right font-semibold">
-                        Total
-                      </th>
-                      <th className="px-4 py-3 text-right font-semibold">
-                        Balance
-                      </th>
-                      <th className="px-5 py-3 font-semibold">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-white/5">
-                    {data.sales.map((s) => (
-                      <tr
-                        key={s.id}
-                        onClick={() => setSelected(s.id)}
-                        className="cursor-pointer transition-colors hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
-                      >
-                        <td className="px-5 py-3 font-display font-bold">
+              <>
+                {/* Mobile: compact cards */}
+                <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
+                  {data.sales.map((s) => (
+                    <li
+                      key={s.id}
+                      onClick={() => setSelected(s.id)}
+                      className="cursor-pointer px-4 py-3.5 transition-colors hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
+                    >
+                      <div className="flex items-center gap-2">
+                        <p className="font-display text-sm font-bold">
                           {s.receipt_no}
-                        </td>
-                        <td className="px-4 py-3">
-                          <Badge tone={KIND_TONES[s.kind] ?? "slate"}>
-                            {s.kind}
-                          </Badge>
-                        </td>
-                        <td className="px-4 py-3 text-slate-500 dark:text-slate-400">
-                          {s.branch_name}
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-3 tabular-nums text-slate-500 dark:text-slate-400">
-                          {fmtDT(s.created_at)}
-                        </td>
-                        <td className="px-4 py-3 text-right font-semibold tabular-nums">
+                        </p>
+                        <Badge tone={KIND_TONES[s.kind] ?? "slate"}>
+                          {s.kind}
+                        </Badge>
+                        <span className="ml-auto font-semibold tabular-nums">
                           {fmtNum(s.total)}
-                        </td>
-                        <td className="px-4 py-3 text-right tabular-nums">
-                          {fmtNum(s.balance)}
-                        </td>
-                        <td className="px-5 py-3">
-                          <PaymentStatusBadge
-                            kind={s.kind}
-                            status={s.payment_status}
-                            cancelled={s.is_cancelled}
-                          />
-                        </td>
+                        </span>
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-slate-400">
+                        <span className="truncate">{s.branch_name}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{fmtDT(s.created_at)}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>balance {fmtNum(s.balance)}</span>
+                      </div>
+                      <div className="mt-1.5">
+                        <PaymentStatusBadge
+                          kind={s.kind}
+                          status={s.payment_status}
+                          cancelled={s.is_cancelled}
+                        />
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+
+                {/* Tablet / desktop: table */}
+                <div className="hidden overflow-x-auto scroll-slim sm:block">
+                  <table className="w-full min-w-[44rem] text-left text-sm">
+                    <thead>
+                      <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
+                        <th className="px-5 py-3 font-semibold">Receipt</th>
+                        <th className="px-4 py-3 font-semibold">Type</th>
+                        <th className="px-4 py-3 font-semibold">Branch</th>
+                        <th className="px-4 py-3 font-semibold">Date</th>
+                        <th className="px-4 py-3 text-right font-semibold">
+                          Total
+                        </th>
+                        <th className="px-4 py-3 text-right font-semibold">
+                          Balance
+                        </th>
+                        <th className="px-5 py-3 font-semibold">Status</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+                      {data.sales.map((s) => (
+                        <tr
+                          key={s.id}
+                          onClick={() => setSelected(s.id)}
+                          className="cursor-pointer transition-colors hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
+                        >
+                          <td className="px-5 py-3 font-display font-bold">
+                            {s.receipt_no}
+                          </td>
+                          <td className="px-4 py-3">
+                            <Badge tone={KIND_TONES[s.kind] ?? "slate"}>
+                              {s.kind}
+                            </Badge>
+                          </td>
+                          <td className="px-4 py-3 text-slate-500 dark:text-slate-400">
+                            {s.branch_name}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 tabular-nums text-slate-500 dark:text-slate-400">
+                            {fmtDT(s.created_at)}
+                          </td>
+                          <td className="px-4 py-3 text-right font-semibold tabular-nums">
+                            {fmtNum(s.total)}
+                          </td>
+                          <td className="px-4 py-3 text-right tabular-nums">
+                            {fmtNum(s.balance)}
+                          </td>
+                          <td className="px-5 py-3">
+                            <PaymentStatusBadge
+                              kind={s.kind}
+                              status={s.payment_status}
+                              cancelled={s.is_cancelled}
+                            />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
           </Card>
 
@@ -278,50 +318,91 @@ export default function AccountsClientDetail() {
                 No payments recorded yet.
               </p>
             ) : (
-              <div className="overflow-x-auto scroll-slim">
-                <table className="w-full min-w-[40rem] text-left text-sm">
-                  <thead>
-                    <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
-                      <th className="px-5 py-3 font-semibold">Date</th>
-                      <th className="px-4 py-3 font-semibold">Receipt</th>
-                      <th className="px-4 py-3 font-semibold">Mode</th>
-                      <th className="px-4 py-3 font-semibold">M-Pesa code</th>
-                      <th className="px-4 py-3 text-right font-semibold">
-                        Amount
-                      </th>
-                      <th className="px-5 py-3 font-semibold">Received by</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-white/5">
-                    {payments.map((p) => (
-                      <tr
-                        key={p.id}
-                        onClick={() => setSelected(p.sale)}
-                        className="cursor-pointer transition-colors hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
-                      >
-                        <td className="whitespace-nowrap px-5 py-3 tabular-nums text-slate-500 dark:text-slate-400">
-                          {fmtDT(p.created_at)}
-                        </td>
-                        <td className="px-4 py-3 font-display font-bold">
+              <>
+                {/* Mobile: compact cards */}
+                <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
+                  {payments.map((p) => (
+                    <li
+                      key={p.id}
+                      onClick={() => setSelected(p.sale)}
+                      className="cursor-pointer px-4 py-3.5 transition-colors hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
+                    >
+                      <div className="flex items-center gap-2">
+                        <p className="font-display text-sm font-bold">
                           {p.receipt_no}
-                        </td>
-                        <td className="px-4 py-3">
-                          <Badge tone="slate">{p.mode}</Badge>
-                        </td>
-                        <td className="px-4 py-3 text-slate-500 dark:text-slate-400">
-                          {p.mpesa_code || "—"}
-                        </td>
-                        <td className="px-4 py-3 text-right font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
+                        </p>
+                        <Badge tone="slate">{p.mode}</Badge>
+                        <span className="ml-auto font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
                           {fmtNum(p.amount)}
-                        </td>
-                        <td className="max-w-40 truncate px-5 py-3 text-slate-500 dark:text-slate-400">
-                          {p.created_by_name ?? "—"}
-                        </td>
+                        </span>
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-slate-400">
+                        <span>{fmtDT(p.created_at)}</span>
+                        {p.mpesa_code && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>{p.mpesa_code}</span>
+                          </>
+                        )}
+                        {p.created_by_name && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="truncate">
+                              {p.created_by_name}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+
+                {/* Tablet / desktop: table */}
+                <div className="hidden overflow-x-auto scroll-slim sm:block">
+                  <table className="w-full min-w-[40rem] text-left text-sm">
+                    <thead>
+                      <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
+                        <th className="px-5 py-3 font-semibold">Date</th>
+                        <th className="px-4 py-3 font-semibold">Receipt</th>
+                        <th className="px-4 py-3 font-semibold">Mode</th>
+                        <th className="px-4 py-3 font-semibold">M-Pesa code</th>
+                        <th className="px-4 py-3 text-right font-semibold">
+                          Amount
+                        </th>
+                        <th className="px-5 py-3 font-semibold">Received by</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+                      {payments.map((p) => (
+                        <tr
+                          key={p.id}
+                          onClick={() => setSelected(p.sale)}
+                          className="cursor-pointer transition-colors hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
+                        >
+                          <td className="whitespace-nowrap px-5 py-3 tabular-nums text-slate-500 dark:text-slate-400">
+                            {fmtDT(p.created_at)}
+                          </td>
+                          <td className="px-4 py-3 font-display font-bold">
+                            {p.receipt_no}
+                          </td>
+                          <td className="px-4 py-3">
+                            <Badge tone="slate">{p.mode}</Badge>
+                          </td>
+                          <td className="px-4 py-3 text-slate-500 dark:text-slate-400">
+                            {p.mpesa_code || "—"}
+                          </td>
+                          <td className="px-4 py-3 text-right font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
+                            {fmtNum(p.amount)}
+                          </td>
+                          <td className="max-w-40 truncate px-5 py-3 text-slate-500 dark:text-slate-400">
+                            {p.created_by_name ?? "—"}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
           </Card>
 
@@ -338,53 +419,90 @@ export default function AccountsClientDetail() {
                 No prepayments recorded for this client.
               </p>
             ) : (
-              <div className="overflow-x-auto scroll-slim">
-                <table className="w-full min-w-[40rem] text-left text-sm">
-                  <thead>
-                    <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
-                      <th className="px-5 py-3 font-semibold">Date</th>
-                      <th className="px-4 py-3 font-semibold">Branch</th>
-                      <th className="px-4 py-3 font-semibold">Note</th>
-                      <th className="px-4 py-3 font-semibold">Mode</th>
-                      <th className="px-4 py-3 text-right font-semibold">
-                        Amount
-                      </th>
-                      <th className="px-5 py-3 font-semibold">Recorded by</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-white/5">
-                    {data.prepayments.map((p) => (
-                      <tr
-                        key={p.id}
-                        className="transition-colors hover:bg-slate-50/70 dark:hover:bg-white/[0.03]"
-                      >
-                        <td className="whitespace-nowrap px-5 py-3 tabular-nums text-slate-500 dark:text-slate-400">
+              <>
+                {/* Mobile: compact cards */}
+                <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
+                  {data.prepayments.map((p) => (
+                    <li key={p.id} className="px-4 py-3.5">
+                      <div className="flex items-center gap-2">
+                        <Badge tone="slate">{p.mode}</Badge>
+                        <span className="text-xs text-slate-400">
                           {fmtDT(p.created_at)}
-                        </td>
-                        <td className="px-4 py-3 text-slate-500 dark:text-slate-400">
-                          {p.branch_name ?? "—"}
-                        </td>
-                        <td className="max-w-56 truncate px-4 py-3">
-                          {p.note || (
-                            <span className="text-slate-300 dark:text-slate-600">
-                              —
-                            </span>
-                          )}
-                        </td>
-                        <td className="px-4 py-3">
-                          <Badge tone="slate">{p.mode}</Badge>
-                        </td>
-                        <td className="px-4 py-3 text-right font-semibold tabular-nums text-violet-600 dark:text-violet-400">
+                        </span>
+                        <span className="ml-auto font-semibold tabular-nums text-violet-600 dark:text-violet-400">
                           {fmtNum(p.amount)}
-                        </td>
-                        <td className="max-w-40 truncate px-5 py-3 text-slate-500 dark:text-slate-400">
-                          {p.created_by_name ?? "—"}
-                        </td>
+                        </span>
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-slate-400">
+                        <span>{p.branch_name ?? "—"}</span>
+                        {p.note && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="truncate">{p.note}</span>
+                          </>
+                        )}
+                        {p.created_by_name && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="truncate">
+                              {p.created_by_name}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+
+                {/* Tablet / desktop: table */}
+                <div className="hidden overflow-x-auto scroll-slim sm:block">
+                  <table className="w-full min-w-[40rem] text-left text-sm">
+                    <thead>
+                      <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
+                        <th className="px-5 py-3 font-semibold">Date</th>
+                        <th className="px-4 py-3 font-semibold">Branch</th>
+                        <th className="px-4 py-3 font-semibold">Note</th>
+                        <th className="px-4 py-3 font-semibold">Mode</th>
+                        <th className="px-4 py-3 text-right font-semibold">
+                          Amount
+                        </th>
+                        <th className="px-5 py-3 font-semibold">Recorded by</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+                      {data.prepayments.map((p) => (
+                        <tr
+                          key={p.id}
+                          className="transition-colors hover:bg-slate-50/70 dark:hover:bg-white/[0.03]"
+                        >
+                          <td className="whitespace-nowrap px-5 py-3 tabular-nums text-slate-500 dark:text-slate-400">
+                            {fmtDT(p.created_at)}
+                          </td>
+                          <td className="px-4 py-3 text-slate-500 dark:text-slate-400">
+                            {p.branch_name ?? "—"}
+                          </td>
+                          <td className="max-w-56 truncate px-4 py-3">
+                            {p.note || (
+                              <span className="text-slate-300 dark:text-slate-600">
+                                —
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3">
+                            <Badge tone="slate">{p.mode}</Badge>
+                          </td>
+                          <td className="px-4 py-3 text-right font-semibold tabular-nums text-violet-600 dark:text-violet-400">
+                            {fmtNum(p.amount)}
+                          </td>
+                          <td className="max-w-40 truncate px-5 py-3 text-slate-500 dark:text-slate-400">
+                            {p.created_by_name ?? "—"}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
           </Card>
 

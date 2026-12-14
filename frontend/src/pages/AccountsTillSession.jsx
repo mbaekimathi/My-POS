@@ -182,6 +182,68 @@ export default function AccountsTillSession() {
     </tr>
   );
 
+  const mGroup = (label) => (
+    <li
+      key={`m-${label}`}
+      className="bg-slate-50/60 px-5 pb-1.5 pt-3 text-[10px] font-bold uppercase tracking-widest text-slate-400 dark:bg-white/[0.02] dark:text-slate-500"
+    >
+      {label}
+    </li>
+  );
+
+  const mFlowRow = ([key, label, sign]) => {
+    const parts = modes
+      .map((m) => [m, Number(rows[key]?.[m] ?? 0)])
+      .filter(([, v]) => v);
+    const total = rowTotal(key);
+    return (
+      <li key={key} className="px-5 py-3">
+        <div className="flex items-baseline justify-between gap-3">
+          <p className="text-sm font-medium">{label}</p>
+          <p
+            className={`font-semibold tabular-nums ${
+              sign < 0 && total ? "text-rose-600 dark:text-rose-400" : ""
+            }`}
+          >
+            {sign < 0 && total ? "−" : ""}
+            {fmtNum(total)}
+          </p>
+        </div>
+        {parts.length > 0 && (
+          <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-slate-400">
+            {parts.map(([m, v]) => (
+              <span key={m}>
+                {MODE_LABELS[m] ?? m}{" "}
+                <span
+                  className={
+                    sign < 0
+                      ? "text-rose-500 dark:text-rose-400"
+                      : "font-medium text-slate-500 dark:text-slate-300"
+                  }
+                >
+                  {sign < 0 ? "−" : ""}
+                  {fmtNum(v)}
+                </span>
+              </span>
+            ))}
+          </p>
+        )}
+      </li>
+    );
+  };
+
+  const mInfoRow = (key, label, valueClass = "") => (
+    <li
+      key={key}
+      className="flex items-baseline justify-between gap-3 px-5 py-3"
+    >
+      <p className="text-sm font-medium">{label}</p>
+      <p className={`font-semibold tabular-nums ${valueClass}`}>
+        {fmtNum(info[key] ?? 0)}
+      </p>
+    </li>
+  );
+
   const issued = Number(info.sales_all ?? 0) - Number(info.gifts ?? 0);
   const collectedOwed =
     rowTotal("sales") +
@@ -311,7 +373,141 @@ export default function AccountsTillSession() {
                 </div>
               }
             >
-              <div className="overflow-x-auto scroll-slim">
+              {/* Mobile: stacked flow rows — no sideways scroll */}
+              <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
+                {mFlowRow(["opening_float", "Opening float", 1])}
+                {mGroup("Money collected")}
+                {MONEY_IN.map(mFlowRow)}
+                {mGroup("Money out")}
+                {MONEY_OUT.map(mFlowRow)}
+                <li className="border-t-2 border-slate-200 bg-slate-50/60 px-5 py-3 dark:border-white/10 dark:bg-white/[0.03]">
+                  <div className="flex items-baseline justify-between gap-3">
+                    <p className="font-display font-bold">Expected in till</p>
+                    <p className="font-display font-bold tabular-nums">
+                      {fmtNum(rowTotal("expected"))}
+                    </p>
+                  </div>
+                  <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-slate-400">
+                    {modes.map((m) => (
+                      <span key={m}>
+                        {MODE_LABELS[m] ?? m}{" "}
+                        <span className="font-semibold text-slate-600 dark:text-slate-300">
+                          {fmtNum(rows.expected?.[m] ?? 0)}
+                        </span>
+                      </span>
+                    ))}
+                  </p>
+                </li>
+                {flowView === "expected" && (
+                  <>
+                    {mGroup("Still to collect — expected money")}
+                    {mInfoRow(
+                      "pending_receipts",
+                      "Pending receipts",
+                      "text-amber-600 dark:text-amber-400"
+                    )}
+                    {mInfoRow(
+                      "credits_balance",
+                      "Credits outstanding",
+                      "text-amber-600 dark:text-amber-400"
+                    )}
+                    <li className="flex items-baseline justify-between gap-3 border-t border-slate-200 bg-amber-50/60 px-5 py-3 dark:border-white/10 dark:bg-amber-500/5">
+                      <p className="font-display font-bold">
+                        Projected in till
+                      </p>
+                      <p className="font-display font-bold tabular-nums">
+                        {fmtNum(
+                          rowTotal("expected") +
+                            Number(info.pending_receipts ?? 0) +
+                            Number(info.credits_balance ?? 0)
+                        )}
+                      </p>
+                    </li>
+                    {mGroup("Issued while open — no money")}
+                    {INFO_ROWS.map(([key, label]) => mInfoRow(key, label))}
+                    <li className="flex items-baseline justify-between gap-3 px-5 py-3">
+                      <p className="text-sm font-medium">
+                        Check — issued = collected + owed
+                      </p>
+                      <p className="tabular-nums">{checkCell}</p>
+                    </li>
+                  </>
+                )}
+                {hasCounts && (
+                  <>
+                    <li className="px-5 py-3">
+                      <div className="flex items-baseline justify-between gap-3">
+                        <p className="text-sm font-medium">Counted at close</p>
+                        <p className="font-semibold tabular-nums">
+                          {fmtNum(
+                            Object.values(session.closing_counts).reduce(
+                              (s, v) => s + Number(v),
+                              0
+                            )
+                          )}
+                        </p>
+                      </div>
+                      <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-slate-400">
+                        {modes.map(
+                          (m) =>
+                            session.closing_counts[m] != null && (
+                              <span key={m}>
+                                {MODE_LABELS[m] ?? m}{" "}
+                                {fmtNum(session.closing_counts[m])}
+                              </span>
+                            )
+                        )}
+                      </p>
+                    </li>
+                    <li className="px-5 py-3">
+                      <div className="flex items-baseline justify-between gap-3">
+                        <p className="text-sm font-medium">Variance</p>
+                        <p
+                          className={`font-display font-bold tabular-nums ${
+                            Number(session.variance) > 0
+                              ? "text-emerald-600 dark:text-emerald-400"
+                              : Number(session.variance) < 0
+                                ? "text-rose-600 dark:text-rose-400"
+                                : ""
+                          }`}
+                        >
+                          {Number(session.variance) > 0 ? "+" : ""}
+                          {fmtNum(session.variance ?? 0)}
+                        </p>
+                      </div>
+                      <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-slate-400">
+                        {modes.map((m) => {
+                          const v =
+                            session.closing_counts[m] != null
+                              ? Number(session.closing_counts[m]) -
+                                Number(rows.expected?.[m] ?? 0)
+                              : null;
+                          return (
+                            v != null && (
+                              <span
+                                key={m}
+                                className={
+                                  v > 0
+                                    ? "text-emerald-600 dark:text-emerald-400"
+                                    : v < 0
+                                      ? "text-rose-600 dark:text-rose-400"
+                                      : ""
+                                }
+                              >
+                                {MODE_LABELS[m] ?? m} {v > 0 ? "+" : ""}
+                                {fmtNum(v)}
+                              </span>
+                            )
+                          );
+                        })}
+                      </p>
+                    </li>
+                  </>
+                )}
+              </ul>
+
+              {/* Tablet / desktop: matrix table */}
+              <div className="hidden overflow-x-auto scroll-slim sm:block">
                 <table className="w-full min-w-[40rem] text-sm">
                   <thead>
                     <tr className="border-b border-slate-200/80 bg-slate-50/60 text-left text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
@@ -547,37 +743,20 @@ export default function AccountsTillSession() {
                   No transactions recorded while this till was open.
                 </p>
               ) : (
-                <div className="overflow-x-auto scroll-slim">
-                  <table className="w-full min-w-[36rem] text-sm">
-                    <tbody className="divide-y divide-slate-100 dark:divide-white/5">
-                      {data.transactions.map((t, i) => (
-                        <tr key={`${t.type}-${i}`}>
-                          <td className="px-4 py-2.5 pl-5 tabular-nums text-slate-400">
-                            {fmtTime(t.created_at)}
-                          </td>
-                          <td className="px-4 py-2.5">
-                            <Badge tone={TYPE_TONES[t.type] ?? "slate"}>
-                              {t.label}
-                            </Badge>
-                            {t.carried && (
-                              <Badge tone="amber" className="ml-1.5">
-                                carried
-                              </Badge>
-                            )}
-                          </td>
-                          <td className="px-4 py-2.5 font-medium">
-                            {t.ref}
-                            {t.detail && (
-                              <span className="ml-1.5 text-xs font-normal text-slate-400">
-                                {t.detail}
-                              </span>
-                            )}
-                          </td>
-                          <td className="px-4 py-2.5 text-slate-500 dark:text-slate-400">
-                            {MODE_LABELS[t.mode] ?? t.mode}
-                          </td>
-                          <td
-                            className={`px-4 py-2.5 pr-5 text-right font-semibold tabular-nums ${
+                <>
+                  {/* Mobile: compact cards — fits the screen, no sideways scroll */}
+                  <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
+                    {data.transactions.map((t, i) => (
+                      <li key={`${t.type}-${i}`} className="px-4 py-3">
+                        <div className="flex items-center gap-2">
+                          <Badge tone={TYPE_TONES[t.type] ?? "slate"}>
+                            {t.label}
+                          </Badge>
+                          {t.carried && (
+                            <Badge tone="amber">carried</Badge>
+                          )}
+                          <span
+                            className={`ml-auto font-semibold tabular-nums ${
                               t.sign < 0
                                 ? "text-rose-600 dark:text-rose-400"
                                 : ""
@@ -585,12 +764,68 @@ export default function AccountsTillSession() {
                           >
                             {t.sign < 0 ? "−" : ""}
                             {fmtNum(t.amount)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                          </span>
+                        </div>
+                        <p className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-slate-400">
+                          <span>{fmtTime(t.created_at)}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-medium text-slate-500 dark:text-slate-400">
+                            {t.ref}
+                            {t.detail && ` ${t.detail}`}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>{MODE_LABELS[t.mode] ?? t.mode}</span>
+                        </p>
+                      </li>
+                    ))}
+                  </ul>
+
+                  {/* Tablet / desktop: table */}
+                  <div className="hidden overflow-x-auto scroll-slim sm:block">
+                    <table className="w-full min-w-[36rem] text-sm">
+                      <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+                        {data.transactions.map((t, i) => (
+                          <tr key={`${t.type}-${i}`}>
+                            <td className="px-4 py-2.5 pl-5 tabular-nums text-slate-400">
+                              {fmtTime(t.created_at)}
+                            </td>
+                            <td className="px-4 py-2.5">
+                              <Badge tone={TYPE_TONES[t.type] ?? "slate"}>
+                                {t.label}
+                              </Badge>
+                              {t.carried && (
+                                <Badge tone="amber" className="ml-1.5">
+                                  carried
+                                </Badge>
+                              )}
+                            </td>
+                            <td className="px-4 py-2.5 font-medium">
+                              {t.ref}
+                              {t.detail && (
+                                <span className="ml-1.5 text-xs font-normal text-slate-400">
+                                  {t.detail}
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-4 py-2.5 text-slate-500 dark:text-slate-400">
+                              {MODE_LABELS[t.mode] ?? t.mode}
+                            </td>
+                            <td
+                              className={`px-4 py-2.5 pr-5 text-right font-semibold tabular-nums ${
+                                t.sign < 0
+                                  ? "text-rose-600 dark:text-rose-400"
+                                  : ""
+                              }`}
+                            >
+                              {t.sign < 0 ? "−" : ""}
+                              {fmtNum(t.amount)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
               )}
             </SectionCard>
           </div>

@@ -7,7 +7,7 @@ import {
   Truck,
   Warehouse,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import DashboardLayout from "../components/DashboardLayout";
 import { Badge, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
@@ -175,38 +175,19 @@ export default function StoreManagement() {
               </p>
             </div>
           ) : (
-            <div className="overflow-x-auto scroll-slim">
-              <table className="w-full min-w-[34rem] text-left text-sm">
-                <thead>
-                  <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
-                    <th className="px-5 py-3.5 font-semibold">
-                      <span className="flex items-center gap-2">
-                        <Tag className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
-                        Item
-                      </span>
-                    </th>
-                    <th className="w-24 px-4 py-3.5 font-semibold">Unit</th>
-                    <th className="w-24 px-4 py-3.5 text-right font-semibold">
-                      Min price
-                    </th>
-                    <th className="w-20 px-5 py-3.5 text-right font-semibold">
-                      Stock
-                    </th>
-                  </tr>
-                </thead>
-                {Object.entries(grouped).map(([categoryName, groupItems], gi) => (
-                  <tbody
-                    key={categoryName}
-                    className="divide-y divide-slate-100 dark:divide-white/5"
-                  >
-                    <tr
-                      className={`bg-slate-50/70 dark:bg-white/[0.03] ${
-                        gi > 0
-                          ? "border-t-2 border-slate-200/80 dark:border-white/10"
-                          : ""
-                      }`}
-                    >
-                      <td colSpan={4} className="px-5 py-2.5">
+            <>
+              {/* Mobile: compact list — fits the screen, no sideways scroll */}
+              <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
+                {Object.entries(grouped).map(
+                  ([categoryName, groupItems], gi) => (
+                    <Fragment key={categoryName}>
+                      <li
+                        className={`bg-slate-50/70 px-4 py-2.5 dark:bg-white/[0.03] ${
+                          gi > 0
+                            ? "border-t-2 border-slate-200/80 dark:border-white/10"
+                            : ""
+                        }`}
+                      >
                         <div className="flex items-center gap-2">
                           <Badge tone="violet">{categoryName}</Badge>
                           <span className="text-xs text-slate-400">
@@ -214,29 +195,27 @@ export default function StoreManagement() {
                             {groupItems.length !== 1 && "s"}
                           </span>
                         </div>
-                      </td>
-                    </tr>
-                    {groupItems.map((item) => (
-                      <tr
-                        key={item.id}
-                        className={`align-middle transition-colors hover:bg-slate-50/70 dark:hover:bg-white/[0.03] ${
-                          item.is_suspended ? "opacity-50" : ""
-                        }`}
-                      >
-                        <td className="px-5 py-3.5">
-                          <div className="flex items-center gap-3.5">
+                      </li>
+                      {groupItems.map((item) => (
+                        <li
+                          key={item.id}
+                          className={`px-4 py-3 ${
+                            item.is_suspended ? "opacity-50" : ""
+                          }`}
+                        >
+                          <div className="flex items-center gap-3">
                             {item.image ? (
                               <img
                                 src={item.image}
                                 alt={item.name}
-                                className="h-11 w-11 shrink-0 rounded-lg object-cover ring-1 ring-slate-200 dark:ring-white/10"
+                                className="h-10 w-10 shrink-0 rounded-lg object-cover ring-1 ring-slate-200 dark:ring-white/10"
                               />
                             ) : (
-                              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-500/10 to-violet-500/10 text-indigo-500 dark:from-indigo-500/15 dark:to-violet-500/15 dark:text-indigo-400">
+                              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-500/10 to-violet-500/10 text-indigo-500 dark:from-indigo-500/15 dark:to-violet-500/15 dark:text-indigo-400">
                                 <Package className="h-5 w-5" />
                               </span>
                             )}
-                            <div className="min-w-0">
+                            <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-2">
                                 <p className="truncate text-sm font-semibold">
                                   {item.name}
@@ -250,40 +229,137 @@ export default function StoreManagement() {
                                   {item.description}
                                 </p>
                               )}
+                              <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                                <span
+                                  className={`${chipCls} bg-indigo-100 text-indigo-700 ring-indigo-600/20 dark:bg-indigo-500/15 dark:text-indigo-400 dark:ring-indigo-400/20`}
+                                >
+                                  {item.unit_of_measure || "—"}
+                                </span>
+                                {item.for_sale && (
+                                  <span className="text-[11px] font-medium tabular-nums text-emerald-600 dark:text-emerald-400">
+                                    min {fmtNum(item.min_selling_price)}
+                                  </span>
+                                )}
+                                {item.track_stock && (
+                                  <span className="text-[11px] font-medium tabular-nums text-amber-600 dark:text-amber-400">
+                                    {fmtNum(item.stock_qty)} in stock
+                                  </span>
+                                )}
+                              </div>
                             </div>
                           </div>
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-3.5">
-                          <span
-                            className={`${chipCls} bg-indigo-100 text-indigo-700 ring-indigo-600/20 dark:bg-indigo-500/15 dark:text-indigo-400 dark:ring-indigo-400/20`}
-                          >
-                            {item.unit_of_measure || "—"}
-                          </span>
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-3.5 text-right text-xs font-medium tabular-nums text-emerald-600 dark:text-emerald-400">
-                          {item.for_sale ? (
-                            fmtNum(item.min_selling_price)
-                          ) : (
-                            <span className="text-slate-300 dark:text-slate-600">
-                              —
+                        </li>
+                      ))}
+                    </Fragment>
+                  )
+                )}
+              </ul>
+
+              {/* Tablet / desktop: table */}
+              <div className="hidden overflow-x-auto scroll-slim sm:block">
+                <table className="w-full min-w-[34rem] text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
+                      <th className="px-5 py-3.5 font-semibold">
+                        <span className="flex items-center gap-2">
+                          <Tag className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                          Item
+                        </span>
+                      </th>
+                      <th className="w-24 px-4 py-3.5 font-semibold">Unit</th>
+                      <th className="w-24 px-4 py-3.5 text-right font-semibold">
+                        Min price
+                      </th>
+                      <th className="w-20 px-5 py-3.5 text-right font-semibold">
+                        Stock
+                      </th>
+                    </tr>
+                  </thead>
+                  {Object.entries(grouped).map(([categoryName, groupItems], gi) => (
+                    <tbody
+                      key={categoryName}
+                      className="divide-y divide-slate-100 dark:divide-white/5"
+                    >
+                      <tr
+                        className={`bg-slate-50/70 dark:bg-white/[0.03] ${
+                          gi > 0
+                            ? "border-t-2 border-slate-200/80 dark:border-white/10"
+                            : ""
+                        }`}
+                      >
+                        <td colSpan={4} className="px-5 py-2.5">
+                          <div className="flex items-center gap-2">
+                            <Badge tone="violet">{categoryName}</Badge>
+                            <span className="text-xs text-slate-400">
+                              {groupItems.length} item
+                              {groupItems.length !== 1 && "s"}
                             </span>
-                          )}
-                        </td>
-                        <td className="whitespace-nowrap px-5 py-3.5 text-right text-xs font-medium tabular-nums text-amber-600 dark:text-amber-400">
-                          {item.track_stock ? (
-                            fmtNum(item.stock_qty)
-                          ) : (
-                            <span className="text-slate-300 dark:text-slate-600">
-                              —
-                            </span>
-                          )}
+                          </div>
                         </td>
                       </tr>
-                    ))}
-                  </tbody>
-                ))}
-              </table>
-            </div>
+                      {groupItems.map((item) => (
+                        <tr
+                          key={item.id}
+                          className={`align-middle transition-colors hover:bg-slate-50/70 dark:hover:bg-white/[0.03] ${
+                            item.is_suspended ? "opacity-50" : ""
+                          }`}
+                        >
+                          <td className="px-5 py-3.5">
+                            <div className="flex items-center gap-3.5">
+                              {item.image ? (
+                                <img
+                                  src={item.image}
+                                  alt={item.name}
+                                  className="h-11 w-11 shrink-0 rounded-lg object-cover ring-1 ring-slate-200 dark:ring-white/10"
+                                />
+                              ) : (
+                                <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-500/10 to-violet-500/10 text-indigo-500 dark:from-indigo-500/15 dark:to-violet-500/15 dark:text-indigo-400">
+                                  <Package className="h-5 w-5" />
+                                </span>
+                              )}
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2">
+                                  <p className="truncate text-sm font-semibold">
+                                    {item.name}
+                                  </p>
+                                  {item.is_suspended && (
+                                    <Badge tone="rose">SUSPENDED</Badge>
+                                  )}
+                                </div>
+                                {item.description && (
+                                  <p className="truncate text-xs text-slate-400">
+                                    {item.description}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3.5">
+                            <span
+                              className={`${chipCls} bg-indigo-100 text-indigo-700 ring-indigo-600/20 dark:bg-indigo-500/15 dark:text-indigo-400 dark:ring-indigo-400/20`}
+                            >
+                              {item.unit_of_measure || "—"}
+                            </span>
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3.5 text-right text-xs font-medium tabular-nums text-emerald-600 dark:text-emerald-400">
+                            {item.for_sale ? (
+                              fmtNum(item.min_selling_price)
+                            ) : (
+                              <span className="text-slate-300 dark:text-slate-600">
+                                —
+                              </span>
+                            )}
+                          </td>
+                          <td className="whitespace-nowrap px-5 py-3.5 text-right text-xs font-medium tabular-nums text-amber-600 dark:text-amber-400">
+                            {fmtNum(item.stock_qty)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  ))}
+                </table>
+              </div>
+            </>
           )}
         </Card>
       </div>

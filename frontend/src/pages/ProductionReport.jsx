@@ -11,7 +11,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import DashboardLayout from "../components/DashboardLayout";
 import DateFilter from "../components/DateFilter";
-import { useDateRange, withRange } from "../lib/dateRange";
+import { iso, useDateRange, withRange } from "../lib/dateRange";
 import { Badge, Card, ErrorState, Spinner, StatCard } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
@@ -22,8 +22,8 @@ const fmtNum = (v) =>
   Number(v).toLocaleString(undefined, { maximumFractionDigits: 4 });
 
 const TABS = [
-  { key: "COUNTER", label: "Counter Items", icon: ShoppingBasket },
   { key: "SHELF", label: "Shelf Items", icon: Boxes },
+  { key: "COUNTER", label: "Counter Items", icon: ShoppingBasket },
 ];
 
 const fieldCls =
@@ -39,9 +39,10 @@ export default function ProductionReport() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
 
-  const [tab, setTab] = useState("COUNTER");
+  const [tab, setTab] = useState("SHELF");
   const [search, setSearch] = useState("");
-  const { range, onRange } = useDateRange();
+  const today = iso(new Date());
+  const { range, onRange } = useDateRange({ from: today, to: today });
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -131,7 +132,11 @@ export default function ProductionReport() {
               className={`${fieldCls} py-2 pl-9 uppercase`}
             />
           </div>
-          <DateFilter onChange={onRange} className="w-full" />
+          <DateFilter
+            onChange={onRange}
+            defaultMode="day"
+            className="w-full"
+          />
         </div>
 
         {loading ? (
@@ -180,9 +185,9 @@ export default function ProductionReport() {
                       : "Counter items — production report"}
                   </h3>
                   <p className="mt-0.5 text-xs text-slate-400">
-                    Total = opening + traded in + produced · Live balance =
-                    total − usage − sales · Variation = live balance vs actual
-                    closing stock.
+                    {isShelf
+                      ? "Portions sums the counter-item portions sold through each item's production links (≈ in the item's unit). Live balance = total − usage · Variation = live balance vs actual closing stock."
+                      : "Total = opening + traded in + produced · Live balance = total − usage − sales · Variation = live balance vs actual closing stock."}
                   </p>
                   <p className="mt-1 text-[11px] font-medium text-slate-400 sm:hidden">
                     Tap an item for its full breakdown
@@ -218,6 +223,9 @@ export default function ProductionReport() {
                               {r.is_suspended && (
                                 <Badge tone="rose">SUSPENDED</Badge>
                               )}
+                              {!r.track_stock && (
+                                <Badge tone="slate">TRACKING OFF</Badge>
+                              )}
                             </div>
                             <p className="truncate text-xs text-slate-400">
                               {r.category ?? "UNCATEGORIZED"} ·{" "}
@@ -250,9 +258,12 @@ export default function ProductionReport() {
                               "text-amber-600 dark:text-amber-400",
                             ],
                             [
-                              "Sales",
-                              r.sold,
+                              isShelf ? "Portions" : "Sales",
+                              isShelf ? r.portions : r.sold,
                               "text-emerald-600 dark:text-emerald-400",
+                              isShelf && Number(r.sold_equiv) > 0
+                                ? `≈ ${fmtNum(r.sold_equiv)} ${r.unit_of_measure}`
+                                : null,
                             ],
                             [
                               "Variation",
@@ -261,7 +272,7 @@ export default function ProductionReport() {
                                 ? "font-semibold text-rose-600 dark:text-rose-400"
                                 : "text-slate-500 dark:text-slate-400",
                             ],
-                          ].map(([label, v, cls]) => (
+                          ].map(([label, v, cls, sub]) => (
                             <div
                               key={label}
                               className="rounded-lg bg-slate-50 px-2 py-1.5 dark:bg-white/[0.04]"
@@ -274,6 +285,11 @@ export default function ProductionReport() {
                               >
                                 {v === null ? "—" : fmtNum(v)}
                               </p>
+                              {sub && (
+                                <p className="text-[9px] text-slate-400">
+                                  {sub}
+                                </p>
+                              )}
                             </div>
                           ))}
                         </div>
@@ -283,7 +299,7 @@ export default function ProductionReport() {
                 </ul>
 
                 {/* Tablet / desktop: sticky-column table */}
-                <div className="scroll-slim hidden max-h-[calc(100vh-9rem)] overflow-auto sm:block">
+                <div className="scroll-slim hidden max-h-[calc(100dvh-9rem)] overflow-auto sm:block">
                   <table className="w-full min-w-[52rem] text-left text-sm">
                     <thead>
                       <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
@@ -306,7 +322,7 @@ export default function ProductionReport() {
                           Usage
                         </th>
                         <th className="sticky top-0 z-20 border-b border-slate-200/80 bg-slate-50 px-3 py-3.5 text-right font-semibold dark:border-white/5 dark:bg-[#0a0f1e]">
-                          Sales
+                          {isShelf ? "Portions" : "Sales"}
                         </th>
                         <th className="sticky top-0 z-20 border-b border-slate-200/80 bg-slate-50 px-3 py-3.5 text-right font-semibold dark:border-white/5 dark:bg-[#0a0f1e]">
                           Variation
@@ -338,6 +354,9 @@ export default function ProductionReport() {
                                 {r.is_suspended && (
                                   <Badge tone="rose">SUSPENDED</Badge>
                                 )}
+                                {!r.track_stock && (
+                                  <Badge tone="slate">TRACKING OFF</Badge>
+                                )}
                               </div>
                               <p className="truncate text-xs text-slate-400">
                                 {r.category ?? "UNCATEGORIZED"}
@@ -366,7 +385,19 @@ export default function ProductionReport() {
                             {fmtNum(r.usage)}
                           </td>
                           <td className="px-3 py-3 text-right tabular-nums text-emerald-600 dark:text-emerald-400">
-                            {fmtNum(r.sold)}
+                            {isShelf ? (
+                              <>
+                                {fmtNum(r.portions)}
+                                {Number(r.sold_equiv) > 0 && (
+                                  <span className="block text-[10px] font-normal text-slate-400">
+                                    ≈ {fmtNum(r.sold_equiv)}{" "}
+                                    {r.unit_of_measure}
+                                  </span>
+                                )}
+                              </>
+                            ) : (
+                              fmtNum(r.sold)
+                            )}
                           </td>
                           <td className="px-3 py-3 text-right tabular-nums">
                             {r.variation === null ? (

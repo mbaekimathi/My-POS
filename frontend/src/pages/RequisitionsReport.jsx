@@ -107,18 +107,33 @@ export default function RequisitionsReport() {
     load();
   }, [load]);
 
-  const run = (key, fn) => async () => {
+  const run = (key, fn, messages = {}) => async () => {
     setBusy(key);
     try {
-      const result = await fn();
-      if (result === "copied") {
-        toast.success("Report details copied to clipboard.");
-      }
+      const msg = messages[await fn()];
+      if (msg) toast.success(msg);
     } catch (err) {
       toast.error(err.message);
     } finally {
       setBusy(null);
     }
+  };
+
+  const pdfMsgs = {
+    copied: "Details copied to clipboard.",
+    downloaded:
+      "Couldn't open a preview — the PDF was downloaded instead.",
+  };
+  const shareMsgs = {
+    copied: "Details copied to clipboard.",
+    downloaded:
+      "Sharing isn't available on this browser — the PDF was downloaded instead.",
+  };
+  const printMsgs = {
+    printed: "Sent to the printer.",
+    shared: "Use the share sheet to print or save the PDF.",
+    downloaded:
+      "Printing isn't available on this browser — the PDF was downloaded instead.",
   };
 
   const reqPath = (req) => `/requisitions/${req.id}/pdf/`;
@@ -147,7 +162,11 @@ export default function RequisitionsReport() {
             <Button
               size="sm"
               loading={busy === "report-open"}
-              onClick={run("report-open", () => openPdf(reportPath()))}
+              onClick={run(
+                "report-open",
+                () => openPdf(reportPath(), REPORT_FILENAME),
+                pdfMsgs
+              )}
             >
               <ExternalLink className="h-3.5 w-3.5" />
               Open Report
@@ -156,10 +175,13 @@ export default function RequisitionsReport() {
               variant="secondary"
               size="sm"
               loading={busy === "report-share"}
-              onClick={run("report-share", () =>
-                sharePdf(reportPath(), REPORT_FILENAME, {
-                  title: "Requisitions Report",
-                })
+              onClick={run(
+                "report-share",
+                () =>
+                  sharePdf(reportPath(), REPORT_FILENAME, {
+                    title: "Requisitions Report",
+                  }),
+                shareMsgs
               )}
             >
               <Share2 className="h-3.5 w-3.5" />
@@ -169,8 +191,10 @@ export default function RequisitionsReport() {
               variant="secondary"
               size="sm"
               loading={busy === "report-download"}
-              onClick={run("report-download", () =>
-                downloadPdf(reportPath(), REPORT_FILENAME)
+              onClick={run(
+                "report-download",
+                () => downloadPdf(reportPath(), REPORT_FILENAME),
+                { downloaded: "Report downloaded." }
               )}
             >
               <FileDown className="h-3.5 w-3.5" />
@@ -180,7 +204,11 @@ export default function RequisitionsReport() {
               variant="secondary"
               size="sm"
               loading={busy === "report-print"}
-              onClick={run("report-print", () => printPdf(reportPath()))}
+              onClick={run(
+                "report-print",
+                () => printPdf(reportPath(), REPORT_FILENAME),
+                printMsgs
+              )}
             >
               <Printer className="h-3.5 w-3.5" />
               Print
@@ -227,7 +255,11 @@ export default function RequisitionsReport() {
                     <tr
                       key={req.id}
                       onClick={() =>
-                        run(`open-${req.id}`, () => openPdf(reqPath(req)))()
+                        run(
+                          `open-${req.id}`,
+                          () => openPdf(reqPath(req), reqFile(req)),
+                          pdfMsgs
+                        )()
                       }
                       className="cursor-pointer transition-colors hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
                     >
@@ -260,31 +292,38 @@ export default function RequisitionsReport() {
                             busy={busy === `share-${req.id}`}
                             title={`Share ${reqNo(req.id)} PDF`}
                             icon={Share2}
-                            onClick={run(`share-${req.id}`, () =>
-                              sharePdf(reqPath(req), reqFile(req), {
-                                title: reqNo(req.id),
-                                text: `${reqNo(req.id)} · ${
-                                  req.department || "—"
-                                } · ${req.status} · Total ${fmtNum(
-                                  reqTotal(req)
-                                )}`,
-                              })
+                            onClick={run(
+                              `share-${req.id}`,
+                              () =>
+                                sharePdf(reqPath(req), reqFile(req), {
+                                  title: reqNo(req.id),
+                                  text: `${reqNo(req.id)} · ${
+                                    req.department || "—"
+                                  } · ${req.status} · Total ${fmtNum(
+                                    reqTotal(req)
+                                  )}`,
+                                }),
+                              shareMsgs
                             )}
                           />
                           <RowAction
                             busy={busy === `download-${req.id}`}
                             title={`Download ${reqNo(req.id)} PDF`}
                             icon={FileDown}
-                            onClick={run(`download-${req.id}`, () =>
-                              downloadPdf(reqPath(req), reqFile(req))
+                            onClick={run(
+                              `download-${req.id}`,
+                              () => downloadPdf(reqPath(req), reqFile(req)),
+                              { downloaded: `${reqNo(req.id)} downloaded.` }
                             )}
                           />
                           <RowAction
                             busy={busy === `print-${req.id}`}
                             title={`Print ${reqNo(req.id)} PDF`}
                             icon={Printer}
-                            onClick={run(`print-${req.id}`, () =>
-                              printPdf(reqPath(req))
+                            onClick={run(
+                              `print-${req.id}`,
+                              () => printPdf(reqPath(req), reqFile(req)),
+                              printMsgs
                             )}
                           />
                         </div>

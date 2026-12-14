@@ -190,68 +190,114 @@ export default function AccountsSupplierDetail() {
                 No deliveries recorded for this supplier.
               </p>
             ) : (
-              <div className="overflow-x-auto scroll-slim">
-                <table className="w-full min-w-[44rem] text-left text-sm">
-                  <thead>
-                    <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
-                      <th className="px-5 py-3 font-semibold">Date</th>
-                      <th className="px-4 py-3 font-semibold">Item</th>
-                      <th className="px-4 py-3 text-right font-semibold">
-                        Qty
-                      </th>
-                      <th className="px-4 py-3 text-right font-semibold">
-                        Price
-                      </th>
-                      <th className="px-4 py-3 text-right font-semibold">
-                        Total
-                      </th>
-                      <th className="px-4 py-3 text-center font-semibold">
-                        Paid
-                      </th>
-                      <th className="px-5 py-3 font-semibold">
-                        Received by
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-white/5">
-                    {data.deliveries.map((m) => (
-                      <tr
-                        key={m.id}
-                        className="transition-colors hover:bg-slate-50/70 dark:hover:bg-white/[0.03]"
-                      >
-                        <td className="whitespace-nowrap px-5 py-3 tabular-nums text-slate-500 dark:text-slate-400">
-                          {fmtDT(m.created_at)}
-                        </td>
-                        <td className="max-w-56 truncate px-4 py-3 font-medium">
-                          {m.item_name}
-                          <span className="ml-1.5 text-xs font-normal text-slate-400">
-                            {m.unit_of_measure}
-                          </span>
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums">
-                          {fmtNum(m.qty)}
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums">
+              <>
+                {/* Mobile: compact cards */}
+                <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
+                  {data.deliveries.map((m) => (
+                    <li key={m.id} className="px-4 py-3.5">
+                      <div className="flex items-center gap-2">
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-sm font-semibold">
+                            {m.item_name}
+                            <span className="ml-1.5 text-xs font-normal text-slate-400">
+                              {m.unit_of_measure}
+                            </span>
+                          </p>
+                          <p className="text-xs text-slate-400">
+                            {fmtDT(m.created_at)}
+                          </p>
+                        </div>
+                        <PaidBadge paid={m.paid} />
+                        <span className="shrink-0 font-semibold tabular-nums">
+                          {fmtNum(Number(m.qty) * Number(m.buying_price ?? 0))}
+                        </span>
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-slate-400">
+                        <span>qty {fmtNum(m.qty)}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          price{" "}
                           {m.buying_price != null
                             ? fmtNum(m.buying_price)
                             : "—"}
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-3 text-right font-semibold tabular-nums">
-                          {fmtNum(
-                            Number(m.qty) * Number(m.buying_price ?? 0)
-                          )}
-                        </td>
-                        <td className="px-4 py-3 text-center">
-                          <PaidBadge paid={m.paid} />
-                        </td>
-                        <td className="max-w-40 truncate px-5 py-3 text-slate-500 dark:text-slate-400">
-                          {m.created_by_name ?? "—"}
-                        </td>
+                        </span>
+                        {m.created_by_name && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="truncate">
+                              {m.created_by_name}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+
+                {/* Tablet / desktop: table */}
+                <div className="hidden overflow-x-auto scroll-slim sm:block">
+                  <table className="w-full min-w-[44rem] text-left text-sm">
+                    <thead>
+                      <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
+                        <th className="px-5 py-3 font-semibold">Date</th>
+                        <th className="px-4 py-3 font-semibold">Item</th>
+                        <th className="px-4 py-3 text-right font-semibold">
+                          Qty
+                        </th>
+                        <th className="px-4 py-3 text-right font-semibold">
+                          Price
+                        </th>
+                        <th className="px-4 py-3 text-right font-semibold">
+                          Total
+                        </th>
+                        <th className="px-4 py-3 text-center font-semibold">
+                          Paid
+                        </th>
+                        <th className="px-5 py-3 font-semibold">
+                          Received by
+                        </th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+                      {data.deliveries.map((m) => (
+                        <tr
+                          key={m.id}
+                          className="transition-colors hover:bg-slate-50/70 dark:hover:bg-white/[0.03]"
+                        >
+                          <td className="whitespace-nowrap px-5 py-3 tabular-nums text-slate-500 dark:text-slate-400">
+                            {fmtDT(m.created_at)}
+                          </td>
+                          <td className="max-w-56 truncate px-4 py-3 font-medium">
+                            {m.item_name}
+                            <span className="ml-1.5 text-xs font-normal text-slate-400">
+                              {m.unit_of_measure}
+                            </span>
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums">
+                            {fmtNum(m.qty)}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums">
+                            {m.buying_price != null
+                              ? fmtNum(m.buying_price)
+                              : "—"}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 text-right font-semibold tabular-nums">
+                            {fmtNum(
+                              Number(m.qty) * Number(m.buying_price ?? 0)
+                            )}
+                          </td>
+                          <td className="px-4 py-3 text-center">
+                            <PaidBadge paid={m.paid} />
+                          </td>
+                          <td className="max-w-40 truncate px-5 py-3 text-slate-500 dark:text-slate-400">
+                            {m.created_by_name ?? "—"}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
           </Card>
 
@@ -268,57 +314,97 @@ export default function AccountsSupplierDetail() {
                 No expenses recorded for this supplier.
               </p>
             ) : (
-              <div className="overflow-x-auto scroll-slim">
-                <table className="w-full min-w-[44rem] text-left text-sm">
-                  <thead>
-                    <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
-                      <th className="px-5 py-3 font-semibold">Date</th>
-                      <th className="px-4 py-3 font-semibold">
-                        Description
-                      </th>
-                      <th className="px-4 py-3 font-semibold">Branch</th>
-                      <th className="px-4 py-3 font-semibold">Mode</th>
-                      <th className="px-4 py-3 text-right font-semibold">
-                        Amount
-                      </th>
-                      <th className="px-5 py-3 font-semibold">
-                        Recorded by
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-white/5">
-                    {data.expenses.map((e) => (
-                      <tr
-                        key={e.id}
-                        className="transition-colors hover:bg-slate-50/70 dark:hover:bg-white/[0.03]"
-                      >
-                        <td className="whitespace-nowrap px-5 py-3 tabular-nums text-slate-500 dark:text-slate-400">
-                          {fmtDT(e.created_at)}
-                        </td>
-                        <td className="max-w-56 truncate px-4 py-3 font-medium">
-                          {e.description || (
-                            <span className="font-normal text-slate-300 dark:text-slate-600">
-                              —
-                            </span>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 text-slate-500 dark:text-slate-400">
-                          {e.branch_name ?? "—"}
-                        </td>
-                        <td className="px-4 py-3">
-                          <Badge tone="slate">{e.mode}</Badge>
-                        </td>
-                        <td className="px-4 py-3 text-right font-semibold tabular-nums text-rose-600 dark:text-rose-400">
+              <>
+                {/* Mobile: compact cards */}
+                <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
+                  {data.expenses.map((e) => (
+                    <li key={e.id} className="px-4 py-3.5">
+                      <div className="flex items-center gap-2">
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-sm font-semibold">
+                            {e.description || (
+                              <span className="font-normal text-slate-300 dark:text-slate-600">
+                                —
+                              </span>
+                            )}
+                          </p>
+                          <p className="text-xs text-slate-400">
+                            {fmtDT(e.created_at)}
+                          </p>
+                        </div>
+                        <Badge tone="slate">{e.mode}</Badge>
+                        <span className="shrink-0 font-semibold tabular-nums text-rose-600 dark:text-rose-400">
                           {fmtNum(e.amount)}
-                        </td>
-                        <td className="max-w-40 truncate px-5 py-3 text-slate-500 dark:text-slate-400">
-                          {e.created_by_name ?? "—"}
-                        </td>
+                        </span>
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-slate-400">
+                        <span>{e.branch_name ?? "—"}</span>
+                        {e.created_by_name && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="truncate">
+                              {e.created_by_name}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+
+                {/* Tablet / desktop: table */}
+                <div className="hidden overflow-x-auto scroll-slim sm:block">
+                  <table className="w-full min-w-[44rem] text-left text-sm">
+                    <thead>
+                      <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
+                        <th className="px-5 py-3 font-semibold">Date</th>
+                        <th className="px-4 py-3 font-semibold">
+                          Description
+                        </th>
+                        <th className="px-4 py-3 font-semibold">Branch</th>
+                        <th className="px-4 py-3 font-semibold">Mode</th>
+                        <th className="px-4 py-3 text-right font-semibold">
+                          Amount
+                        </th>
+                        <th className="px-5 py-3 font-semibold">
+                          Recorded by
+                        </th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+                      {data.expenses.map((e) => (
+                        <tr
+                          key={e.id}
+                          className="transition-colors hover:bg-slate-50/70 dark:hover:bg-white/[0.03]"
+                        >
+                          <td className="whitespace-nowrap px-5 py-3 tabular-nums text-slate-500 dark:text-slate-400">
+                            {fmtDT(e.created_at)}
+                          </td>
+                          <td className="max-w-56 truncate px-4 py-3 font-medium">
+                            {e.description || (
+                              <span className="font-normal text-slate-300 dark:text-slate-600">
+                                —
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 text-slate-500 dark:text-slate-400">
+                            {e.branch_name ?? "—"}
+                          </td>
+                          <td className="px-4 py-3">
+                            <Badge tone="slate">{e.mode}</Badge>
+                          </td>
+                          <td className="px-4 py-3 text-right font-semibold tabular-nums text-rose-600 dark:text-rose-400">
+                            {fmtNum(e.amount)}
+                          </td>
+                          <td className="max-w-40 truncate px-5 py-3 text-slate-500 dark:text-slate-400">
+                            {e.created_by_name ?? "—"}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
           </Card>
         </div>

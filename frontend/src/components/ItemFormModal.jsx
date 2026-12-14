@@ -210,12 +210,12 @@ export default function ItemFormModal({
   if (!open) return null;
 
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div className="fixed inset-x-0 top-0 z-50 flex h-dvh items-center justify-center p-4">
       <div
         className="absolute inset-0 bg-slate-950/50 backdrop-blur-sm"
         onClick={onClose}
       />
-      <div className="scroll-slim relative max-h-[90vh] w-full max-w-lg animate-menu-pop overflow-y-auto">
+      <div className="scroll-slim relative max-h-[90dvh] w-full max-w-lg animate-menu-pop overflow-y-auto">
         <Card>
           <div className="flex items-center justify-between border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
             <div className="flex items-center gap-2.5">
@@ -358,7 +358,7 @@ export default function ItemFormModal({
 
             <Toggle
               label="Track stock"
-              hint="Keep track of the quantity in stock"
+              hint="Stop sales and stock-outs when the item runs out of stock"
               checked={trackStock}
               onChange={onTrackStockChange}
             />

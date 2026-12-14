@@ -1,6 +1,7 @@
 from decimal import Decimal
 
 from django.db import transaction
+from django.utils import timezone
 from rest_framework import serializers
 
 from .models import (
@@ -18,6 +19,7 @@ from .models import (
     StoreRequestLine,
     Supplier,
     TradeParty,
+    stock_settings,
 )
 from .utils import optimize_item_image
 
@@ -288,16 +290,16 @@ class StoreItemSerializer(serializers.ModelSerializer):
                 )
         else:
             attrs["low_stock_level"] = None
-        if track_stock:
-            if track_serials:
-                attrs["stock_qty"] = None
-            elif (
-                attrs.get("stock_qty") is None
-                and getattr(self.instance, "stock_qty", None) is None
-            ):
-                attrs["stock_qty"] = 0
-        else:
+        # track_stock only controls whether sales/usage are blocked at
+        # zero — every item keeps a running stock_qty (serial-tracked
+        # items derive theirs from the serial rows instead).
+        if track_serials:
             attrs["stock_qty"] = None
+        elif (
+            attrs.get("stock_qty") is None
+            and getattr(self.instance, "stock_qty", None) is None
+        ):
+            attrs["stock_qty"] = 0
         return attrs
 
     @staticmethod
@@ -554,6 +556,13 @@ class StockMovementSerializer(serializers.ModelSerializer):
     created_by_name = serializers.CharField(
         source="created_by.full_name", read_only=True
     )
+    edited_by_name = serializers.CharField(
+        source="edited_by.full_name", read_only=True
+    )
+    is_edited = serializers.SerializerMethodField()
+
+    def get_is_edited(self, obj):
+        return obj.edited_at is not None
 
     class Meta:
         model = StockMovement
@@ -578,6 +587,9 @@ class StockMovementSerializer(serializers.ModelSerializer):
             "trade_party_name",
             "trade_party_contact",
             "created_by_name",
+            "edited_by_name",
+            "edited_at",
+            "is_edited",
             "created_at",
         ]
 
@@ -681,10 +693,6 @@ class StockMovementBatchSerializer(serializers.Serializer):
                     {"lines": f'"{item.name}" appears more than once.'}
                 )
             seen.add(item.pk)
-            if not item.track_stock:
-                raise serializers.ValidationError(
-                    {"lines": f'"{item.name}" does not track stock.'}
-                )
             if item.track_serials:
                 raise serializers.ValidationError(
                     {
@@ -695,8 +703,10 @@ class StockMovementBatchSerializer(serializers.Serializer):
                 raise serializers.ValidationError(
                     {"lines": f'"{item.name}" is suspended.'}
                 )
-            if kind != StockMovement.Kind.STOCK_IN and line["qty"] > (
-                item.stock_qty or 0
+            if (
+                kind != StockMovement.Kind.STOCK_IN
+                and item.track_stock
+                and line["qty"] > (item.stock_qty or 0)
             ):
                 raise serializers.ValidationError(
                     {
@@ -707,17 +717,36 @@ class StockMovementBatchSerializer(serializers.Serializer):
                     }
                 )
 
+        # Per-section stock settings decide which optional details are
+        # REQUIRED / OPTIONAL / OFF (hidden — never required).
+        sec_cfg = {}
+
+        def cfg(item):
+            if item.section not in sec_cfg:
+                sec_cfg[item.section] = stock_settings(item.section)
+            return sec_cfg[item.section]
+
+        def required(field):
+            return any(cfg(l["item"])[field] == "REQUIRED" for l in lines)
+
+        def hidden(field):
+            return all(cfg(l["item"])[field] == "OFF" for l in lines)
+
         if kind == StockMovement.Kind.STOCK_IN:
-            if not attrs.get("supplier"):
-                raise serializers.ValidationError(
-                    {"supplier": "Enter the supplier's details."}
-                )
-            if "paid" not in attrs:
-                raise serializers.ValidationError(
-                    {"paid": "Select whether the supplier was paid."}
-                )
+            if required("supplier"):
+                if not attrs.get("supplier"):
+                    raise serializers.ValidationError(
+                        {"supplier": "Enter the supplier's details."}
+                    )
+                if "paid" not in attrs:
+                    raise serializers.ValidationError(
+                        {"paid": "Select whether the supplier was paid."}
+                    )
             for line in lines:
-                if line.get("buying_price") is None:
+                if (
+                    cfg(line["item"])["buying_price"] == "REQUIRED"
+                    and line.get("buying_price") is None
+                ):
                     raise serializers.ValidationError(
                         {
                             "lines": (
@@ -729,7 +758,9 @@ class StockMovementBatchSerializer(serializers.Serializer):
             attrs["trade_reason"] = None
             attrs["trade_party"] = None
         elif kind == StockMovement.Kind.STOCK_OUT:
-            if not (attrs.get("reason") or "").strip():
+            if required("stock_out_reason") and not (
+                attrs.get("reason") or ""
+            ).strip():
                 raise serializers.ValidationError(
                     {"reason": "Enter the reason for the stock out."}
                 )
@@ -757,9 +788,12 @@ class StockMovementBatchSerializer(serializers.Serializer):
                     {"trade_reason": "Select the reason for the trade."}
                 )
             if (
-                attrs["trade_reason"] == StockMovement.TradeReason.OTHER
-                and not attrs.get("trade_party")
-            ):
+                required("trade_party")
+                or (
+                    attrs["trade_reason"] == StockMovement.TradeReason.OTHER
+                    and not hidden("trade_party")
+                )
+            ) and not attrs.get("trade_party"):
                 raise serializers.ValidationError(
                     {
                         "trade_party": (
@@ -788,7 +822,7 @@ class StockMovementBatchSerializer(serializers.Serializer):
                 qty if is_in else -qty
             )
             update_fields = ["stock_qty"]
-            if is_in:
+            if is_in and line.get("buying_price") is not None:
                 item.last_buying_price = line["buying_price"]
                 update_fields.append("last_buying_price")
             item.save(update_fields=update_fields)
@@ -826,6 +860,209 @@ class StockMovementBatchSerializer(serializers.Serializer):
                 )
             )
         return movements
+
+
+class StockMovementUpdateSerializer(serializers.Serializer):
+    """Edit the details of an existing movement — requires the 6-digit
+    code of an approved user, recorded on `edited_by`/`edited_at`. A qty
+    change re-balances the item's stock by the difference."""
+
+    code = serializers.CharField(write_only=True)
+    qty = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        min_value=Decimal("0.01"),
+        required=False,
+    )
+    buying_price = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        required=False,
+        allow_null=True,
+        min_value=Decimal("0"),
+    )
+    supplier = PartyInputSerializer(required=False)
+    paid = serializers.BooleanField(required=False)
+    reason = serializers.CharField(
+        required=False, allow_blank=True, max_length=255
+    )
+    money_returned = serializers.BooleanField(required=False)
+    returned_amount = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        required=False,
+        allow_null=True,
+        min_value=Decimal("0"),
+    )
+    trade_reason = serializers.ChoiceField(
+        choices=StockMovement.TradeReason.choices, required=False
+    )
+    trade_party = PartyInputSerializer(required=False, allow_null=True)
+
+    def validate(self, attrs):
+        mv = self.instance
+        kind = mv.kind
+        self._actor = user_from_code(attrs.pop("code", None))
+
+        qty = attrs.get("qty", mv.qty)
+        item = mv.item
+        if qty != mv.qty and item.track_serials:
+            raise serializers.ValidationError(
+                {
+                    "qty": (
+                        f'"{item.name}" is tracked by serial numbers — '
+                        "the quantity cannot be edited."
+                    )
+                }
+            )
+        if item.track_stock and kind in (
+            StockMovement.Kind.STOCK_OUT,
+            StockMovement.Kind.TRADE_OUT,
+            StockMovement.Kind.TRANSFER,
+        ):
+            delta = qty - mv.qty
+            if delta > (item.stock_qty or Decimal("0")):
+                raise serializers.ValidationError(
+                    {
+                        "qty": (
+                            f'Not enough stock for "{item.name}" '
+                            f"(available {item.stock_qty or 0})."
+                        )
+                    }
+                )
+
+        cfg = stock_settings(item.section)
+
+        if kind == StockMovement.Kind.STOCK_IN:
+            if cfg["supplier"] == "REQUIRED":
+                if not attrs.get("supplier") and not mv.supplier_id:
+                    raise serializers.ValidationError(
+                        {"supplier": "Enter the supplier's details."}
+                    )
+                paid = attrs.get("paid", mv.paid)
+                if paid is None:
+                    raise serializers.ValidationError(
+                        {"paid": "Select whether the supplier was paid."}
+                    )
+            if (
+                cfg["buying_price"] == "REQUIRED"
+                and attrs.get("buying_price", mv.buying_price) is None
+            ):
+                raise serializers.ValidationError(
+                    {"buying_price": "Enter the buying price."}
+                )
+        elif kind == StockMovement.Kind.STOCK_OUT:
+            if cfg["stock_out_reason"] == "REQUIRED" and not (
+                attrs.get("reason", mv.reason) or ""
+            ).strip():
+                raise serializers.ValidationError(
+                    {"reason": "Enter the reason for the stock out."}
+                )
+            returned = attrs.get("money_returned", mv.money_returned)
+            if returned is None:
+                raise serializers.ValidationError(
+                    {"money_returned": "Select whether money was returned."}
+                )
+            if returned and not attrs.get(
+                "returned_amount", mv.returned_amount
+            ):
+                raise serializers.ValidationError(
+                    {
+                        "returned_amount": (
+                            "Enter the amount that was returned."
+                        )
+                    }
+                )
+        elif kind == StockMovement.Kind.TRADE_OUT:
+            trade_reason = attrs.get("trade_reason", mv.trade_reason)
+            if not trade_reason:
+                raise serializers.ValidationError(
+                    {"trade_reason": "Select the reason for the trade."}
+                )
+            if (
+                cfg["trade_party"] != "OFF"
+                and (
+                    cfg["trade_party"] == "REQUIRED"
+                    or trade_reason == StockMovement.TradeReason.OTHER
+                )
+                and not attrs.get("trade_party")
+                and not mv.trade_party_id
+            ):
+                raise serializers.ValidationError(
+                    {
+                        "trade_party": (
+                            "Enter the details of the person who picked "
+                            "the items."
+                        )
+                    }
+                )
+        return attrs
+
+    @transaction.atomic
+    def update(self, mv, attrs):
+        item = mv.item
+        kind = mv.kind
+        item_fields = set()
+
+        new_qty = attrs.get("qty", mv.qty)
+        delta = new_qty - mv.qty
+        if delta:
+            if kind in (
+                StockMovement.Kind.STOCK_IN,
+                StockMovement.Kind.PRODUCED,
+            ):
+                item.stock_qty = (item.stock_qty or Decimal("0")) + delta
+            else:
+                item.stock_qty = (item.stock_qty or Decimal("0")) - delta
+            item_fields.add("stock_qty")
+        mv.qty = new_qty
+
+        if "reason" in attrs and kind != StockMovement.Kind.STOCK_IN:
+            mv.reason = attrs["reason"].strip().upper()
+
+        if kind == StockMovement.Kind.STOCK_IN:
+            mv.buying_price = attrs.get("buying_price", mv.buying_price)
+            mv.paid = attrs.get("paid", mv.paid)
+            if "supplier" in attrs:
+                mv.supplier = _resolve_party(Supplier, attrs["supplier"])
+            if mv.buying_price is not None:
+                # Keep the item's last buying price honest — only update
+                # it when this is still the latest priced stock-in.
+                latest = (
+                    StockMovement.objects.filter(
+                        item=item,
+                        kind=StockMovement.Kind.STOCK_IN,
+                        buying_price__isnull=False,
+                    )
+                    .exclude(pk=mv.pk)
+                    .order_by("-created_at", "-pk")
+                    .first()
+                )
+                if latest is None or latest.created_at <= mv.created_at:
+                    item.last_buying_price = mv.buying_price
+                    item_fields.add("last_buying_price")
+        elif kind == StockMovement.Kind.STOCK_OUT:
+            mv.money_returned = attrs.get(
+                "money_returned", mv.money_returned
+            )
+            mv.returned_amount = (
+                attrs.get("returned_amount", mv.returned_amount)
+                if mv.money_returned
+                else None
+            )
+        elif kind == StockMovement.Kind.TRADE_OUT:
+            mv.trade_reason = attrs.get("trade_reason", mv.trade_reason)
+            if "trade_party" in attrs:
+                mv.trade_party = _resolve_party(
+                    TradeParty, attrs["trade_party"]
+                )
+
+        if item_fields:
+            item.save(update_fields=list(item_fields))
+        mv.edited_by = self._actor
+        mv.edited_at = timezone.now()
+        mv.save()
+        return mv
 
 
 def user_from_code(code):
@@ -1017,7 +1254,7 @@ class StoreRequestSerializer(serializers.ModelSerializer):
                     f'"{item.name}" appears more than once.'
                 )
             seen.add(item.pk)
-            if not item.track_stock or item.track_serials:
+            if item.track_serials:
                 raise serializers.ValidationError(
                     f'"{item.name}" cannot be requested from the store.'
                 )
@@ -1075,13 +1312,6 @@ class StockTakeCreateSerializer(serializers.Serializer):
     physical_qty = serializers.DecimalField(
         max_digits=12, decimal_places=2, min_value=Decimal("0")
     )
-
-    def validate_item(self, item):
-        if not item.track_stock:
-            raise serializers.ValidationError(
-                f'"{item.name}" does not track stock.'
-            )
-        return item
 
     def create(self, validated_data):
         item = validated_data["item"]

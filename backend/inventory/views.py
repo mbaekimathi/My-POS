@@ -1,6 +1,7 @@
 import logging
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
+from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.db.models import Count, Max, Q, Sum
 from django.http import FileResponse, Http404
@@ -18,12 +19,16 @@ from .models import (
     Requisition,
     RequisitionLine,
     Section,
+    STOCK_FIELD_MODES,
+    STOCK_SETTINGS_DEFAULTS,
     StockMovement,
+    StockSettings,
     StockTake,
     StoreItem,
     StoreRequest,
     Supplier,
     TradeParty,
+    stock_settings,
 )
 from .serializers import (
     ItemCategorySerializer,
@@ -31,6 +36,7 @@ from .serializers import (
     RequisitionSerializer,
     StockMovementBatchSerializer,
     StockMovementSerializer,
+    StockMovementUpdateSerializer,
     StockTakeCreateSerializer,
     StockTakeSerializer,
     StoreItemSerializer,
@@ -275,7 +281,6 @@ class ItemTrackStockView(APIView):
                     track_serials=False,
                     low_stock_alert=False,
                     low_stock_level=None,
-                    stock_qty=None,
                     updated_by=actor,
                 )
                 ItemSerial.objects.filter(item_id__in=item_ids).delete()
@@ -384,11 +389,10 @@ class ProductionRunView(APIView):
 
         movements = []
         for item, qty, links in lines:
-            # Untracked items still log usage/production movements (the
-            # report reads those) — only tracked items move stock_qty.
-            if item.track_stock:
-                item.stock_qty = (item.stock_qty or Decimal("0")) - qty
-                item.save(update_fields=["stock_qty"])
+            # track_stock only gates the not-enough-stock check above —
+            # every item keeps a running balance, even into the negative.
+            item.stock_qty = (item.stock_qty or Decimal("0")) - qty
+            item.save(update_fields=["stock_qty"])
             movements.append(
                 StockMovement.objects.create(
                     item=item,
@@ -403,9 +407,8 @@ class ProductionRunView(APIView):
                 produced = (qty * link.yield_qty).quantize(
                     Decimal("0.01"), rounding=ROUND_HALF_UP
                 )
-                if ci.track_stock:
-                    ci.stock_qty = (ci.stock_qty or Decimal("0")) + produced
-                    ci.save(update_fields=["stock_qty"])
+                ci.stock_qty = (ci.stock_qty or Decimal("0")) + produced
+                ci.save(update_fields=["stock_qty"])
                 movements.append(
                     StockMovement.objects.create(
                         item=ci,
@@ -415,6 +418,79 @@ class ProductionRunView(APIView):
                         created_by=request.user,
                     )
                 )
+        return Response(
+            StockMovementSerializer(movements, many=True).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class ProductionStockInView(APIView):
+    """Stock produced portions straight into counter items — the manual
+    counterpart of a production run (no shelf items are consumed).
+    Requires the 6-digit code of an approved user, recorded as
+    `created_by` on each PRODUCED movement."""
+
+    permission_classes = [SectionAccess("production")]
+
+    @transaction.atomic
+    def post(self, request):
+        actor = user_from_code(request.data.get("code"))
+        note = str(request.data.get("note") or "").strip().upper()[:200]
+        raw = request.data.get("lines")
+        if not isinstance(raw, list) or not raw:
+            return Response(
+                {"lines": "Enter a quantity for at least one item."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        lines = []
+        seen = set()
+        errors = []
+        for entry in raw:
+            try:
+                item_id = int(entry.get("item"))
+                qty = Decimal(str(entry.get("qty")))
+            except (TypeError, ValueError, InvalidOperation):
+                errors.append("Each line needs an item and a quantity.")
+                continue
+            if qty <= 0:
+                continue
+            item = StoreItem.objects.filter(pk=item_id).first()
+            if item is None:
+                errors.append("A selected counter item no longer exists.")
+                continue
+            if item.pk in seen:
+                errors.append(f'"{item.name}" appears more than once.')
+                continue
+            seen.add(item.pk)
+            if item.section != Section.COUNTER:
+                errors.append(f'"{item.name}" is not a counter item.')
+            elif item.track_serials:
+                errors.append(
+                    f'"{item.name}" is tracked by serial numbers.'
+                )
+            elif item.is_suspended:
+                errors.append(f'"{item.name}" is suspended.')
+            lines.append((item, qty))
+        if errors:
+            return Response(
+                {"lines": errors}, status=status.HTTP_400_BAD_REQUEST
+            )
+
+        reason = "PRODUCTION STOCK IN" + (f" — {note}" if note else "")
+        movements = []
+        for item, qty in lines:
+            item.stock_qty = (item.stock_qty or Decimal("0")) + qty
+            item.save(update_fields=["stock_qty"])
+            movements.append(
+                StockMovement.objects.create(
+                    item=item,
+                    kind=StockMovement.Kind.PRODUCED,
+                    qty=qty,
+                    reason=reason,
+                    created_by=actor,
+                )
+            )
         return Response(
             StockMovementSerializer(movements, many=True).data,
             status=status.HTTP_201_CREATED,
@@ -523,6 +599,27 @@ class ProductionReportView(APIView):
             for r in sold_qs.values("item").annotate(qty=Sum("qty"))
         }
 
+        # Portion sales per shelf item — linked counter-item sales summed
+        # per shelf item, both as raw portions and converted back to shelf
+        # units (1 shelf unit -> yield_qty portions). Portion sales don't
+        # move shelf stock directly (production runs do), so they stay out
+        # of the usage/variation maths.
+        portions = {}
+        sold_equiv = {}
+        for link in ProductionLink.objects.values(
+            "shelf_item", "counter_item", "yield_qty"
+        ):
+            qty_sold = sold.get(link["counter_item"])
+            if not qty_sold:
+                continue
+            sid = link["shelf_item"]
+            portions[sid] = portions.get(sid, Decimal("0")) + qty_sold
+            if link["yield_qty"]:
+                sold_equiv[sid] = (
+                    sold_equiv.get(sid, Decimal("0"))
+                    + qty_sold / link["yield_qty"]
+                )
+
         # Production-link counts per item (either side of the link).
         linked = {}
         for row in ProductionLink.objects.values(
@@ -552,12 +649,10 @@ class ProductionReportView(APIView):
             closing = (item.stock_qty or zero) - after.get(item.id, zero)
             # Implied stock on hand before any recorded movement —
             # worked back from the live balance, as in StockReportView.
-            opening = (
-                closing - traded_in - produced + usage + pos_out
-                if item.track_stock
-                else None
-            )
-            total = (opening or zero) + traded_in + produced
+            # Every item keeps a running balance (untracked ones may go
+            # negative), so these are always computable.
+            opening = closing - traded_in - produced + usage + pos_out
+            total = opening + traded_in + produced
             data.append(
                 {
                     "id": item.id,
@@ -574,12 +669,10 @@ class ProductionReportView(APIView):
                     "total": total,
                     "usage": usage,
                     "sold": sold_qty,
-                    "variation": (
-                        total - usage - sold_qty - closing
-                        if item.track_stock
-                        else None
-                    ),
-                    "closing": closing if item.track_stock else None,
+                    "portions": portions.get(item.id, zero),
+                    "sold_equiv": sold_equiv.get(item.id, zero),
+                    "variation": total - usage - sold_qty - closing,
+                    "closing": closing,
                     "produced_events": t.get("prod_events") or 0,
                     "used_events": t.get("used_events") or 0,
                     "last_activity": t.get("last"),
@@ -611,6 +704,50 @@ class SupplierListCreateView(_PartyListCreateView):
 class TradePartyListCreateView(_PartyListCreateView):
     model = TradeParty
     serializer_class = TradePartySerializer
+
+
+class StockSettingsView(APIView):
+    """Global per-section stock-form settings, edited from the
+    counter/shelf item management pages. PATCH merges only the
+    sections sent."""
+
+    permission_classes = [SectionAccess("store")]
+
+    def get(self, request):
+        return Response({"settings": stock_settings()})
+
+    def patch(self, request):
+        if request.user.is_branch_role:
+            raise PermissionDenied(
+                "Only company staff can edit the stock settings."
+            )
+        data = request.data.get("settings")
+        if not isinstance(data, dict):
+            return Response(
+                {"settings": ["Settings must be an object."]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        obj = StockSettings.get()
+        stored = obj.data if isinstance(obj.data, dict) else {}
+        for sec in Section.values:
+            saved = data.get(sec)
+            if not isinstance(saved, dict):
+                continue
+            cleaned = {
+                k: v
+                for k, v in saved.items()
+                if k in STOCK_SETTINGS_DEFAULTS and v in STOCK_FIELD_MODES
+            }
+            if cleaned:
+                existing = stored.get(sec)
+                stored[sec] = {
+                    **(existing if isinstance(existing, dict) else {}),
+                    **cleaned,
+                }
+        obj.data = stored
+        obj.updated_by = request.user
+        obj.save()
+        return Response({"settings": stock_settings()})
 
 
 class StockMovementListCreateView(APIView):
@@ -657,6 +794,36 @@ class StockMovementListCreateView(APIView):
         )
 
 
+class StockMovementDetailView(APIView):
+    """Retrieve or edit a single movement. Edits require the 6-digit
+    code of an approved user (see StockMovementUpdateSerializer)."""
+
+    permission_classes = [SectionAccess("store")]
+
+    def get_object(self, pk):
+        try:
+            return StockMovement.objects.select_related(
+                "item", "supplier", "trade_party", "created_by", "edited_by"
+            ).get(pk=pk)
+        except StockMovement.DoesNotExist:
+            raise Http404
+
+    def get(self, request, pk):
+        return Response(StockMovementSerializer(self.get_object(pk)).data)
+
+    def patch(self, request, pk):
+        mv = self.get_object(pk)
+        serializer = StockMovementUpdateSerializer(
+            mv,
+            data=request.data,
+            partial=True,
+            context={"request": request},
+        )
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(StockMovementSerializer(mv).data)
+
+
 class StockReportView(APIView):
     permission_classes = [SectionAccess("store")]
 
@@ -695,10 +862,8 @@ class StockReportView(APIView):
             .annotate(total=Sum("qty"))
         }
 
-        items = (
-            StoreItem.objects.filter(track_stock=True)
-            .select_related("category")
-            .order_by("section", "category__name", "name")
+        items = StoreItem.objects.select_related("category").order_by(
+            "section", "category__name", "name"
         )
         zero = Decimal("0")
         data = []
@@ -737,6 +902,7 @@ class StockReportView(APIView):
                     "category": item.category.name,
                     "unit_of_measure": item.unit_of_measure,
                     "is_suspended": item.is_suspended,
+                    "track_stock": item.track_stock,
                     "track_serials": item.track_serials,
                     "low_stock_alert": item.low_stock_alert,
                     "low_stock_level": item.low_stock_level,
@@ -838,11 +1004,13 @@ class StoreRequestApproveView(_StoreRequestActionView):
         errors = []
         for line in req.lines.all():
             item = line.item
-            if not item.track_stock or item.track_serials:
+            if item.track_serials:
                 errors.append(f'"{item.name}" cannot be issued from the store.')
             elif item.is_suspended:
                 errors.append(f'"{item.name}" is suspended.')
-            elif line.qty > (item.stock_qty or Decimal("0")):
+            elif item.track_stock and line.qty > (
+                item.stock_qty or Decimal("0")
+            ):
                 errors.append(
                     f'Not enough stock for "{item.name}" '
                     f"(available {item.stock_qty or 0})."

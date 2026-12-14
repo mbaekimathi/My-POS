@@ -123,7 +123,11 @@ export default function Receipts() {
               Every point-of-sale receipt — click one to confirm its payment.
             </p>
           </div>
-          <Button variant="secondary" onClick={() => setScanOpen(true)}>
+          <Button
+            variant="secondary"
+            className="w-full sm:w-auto"
+            onClick={() => setScanOpen(true)}
+          >
             <ScanBarcode className="h-4 w-4" />
             Scan to confirm
           </Button>
@@ -131,7 +135,7 @@ export default function Receipts() {
             <select
               value={status}
               onChange={(e) => setStatus(e.target.value)}
-              className={selectCls}
+              className={`${selectCls} w-full sm:w-auto`}
               aria-label="Filter by payment status"
             >
               <option value="">All statuses</option>
@@ -143,7 +147,7 @@ export default function Receipts() {
           <select
             value={branch}
             onChange={(e) => setBranch(e.target.value)}
-            className={selectCls}
+            className={`${selectCls} w-full sm:w-auto`}
             aria-label="Filter by branch"
           >
             <option value="">All branches</option>
@@ -197,7 +201,50 @@ export default function Receipts() {
           </Card>
         ) : (
           <Card className="overflow-hidden p-0">
-            <div className="overflow-x-auto scroll-slim">
+            {/* Mobile: compact cards — fits the screen, no sideways scroll */}
+            <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
+              {visible.map((r) => (
+                <li
+                  key={r.id}
+                  onClick={() => setSelected(r.id)}
+                  className="cursor-pointer px-4 py-3.5 transition-colors hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
+                >
+                  <div className="flex items-center gap-2">
+                    <p className="font-display text-sm font-bold">
+                      {r.receipt_no}
+                    </p>
+                    <Badge tone={KIND_TONES[r.kind] ?? "slate"}>
+                      {r.kind}
+                    </Badge>
+                    <span className="ml-auto font-semibold tabular-nums">
+                      {fmtNum(r.total)}
+                    </span>
+                    <ChevronRight className="h-4 w-4 shrink-0 text-slate-300 dark:text-slate-600" />
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-slate-400">
+                    <span className="truncate">{r.branch_name}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{fmtDT(r.created_at)}</span>
+                    {r.served_by_name && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="truncate">{r.served_by_name}</span>
+                      </>
+                    )}
+                  </div>
+                  <div className="mt-1.5">
+                    <PaymentStatusBadge
+                      kind={r.kind}
+                      status={r.payment_status}
+                      cancelled={r.is_cancelled}
+                    />
+                  </div>
+                </li>
+              ))}
+            </ul>
+
+            {/* Tablet / desktop: table */}
+            <div className="hidden overflow-x-auto scroll-slim sm:block">
               <table className="w-full min-w-[55rem] text-sm">
                 <thead>
                   <tr className="border-b border-slate-200/80 bg-slate-50/60 text-left text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">

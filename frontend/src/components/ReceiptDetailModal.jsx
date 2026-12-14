@@ -91,7 +91,7 @@ function Zigzag({ flip = false }) {
       viewBox="0 0 100 8"
       preserveAspectRatio="none"
       aria-hidden
-      className={`block h-2 w-full text-white ${flip ? "rotate-180" : ""}`}
+      className={`block h-2 w-full shrink-0 text-white ${flip ? "rotate-180" : ""}`}
     >
       <polygon points={points} fill="currentColor" />
     </svg>
@@ -274,7 +274,7 @@ export default function ReceiptDetailModal({ saleId, onClose, onChanged }) {
       : null;
 
   return createPortal(
-    <div className="fixed inset-0 z-[70] flex items-center justify-center p-4">
+    <div className="fixed inset-x-0 top-0 z-[70] flex h-dvh items-center justify-center p-4">
       <div
         className="absolute inset-0 bg-slate-950/60 backdrop-blur-sm"
         onClick={onClose}
@@ -289,7 +289,7 @@ export default function ReceiptDetailModal({ saleId, onClose, onChanged }) {
           <X className="h-4 w-4" />
         </button>
 
-        <div className="scroll-slim max-h-[94vh] overflow-y-auto">
+        <div className="scroll-slim flex max-h-[94dvh] flex-col overflow-y-auto">
           {loading && !sale ? (
             <Card className="flex justify-center py-16">
               <Spinner />
@@ -300,11 +300,166 @@ export default function ReceiptDetailModal({ saleId, onClose, onChanged }) {
             </Card>
           ) : sale ? (
             <>
+              {/* ---------- confirm payment ---------- */}
+              {!sale.is_cancelled && payable && balance > 0 && (
+                <Card className="mb-3 shrink-0 p-4">
+                  <h3 className="font-display text-sm font-semibold">
+                    Confirm payment
+                  </h3>
+                  <form onSubmit={submit} className="mt-3 space-y-3">
+                    <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+                      {modes.map(({ key, label, icon: Icon }) => (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => setMode(key)}
+                          className={`flex items-center justify-center gap-1.5 rounded-xl border px-2 py-2 text-xs font-semibold transition-all ${
+                            activeMode === key
+                              ? "border-indigo-500 bg-indigo-50 text-indigo-700 ring-2 ring-indigo-500/20 dark:border-indigo-400 dark:bg-indigo-500/10 dark:text-indigo-300"
+                              : "border-slate-200 text-slate-500 hover:border-slate-300 hover:text-slate-700 dark:border-white/10 dark:text-slate-400 dark:hover:border-white/20 dark:hover:text-slate-200"
+                          }`}
+                        >
+                          <Icon className="h-3.5 w-3.5" />
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {activeMode !== "MULTIPLE" &&
+                      paymentDetailText(
+                        bcfg.payment_details,
+                        activeMode
+                      ) && (
+                        <p className="text-[11px] font-semibold text-slate-400">
+                          Pay to:{" "}
+                          {paymentDetailText(
+                            bcfg.payment_details,
+                            activeMode
+                          )}
+                        </p>
+                      )}
+
+                    {activeMode === "MULTIPLE" ? (
+                      <div className="space-y-3">
+                        {splitModes.map((m) => (
+                          <div
+                            key={m}
+                            className="flex flex-wrap items-end gap-2"
+                          >
+                            <div className="w-20 shrink-0 pb-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                              {MODE_LABELS[m]}
+                              {paymentDetailText(
+                                bcfg.payment_details,
+                                m
+                              ) && (
+                                <span className="block text-[10px] font-normal text-slate-400">
+                                  {paymentDetailText(
+                                    bcfg.payment_details,
+                                    m
+                                  )}
+                                </span>
+                              )}
+                            </div>
+                            <div className="min-w-20 flex-1">
+                              <Input
+                                label="Amount"
+                                name={`split-${m}`}
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                inputMode="decimal"
+                                value={split[m]}
+                                onChange={(e) =>
+                                  setSplit((s) => ({
+                                    ...s,
+                                    [m]: e.target.value,
+                                  }))
+                                }
+                                placeholder="0.00"
+                              />
+                            </div>
+                            {MPESA_MODES.has(m) &&
+                              Number(split[m]) > 0 && (
+                                <div className="min-w-24 flex-1">
+                                  <Input
+                                    label={codeLabel(m)}
+                                    name={`split-code-${m}`}
+                                    value={splitCodes[m]}
+                                    onChange={(e) =>
+                                      setSplitCodes((s) => ({
+                                        ...s,
+                                        [m]: e.target.value.toUpperCase(),
+                                      }))
+                                    }
+                                    placeholder={
+                                      m === "MPESA_PHONE"
+                                        ? "PHONE"
+                                        : "TXN CODE"
+                                    }
+                                    required
+                                  />
+                                </div>
+                              )}
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="space-y-3">
+                        <Input
+                          label="Amount"
+                          name="amount"
+                          type="number"
+                          min="0.01"
+                          max={sale.balance}
+                          step="0.01"
+                          inputMode="decimal"
+                          value={amount}
+                          onChange={(e) => setAmount(e.target.value)}
+                          placeholder="0.00"
+                          hint={`Balance: ${fmtNum(sale.balance)} — enter less for a partial payment.`}
+                          required
+                        />
+                        {MPESA_MODES.has(activeMode) && (
+                          <Input
+                            label={codeLabel(activeMode)}
+                            name="mpesa_code"
+                            value={mpesaCode}
+                            onChange={(e) =>
+                              setMpesaCode(e.target.value.toUpperCase())
+                            }
+                            placeholder={
+                              activeMode === "MPESA_PHONE"
+                                ? "E.G. 0712 345 678"
+                                : "E.G. SH12AB3CD4"
+                            }
+                            required
+                          />
+                        )}
+                      </div>
+                    )}
+
+                    {formError?.message && (
+                      <p className="text-xs font-semibold text-rose-500">
+                        {formError.message}
+                      </p>
+                    )}
+
+                    <Button
+                      type="submit"
+                      loading={submitting}
+                      className="w-full"
+                    >
+                      Record payment
+                    </Button>
+                  </form>
+                </Card>
+              )}
+
               {/* ---------- paper receipt ---------- */}
               <Zigzag />
               <div
                 id="pos-receipt"
-                className={`scroll-slim relative max-h-[62vh] overflow-y-auto bg-white px-5 py-4 font-sans text-[13px] leading-snug text-slate-900 shadow-2xl ${
+                className={`scroll-slim relative min-h-0 shrink overflow-y-auto bg-white px-5 py-4 font-sans text-[13px] leading-snug text-slate-900 shadow-2xl ${
                   bcfg.printer.paper === "58" ? "receipt-58" : ""
                 }`}
               >
@@ -577,7 +732,7 @@ export default function ReceiptDetailModal({ saleId, onClose, onChanged }) {
               <Zigzag flip />
 
               {/* ---------- actions ---------- */}
-              <div className="mt-3 space-y-2.5 pb-1">
+              <div className="mt-3 shrink-0 space-y-2.5 pb-1">
                 <div className="flex gap-2.5">
                   <Button
                     className="flex-1"
@@ -594,160 +749,6 @@ export default function ReceiptDetailModal({ saleId, onClose, onChanged }) {
                     Close
                   </Button>
                 </div>
-
-                {!sale.is_cancelled && payable && balance > 0 && (
-                  <Card className="p-4">
-                    <h3 className="font-display text-sm font-semibold">
-                      Confirm payment
-                    </h3>
-                    <form onSubmit={submit} className="mt-3 space-y-3">
-                      <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
-                        {modes.map(({ key, label, icon: Icon }) => (
-                          <button
-                            key={key}
-                            type="button"
-                            onClick={() => setMode(key)}
-                            className={`flex items-center justify-center gap-1.5 rounded-xl border px-2 py-2 text-xs font-semibold transition-all ${
-                              activeMode === key
-                                ? "border-indigo-500 bg-indigo-50 text-indigo-700 ring-2 ring-indigo-500/20 dark:border-indigo-400 dark:bg-indigo-500/10 dark:text-indigo-300"
-                                : "border-slate-200 text-slate-500 hover:border-slate-300 hover:text-slate-700 dark:border-white/10 dark:text-slate-400 dark:hover:border-white/20 dark:hover:text-slate-200"
-                            }`}
-                          >
-                            <Icon className="h-3.5 w-3.5" />
-                            {label}
-                          </button>
-                        ))}
-                      </div>
-
-                      {activeMode !== "MULTIPLE" &&
-                        paymentDetailText(
-                          bcfg.payment_details,
-                          activeMode
-                        ) && (
-                          <p className="text-[11px] font-semibold text-slate-400">
-                            Pay to:{" "}
-                            {paymentDetailText(
-                              bcfg.payment_details,
-                              activeMode
-                            )}
-                          </p>
-                        )}
-
-                      {activeMode === "MULTIPLE" ? (
-                        <div className="space-y-3">
-                          {splitModes.map((m) => (
-                            <div
-                              key={m}
-                              className="flex flex-wrap items-end gap-2"
-                            >
-                              <div className="w-20 shrink-0 pb-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
-                                {MODE_LABELS[m]}
-                                {paymentDetailText(
-                                  bcfg.payment_details,
-                                  m
-                                ) && (
-                                  <span className="block text-[10px] font-normal text-slate-400">
-                                    {paymentDetailText(
-                                      bcfg.payment_details,
-                                      m
-                                    )}
-                                  </span>
-                                )}
-                              </div>
-                              <div className="min-w-20 flex-1">
-                                <Input
-                                  label="Amount"
-                                  name={`split-${m}`}
-                                  type="number"
-                                  min="0"
-                                  step="0.01"
-                                  inputMode="decimal"
-                                  value={split[m]}
-                                  onChange={(e) =>
-                                    setSplit((s) => ({
-                                      ...s,
-                                      [m]: e.target.value,
-                                    }))
-                                  }
-                                  placeholder="0.00"
-                                />
-                              </div>
-                              {MPESA_MODES.has(m) &&
-                                Number(split[m]) > 0 && (
-                                  <div className="min-w-24 flex-1">
-                                    <Input
-                                      label={codeLabel(m)}
-                                      name={`split-code-${m}`}
-                                      value={splitCodes[m]}
-                                      onChange={(e) =>
-                                        setSplitCodes((s) => ({
-                                          ...s,
-                                          [m]: e.target.value.toUpperCase(),
-                                        }))
-                                      }
-                                      placeholder={
-                                        m === "MPESA_PHONE"
-                                          ? "PHONE"
-                                          : "TXN CODE"
-                                      }
-                                      required
-                                    />
-                                  </div>
-                                )}
-                            </div>
-                          ))}
-                        </div>
-                      ) : (
-                        <div className="space-y-3">
-                          <Input
-                            label="Amount"
-                            name="amount"
-                            type="number"
-                            min="0.01"
-                            max={sale.balance}
-                            step="0.01"
-                            inputMode="decimal"
-                            value={amount}
-                            onChange={(e) => setAmount(e.target.value)}
-                            placeholder="0.00"
-                            hint={`Balance: ${fmtNum(sale.balance)} — enter less for a partial payment.`}
-                            required
-                          />
-                          {MPESA_MODES.has(activeMode) && (
-                            <Input
-                              label={codeLabel(activeMode)}
-                              name="mpesa_code"
-                              value={mpesaCode}
-                              onChange={(e) =>
-                                setMpesaCode(e.target.value.toUpperCase())
-                              }
-                              placeholder={
-                                activeMode === "MPESA_PHONE"
-                                  ? "E.G. 0712 345 678"
-                                  : "E.G. SH12AB3CD4"
-                              }
-                              required
-                            />
-                          )}
-                        </div>
-                      )}
-
-                      {formError?.message && (
-                        <p className="text-xs font-semibold text-rose-500">
-                          {formError.message}
-                        </p>
-                      )}
-
-                      <Button
-                        type="submit"
-                        loading={submitting}
-                        className="w-full"
-                      >
-                        Record payment
-                      </Button>
-                    </form>
-                  </Card>
-                )}
 
                 {!sale.is_cancelled &&
                   payable &&

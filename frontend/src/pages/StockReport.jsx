@@ -113,7 +113,7 @@ export default function StockReport({ section = "COUNTER" }) {
               {sectionName}-Stock Report
             </h2>
             <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-              Opening, movement and closing balances for tracked {sectionName.toLowerCase()} items.
+              Opening, movement and closing balances for {sectionName.toLowerCase()} items.
             </p>
           </div>
         </div>
@@ -133,7 +133,7 @@ export default function StockReport({ section = "COUNTER" }) {
             <div className="grid grid-cols-2 gap-4 lg:grid-cols-3 xl:grid-cols-6">
               <StatCard
                 icon={Package}
-                label="Tracked Items"
+                label="Items"
                 value={visible.length}
                 tone="indigo"
               />
@@ -177,7 +177,7 @@ export default function StockReport({ section = "COUNTER" }) {
               </div>
               {visible.length === 0 ? (
                 <p className="px-6 py-12 text-center text-sm text-slate-400">
-                  No tracked {sectionName.toLowerCase()} items yet.
+                  No {sectionName.toLowerCase()} items yet.
                 </p>
               ) : (
                 <div className="overflow-x-auto scroll-slim">
@@ -214,6 +214,9 @@ export default function StockReport({ section = "COUNTER" }) {
                               </p>
                               {item.is_suspended && (
                                 <Badge tone="rose">SUSPENDED</Badge>
+                              )}
+                              {!item.track_stock && (
+                                <Badge tone="slate">TRACKING OFF</Badge>
                               )}
                             </div>
                             <p className="truncate text-xs text-slate-400">

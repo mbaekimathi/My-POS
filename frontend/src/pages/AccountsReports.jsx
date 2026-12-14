@@ -92,7 +92,7 @@ export default function AccountsReports() {
           <select
             value={branch}
             onChange={(e) => setBranch(e.target.value)}
-            className={selectCls}
+            className={`${selectCls} w-full sm:w-auto`}
             aria-label="Filter by branch"
           >
             <option value="">All branches</option>
@@ -123,7 +123,49 @@ export default function AccountsReports() {
           </Card>
         ) : (
           <Card className="overflow-hidden p-0">
-            <div className="overflow-x-auto scroll-slim">
+            {/* Mobile: compact cards — fits the screen, no sideways scroll */}
+            <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
+              {days.map((d) => (
+                <li
+                  key={d.date}
+                  onClick={() =>
+                    navigate(
+                      `${base}/accounts/reports/${d.date}${
+                        branch ? `?branch=${branch}` : ""
+                      }`
+                    )
+                  }
+                  className="cursor-pointer px-4 py-3.5 transition-colors hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
+                >
+                  <div className="flex items-center gap-2">
+                    <p className="font-display font-bold">{fmtD(d.date)}</p>
+                    <ChevronRight className="ml-auto h-4 w-4 shrink-0 text-slate-300 dark:text-slate-600" />
+                  </div>
+                  <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1">
+                    {COLUMNS.map(([key, label]) => (
+                      <div
+                        key={key}
+                        className="flex items-baseline justify-between gap-2"
+                      >
+                        <dt className="text-xs text-slate-400">{label}</dt>
+                        <dd className="text-xs font-semibold tabular-nums">
+                          {Number(d[key]) ? (
+                            fmtNum(d[key])
+                          ) : (
+                            <span className="text-slate-300 dark:text-slate-600">
+                              —
+                            </span>
+                          )}
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+                </li>
+              ))}
+            </ul>
+
+            {/* Tablet / desktop: table */}
+            <div className="hidden overflow-x-auto scroll-slim sm:block">
               <table className="w-full min-w-[60rem] text-sm">
                 <thead>
                   <tr className="border-b border-slate-200/80 bg-slate-50/60 text-left text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">

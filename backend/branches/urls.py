@@ -17,7 +17,9 @@ from .views import (
     CustomerPrepaymentListCreateView,
     DailyReportDetailView,
     DailyReportListView,
+    DailyReportPdfView,
     ExpenseListCreateView,
+    PosDefaultsView,
     ReceiptCancelView,
     ReceiptDetailView,
     ReceiptListView,
@@ -37,6 +39,11 @@ urlpatterns = [
         "branches/login/",
         BranchSignInView.as_view(),
         name="branch_signin",
+    ),
+    path(
+        "branches/pos-defaults/",
+        PosDefaultsView.as_view(),
+        name="pos_defaults",
     ),
     path(
         "branches/sales-summary/",
@@ -106,6 +113,11 @@ urlpatterns = [
         "reports/daily/",
         DailyReportListView.as_view(),
         name="daily_reports",
+    ),
+    path(
+        "reports/daily/<str:date>/pdf/",
+        DailyReportPdfView.as_view(),
+        name="daily_report_pdf",
     ),
     path(
         "reports/daily/<str:date>/",

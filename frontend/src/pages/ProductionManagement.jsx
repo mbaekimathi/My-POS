@@ -242,9 +242,7 @@ export default function ProductionManagement() {
                         </p>
                         <p className="truncate text-xs text-slate-400">
                           {item.category?.name ?? "UNCATEGORIZED"} ·{" "}
-                          {item.track_stock
-                            ? `${fmtNum(item.stock_qty)} ${item.unit_of_measure} in stock`
-                            : "STOCK NOT TRACKED"}
+                          {`${fmtNum(item.stock_qty)} ${item.unit_of_measure} in stock`}
                         </p>
                       </Link>
                       <div className="shrink-0 text-right">
@@ -320,7 +318,7 @@ export default function ProductionManagement() {
             </ul>
 
             {/* Tablet / desktop: sticky-column matrix */}
-            <div className="scroll-slim hidden max-h-[calc(100vh-7rem)] overflow-auto sm:block">
+            <div className="scroll-slim hidden max-h-[calc(100dvh-7rem)] overflow-auto sm:block">
               <table className="w-full text-left text-sm">
                 <thead>
                   <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
@@ -377,9 +375,7 @@ export default function ProductionManagement() {
                             </p>
                             <p className="truncate text-xs font-normal normal-case tracking-normal text-slate-400">
                               {item.category?.name ?? "UNCATEGORIZED"} ·{" "}
-                              {item.track_stock
-                                ? `${fmtNum(item.stock_qty)} ${item.unit_of_measure} in stock`
-                                : "STOCK NOT TRACKED"}
+                              {`${fmtNum(item.stock_qty)} ${item.unit_of_measure} in stock`}
                             </p>
                           </Link>
                         </td>

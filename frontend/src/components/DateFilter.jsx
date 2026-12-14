@@ -26,9 +26,13 @@ const btnCls = (active) =>
       : "text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
   }`;
 
-export default function DateFilter({ onChange, className = "" }) {
+export default function DateFilter({
+  onChange,
+  className = "",
+  defaultMode = "all",
+}) {
   const [today] = useState(() => iso(new Date()));
-  const [mode, setMode] = useState("all");
+  const [mode, setMode] = useState(defaultMode);
   const [day, setDay] = useState(today);
   const [from, setFrom] = useState(today);
   const [to, setTo] = useState(today);
@@ -67,7 +71,7 @@ export default function DateFilter({ onChange, className = "" }) {
   return (
     <div className={`flex flex-wrap items-center gap-3 ${className}`}>
       <CalendarDays className="h-4 w-4 shrink-0 text-slate-400" />
-      <div className="flex rounded-xl bg-slate-100 p-1 dark:bg-white/5">
+      <div className="flex flex-wrap rounded-xl bg-slate-100 p-1 dark:bg-white/5">
         {MODES.map((m) => (
           <button
             key={m.key}

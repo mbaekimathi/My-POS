@@ -173,7 +173,7 @@ export default function DashboardLayout({ nav, footerNav, title, header, headerA
 
       {/* Mobile sidebar overlay */}
       {open && (
-        <div className="fixed inset-0 z-40 lg:hidden">
+        <div className="fixed inset-x-0 top-0 z-40 h-dvh lg:hidden">
           <div
             className="absolute inset-0 bg-slate-950/50 backdrop-blur-sm"
             onClick={() => setOpen(false)}

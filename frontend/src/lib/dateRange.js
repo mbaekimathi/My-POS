@@ -19,8 +19,8 @@ export function withRange(range, params = new URLSearchParams()) {
  *  `onRange` to <DateFilter onChange={...}/> and depend on `range` in the
  *  fetch callback. Range objects are de-duplicated so identical
  *  selections don't trigger refetches. */
-export function useDateRange() {
-  const [range, setRange] = useState(EMPTY_RANGE);
+export function useDateRange(initial = EMPTY_RANGE) {
+  const [range, setRange] = useState(initial);
   const onRange = useCallback(
     (r) => setRange((p) => (p.from === r.from && p.to === r.to ? p : r)),
     []

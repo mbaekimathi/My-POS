@@ -35,7 +35,7 @@ export default function StoreRequestItemsModal({ request, onClose }) {
   if (!request) return null;
 
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div className="fixed inset-x-0 top-0 z-50 flex h-dvh items-center justify-center p-4">
       <div
         className="absolute inset-0 bg-slate-950/50 backdrop-blur-sm"
         onClick={onClose}

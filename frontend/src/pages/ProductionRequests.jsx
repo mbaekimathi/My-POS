@@ -112,8 +112,7 @@ export default function ProductionRequests() {
         (i.category?.name ?? "").includes(query)
     );
 
-  const canRequest = (i) =>
-    i.track_stock && !i.track_serials && !i.is_suspended;
+  const canRequest = (i) => !i.track_serials && !i.is_suspended;
 
   const lines = items
     .filter((i) => canRequest(i) && Number(qty[i.id]) > 0)
@@ -240,9 +239,7 @@ export default function ProductionRequests() {
                           <div className="mt-1 flex items-center gap-1.5">
                             <Badge tone={st.tone}>{st.label}</Badge>
                             <span className="text-[11px] tabular-nums text-slate-400">
-                              {item.track_stock
-                                ? `${fmtNum(item.stock_qty)} in stock`
-                                : "not tracked"}
+                              {`${fmtNum(item.stock_qty)} in stock`}
                             </span>
                           </div>
                         </div>
@@ -320,7 +317,7 @@ export default function ProductionRequests() {
                             </p>
                           </td>
                           <td className="px-3 py-2.5 text-right font-display font-bold tabular-nums">
-                            {item.track_stock ? fmtNum(item.stock_qty) : "—"}
+                            {fmtNum(item.stock_qty)}
                           </td>
                           <td className="px-3 py-2.5 text-center">
                             <Badge tone={st.tone}>{st.label}</Badge>

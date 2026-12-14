@@ -116,7 +116,13 @@ sessionStorage keys.
 
 The branch dashboard is a POS: item grid + cart → transaction type
 (SALE / CREDIT / QUOTATION / GIFT) → client details → 6-digit code →
-printable receipt. Branch-token endpoints (all under
+printable receipt. The item grid live-updates — `BranchDashboard` polls
+`GET /api/branches/<id>/items/` every 10 s (skipped while the tab is
+hidden, refreshed on focus/visibility return) and merges the fresh items
+into the cart lines + open serial picker, so stock-ins/production/sales
+at other tills appear without a page refresh; non-auth errors are
+swallowed (grid keeps last good data), 401/403 signs the branch out.
+Branch-token endpoints (all under
 `/api/branches/<id>/`, same `IsBranchToken` auth as items):
 
 - `GET clients/?q=` — live client suggestions (name/phone icontains).
@@ -137,7 +143,18 @@ printable receipt. Branch-token endpoints (all under
 preferences. `GET|PATCH /api/branches/<id>/settings/` (`BranchSettingsView`,
 same `IsBranchToken` auth) returns/updates the branch — PATCH partial-updates
 details + `settings` and ignores `password` (password changes stay on the
-staff `PATCH /api/branches/<id>/`). Defaults + merge helper
+staff `PATCH /api/branches/<id>/`). **Global defaults**: the singleton
+`PosDefaultSettings` (migration `0013`) is read/written via
+`GET|PATCH /api/branches/pos-defaults/` (`PosDefaultsView`, staff JWT;
+PATCH rejects branch-role users). `BranchSerializer.to_representation`
+returns `settings` = `merged_pos_settings(branch)` — global defaults
+under the branch's own `pos_settings` — so a branch uses the dashboard
+defaults until it saves custom settings; `Branch.payment_modes` uses the
+same merged view. The Settings link on `/{role}/dashboard`
+(`RoleDashboard` footerNav, non-branch roles only) opens
+`PosSettingsModal` with the `defaults` prop — defaults mode hides the
+Branch-details section and PATCHes the defaults endpoint with the staff
+JWT. Defaults + merge helper
 (`posSettingsOf`), accent palettes (`POS_THEMES`) and the branch-clock
 helpers live in `frontend/src/lib/posSettings.js` — keys: `theme`, `time`
 (`show_clock`/`format`/`utc_offset`), `payment_methods`,
@@ -219,11 +236,12 @@ be sold (serial tracking is blocked on combos). `components` is a
 read/write nested field on `StoreItemSerializer` (`[{item, portions}]`;
 components must be same-section, non-suspended, non-serial-tracked,
 non-combo). Selling a combo deducts `qty` from the combo's own stock
-AND `qty × portions` from each stock-tracked component (`STOCK_OUT`
+AND `qty × portions` from each component (`STOCK_OUT`
 movements `POS …` and `POS … (combo name)`); component stock is allowed
 to go 0/negative — it never blocks a sale. The recipe is snapshotted
 onto `SaleLine.components`; receipt cancellation restores the combo
-stock and component stock from that snapshot. Migration
+stock and component stock for the components that were actually
+deducted (matched by the `POS … (combo name)` movement). Migration
 `inventory/0017` flipped existing combos to `track_stock=True` with
 `stock_qty=0` — stock them in from the Stock page before they sell.
 Frontend: `components/ComboFormModal.jsx`, opened from the "New
@@ -260,6 +278,9 @@ request stock from the store. `GET|POST /api/store-requests/` (any staff JWT;
 Approving validates stock, deducts `stock_qty`, and logs a `TRADE_OUT`
 `StockMovement` with `trade_reason=PRODUCTION` (reason `STORE REQUEST
 STR-####`) — so it appears as "USED" in Production Management activity.
+Only serial-tracked items can't be requested/issued; the insufficient
+stock check applies to stock-tracked items only (untracked go
+negative).
 Frontend: `/{role}/production-management/requests` (`ProductionRequests`,
 send form + history, link in `productionNav`) and
 `/{role}/store-management/requests` (`StoreRequests`, approve/reject +
@@ -282,12 +303,64 @@ whose `to` ends with `/store-management` or `/store-management/requests`
 when the context's pending id-set changes and calls `ctx.refresh()` after
 approve/reject.
 
+### Product stock in (production → counter)
+
+`POST /api/production-stock-in/` (`ProductionStockInView`,
+`SectionAccess("production")`) is the manual counterpart of a production
+run — it stocks produced portions straight into counter items without
+consuming shelf stock. Body `{code, note?, lines:[{item, qty}]}`: `code`
+is verified by `user_from_code` (recorded as `created_by`), each line's
+item must be a non-serial, non-suspended `COUNTER` item;
+`stock_qty` is incremented and a `PRODUCED`
+`StockMovement` is logged with reason `PRODUCTION STOCK IN[ — NOTE]`.
+Frontend: `/{role}/production-management/product-stock-in`
+(`ProductionStockIn.jsx`, link in `productionNav`) — counter item grid +
+qty inputs → `CodePromptModal` for the code; the history table lists
+`/stock-movements/?kind=PRODUCED` filtered by the reason prefix.
+
+### Stock movements
+
+`track_stock` on `StoreItem` is an enforcement toggle, not a counting
+one: **every** item keeps a running `stock_qty` (sales, movements,
+production runs, stock-ins and receipt cancellations all update it, and
+untracked items are allowed to go negative) — the flag only controls
+whether selling/issuing/using is blocked when the balance isn't enough.
+Reports compute opening/closing/variation for all items; untracked rows
+are badged TRACKING OFF. Toggling tracking off keeps `stock_qty` (it
+still clears `track_serials`/low-stock alerts and deletes serial rows).
+
+`GET|POST /api/stock-movements/` (list + batch create via
+`StockMovementBatchSerializer`) feeds the Stock Movement Report
+(`/{role}/store-management/stock-movement-report`, `StockMovementReport.jsx`
+on top of the shared `PdfReport` table). `GET|PATCH
+/api/stock-movements/<id>/` (`StockMovementDetailView` +
+`StockMovementUpdateSerializer`) edits a movement's details — PATCH
+requires `code` (6-digit code of an approved user via `user_from_code`,
+stamped on `edited_by`/`edited_at` → `is_edited`/`edited_by_name` on the
+serializer). Editable per kind: `qty` (re-balances `item.stock_qty` by the
+delta; out-kinds cap the increase at available stock for stock-tracked
+items; serial-tracked items reject qty edits), `buying_price`/`supplier`/`paid` (STOCK_IN — a buying
+price change updates `item.last_buying_price` when it's still the latest
+priced stock-in; supplier/trade-party go through `PartyInputSerializer` +
+`_resolve_party`, so an id keeps the account & updates its contact while a
+bare name find-or-creates), `reason`/`money_returned`/`returned_amount`
+(STOCK_OUT), `trade_reason`/`trade_party` (TRADE_OUT), `reason`
+(TRANSFER/PRODUCED). Frontend: clicking a report row opens
+`components/MovementEditModal.jsx` (kind-specific fields + supplier/trade
+party `LiveSuggestInput` + code field); `PdfReport` gained `onRowClick`
+and `refreshKey` props (bump to reload rows). `PdfReport` shows the
+generic mobile pattern on phones — a `sm:hidden` stacked card list
+(labelled columns become label/value cells, unlabeled ones drop,
+`onRowClick` rows get a chevron, totals become a labeled summary) while
+`sm:`+ keeps the overflow-x table.
+
 Models: `Client` (unique phone, auto-registered on sale), `Sale`,
 `SaleLine` (snapshot name/uom/price + `serials` JSON list).
 Stock rules in `SaleCreateSerializer`: serial-tracked items must list
 existing serials (qty = serial count; serials deleted on non-quotation),
-stock-tracked items decrement `stock_qty` and log a `STOCK_OUT`
-`StockMovement`, untracked items just record the line, QUOTATION never
+every other line decrements `stock_qty` and logs a `STOCK_OUT`
+`StockMovement` — `track_stock` only decides whether insufficient stock
+blocks the sale, so untracked items can go negative. QUOTATION never
 moves stock. Client is optional for SALE, required otherwise.
 
 Payments are `SalePayment` rows against a sale (split payments allowed) —
@@ -297,10 +370,64 @@ VISA. `mpesa_code` is required for every mode in
 holds the phone number paid from), enforced by `SalePaymentLineSerializer`
 — shared by POS checkout `payments` and `POST /api/receipts/<id>/`.
 `POST /api/receipts/<id>/` records payment(s);
-`POST /api/receipts/<id>/cancel/` cancels a receipt: restores stock
-(recreates serials / adds qty back + `STOCK_IN` movement `CANCELLED
+`POST /api/receipts/<id>/cancel/` cancels a receipt: restores stock per
+line only when the sale actually deducted it (matched by the `POS
+<kind> <receipt>` `STOCK_OUT` movement — recreates serials / adds qty
+back + `STOCK_IN` movement `CANCELLED
 <receipt>`) and any amount already paid counts as a return in the day's
 money flow. Pending receipts deduct nothing when cancelled.
+
+### Stock settings (per-section)
+
+The singleton `StockSettings` (`inventory/models.py`, migration `0019`)
+holds a JSON `data` keyed by section (`COUNTER`/`SHELF`) controlling
+which optional details the stock forms collect. Four fields, each
+tri-state — `REQUIRED` (collected, compulsory), `OPTIONAL` (shown, not
+compulsory), `OFF` (hidden entirely): `supplier` (stock-in supplier
+name/contact/paid), `buying_price` (stock-in per-line price; when set it
+also updates `StoreItem.last_buying_price`), `stock_out_reason`
+(stock-out reason input; the money-returned questions are unaffected),
+`trade_party` ("Picked up by" on Trade — additionally required for
+`OTHER` trades unless OFF). Defaults preserve the old behaviour:
+supplier/buying_price/stock_out_reason REQUIRED, trade_party OPTIONAL.
+`stock_settings(section)` merges stored values over
+`STOCK_SETTINGS_DEFAULTS`. `GET|PATCH /api/stock-settings/`
+(`StockSettingsView`, `SectionAccess("store")`; PATCH merges per-key and
+rejects branch roles). `StockMovementBatchSerializer` +
+`StockMovementUpdateSerializer` enforce the modes per line item's
+section (batch-level fields require when ANY submitted section does).
+
+Frontend: `lib/stockSettings.js` (`STOCK_SETTINGS_DEFAULTS`,
+`STOCK_SETTING_FIELDS`, `stockSettingsOf`). `StockSettingsCard` is the
+Required/Optional/Off segmented control, saved with PATCH (`readOnly`
+prop disables editing). It renders at the bottom of
+`/{role}/store-management/{counter|shelf}-items` (hidden for branch
+roles) and on its own pages —
+`/{role}/store-management/{counter|shelf}-stock-settings`
+(`pages/StockSettings.jsx`, read-only for branch roles), linked as
+`{Section} Stock Settings` at the end of `storeNav()` and the Stock
+pages' sidebar in `Stock.jsx`. `Stock.jsx` fetches `/stock-settings/`
+with the items and gates each field (`show*`/`required`);
+`MovementEditModal` does the same when editing a movement.
+
+### PDF reports — share / download / print / open
+
+`lib/pdf.js` (`openPdf`/`downloadPdf`/`printPdf`/`sharePdf`, all on
+`apiBlob`) backs the Open/Share/Download/Print buttons on `PdfReport`
+(Stock Movement + Purchase reports), `RequisitionsReport` and
+`Requisitions`. They return a result code (`opened`/`downloaded`/
+`printed`/`shared`/`copied`/`aborted`) that callers map to toasts via a
+`messages` arg. Gotchas the implementation works around: `window.open`
+must run synchronously inside the click handler (`openPdf` pre-opens a
+"Preparing report…" tab, then navigates it) because a slow hosted fetch
+outlives transient user activation and the popup gets silently blocked —
+popup-blocked falls back to downloading; `navigator.share`/`clipboard`
+are HTTPS-only and share also needs activation, so `sharePdf` cascades
+file-share → text-share → clipboard (with an `execCommand` fallback) →
+download; `printPdf` prints through a hidden iframe (`afterprint` or a
+120 s timeout cleans it up) and uses the native share sheet on
+iOS/Android. Pass a `filename` to `openPdf`/`printPdf` so the download
+fallback has a name.
 
 ### Accounts — expenses, prepayments, till, daily reports
 
@@ -351,6 +478,12 @@ lists: `items_sold`, `sale_payments`, `pending_sale_receipts`,
 (per-`served_by` receipts/items/value). Collections are grouped by the day
 the *payment* was made, so paying an old receipt shows on today.
 `?branch=<id>` scopes everything.
+`GET /api/reports/daily/<YYYY-MM-DD>/pdf/` (`DailyReportPdfView`, same
+`SectionAccess("accounts")` + `?branch=` scoping) renders the same data
+as a PDF via `build_daily_report_pdf` in `inventory/pdf.py` — the
+payload assembly is shared through `_daily_report_payload(request, day)`
+in `branches/views.py`, and `_pdf_response` is imported from
+`inventory.views`.
 
 Party portals: `GET /api/clients/?all=1` lists every client with
 `receipts`/`billed`/`paid`/`balance`/`prepaid` totals (without it, the

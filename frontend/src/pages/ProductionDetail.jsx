@@ -188,16 +188,8 @@ export default function ProductionDetail({ section = "SHELF" }) {
             <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
               {item &&
                 (isShelf
-                  ? `${
-                      item.track_stock
-                        ? `${fmtNum(item.stock_qty)} ${item.unit_of_measure} in stock`
-                        : "Stock not tracked"
-                    } · ${fmtNum(totalUsage)} ${item.unit_of_measure} used by sold portions`
-                  : `${
-                      item.track_stock
-                        ? `${fmtNum(item.stock_qty)} ${item.unit_of_measure} in stock`
-                        : "Stock not tracked"
-                    } · ${fmtNum(soldQty)} ${item.unit_of_measure} sold`)}
+                  ? `${fmtNum(item.stock_qty)} ${item.unit_of_measure} in stock · ${fmtNum(totalUsage)} ${item.unit_of_measure} used by sold portions`
+                  : `${fmtNum(item.stock_qty)} ${item.unit_of_measure} in stock · ${fmtNum(soldQty)} ${item.unit_of_measure} sold`)}
             </p>
           </div>
           {item?.is_suspended && <Badge tone="rose">SUSPENDED</Badge>}
@@ -301,9 +293,7 @@ export default function ProductionDetail({ section = "SHELF" }) {
                               <>
                                 {fmtNum(link.yield_qty)} {link.counter_unit}/
                                 {link.shelf_unit} ·{" "}
-                                {other?.track_stock
-                                  ? `${fmtNum(other?.stock_qty)} ${link.shelf_unit} available`
-                                  : "stock not tracked"}
+                                {`${fmtNum(other?.stock_qty ?? 0)} ${link.shelf_unit} available`}
                                 {soldQty > 0 &&
                                   ` · sold used ${fmtNum(usage)} ${link.shelf_unit}`}
                               </>

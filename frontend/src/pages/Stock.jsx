@@ -6,7 +6,9 @@ import {
   PackageMinus,
   PackagePlus,
   Search,
+  Settings2,
   Truck,
+  X,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
@@ -17,6 +19,7 @@ import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { Badge, Card, ErrorState, Spinner } from "../components/ui";
 import { api, roleBase } from "../lib/api";
+import { stockSettingsOf } from "../lib/stockSettings";
 import { LAST_STORE_SECTION_KEY } from "../lib/storeNav";
 
 const fmtNum = (v) =>
@@ -145,12 +148,14 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
   const toast = useToast();
   const base = roleBase(user);
   const [items, setItems] = useState([]);
+  const [settings, setSettings] = useState(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
   const tab = THEMES[action] ? action : "STOCK_IN";
   const sectionName = section === "SHELF" ? "Shelf" : "Counter";
   const [search, setSearch] = useState("");
   const [adjusting, setAdjusting] = useState(null);
+  const [detailsOpen, setDetailsOpen] = useState(false);
 
   const [qty, setQty] = useState({});
   const [price, setPrice] = useState({});
@@ -173,7 +178,12 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      setItems(await api("/items/"));
+      const [itemData, settingsData] = await Promise.all([
+        api("/items/"),
+        api("/stock-settings/"),
+      ]);
+      setItems(itemData);
+      setSettings(settingsData.settings);
       setLoadError(null);
     } catch (err) {
       setLoadError(err.message);
@@ -191,6 +201,7 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
     setQty({});
     setPrice({});
     setFormError(null);
+    setDetailsOpen(false);
   }, [tab]);
 
   useEffect(() => {
@@ -207,8 +218,21 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
         (i.category?.name ?? "").includes(query)
     );
 
-  const canMove = (i) =>
-    i.track_stock && !i.track_serials && !i.is_suspended;
+  const canMove = (i) => !i.track_serials && !i.is_suspended;
+
+  // Per-section stock settings — Required collects the detail, Optional
+  // shows it without forcing it, Off hides it entirely.
+  const cfg = stockSettingsOf(settings, section);
+  const showSupplier = cfg.supplier !== "OFF";
+  const supplierRequired = cfg.supplier === "REQUIRED";
+  const showPrice = cfg.buying_price !== "OFF";
+  const priceRequired = cfg.buying_price === "REQUIRED";
+  const showReason = cfg.stock_out_reason !== "OFF";
+  const reasonRequired = cfg.stock_out_reason === "REQUIRED";
+  const showParty = cfg.trade_party !== "OFF";
+  const partyRequired =
+    cfg.trade_party === "REQUIRED" ||
+    (showParty && tradeReason === "OTHER");
 
   const lines = items
     .filter((i) => canMove(i) && Number(qty[i.id]) > 0)
@@ -217,7 +241,8 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
       return {
         item: i,
         qty: Number(qty[i.id]),
-        buying_price: v === "" || v == null ? null : Number(v),
+        buying_price:
+          showPrice && v !== "" && v != null ? Number(v) : null,
       };
     });
 
@@ -244,15 +269,17 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
 
     let body;
     if (tab === "STOCK_IN") {
-      if (!supplier.name.trim()) {
+      if (supplierRequired && !supplier.name.trim()) {
         setFormError("Enter the supplier's name.");
         return;
       }
-      if (!paid) {
+      if (supplierRequired && !paid) {
         setFormError("Select whether the supplier was paid.");
         return;
       }
-      const missing = lines.filter((l) => l.buying_price === null);
+      const missing = priceRequired
+        ? lines.filter((l) => l.buying_price === null)
+        : [];
       if (missing.length) {
         setFormError(
           `Enter a buying price for: ${missing
@@ -263,18 +290,20 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
       }
       body = {
         kind: "STOCK_IN",
-        supplier: supplier.id
-          ? { id: supplier.id, contact: supplier.contact }
-          : { name: supplier.name, contact: supplier.contact },
-        paid: paid === "YES",
         lines: lines.map((l) => ({
           item: l.item.id,
           qty: l.qty,
           buying_price: l.buying_price,
         })),
       };
+      if (showSupplier && supplier.name.trim()) {
+        body.supplier = supplier.id
+          ? { id: supplier.id, contact: supplier.contact }
+          : { name: supplier.name, contact: supplier.contact };
+        if (paid) body.paid = paid === "YES";
+      }
     } else if (tab === "STOCK_OUT") {
-      if (!outReason.trim()) {
+      if (reasonRequired && !outReason.trim()) {
         setFormError("Enter the reason for the stock out.");
         return;
       }
@@ -299,7 +328,7 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
         setFormError("Select the reason for the trade.");
         return;
       }
-      if (tradeReason === "OTHER" && !party.name.trim()) {
+      if (partyRequired && !party.name.trim()) {
         setFormError(
           "Enter the details of the person who picked the items."
         );
@@ -308,11 +337,12 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
       body = {
         kind: "TRADE_OUT",
         trade_reason: tradeReason,
-        trade_party: party.name.trim()
-          ? party.id
-            ? { id: party.id, contact: party.contact }
-            : { name: party.name, contact: party.contact }
-          : null,
+        trade_party:
+          showParty && party.name.trim()
+            ? party.id
+              ? { id: party.id, contact: party.contact }
+              : { name: party.name, contact: party.contact }
+            : null,
         lines: lines.map((l) => ({ item: l.item.id, qty: l.qty })),
       };
     }
@@ -381,6 +411,11 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
       icon: FileText,
       label: "Stock Movement Report",
       to: `${base}/store-management/stock-movement-report`,
+    },
+    {
+      icon: Settings2,
+      label: `${sectionName} Stock Settings`,
+      to: `${base}/store-management/${sectionSlug}-stock-settings`,
     },
   ];
 
@@ -472,6 +507,7 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
                     const movable = canMove(item);
                     const over =
                       movable &&
+                      item.track_stock &&
                       tab !== "STOCK_IN" &&
                       Number(qty[item.id]) > Number(item.stock_qty ?? 0);
                     return (
@@ -498,9 +534,7 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
                             <div className="mt-1 flex items-center gap-1.5">
                               <Badge tone={st.tone}>{st.label}</Badge>
                               <span className="text-[11px] tabular-nums text-slate-400">
-                                {item.track_stock
-                                  ? `${fmtNum(item.stock_qty)} in stock`
-                                  : "not tracked"}
+                                {`${fmtNum(item.stock_qty)} in stock`}
                               </span>
                             </div>
                           </div>
@@ -544,7 +578,7 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
                             </span>
                           )}
                         </div>
-                        {tab === "STOCK_IN" && movable && (
+                        {tab === "STOCK_IN" && showPrice && movable && (
                           <div className="mt-2 flex items-center justify-end gap-2">
                             <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
                               Buying price · {item.unit_of_measure}
@@ -598,7 +632,7 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
                             Unit
                           </th>
                         )}
-                        {tab === "STOCK_IN" && (
+                        {tab === "STOCK_IN" && showPrice && (
                           <th className="w-32 px-3 py-3 text-right font-semibold">
                             Buying price
                           </th>
@@ -612,6 +646,7 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
                         const movable = canMove(item);
                         const over =
                           movable &&
+                          item.track_stock &&
                           tab !== "STOCK_IN" &&
                           Number(qty[item.id]) > Number(item.stock_qty ?? 0);
                         return (
@@ -636,9 +671,7 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
                               </p>
                             </td>
                             <td className="px-3 py-2.5 text-right font-display font-bold tabular-nums">
-                              {item.track_stock
-                                ? fmtNum(item.stock_qty)
-                                : "—"}
+                              {fmtNum(item.stock_qty)}
                             </td>
                             <td className="px-3 py-2.5 text-center">
                               <Badge tone={st.tone}>{st.label}</Badge>
@@ -677,7 +710,7 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
                                 {item.unit_of_measure}
                               </td>
                             )}
-                            {tab === "STOCK_IN" && (
+                            {tab === "STOCK_IN" && showPrice && (
                               <td className="px-3 py-2.5">
                                 {movable ? (
                                   <input
@@ -730,7 +763,13 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
               )}
             </Card>
 
-            <div className="space-y-4 lg:sticky lg:top-24">
+            <div
+              className={`scroll-slim lg:sticky lg:top-24 ${
+                detailsOpen
+                  ? "max-lg:fixed max-lg:inset-x-4 max-lg:bottom-24 max-lg:z-50 max-lg:mx-auto max-lg:max-h-[75dvh] max-lg:max-w-sm max-lg:overflow-y-auto max-lg:rounded-2xl max-lg:shadow-2xl"
+                  : "max-lg:hidden"
+              }`}
+            >
               <Card className={`p-5 ${theme.cardBorder}`}>
                 <div className="mb-4 flex items-center gap-2.5">
                   <span
@@ -771,7 +810,7 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
                               ` × ${fmtMoney(l.buying_price)}`}
                           </p>
                         </div>
-                        {tab === "STOCK_IN" && (
+                        {tab === "STOCK_IN" && showPrice && (
                           <span className="shrink-0 font-display text-xs font-bold tabular-nums text-slate-600 dark:text-slate-300">
                             {fmtMoney(l.qty * (l.buying_price ?? 0))}
                           </span>
@@ -783,90 +822,102 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
 
                 {tab === "STOCK_IN" && (
                   <div className="space-y-3.5">
-                    <LiveSuggestInput
-                      id="supplier-name"
-                      label="Supplier name"
-                      required
-                      value={supplier.name}
-                      onChange={(v) =>
-                        setSupplier((s) => ({ ...s, id: null, name: v }))
-                      }
-                      onPick={(s) =>
-                        setSupplier({
-                          id: s.id,
-                          name: s.name,
-                          contact: s.contact ?? "",
-                        })
-                      }
-                      endpoint="/suppliers/"
-                      placeholder="TYPE SUPPLIER NAME"
-                      inputCls={`${fieldCls(theme)} uppercase`}
-                      hint={
-                        supplier.id
-                          ? "Existing supplier account selected."
-                          : supplier.name.trim()
-                            ? "A new supplier account will be created."
-                            : "Pick a suggestion or type a new supplier."
-                      }
-                    />
-                    <LiveSuggestInput
-                      id="supplier-contact"
-                      label="Supplier contact"
-                      value={supplier.contact}
-                      onChange={(v) =>
-                        setSupplier((s) => ({ ...s, contact: v }))
-                      }
-                      onPick={(s) =>
-                        setSupplier({
-                          id: s.id,
-                          name: s.name,
-                          contact: s.contact ?? "",
-                        })
-                      }
-                      endpoint="/suppliers/"
-                      placeholder="PHONE / EMAIL"
-                      inputCls={`${fieldCls(theme)} uppercase`}
-                      hint={
-                        supplier.id
-                          ? "Existing supplier account selected."
-                          : "Suggestions match name or contact."
-                      }
-                    />
-                    <div className="space-y-1.5">
-                      <FieldLabel required>Paid?</FieldLabel>
-                      <select
-                        value={paid}
-                        onChange={(e) => setPaid(e.target.value)}
-                        className={fieldCls(theme)}
-                      >
-                        <option value="">Select…</option>
-                        <option value="YES">Paid</option>
-                        <option value="NO">Not paid — on credit</option>
-                      </select>
-                    </div>
-                    <div className="flex items-center justify-between rounded-xl bg-slate-50 px-3.5 py-2.5 text-xs font-semibold text-slate-500 dark:bg-white/5 dark:text-slate-400">
-                      <span>Stock-in value</span>
-                      <span className="font-display text-sm font-bold tabular-nums text-slate-700 dark:text-slate-200">
-                        {fmtMoney(lineValueTotal)}
-                      </span>
-                    </div>
+                    {showSupplier && (
+                      <>
+                        <LiveSuggestInput
+                          id="supplier-name"
+                          label="Supplier name"
+                          required={supplierRequired}
+                          value={supplier.name}
+                          onChange={(v) =>
+                            setSupplier((s) => ({ ...s, id: null, name: v }))
+                          }
+                          onPick={(s) =>
+                            setSupplier({
+                              id: s.id,
+                              name: s.name,
+                              contact: s.contact ?? "",
+                            })
+                          }
+                          endpoint="/suppliers/"
+                          placeholder="TYPE SUPPLIER NAME"
+                          inputCls={`${fieldCls(theme)} uppercase`}
+                          hint={
+                            supplier.id
+                              ? "Existing supplier account selected."
+                              : supplier.name.trim()
+                                ? "A new supplier account will be created."
+                                : "Pick a suggestion or type a new supplier."
+                          }
+                        />
+                        <LiveSuggestInput
+                          id="supplier-contact"
+                          label="Supplier contact"
+                          value={supplier.contact}
+                          onChange={(v) =>
+                            setSupplier((s) => ({ ...s, contact: v }))
+                          }
+                          onPick={(s) =>
+                            setSupplier({
+                              id: s.id,
+                              name: s.name,
+                              contact: s.contact ?? "",
+                            })
+                          }
+                          endpoint="/suppliers/"
+                          placeholder="PHONE / EMAIL"
+                          inputCls={`${fieldCls(theme)} uppercase`}
+                          hint={
+                            supplier.id
+                              ? "Existing supplier account selected."
+                              : "Suggestions match name or contact."
+                          }
+                        />
+                        <div className="space-y-1.5">
+                          <FieldLabel required={supplierRequired}>
+                            Paid?
+                          </FieldLabel>
+                          <select
+                            value={paid}
+                            onChange={(e) => setPaid(e.target.value)}
+                            className={fieldCls(theme)}
+                          >
+                            <option value="">Select…</option>
+                            <option value="YES">Paid</option>
+                            <option value="NO">Not paid — on credit</option>
+                          </select>
+                        </div>
+                      </>
+                    )}
+                    {showPrice && (
+                      <div className="flex items-center justify-between rounded-xl bg-slate-50 px-3.5 py-2.5 text-xs font-semibold text-slate-500 dark:bg-white/5 dark:text-slate-400">
+                        <span>Stock-in value</span>
+                        <span className="font-display text-sm font-bold tabular-nums text-slate-700 dark:text-slate-200">
+                          {fmtMoney(lineValueTotal)}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 )}
 
                 {tab === "STOCK_OUT" && (
                   <div className="space-y-3.5">
-                    <div className="space-y-1.5">
-                      <FieldLabel required>Reason for stock out</FieldLabel>
-                      <input
-                        value={outReason}
-                        onChange={(e) =>
-                          setOutReason(e.target.value.toUpperCase())
-                        }
-                        placeholder="E.G. DAMAGED, EXPIRED, RETURNED"
-                        autoComplete="off"
-                        className={`${fieldCls(theme)} uppercase`}
-                      />
-                    </div>
+                    {showReason && (
+                      <div className="space-y-1.5">
+                        <FieldLabel required={reasonRequired}>
+                          Reason for stock out
+                        </FieldLabel>
+                        <input
+                          value={outReason}
+                          onChange={(e) =>
+                            setOutReason(e.target.value.toUpperCase())
+                          }
+                          placeholder="E.G. DAMAGED, EXPIRED, RETURNED"
+                          autoComplete="off"
+                          className={`${fieldCls(theme)} uppercase`}
+                        />
+                      </div>
+                    )}
                     <div className="space-y-1.5">
                       <FieldLabel required>Money returned?</FieldLabel>
                       <select
@@ -918,16 +969,16 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
                         </p>
                       )}
                     </div>
-                    {tradeReason && (
+                    {tradeReason && showParty && (
                       <>
                         <LiveSuggestInput
                           id="party-name"
                           label={
-                            tradeReason === "OTHER"
+                            partyRequired
                               ? "Picked up by"
                               : "Picked up by (optional)"
                           }
-                          required={tradeReason === "OTHER"}
+                          required={partyRequired}
                           value={party.name}
                           onChange={(v) =>
                             setParty((p) => ({ ...p, id: null, name: v }))
@@ -947,7 +998,7 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
                               ? "Existing account selected."
                               : party.name.trim()
                                 ? "A new trade out account will be created."
-                                : tradeReason === "OTHER"
+                                : partyRequired
                                   ? "Required — creates a trade out account."
                                   : "Pick a suggestion or type a name."
                           }
@@ -996,6 +1047,35 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
               </Card>
             </div>
           </div>
+        )}
+
+        {tab !== "TRANSFER" && (
+          <>
+            {detailsOpen && (
+              <div
+                className="fixed inset-0 z-40 bg-slate-950/40 backdrop-blur-sm lg:hidden"
+                onClick={() => setDetailsOpen(false)}
+              />
+            )}
+            <button
+              type="button"
+              onClick={() => setDetailsOpen((v) => !v)}
+              aria-expanded={detailsOpen}
+              aria-label={`${theme.label} details — ${lines.length} item${lines.length === 1 ? "" : "s"}`}
+              className={`fixed bottom-5 right-5 z-50 flex h-14 w-14 items-center justify-center rounded-full text-white shadow-xl transition-transform active:scale-95 lg:hidden ${theme.iconBox}`}
+            >
+              {detailsOpen ? (
+                <X className="h-6 w-6" />
+              ) : (
+                <ThemeIcon className="h-6 w-6" />
+              )}
+              {lines.length > 0 && (
+                <span className="absolute -right-1 -top-1 flex h-6 min-w-6 items-center justify-center rounded-full bg-rose-600 px-1.5 font-display text-[11px] font-bold leading-none text-white shadow-md">
+                  {lines.length > 99 ? "99+" : lines.length}
+                </span>
+              )}
+            </button>
+          </>
         )}
       </div>
 

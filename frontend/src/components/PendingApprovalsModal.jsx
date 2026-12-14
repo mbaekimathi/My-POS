@@ -107,12 +107,12 @@ export default function PendingApprovalsModal({ open, onClose }) {
   if (!open) return null;
 
   return createPortal(
-    <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
+    <div className="fixed inset-x-0 top-0 z-[60] flex h-dvh items-center justify-center p-4">
       <div
         className="absolute inset-0 bg-slate-950/50 backdrop-blur-sm"
         onClick={onClose}
       />
-      <div className="relative flex max-h-[85vh] w-full max-w-2xl animate-menu-pop flex-col">
+      <div className="relative flex max-h-[85dvh] w-full max-w-2xl animate-menu-pop flex-col">
         <Card className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <div className="flex items-center justify-between border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
             <div className="flex items-center gap-2.5">

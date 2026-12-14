@@ -37,15 +37,73 @@ class Branch(models.Model):
 
     @property
     def payment_modes(self):
-        """Payment modes enabled in this branch's POS settings — all
-        modes until the branch configures its own list."""
-        methods = (self.pos_settings or {}).get("payment_methods")
+        """Payment modes enabled in this branch's POS settings — the
+        global defaults until the branch configures its own list."""
+        methods = merged_pos_settings(self).get("payment_methods")
         if not isinstance(methods, list) or not methods:
             return list(SalePayment.Mode.values)
         return [m for m in SalePayment.Mode.values if m in methods]
 
     def __str__(self):
         return f"{self.name} ({self.location})"
+
+
+class PosDefaultSettings(models.Model):
+    """Global POS defaults saved from the dashboard Settings tab — every
+    branch inherits them until it saves its own pos_settings."""
+
+    data = models.JSONField(default=dict, blank=True)
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "POS default settings"
+        verbose_name_plural = "POS default settings"
+
+    @classmethod
+    def get(cls):
+        obj, _ = cls.objects.get_or_create(pk=1)
+        return obj
+
+
+_POS_SETTING_GROUPS = ("time", "pos", "receipt", "nav", "cart", "printer")
+
+
+def pos_defaults():
+    """The global POS defaults — empty dict until staff save some."""
+    data = PosDefaultSettings.get().data
+    return data if isinstance(data, dict) else {}
+
+
+def merged_pos_settings(branch, defaults=None):
+    """A branch's effective POS settings: the global defaults merged
+    under the branch's own pos_settings (custom settings win)."""
+    if defaults is None:
+        defaults = pos_defaults()
+    stored = branch.pos_settings
+    if not isinstance(stored, dict):
+        stored = {}
+    merged = {**defaults, **stored}
+    for key in _POS_SETTING_GROUPS:
+        merged[key] = {
+            **(defaults.get(key) or {}),
+            **(stored.get(key) or {}),
+        }
+    merged["printer"]["printers"] = {
+        **(defaults.get("printer", {}).get("printers") or {}),
+        **(stored.get("printer", {}).get("printers") or {}),
+    }
+    merged["receipt"]["copies"] = {
+        **(defaults.get("receipt", {}).get("copies") or {}),
+        **(stored.get("receipt", {}).get("copies") or {}),
+    }
+    return merged
 
 
 class Client(models.Model):

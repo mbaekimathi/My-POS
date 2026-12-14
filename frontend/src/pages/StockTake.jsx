@@ -135,9 +135,7 @@ export default function StockTake({ section = "COUNTER" }) {
   }, [latest]);
 
   const query = search.trim().toUpperCase();
-  const tracked = items.filter(
-    (i) => i.section === section && i.track_stock
-  );
+  const tracked = items.filter((i) => i.section === section);
   const visible = tracked.filter(
     (i) =>
       !query ||

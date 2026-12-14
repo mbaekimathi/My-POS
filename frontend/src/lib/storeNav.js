@@ -7,6 +7,7 @@ import {
   FileText,
   Package,
   PackageCheck,
+  PackagePlus,
   PackageSearch,
   ReceiptText,
   Settings2,
@@ -35,6 +36,11 @@ export function productionNav(base) {
       to: `${base}/production-management/requests`,
     },
     {
+      icon: PackagePlus,
+      label: "Product Stock In",
+      to: `${base}/production-management/product-stock-in`,
+    },
+    {
       icon: Settings2,
       label: "Production Settings",
       to: `${base}/production-management/settings`,
@@ -54,6 +60,19 @@ export function storeNav(base, section = "COUNTER") {
           icon: ShoppingBasket,
           label: "Counter Item Management",
           to: `${base}/store-management/counter-items`,
+        };
+
+  const settingsLink =
+    section === "SHELF"
+      ? {
+          icon: Settings2,
+          label: "Shelf Stock Settings",
+          to: `${base}/store-management/shelf-stock-settings`,
+        }
+      : {
+          icon: Settings2,
+          label: "Counter Stock Settings",
+          to: `${base}/store-management/counter-stock-settings`,
         };
 
   const supplierLink =
@@ -93,6 +112,7 @@ export function storeNav(base, section = "COUNTER") {
       label: "Stock",
       to: `${base}/store-management/stock`,
     },
+    settingsLink,
   ];
 }
 

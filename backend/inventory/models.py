@@ -200,6 +200,14 @@ class StockMovement(models.Model):
         blank=True,
         related_name="stock_movements",
     )
+    edited_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="edited_stock_movements",
+    )
+    edited_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -362,6 +370,62 @@ class StoreRequestLine(models.Model):
 
     def __str__(self):
         return f"{self.item.name} x {self.qty}"
+
+
+class StockSettings(models.Model):
+    """Global per-section settings for the stock forms — whether each
+    optional detail collected by Stock In / Stock Out / Trade is
+    REQUIRED, shown but not required (OPTIONAL) or hidden (OFF)."""
+
+    data = models.JSONField(default=dict, blank=True)
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "stock settings"
+        verbose_name_plural = "stock settings"
+
+    @classmethod
+    def get(cls):
+        obj, _ = cls.objects.get_or_create(pk=1)
+        return obj
+
+
+STOCK_FIELD_MODES = ("REQUIRED", "OPTIONAL", "OFF")
+
+STOCK_SETTINGS_DEFAULTS = {
+    "supplier": "REQUIRED",
+    "buying_price": "REQUIRED",
+    "stock_out_reason": "REQUIRED",
+    "trade_party": "OPTIONAL",
+}
+
+
+def stock_settings(section=None):
+    """Effective stock-form settings, merged over the defaults. With a
+    section returns that section's dict; otherwise {section: {...}}."""
+    stored = StockSettings.get().data
+    if not isinstance(stored, dict):
+        stored = {}
+
+    def for_section(sec):
+        out = dict(STOCK_SETTINGS_DEFAULTS)
+        saved = stored.get(sec)
+        if isinstance(saved, dict):
+            for key, value in saved.items():
+                if key in out and value in STOCK_FIELD_MODES:
+                    out[key] = value
+        return out
+
+    if section:
+        return for_section(section)
+    return {sec: for_section(sec) for sec in Section.values}
 
 
 class StockTake(models.Model):

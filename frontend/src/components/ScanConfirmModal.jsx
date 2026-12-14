@@ -32,7 +32,7 @@ export default function ScanConfirmModal({ onClose, onConfirmed }) {
   };
 
   return createPortal(
-    <div className="fixed inset-0 z-[70] flex items-center justify-center p-4">
+    <div className="fixed inset-x-0 top-0 z-[70] flex h-dvh items-center justify-center p-4">
       <div
         className="absolute inset-0 bg-slate-950/60 backdrop-blur-sm"
         onClick={onClose}

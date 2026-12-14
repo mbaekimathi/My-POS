@@ -78,13 +78,13 @@ export default function AccountsSuppliers() {
               Every supplier account — click one to open their portal.
             </p>
           </div>
-          <div className="relative">
+          <div className="relative w-full sm:w-auto">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
               value={q}
               onChange={(e) => setQ(e.target.value)}
               placeholder="Search name or contact…"
-              className={inputCls}
+              className={`${inputCls} w-full`}
               aria-label="Search suppliers"
             />
           </div>
@@ -111,7 +111,51 @@ export default function AccountsSuppliers() {
           </Card>
         ) : (
           <Card className="overflow-hidden p-0">
-            <div className="overflow-x-auto scroll-slim">
+            {/* Mobile: compact cards — fits the screen, no sideways scroll */}
+            <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
+              {visible.map((s) => (
+                <li
+                  key={s.id}
+                  onClick={() =>
+                    navigate(`${base}/accounts/suppliers/${s.id}`)
+                  }
+                  className="cursor-pointer px-4 py-3.5 transition-colors hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
+                >
+                  <div className="flex items-center gap-2">
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-semibold">
+                        {s.name}
+                      </p>
+                      <p className="truncate text-xs text-slate-400">
+                        {s.contact || "No contact"}
+                      </p>
+                    </div>
+                    {s.credit_deliveries > 0 && (
+                      <Badge tone="amber">
+                        {s.credit_deliveries} CREDIT
+                      </Badge>
+                    )}
+                    <ChevronRight className="h-4 w-4 shrink-0 text-slate-300 dark:text-slate-600" />
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-slate-400">
+                    <span>
+                      {s.deliveries} deliveries ·{" "}
+                      {fmtNum(s.deliveries_value)}
+                    </span>
+                    <span>
+                      {s.expenses_count} expenses ·{" "}
+                      <span className="text-rose-600 dark:text-rose-400">
+                        {fmtNum(s.expenses_total)}
+                      </span>
+                    </span>
+                    <span>since {fmtD(s.created_at)}</span>
+                  </div>
+                </li>
+              ))}
+            </ul>
+
+            {/* Tablet / desktop: table */}
+            <div className="hidden overflow-x-auto scroll-slim sm:block">
               <table className="w-full min-w-[50rem] text-sm">
                 <thead>
                   <tr className="border-b border-slate-200/80 bg-slate-50/60 text-left text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">

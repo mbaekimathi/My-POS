@@ -11,7 +11,7 @@
   --animate-float-slow: float 11s ease-in-out infinite;
   --animate-drift: drift 18s ease-in-out infinite alternate;
   --animate-drift-slow: drift 26s ease-in-out infinite alternate-reverse;
-  --animate-fade-up: fade-up 0.7s cubic-bezier(0.22, 1, 0.36, 1) both;
+  --animate-fade-up: fade-up 0.7s cubic-bezier(0.22, 1, 0.36, 1) backwards;
   --animate-grow-bar: grow-bar 1.1s cubic-bezier(0.22, 1, 0.36, 1) both;
   --animate-marquee: marquee 30s linear infinite;
   --animate-menu-pop: menu-pop 0.18s cubic-bezier(0.22, 1, 0.36, 1);

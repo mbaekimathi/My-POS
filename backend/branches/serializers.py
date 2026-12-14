@@ -26,6 +26,8 @@ from .models import (
     SalePayment,
     TillDrawing,
     TillSession,
+    merged_pos_settings,
+    pos_defaults,
 )
 from .receipt_security import receipt_token
 
@@ -55,6 +57,18 @@ class BranchSerializer(serializers.ModelSerializer):
             "created_at",
         ]
         read_only_fields = ["id", "created_at"]
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        # Serialized `settings` are the branch's effective settings:
+        # the global defaults under its own pos_settings. Branches that
+        # never saved settings therefore follow the dashboard defaults.
+        if not hasattr(self, "_pos_defaults_cache"):
+            self._pos_defaults_cache = pos_defaults()
+        data["settings"] = merged_pos_settings(
+            instance, self._pos_defaults_cache
+        )
+        return data
 
     def validate_settings(self, value):
         if not isinstance(value, dict):
@@ -645,25 +659,27 @@ class SaleCreateSerializer(serializers.Serializer):
             )
             if not moves_stock:
                 continue
-            if item.track_stock:
-                if item.track_serials:
-                    ItemSerial.objects.filter(
-                        item=item, serial_number__in=serials
-                    ).delete()
-                    item.stock_qty = item.serials.count()
-                else:
-                    item.stock_qty = (item.stock_qty or Decimal("0")) - qty
-                item.save(update_fields=["stock_qty"])
-                StockMovement.objects.create(
-                    item=item,
-                    kind=StockMovement.Kind.STOCK_OUT,
-                    qty=qty,
-                    reason=f"POS {kind} {sale.receipt_no}",
-                    created_by=served_by,
-                )
+            # Untracked items still move stock — track_stock only gates
+            # the not-enough-stock check in validate(), so balances here
+            # are allowed to go negative.
+            if item.track_serials:
+                ItemSerial.objects.filter(
+                    item=item, serial_number__in=serials
+                ).delete()
+                item.stock_qty = item.serials.count()
+            else:
+                item.stock_qty = (item.stock_qty or Decimal("0")) - qty
+            item.save(update_fields=["stock_qty"])
+            StockMovement.objects.create(
+                item=item,
+                kind=StockMovement.Kind.STOCK_OUT,
+                qty=qty,
+                reason=f"POS {kind} {sale.receipt_no}",
+                created_by=served_by,
+            )
             for comp in components:
                 component = comp.item
-                if not component.track_stock or component.track_serials:
+                if component.track_serials:
                     continue
                 deduct = qty * comp.portions
                 component.stock_qty = (
