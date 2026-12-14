@@ -18,6 +18,8 @@ dist/
 
 # Logs
 *.log
+tmp/
+stderr.log
 
 # Deploy hosts
 .vercel
