@@ -1,0 +1,212 @@
+import { Plus, Vault } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import DashboardLayout from "../components/DashboardLayout";
+import DateFilter from "../components/DateFilter";
+import { useDateRange, withRange } from "../lib/dateRange";
+import TillOpenModal from "../components/TillOpenModal";
+import { Badge, Button, Card, ErrorState, Spinner } from "../components/ui";
+import { useAuth } from "../context/AuthContext";
+import { useToast } from "../context/ToastContext";
+import { accountsNav } from "../lib/accountsNav";
+import { api, roleBase } from "../lib/api";
+
+const fmtNum = (v) =>
+  Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
+
+const fmtDT = (v) =>
+  new Date(v).toLocaleString("en-GB", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+
+const selectCls =
+  "rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm text-slate-900 shadow-sm transition-all hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-4 focus:ring-indigo-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:hover:border-white/20 dark:focus:border-indigo-400";
+
+const thCls = "px-4 py-3 text-left";
+const thRight = "px-4 py-3 text-right";
+
+export default function AccountsTill() {
+  const { user } = useAuth();
+  const toast = useToast();
+  const navigate = useNavigate();
+  const base = roleBase(user);
+
+  const [modal, setModal] = useState(null);
+  const nav = accountsNav(base);
+
+  const { range, onRange } = useDateRange();
+  const [branches, setBranches] = useState([]);
+  const [branch, setBranch] = useState("");
+  const [sessions, setSessions] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(null);
+
+  useEffect(() => {
+    api("/branches/")
+      .then(setBranches)
+      .catch(() => setBranches([]));
+  }, []);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const params = withRange(range);
+      if (branch) params.set("branch", branch);
+      const qs = params.toString();
+      setSessions(await api(`/till/sessions/${qs ? `?${qs}` : ""}`));
+      setLoadError(null);
+    } catch (err) {
+      setLoadError(err.message);
+      toast.error(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [branch, range, toast]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  return (
+    <DashboardLayout nav={nav} title="Till">
+      <div className="mx-auto max-w-6xl">
+        <div className="mb-6 flex flex-wrap items-start gap-3.5">
+          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/25">
+            <Vault className="h-5.5 w-5.5" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <h2 className="font-display text-xl font-bold sm:text-2xl">
+              Till
+            </h2>
+            <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
+              Till sessions — click one to view its transactions.
+            </p>
+          </div>
+          <select
+            value={branch}
+            onChange={(e) => setBranch(e.target.value)}
+            className={selectCls}
+            aria-label="Filter by branch"
+          >
+            <option value="">All branches</option>
+            {branches.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.name} — {b.location}
+              </option>
+            ))}
+          </select>
+          <Button size="sm" onClick={() => setModal("till")}>
+            <Plus className="h-4 w-4" />
+            Open new till
+          </Button>
+        </div>
+
+        <DateFilter onChange={onRange} className="mb-6" />
+
+        {loading && sessions.length === 0 ? (
+          <div className="flex justify-center py-16">
+            <Spinner />
+          </div>
+        ) : loadError && sessions.length === 0 ? (
+          <Card>
+            <ErrorState message={loadError} onRetry={load} />
+          </Card>
+        ) : (
+          <Card className="overflow-hidden p-0">
+            {sessions.length === 0 ? (
+              <p className="px-5 py-10 text-center text-sm text-slate-400 dark:text-slate-500">
+                No till sessions recorded yet.
+              </p>
+            ) : (
+              <div className="overflow-x-auto scroll-slim">
+                <table className="w-full min-w-[44rem] text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-200/80 bg-slate-50/60 text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
+                      <th className={`${thCls} pl-5`}>Branch</th>
+                      <th className={thCls}>Opened</th>
+                      <th className={thCls}>Closed</th>
+                      <th className={thCls}>Employee</th>
+                      <th className={thRight}>Variance</th>
+                      <th className={`${thCls} pr-5`}>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+                    {sessions.map((s) => (
+                      <tr
+                        key={s.id}
+                        onClick={() =>
+                          navigate(`${base}/accounts/till/${s.id}`)
+                        }
+                        className="cursor-pointer transition-colors hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
+                      >
+                        <td className="px-4 py-3 pl-5 font-semibold">
+                          {s.branch_name ?? "GENERAL"}
+                        </td>
+                        <td className="px-4 py-3 tabular-nums text-slate-500 dark:text-slate-400">
+                          {fmtDT(s.opened_at)}
+                        </td>
+                        <td className="px-4 py-3 tabular-nums text-slate-500 dark:text-slate-400">
+                          {s.closed_at ? fmtDT(s.closed_at) : "—"}
+                        </td>
+                        <td className="px-4 py-3 text-slate-500 dark:text-slate-400">
+                          {s.opened_by_name ?? "—"}
+                        </td>
+                        <td className="px-4 py-3 text-right font-semibold tabular-nums">
+                          {s.variance == null ? (
+                            <span className="text-slate-300 dark:text-slate-600">
+                              —
+                            </span>
+                          ) : Number(s.variance) === 0 ? (
+                            <span className="text-slate-500 dark:text-slate-400">
+                              0.00
+                            </span>
+                          ) : (
+                            <span
+                              className={
+                                Number(s.variance) > 0
+                                  ? "text-emerald-600 dark:text-emerald-400"
+                                  : "text-rose-600 dark:text-rose-400"
+                              }
+                            >
+                              {Number(s.variance) > 0 ? "+" : ""}
+                              {fmtNum(s.variance)}
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 pr-5">
+                          <Badge tone={s.is_open ? "emerald" : "slate"}>
+                            {s.is_open ? "OPEN" : "CLOSED"}
+                          </Badge>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+        )}
+      </div>
+
+      <TillOpenModal
+        open={modal === "till"}
+        onClose={() => setModal(null)}
+        onSaved={(res) => {
+          const n = res?.carried_receipts ?? 0;
+          toast.success(
+            n > 0
+              ? `Till opened — ${n} floating receipt${
+                  n === 1 ? "" : "s"
+                } allocated to it.`
+              : "Till opened."
+          );
+          load();
+        }}
+      />
+    </DashboardLayout>
+  );
+}

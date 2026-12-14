@@ -1,0 +1,775 @@
+import {
+  Ban,
+  Banknote,
+  Building2,
+  CreditCard,
+  Phone,
+  Printer,
+  ReceiptText,
+  Smartphone,
+  Split,
+  Wallet,
+  X,
+} from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import { useToast } from "../context/ToastContext";
+import { api } from "../lib/api";
+import {
+  paymentDetailText,
+  posSettingsOf,
+} from "../lib/posSettings";
+import {
+  ALL_MODE_KEYS,
+  MOBILE_MODES,
+  PAYMENT_MODES,
+} from "./DrawingModal";
+import { QRCodeSVG } from "qrcode.react";
+import { KIND_TITLES } from "./ReceiptModal";
+import Barcode from "./Barcode";
+import { PAYABLE_KINDS } from "./receiptMeta";
+import {
+  Badge,
+  Button,
+  Card,
+  ErrorState,
+  Input,
+  Spinner,
+} from "./ui";
+
+const fmtNum = (v) =>
+  Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
+
+const fmtMoney = (v) =>
+  Number(v).toLocaleString(undefined, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+
+const fmtDT = (v) =>
+  new Date(v).toLocaleString("en-GB", {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+
+const MODES = [
+  { key: "CASH", label: "Cash", icon: Banknote },
+  { key: "MPESA", label: "M-Pesa", icon: Smartphone },
+  { key: "MPESA_TILL", label: "M-Pesa Till", icon: Smartphone },
+  { key: "MPESA_PAYBILL", label: "M-Pesa Paybill", icon: Building2 },
+  { key: "MPESA_POCHI", label: "Pochi la Biashara", icon: Wallet },
+  { key: "MPESA_PHONE", label: "Phone Number", icon: Phone },
+  { key: "VISA", label: "Visa", icon: CreditCard },
+  { key: "MULTIPLE", label: "Multiple", icon: Split },
+];
+
+const MODE_LABELS = Object.fromEntries(PAYMENT_MODES);
+
+const MPESA_MODES = MOBILE_MODES;
+const codeLabel = (m) =>
+  m === "MPESA_PHONE" ? "Phone number paid from" : "M-Pesa transaction code";
+const SPLIT_MODES = ALL_MODE_KEYS;
+const EMPTY_SPLIT = Object.fromEntries(ALL_MODE_KEYS.map((m) => [m, ""]));
+const EMPTY_CODES = Object.fromEntries(
+  [...MOBILE_MODES].map((m) => [m, ""])
+);
+
+/* ---------- receipt paper decorations ---------- */
+
+function Zigzag({ flip = false }) {
+  const points = Array.from(
+    { length: 41 },
+    (_, i) => `${i * 2.5},${i % 2 === 0 ? 8 : 0}`
+  ).join(" ");
+  return (
+    <svg
+      viewBox="0 0 100 8"
+      preserveAspectRatio="none"
+      aria-hidden
+      className={`block h-2 w-full text-white ${flip ? "rotate-180" : ""}`}
+    >
+      <polygon points={points} fill="currentColor" />
+    </svg>
+  );
+}
+
+/* ---------- modal ---------- */
+
+export default function ReceiptDetailModal({ saleId, onClose, onChanged }) {
+  const toast = useToast();
+  const [sale, setSale] = useState(null);
+  const [branch, setBranch] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(null);
+
+  const [mode, setMode] = useState("CASH");
+  const [amount, setAmount] = useState("");
+  const [mpesaCode, setMpesaCode] = useState("");
+  const [split, setSplit] = useState(EMPTY_SPLIT);
+  const [splitCodes, setSplitCodes] = useState(EMPTY_CODES);
+  const [submitting, setSubmitting] = useState(false);
+  const [formError, setFormError] = useState(null);
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+
+  const applySale = useCallback((s) => {
+    setSale(s);
+    setAmount(String(Number(s.balance) || ""));
+    setMpesaCode("");
+    setSplit(EMPTY_SPLIT);
+    setSplitCodes(EMPTY_CODES);
+    setFormError(null);
+    setConfirmCancel(false);
+  }, []);
+
+  const load = useCallback(async () => {
+    if (!saleId) return;
+    setLoading(true);
+    try {
+      applySale(await api(`/receipts/${saleId}/`));
+      setLoadError(null);
+    } catch (err) {
+      setLoadError(err.message);
+      toast.error(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [saleId, applySale, toast]);
+
+  useEffect(() => {
+    setSale(null);
+    setBranch(null);
+    load();
+  }, [load]);
+
+  // branch contact lines for the receipt header
+  useEffect(() => {
+    if (!sale?.branch) return;
+    api(`/branches/${sale.branch}/`)
+      .then(setBranch)
+      .catch(() => setBranch(null));
+  }, [sale?.branch]);
+
+  const payable = sale && PAYABLE_KINDS.has(sale.kind);
+  const balance = sale ? Number(sale.balance) : 0;
+
+  // Per-branch POS settings: receipt layout + enabled payment methods.
+  const bcfg = posSettingsOf(branch);
+  const rc = bcfg.receipt;
+  const splitModes = SPLIT_MODES.filter((m) =>
+    bcfg.payment_methods.includes(m)
+  );
+  const modes = MODES.filter((m) =>
+    m.key === "MULTIPLE"
+      ? splitModes.length > 1
+      : splitModes.includes(m.key)
+  );
+  const activeMode = modes.some((m) => m.key === mode)
+    ? mode
+    : splitModes[0];
+
+  const submit = async (e) => {
+    e.preventDefault();
+    setFormError(null);
+
+    const payments =
+      activeMode === "MULTIPLE"
+        ? Object.entries(split)
+            .filter(
+              ([m, v]) => splitModes.includes(m) && Number(v) > 0
+            )
+            .map(([m, v]) => ({
+              mode: m,
+              amount: v,
+              mpesa_code: MPESA_MODES.has(m) ? splitCodes[m] : "",
+            }))
+        : [
+            {
+              mode: activeMode,
+              amount,
+              mpesa_code: MPESA_MODES.has(activeMode) ? mpesaCode : "",
+            },
+          ];
+
+    if (payments.length === 0) {
+      setFormError({ message: "Enter at least one payment amount." });
+      return;
+    }
+    if (
+      payments.some(
+        (p) => MPESA_MODES.has(p.mode) && !p.mpesa_code.trim()
+      )
+    ) {
+      setFormError({
+        message: "Enter the M-Pesa transaction code or phone number.",
+      });
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const updated = await api(`/receipts/${saleId}/`, {
+        method: "POST",
+        body: { payments },
+      });
+      applySale(updated);
+      onChanged?.();
+      toast.success(
+        updated.payment_status === "CONFIRMED"
+          ? "Payment confirmed — receipt fully paid."
+          : "Partial payment recorded."
+      );
+    } catch (err) {
+      setFormError(err);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const cancel = async () => {
+    setCancelling(true);
+    try {
+      const updated = await api(`/receipts/${saleId}/cancel/`, {
+        method: "POST",
+      });
+      applySale(updated);
+      onChanged?.();
+      toast.success(
+        Number(updated.amount_paid) > 0
+          ? `Receipt cancelled — ${fmtNum(updated.amount_paid)} returned.`
+          : "Receipt cancelled."
+      );
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setCancelling(false);
+      setConfirmCancel(false);
+    }
+  };
+
+  if (!saleId) return null;
+
+  const dashed = "border-t border-dashed border-slate-300";
+
+  const stamp = sale?.is_cancelled
+    ? { label: "CANCELLED", cls: "border-rose-500/70 text-rose-600/80" }
+    : payable
+      ? sale.payment_status === "CONFIRMED"
+        ? {
+            label: "PAID",
+            cls: "border-emerald-500/70 text-emerald-600/80",
+          }
+        : sale.payment_status === "PARTIAL"
+          ? {
+              label: "PART PAID",
+              cls: "border-amber-500/70 text-amber-600/80",
+            }
+          : {
+              label: "UNPAID",
+              cls: "border-slate-400/80 text-slate-500/80",
+            }
+      : null;
+
+  return createPortal(
+    <div className="fixed inset-0 z-[70] flex items-center justify-center p-4">
+      <div
+        className="absolute inset-0 bg-slate-950/60 backdrop-blur-sm"
+        onClick={onClose}
+      />
+      <div className="relative w-full max-w-sm animate-menu-pop">
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close"
+          className="absolute -right-1.5 -top-1.5 z-20 flex h-7 w-7 items-center justify-center rounded-full bg-white text-slate-500 shadow-lg ring-1 ring-slate-200 transition-colors hover:text-slate-800"
+        >
+          <X className="h-4 w-4" />
+        </button>
+
+        <div className="scroll-slim max-h-[94vh] overflow-y-auto">
+          {loading && !sale ? (
+            <Card className="flex justify-center py-16">
+              <Spinner />
+            </Card>
+          ) : loadError && !sale ? (
+            <Card>
+              <ErrorState message={loadError} onRetry={load} />
+            </Card>
+          ) : sale ? (
+            <>
+              {/* ---------- paper receipt ---------- */}
+              <Zigzag />
+              <div
+                id="pos-receipt"
+                className={`scroll-slim relative max-h-[62vh] overflow-y-auto bg-white px-6 py-5 font-mono text-[13px] leading-relaxed text-slate-800 shadow-2xl ${
+                  bcfg.printer.paper === "58" ? "receipt-58" : ""
+                }`}
+              >
+                {stamp && (
+                  <div
+                    className={`pointer-events-none absolute right-4 top-20 z-10 -rotate-12 rounded border-[3px] px-2.5 py-0.5 text-sm font-black uppercase tracking-[0.2em] ${stamp.cls}`}
+                    style={{ borderStyle: "double" }}
+                  >
+                    {stamp.label}
+                  </div>
+                )}
+
+                <p className="text-center text-[10px] font-bold tracking-[0.35em] text-slate-400">
+                  REPRINTED
+                </p>
+                <div className="mt-1.5 text-center">
+                  <span className="mx-auto mb-1.5 flex h-9 w-9 items-center justify-center rounded-xl bg-slate-900 text-white">
+                    <ReceiptText className="h-4.5 w-4.5" />
+                  </span>
+                  <p className="text-base font-bold uppercase tracking-wide">
+                    {branch?.name ?? sale.branch_name ?? "Branch"}
+                  </p>
+                  {branch?.location && rc.show_location && (
+                    <p className="text-[11px] uppercase">
+                      {branch.location}
+                    </p>
+                  )}
+                  {branch?.contact && rc.show_contact && (
+                    <p className="text-[11px]">{branch.contact}</p>
+                  )}
+                  {branch?.email && rc.show_email && (
+                    <p className="text-[11px]">{branch.email}</p>
+                  )}
+                </div>
+                <div className={`my-3 ${dashed}`} />
+                <p className="text-center text-sm font-bold tracking-[0.2em]">
+                  {KIND_TITLES[sale.kind] ?? "RECEIPT"}
+                </p>
+                <div className={`my-3 ${dashed}`} />
+                <div className="space-y-0.5 text-xs">
+                  <p>
+                    <span className="text-slate-500">No:</span>{" "}
+                    <span className="font-bold">{sale.receipt_no}</span>
+                  </p>
+                  <p>
+                    <span className="text-slate-500">Date:</span>{" "}
+                    {fmtDT(sale.created_at)}
+                  </p>
+                  {sale.client_name && (
+                    <p>
+                      <span className="text-slate-500">Client:</span>{" "}
+                      {sale.client_name}
+                    </p>
+                  )}
+                  {sale.client_phone && (
+                    <p>
+                      <span className="text-slate-500">Phone:</span>{" "}
+                      {sale.client_phone}
+                    </p>
+                  )}
+                  {sale.served_by_name && rc.show_served_by && (
+                    <p>
+                      <span className="text-slate-500">Served by:</span>{" "}
+                      {sale.served_by_name}
+                    </p>
+                  )}
+                  {sale.is_confirmed && (
+                    <p>
+                      <span className="text-slate-500">Confirmed:</span>{" "}
+                      <span className="font-bold text-emerald-600">
+                        {fmtDT(sale.confirmed_at)}
+                        {sale.confirmed_by_name
+                          ? ` · ${sale.confirmed_by_name}`
+                          : ""}
+                      </span>
+                    </p>
+                  )}
+                </div>
+                <div className={`my-3 ${dashed}`} />
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="text-left uppercase text-slate-500">
+                      <th className="pb-1 font-semibold">Item</th>
+                      <th className="pb-1 text-right font-semibold">Qty</th>
+                      <th className="pb-1 text-right font-semibold">
+                        Total
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {sale.lines.map((l) => (
+                      <tr key={l.id} className="align-top">
+                        <td className="py-1 pr-2">
+                          <p className="font-semibold">{l.item_name}</p>
+                          <p className="text-slate-500">
+                            {fmtNum(l.qty)} {l.unit_of_measure} x{" "}
+                            {fmtMoney(l.unit_price)}
+                          </p>
+                          {l.serials?.length > 0 && (
+                            <p className="text-slate-500">
+                              S/N: {l.serials.join(", ")}
+                            </p>
+                          )}
+                        </td>
+                        <td className="py-1 text-right tabular-nums">
+                          {fmtNum(l.qty)}
+                        </td>
+                        <td className="py-1 text-right font-semibold tabular-nums">
+                          {fmtMoney(l.line_total)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                <div className={`my-3 ${dashed}`} />
+                <div className="flex items-baseline justify-between">
+                  <span className="text-sm font-bold">TOTAL</span>
+                  <span className="text-base font-bold tabular-nums">
+                    {fmtMoney(sale.total)}
+                  </span>
+                </div>
+                {payable && (
+                  <div className="mt-1 space-y-0.5 text-xs">
+                    <div className="flex items-baseline justify-between">
+                      <span className="font-semibold text-slate-500">
+                        PAID
+                      </span>
+                      <span className="font-bold tabular-nums">
+                        {fmtMoney(sale.amount_paid)}
+                      </span>
+                    </div>
+                    <div className="flex items-baseline justify-between">
+                      <span className="font-semibold text-slate-500">
+                        BALANCE
+                      </span>
+                      <span className="font-bold tabular-nums">
+                        {fmtMoney(sale.balance)}
+                      </span>
+                    </div>
+                  </div>
+                )}
+                {sale.payments?.length > 0 && (
+                  <>
+                    <div className={`my-3 ${dashed}`} />
+                    <p className="mb-1 text-[10px] font-bold uppercase tracking-widest text-slate-400">
+                      Payments
+                    </p>
+                    <div className="space-y-1 text-xs">
+                      {sale.payments.map((p) => (
+                        <div
+                          key={p.id}
+                          className="flex items-baseline justify-between gap-2"
+                        >
+                          <span className="min-w-0">
+                            {MODE_LABELS[p.mode] ?? p.mode}
+                            {p.mpesa_code && (
+                              <span className="text-slate-500">
+                                {" "}
+                                · {p.mpesa_code}
+                              </span>
+                            )}
+                          </span>
+                          <span className="shrink-0 font-semibold tabular-nums">
+                            {fmtMoney(p.amount)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
+                {sale.is_cancelled && (
+                  <>
+                    <div className={`my-3 ${dashed}`} />
+                    <p className="text-center text-xs font-bold text-rose-600">
+                      * CANCELLED {fmtDT(sale.cancelled_at)}
+                      {sale.cancelled_by_name
+                        ? ` · ${sale.cancelled_by_name}`
+                        : ""}{" "}
+                      *
+                    </p>
+                    <p className="text-center text-[10px] text-slate-500">
+                      Stock restored
+                      {Number(sale.amount_paid) > 0 &&
+                        ` · ${fmtNum(sale.amount_paid)} returned`}
+                    </p>
+                  </>
+                )}
+                {rc.qr_enabled && rc.website && (
+                  <div className="py-1">
+                    <QRCodeSVG
+                      value={rc.website}
+                      size={72}
+                      className="mx-auto block"
+                    />
+                    <p className="mt-1 break-all text-center text-[10px] text-slate-500">
+                      {rc.website}
+                    </p>
+                  </div>
+                )}
+                <div className={`my-3 ${dashed}`} />
+                <Barcode
+                  value={sale.verification_code || sale.receipt_no}
+                  height={36}
+                />
+                <p className="mt-1 text-center text-xs font-bold tracking-[0.4em]">
+                  {sale.receipt_no}
+                </p>
+                <div className="mt-2 space-y-0.5 text-center text-xs">
+                  {sale.kind === "QUOTATION" && (
+                    <p className="font-semibold">
+                      * This is a quotation, not an invoice *
+                    </p>
+                  )}
+                  {sale.kind === "CREDIT" &&
+                    !sale.is_cancelled &&
+                    (balance > 0 ? (
+                      <p className="font-semibold">
+                        * Goods taken on credit — payment pending *
+                      </p>
+                    ) : (
+                      <p className="font-semibold">
+                        * Credit paid in full *
+                      </p>
+                    ))}
+                  {rc.footer && (
+                    <p className="pt-1 font-semibold">{rc.footer}</p>
+                  )}
+                </div>
+              </div>
+              <Zigzag flip />
+
+              {/* ---------- actions ---------- */}
+              <div className="mt-3 space-y-2.5 pb-1">
+                <div className="flex gap-2.5">
+                  <Button
+                    className="flex-1"
+                    onClick={() => window.print()}
+                  >
+                    <Printer className="h-4 w-4" />
+                    Print
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    className="flex-1"
+                    onClick={onClose}
+                  >
+                    Close
+                  </Button>
+                </div>
+
+                {!sale.is_cancelled && payable && balance > 0 && (
+                  <Card className="p-4">
+                    <h3 className="font-display text-sm font-semibold">
+                      Confirm payment
+                    </h3>
+                    <form onSubmit={submit} className="mt-3 space-y-3">
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {modes.map(({ key, label, icon: Icon }) => (
+                          <button
+                            key={key}
+                            type="button"
+                            onClick={() => setMode(key)}
+                            className={`flex items-center justify-center gap-1.5 rounded-xl border px-2 py-2 text-xs font-semibold transition-all ${
+                              activeMode === key
+                                ? "border-indigo-500 bg-indigo-50 text-indigo-700 ring-2 ring-indigo-500/20 dark:border-indigo-400 dark:bg-indigo-500/10 dark:text-indigo-300"
+                                : "border-slate-200 text-slate-500 hover:border-slate-300 hover:text-slate-700 dark:border-white/10 dark:text-slate-400 dark:hover:border-white/20 dark:hover:text-slate-200"
+                            }`}
+                          >
+                            <Icon className="h-3.5 w-3.5" />
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+
+                      {activeMode !== "MULTIPLE" &&
+                        paymentDetailText(
+                          bcfg.payment_details,
+                          activeMode
+                        ) && (
+                          <p className="text-[11px] font-semibold text-slate-400">
+                            Pay to:{" "}
+                            {paymentDetailText(
+                              bcfg.payment_details,
+                              activeMode
+                            )}
+                          </p>
+                        )}
+
+                      {activeMode === "MULTIPLE" ? (
+                        <div className="space-y-3">
+                          {splitModes.map((m) => (
+                            <div
+                              key={m}
+                              className="flex flex-wrap items-end gap-2"
+                            >
+                              <div className="w-20 shrink-0 pb-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                                {MODE_LABELS[m]}
+                                {paymentDetailText(
+                                  bcfg.payment_details,
+                                  m
+                                ) && (
+                                  <span className="block text-[10px] font-normal text-slate-400">
+                                    {paymentDetailText(
+                                      bcfg.payment_details,
+                                      m
+                                    )}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="min-w-20 flex-1">
+                                <Input
+                                  label="Amount"
+                                  name={`split-${m}`}
+                                  type="number"
+                                  min="0"
+                                  step="0.01"
+                                  inputMode="decimal"
+                                  value={split[m]}
+                                  onChange={(e) =>
+                                    setSplit((s) => ({
+                                      ...s,
+                                      [m]: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="0.00"
+                                />
+                              </div>
+                              {MPESA_MODES.has(m) &&
+                                Number(split[m]) > 0 && (
+                                  <div className="min-w-24 flex-1">
+                                    <Input
+                                      label={codeLabel(m)}
+                                      name={`split-code-${m}`}
+                                      value={splitCodes[m]}
+                                      onChange={(e) =>
+                                        setSplitCodes((s) => ({
+                                          ...s,
+                                          [m]: e.target.value.toUpperCase(),
+                                        }))
+                                      }
+                                      placeholder={
+                                        m === "MPESA_PHONE"
+                                          ? "PHONE"
+                                          : "TXN CODE"
+                                      }
+                                      required
+                                    />
+                                  </div>
+                                )}
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="space-y-3">
+                          <Input
+                            label="Amount"
+                            name="amount"
+                            type="number"
+                            min="0.01"
+                            max={sale.balance}
+                            step="0.01"
+                            inputMode="decimal"
+                            value={amount}
+                            onChange={(e) => setAmount(e.target.value)}
+                            placeholder="0.00"
+                            hint={`Balance: ${fmtNum(sale.balance)} — enter less for a partial payment.`}
+                            required
+                          />
+                          {MPESA_MODES.has(activeMode) && (
+                            <Input
+                              label={codeLabel(activeMode)}
+                              name="mpesa_code"
+                              value={mpesaCode}
+                              onChange={(e) =>
+                                setMpesaCode(e.target.value.toUpperCase())
+                              }
+                              placeholder={
+                                activeMode === "MPESA_PHONE"
+                                  ? "E.G. 0712 345 678"
+                                  : "E.G. SH12AB3CD4"
+                              }
+                              required
+                            />
+                          )}
+                        </div>
+                      )}
+
+                      {formError?.message && (
+                        <p className="text-xs font-semibold text-rose-500">
+                          {formError.message}
+                        </p>
+                      )}
+
+                      <Button
+                        type="submit"
+                        loading={submitting}
+                        className="w-full"
+                      >
+                        Record payment
+                      </Button>
+                    </form>
+                  </Card>
+                )}
+
+                {!sale.is_cancelled &&
+                  payable &&
+                  balance <= 0 &&
+                  sale.payments.length > 0 && (
+                    <Card className="flex items-center gap-2.5 p-4">
+                      <Badge tone="emerald">Fully paid</Badge>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        No balance remaining.
+                      </p>
+                    </Card>
+                  )}
+
+                {!sale.is_cancelled &&
+                  (confirmCancel ? (
+                    <Card className="border-rose-200 p-4 dark:border-rose-500/20">
+                      <p className="text-sm font-semibold text-rose-700 dark:text-rose-400">
+                        Cancel this receipt?
+                      </p>
+                      <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                        {Number(sale.amount_paid) > 0
+                          ? `${fmtNum(sale.amount_paid)} already collected will be recorded as a return and deducted from the till. `
+                          : "No payment was collected, so nothing is deducted. "}
+                        Stock moved by this receipt is restored.
+                      </p>
+                      <div className="mt-3 flex gap-2">
+                        <Button
+                          variant="danger"
+                          size="sm"
+                          className="flex-1"
+                          loading={cancelling}
+                          onClick={cancel}
+                        >
+                          Confirm cancellation
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          className="flex-1"
+                          onClick={() => setConfirmCancel(false)}
+                        >
+                          Keep receipt
+                        </Button>
+                      </div>
+                    </Card>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmCancel(true)}
+                      className="mx-auto flex items-center gap-1.5 text-xs font-semibold text-slate-400 transition-colors hover:text-rose-500"
+                    >
+                      <Ban className="h-3.5 w-3.5" />
+                      Cancel receipt
+                    </button>
+                  ))}
+              </div>
+            </>
+          ) : null}
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}

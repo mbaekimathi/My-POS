@@ -1,0 +1,384 @@
+import { ChartColumn, Table2 } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import { useAuth } from "../context/AuthContext";
+import { useToast } from "../context/ToastContext";
+import { analyticsNav } from "../lib/analyticsNav";
+import { api, roleBase } from "../lib/api";
+import DashboardLayout from "./DashboardLayout";
+import DateFilter from "./DateFilter";
+import { useDateRange } from "../lib/dateRange";
+import { PAYMENT_MODES } from "./DrawingModal";
+import { Card, ErrorState, Spinner } from "./ui";
+
+export const fmtNum = (v) =>
+  Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
+
+export const fmtDay = (d) =>
+  new Date(`${d}T00:00:00`).toLocaleDateString("en-GB", {
+    day: "numeric",
+    month: "short",
+  });
+
+export const MODE_LABELS = Object.fromEntries(PAYMENT_MODES);
+export const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+export const KIND_LABELS = {
+  SALE: "Sales",
+  CREDIT: "Credits",
+  QUOTATION: "Quotations",
+  GIFT: "Gifts",
+};
+
+const TABS = [
+  { key: "visual", label: "Visual", icon: ChartColumn },
+  { key: "raw", label: "Raw data", icon: Table2 },
+];
+
+const thCls = "px-4 py-3 text-left";
+const thRight = "px-4 py-3 text-right";
+const theadCls =
+  "border-b border-slate-200/80 bg-slate-50/60 text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]";
+const tbodyCls = "divide-y divide-slate-100 dark:divide-white/5";
+const numCls = "px-4 py-3 text-right font-semibold tabular-nums";
+
+export function GroupTitle({ children }) {
+  return (
+    <h3 className="font-display text-xs font-bold uppercase tracking-[0.2em] text-slate-400 dark:text-slate-500">
+      {children}
+    </h3>
+  );
+}
+
+export function Panel({ icon: Icon, title, sub, tone, right, children }) {
+  return (
+    <Card className="overflow-hidden p-0">
+      <div className="flex items-center justify-between gap-3 border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span
+            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br text-white shadow-sm ${tone}`}
+          >
+            <Icon className="h-4 w-4" />
+          </span>
+          <div className="min-w-0">
+            <h3 className="truncate font-display font-bold leading-tight">
+              {title}
+            </h3>
+            {sub && (
+              <p className="truncate text-xs text-slate-400 dark:text-slate-500">
+                {sub}
+              </p>
+            )}
+          </div>
+        </div>
+        {right}
+      </div>
+      {children}
+    </Card>
+  );
+}
+
+export function Empty({ text }) {
+  return (
+    <p className="px-5 py-8 text-center text-sm text-slate-400 dark:text-slate-500">
+      {text}
+    </p>
+  );
+}
+
+export function ColChart({
+  data,
+  format = fmtNum,
+  tone = "from-indigo-500 to-violet-500",
+}) {
+  const max = Math.max(...data.map((d) => Number(d.value)), 0);
+  const step = Math.max(1, Math.ceil(data.length / 12));
+  return (
+    <div className="overflow-x-auto scroll-slim px-5 pb-5 pt-4">
+      <div className="flex h-44 items-stretch gap-[3px]">
+        {data.map((d, i) => {
+          const v = Number(d.value);
+          const pct = max > 0 && v > 0 ? Math.max((v / max) * 100, 3) : 0;
+          return (
+            <div
+              key={i}
+              className="flex min-w-[14px] flex-1 flex-col"
+              title={`${d.title ?? d.label}: ${format(v)}`}
+            >
+              <div className="flex flex-1 items-end">
+                <div
+                  className={`w-full rounded-t-md bg-gradient-to-t ${tone}`}
+                  style={{ height: `${pct}%` }}
+                />
+              </div>
+              <span className="mt-1.5 truncate text-center text-[9px] font-semibold text-slate-400 dark:text-slate-500">
+                {data.length <= 15 || i % step === 0 ? d.label : ""}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+export function HBar({
+  label,
+  value,
+  max,
+  right,
+  tone = "from-indigo-500 to-violet-500",
+}) {
+  const pct = max > 0 ? (Number(value) / max) * 100 : 0;
+  return (
+    <div>
+      <div className="flex items-baseline justify-between gap-3 text-xs">
+        <span className="truncate font-medium text-slate-600 dark:text-slate-300">
+          {label}
+        </span>
+        <span className="shrink-0 font-semibold tabular-nums">
+          {right ?? fmtNum(value)}
+        </span>
+      </div>
+      <div className="mt-1 h-2 overflow-hidden rounded-full bg-slate-100 dark:bg-white/5">
+        <div
+          className={`h-full rounded-full bg-gradient-to-r ${tone}`}
+          style={{ width: `${pct}%` }}
+        />
+      </div>
+    </div>
+  );
+}
+
+export function Heatmap({ matrix }) {
+  const max = Math.max(...matrix.flat().map(Number), 0);
+  return (
+    <div className="overflow-x-auto scroll-slim px-5 pb-5 pt-4">
+      <div
+        className="grid min-w-[46rem] gap-[3px]"
+        style={{ gridTemplateColumns: "2.6rem repeat(24, minmax(0,1fr))" }}
+      >
+        <div />
+        {Array.from({ length: 24 }, (_, h) => (
+          <div
+            key={h}
+            className="pb-1 text-center text-[9px] font-semibold text-slate-400 dark:text-slate-500"
+          >
+            {h % 3 === 0 ? String(h).padStart(2, "0") : ""}
+          </div>
+        ))}
+        {matrix.map((row, w) => (
+          <HeatmapRow key={w} day={WEEKDAYS[w]} row={row} max={max} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function HeatmapRow({ day, row, max }) {
+  return (
+    <>
+      <div className="flex items-center text-[10px] font-bold uppercase text-slate-400 dark:text-slate-500">
+        {day}
+      </div>
+      {row.map((v, h) => {
+        const n = Number(v);
+        const alpha = max > 0 && n > 0 ? 0.15 + 0.85 * (n / max) : 0;
+        return (
+          <div
+            key={h}
+            className="h-6 rounded-[4px]"
+            title={`${day} ${String(h).padStart(2, "0")}:00 — ${fmtNum(n)}`}
+            style={{
+              backgroundColor:
+                alpha > 0
+                  ? `rgb(99 102 241 / ${alpha})`
+                  : "rgb(148 163 184 / 0.12)",
+            }}
+          />
+        );
+      })}
+    </>
+  );
+}
+
+/** Plain data table — used by the "Raw data" tab on analytics pages.
+ *  columns: [{key?, label, right?, render?(row, i)}] — `render` wins over
+ *  `key`; numbers are right-aligned with `right: true`. */
+export function RawTable({
+  columns,
+  rows,
+  minWidth = "26rem",
+  empty = "No data in this range.",
+}) {
+  if (!rows?.length) return <Empty text={empty} />;
+  const last = columns.length - 1;
+  return (
+    <div className="overflow-x-auto scroll-slim">
+      <table className="w-full text-sm" style={{ minWidth }}>
+        <thead>
+          <tr className={theadCls}>
+            {columns.map((c, i) => (
+              <th
+                key={c.label}
+                className={`${c.right ? thRight : thCls}${i === 0 ? " pl-5" : ""}${
+                  i === last ? " pr-5" : ""
+                }`}
+              >
+                {c.label}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody className={tbodyCls}>
+          {rows.map((r, i) => (
+            <tr key={r._key ?? i}>
+              {columns.map((c, j) => (
+                <td
+                  key={c.label}
+                  className={`${c.right ? numCls : "px-4 py-3"}${
+                    j === 0 ? " pl-5" : ""
+                  }${j === last ? " pr-5" : ""}${c.className ? ` ${c.className}` : ""}`}
+                >
+                  {c.render ? c.render(r, i) : r[c.key]}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** Shared page frame for the analytics sub-pages: sidebar nav, header,
+ *  range/branch filters, Visual/Raw tab switch and the fetch lifecycle.
+ *  `visual`/`raw` are render props receiving the analytics payload. */
+export function AnalyticsShell({
+  icon: Icon,
+  title,
+  blurb,
+  tone = "from-indigo-600 to-violet-600 shadow-indigo-600/25",
+  visual,
+  raw,
+}) {
+  const { user } = useAuth();
+  const toast = useToast();
+  const nav = analyticsNav(roleBase(user));
+
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tab = searchParams.get("tab") === "raw" ? "raw" : "visual";
+  const setTab = (t) =>
+    setSearchParams(
+      (prev) => {
+        const p = new URLSearchParams(prev);
+        if (t === "raw") p.set("tab", "raw");
+        else p.delete("tab");
+        return p;
+      },
+      { replace: true }
+    );
+
+  const { range, onRange } = useDateRange();
+  const [branch, setBranch] = useState("");
+  const [branches, setBranches] = useState([]);
+
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const params = new URLSearchParams();
+      if (range.from) params.set("from", range.from);
+      if (range.to) params.set("to", range.to);
+      if (branch) params.set("branch", branch);
+      const d = await api(`/analytics/?${params}`);
+      setData(d);
+      setBranches(d.branches ?? []);
+      setLoadError(null);
+    } catch (err) {
+      setLoadError(err.message);
+      toast.error(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [range, branch, toast]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const dateCls =
+    "rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium shadow-sm focus:outline-none focus:ring-4 focus:ring-indigo-500/15 focus:border-indigo-500 dark:bg-white/5 dark:border-white/10 dark:text-slate-200";
+
+  return (
+    <DashboardLayout nav={nav} title={title}>
+      <div className="mx-auto max-w-6xl">
+        <div className="mb-6 flex items-start gap-3.5">
+          <span
+            className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br text-white shadow-md ${tone}`}
+          >
+            <Icon className="h-5.5 w-5.5" />
+          </span>
+          <div>
+            <h2 className="font-display text-xl font-bold sm:text-2xl">
+              {title}
+            </h2>
+            <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
+              {blurb}
+            </p>
+          </div>
+        </div>
+
+        <Card className="mb-6 flex flex-wrap items-center gap-3 p-4">
+          <DateFilter onChange={onRange} />
+          <div className="ml-auto flex flex-wrap items-center gap-3">
+            <div className="flex rounded-xl bg-slate-100 p-1 dark:bg-white/5">
+              {TABS.map((t) => (
+                <button
+                  key={t.key}
+                  onClick={() => setTab(t.key)}
+                  className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-all ${
+                    tab === t.key
+                      ? "bg-white text-indigo-600 shadow-sm dark:bg-white/10 dark:text-indigo-300"
+                      : "text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
+                  }`}
+                >
+                  <t.icon className="h-3.5 w-3.5" />
+                  {t.label}
+                </button>
+              ))}
+            </div>
+            <select
+              value={branch}
+              onChange={(e) => setBranch(e.target.value)}
+              className={dateCls}
+            >
+              <option value="">All branches</option>
+              {branches.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name} ({b.location})
+                </option>
+              ))}
+            </select>
+          </div>
+        </Card>
+
+        {loading ? (
+          <div className="flex justify-center py-20">
+            <Spinner />
+          </div>
+        ) : loadError && !data ? (
+          <Card>
+            <ErrorState message={loadError} onRetry={load} />
+          </Card>
+        ) : data ? (
+          <div className="space-y-4">
+            {tab === "raw" ? raw(data) : visual(data)}
+          </div>
+        ) : null}
+      </div>
+    </DashboardLayout>
+  );
+}

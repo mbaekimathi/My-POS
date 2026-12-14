@@ -1,0 +1,900 @@
+import {
+  ArrowLeftRight,
+  ClipboardCheck,
+  FileText,
+  Loader2,
+  PackageMinus,
+  PackagePlus,
+  Search,
+  Truck,
+} from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import DashboardLayout from "../components/DashboardLayout";
+import LiveSuggestInput from "../components/LiveSuggestInput";
+import StockModal from "../components/StockModal";
+import { useAuth } from "../context/AuthContext";
+import { useToast } from "../context/ToastContext";
+import { Badge, Card, ErrorState, Spinner } from "../components/ui";
+import { api, roleBase } from "../lib/api";
+import { LAST_STORE_SECTION_KEY } from "../lib/storeNav";
+
+const fmtNum = (v) =>
+  Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
+
+const fmtMoney = (v) =>
+  Number(v).toLocaleString(undefined, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+
+const firstErr = (d) => {
+  if (!d) return null;
+  if (typeof d === "string") return d;
+  if (Array.isArray(d)) return firstErr(d[0]);
+  if (typeof d === "object") return firstErr(Object.values(d)[0]);
+  return String(d);
+};
+
+const THEMES = {
+  STOCK_IN: {
+    label: "Stock In",
+    icon: PackagePlus,
+    tone: "emerald",
+    blurb: "Receive stock from a supplier — enter quantities and buying prices.",
+    iconBox:
+      "bg-gradient-to-br from-emerald-600 to-teal-600 shadow-emerald-600/25",
+    tabActive:
+      "bg-gradient-to-r from-emerald-600 to-teal-600 text-white shadow-md shadow-emerald-600/30",
+    heading: "text-emerald-600 dark:text-emerald-400",
+    cardBorder: "border-emerald-200 dark:border-emerald-500/25",
+    focus:
+      "focus:border-emerald-500 focus:ring-emerald-500/15 dark:focus:border-emerald-400",
+    button:
+      "bg-gradient-to-r from-emerald-600 to-teal-600 text-white shadow-md shadow-emerald-600/30 hover:from-emerald-500 hover:to-teal-500",
+  },
+  STOCK_OUT: {
+    label: "Stock Out",
+    icon: PackageMinus,
+    tone: "rose",
+    blurb: "Take stock out of the store — damaged, returned or written-off items.",
+    iconBox: "bg-gradient-to-br from-rose-600 to-pink-600 shadow-rose-600/25",
+    tabActive:
+      "bg-gradient-to-r from-rose-600 to-pink-600 text-white shadow-md shadow-rose-600/30",
+    heading: "text-rose-600 dark:text-rose-400",
+    cardBorder: "border-rose-200 dark:border-rose-500/25",
+    focus:
+      "focus:border-rose-500 focus:ring-rose-500/15 dark:focus:border-rose-400",
+    button:
+      "bg-gradient-to-r from-rose-600 to-pink-600 text-white shadow-md shadow-rose-600/30 hover:from-rose-500 hover:to-pink-500",
+  },
+  TRADE: {
+    label: "Add Trade",
+    icon: ArrowLeftRight,
+    tone: "amber",
+    blurb: "Trade stock out for production or to another party.",
+    iconBox:
+      "bg-gradient-to-br from-amber-500 to-orange-600 shadow-amber-600/25",
+    tabActive:
+      "bg-gradient-to-r from-amber-500 to-orange-600 text-white shadow-md shadow-amber-600/30",
+    heading: "text-amber-600 dark:text-amber-400",
+    cardBorder: "border-amber-200 dark:border-amber-500/25",
+    focus:
+      "focus:border-amber-500 focus:ring-amber-500/15 dark:focus:border-amber-400",
+    button:
+      "bg-gradient-to-r from-amber-500 to-orange-600 text-white shadow-md shadow-amber-600/30 hover:from-amber-400 hover:to-orange-500",
+  },
+  TRANSFER: {
+    label: "Add Transfer",
+    icon: Truck,
+    tone: "indigo",
+    blurb: "Move stock between branches.",
+    iconBox:
+      "bg-gradient-to-br from-indigo-600 to-violet-600 shadow-indigo-600/25",
+    tabActive:
+      "bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/30",
+    heading: "text-indigo-600 dark:text-indigo-400",
+    cardBorder: "border-indigo-200 dark:border-indigo-500/25",
+    focus:
+      "focus:border-indigo-500 focus:ring-indigo-500/15 dark:focus:border-indigo-400",
+    button:
+      "bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/30",
+  },
+};
+
+const SECTIONS = [
+  { key: "COUNTER", label: "Counter", slug: "counter" },
+  { key: "SHELF", label: "Shelf", slug: "shelf" },
+];
+
+const ROUTE_SLUGS = {
+  STOCK_IN: "stock-in",
+  STOCK_OUT: "stock-out",
+  TRADE: "trade",
+  TRANSFER: "transfer",
+};
+
+const fieldCls = (theme, extra = "") =>
+  `w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 shadow-sm transition-all placeholder:text-slate-400 hover:border-slate-300 focus:outline-none focus:ring-4 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:placeholder:text-slate-500 dark:hover:border-white/20 ${theme.focus} ${extra}`;
+
+const cellCls = (theme, extra = "") =>
+  `w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-sm text-right tabular-nums text-slate-900 shadow-sm transition-all placeholder:text-slate-300 focus:outline-none focus:ring-2 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:placeholder:text-slate-600 ${theme.focus} ${extra}`;
+
+function stockStatus(item) {
+  if (!item.track_stock) return { label: "NOT TRACKED", tone: "slate" };
+  const q = Number(item.stock_qty ?? 0);
+  if (q <= 0) return { label: "OUT OF STOCK", tone: "rose" };
+  const level = item.low_stock_alert
+    ? Number(item.low_stock_level ?? 5)
+    : 5;
+  if (q <= level) return { label: "LOW STOCK", tone: "amber" };
+  return { label: "IN STOCK", tone: "emerald" };
+}
+
+function FieldLabel({ children, required }) {
+  return (
+    <span className="block text-sm font-semibold text-slate-700 dark:text-slate-300">
+      {children}
+      {required && <span className="text-rose-500"> *</span>}
+    </span>
+  );
+}
+
+export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
+  const { user } = useAuth();
+  const toast = useToast();
+  const base = roleBase(user);
+  const [items, setItems] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(null);
+  const tab = THEMES[action] ? action : "STOCK_IN";
+  const sectionName = section === "SHELF" ? "Shelf" : "Counter";
+  const [search, setSearch] = useState("");
+  const [adjusting, setAdjusting] = useState(null);
+
+  const [qty, setQty] = useState({});
+  const [price, setPrice] = useState({});
+  const [submitting, setSubmitting] = useState(false);
+  const [formError, setFormError] = useState(null);
+
+  const [supplier, setSupplier] = useState({ id: null, name: "", contact: "" });
+  const [paid, setPaid] = useState("");
+
+  const [outReason, setOutReason] = useState("");
+  const [returned, setReturned] = useState("");
+  const [returnedAmount, setReturnedAmount] = useState("");
+
+  const [tradeReason, setTradeReason] = useState("");
+  const [party, setParty] = useState({ id: null, name: "", contact: "" });
+
+  const theme = THEMES[tab];
+  const ThemeIcon = theme.icon;
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      setItems(await api("/items/"));
+      setLoadError(null);
+    } catch (err) {
+      setLoadError(err.message);
+      toast.error(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [toast]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  useEffect(() => {
+    setQty({});
+    setPrice({});
+    setFormError(null);
+  }, [tab]);
+
+  useEffect(() => {
+    sessionStorage.setItem(LAST_STORE_SECTION_KEY, section);
+  }, [section]);
+
+  const query = search.trim().toUpperCase();
+  const visible = items
+    .filter((i) => i.section === section)
+    .filter(
+      (i) =>
+        !query ||
+        i.name.includes(query) ||
+        (i.category?.name ?? "").includes(query)
+    );
+
+  const canMove = (i) =>
+    i.track_stock && !i.track_serials && !i.is_suspended;
+
+  const lines = items
+    .filter((i) => canMove(i) && Number(qty[i.id]) > 0)
+    .map((i) => {
+      const v = price[i.id] ?? i.last_buying_price;
+      return {
+        item: i,
+        qty: Number(qty[i.id]),
+        buying_price: v === "" || v == null ? null : Number(v),
+      };
+    });
+
+  const lineQtyTotal = lines.reduce((s, l) => s + l.qty, 0);
+  const lineValueTotal = lines.reduce(
+    (s, l) => s + l.qty * (l.buying_price ?? 0),
+    0
+  );
+
+  const overQty = lines
+    .filter((l) => tab !== "STOCK_IN" && l.qty > Number(l.item.stock_qty ?? 0))
+    .map((l) => l.item.name);
+
+  const submit = async () => {
+    setFormError(null);
+    if (lines.length === 0) {
+      setFormError("Enter a quantity for at least one item.");
+      return;
+    }
+    if (overQty.length) {
+      setFormError(`Not enough stock for: ${overQty.join(", ")}.`);
+      return;
+    }
+
+    let body;
+    if (tab === "STOCK_IN") {
+      if (!supplier.name.trim()) {
+        setFormError("Enter the supplier's name.");
+        return;
+      }
+      if (!paid) {
+        setFormError("Select whether the supplier was paid.");
+        return;
+      }
+      const missing = lines.filter((l) => l.buying_price === null);
+      if (missing.length) {
+        setFormError(
+          `Enter a buying price for: ${missing
+            .map((l) => l.item.name)
+            .join(", ")}.`
+        );
+        return;
+      }
+      body = {
+        kind: "STOCK_IN",
+        supplier: supplier.id
+          ? { id: supplier.id, contact: supplier.contact }
+          : { name: supplier.name, contact: supplier.contact },
+        paid: paid === "YES",
+        lines: lines.map((l) => ({
+          item: l.item.id,
+          qty: l.qty,
+          buying_price: l.buying_price,
+        })),
+      };
+    } else if (tab === "STOCK_OUT") {
+      if (!outReason.trim()) {
+        setFormError("Enter the reason for the stock out.");
+        return;
+      }
+      if (!returned) {
+        setFormError("Select whether the money was returned.");
+        return;
+      }
+      if (returned === "YES" && !(Number(returnedAmount) > 0)) {
+        setFormError("Enter the amount that was returned.");
+        return;
+      }
+      body = {
+        kind: "STOCK_OUT",
+        reason: outReason,
+        money_returned: returned === "YES",
+        returned_amount:
+          returned === "YES" ? Number(returnedAmount) : null,
+        lines: lines.map((l) => ({ item: l.item.id, qty: l.qty })),
+      };
+    } else {
+      if (!tradeReason) {
+        setFormError("Select the reason for the trade.");
+        return;
+      }
+      if (tradeReason === "OTHER" && !party.name.trim()) {
+        setFormError(
+          "Enter the details of the person who picked the items."
+        );
+        return;
+      }
+      body = {
+        kind: "TRADE_OUT",
+        trade_reason: tradeReason,
+        trade_party: party.name.trim()
+          ? party.id
+            ? { id: party.id, contact: party.contact }
+            : { name: party.name, contact: party.contact }
+          : null,
+        lines: lines.map((l) => ({ item: l.item.id, qty: l.qty })),
+      };
+    }
+
+    setSubmitting(true);
+    try {
+      await api("/stock-movements/", { method: "POST", body });
+      const word =
+        tab === "STOCK_IN"
+          ? "Stocked in"
+          : tab === "STOCK_OUT"
+            ? "Stocked out"
+            : "Traded";
+      toast.success(
+        `${word} ${lines.length} item${lines.length === 1 ? "" : "s"} (${fmtNum(lineQtyTotal)} total).`
+      );
+      setQty({});
+      setPrice({});
+      if (tab === "STOCK_IN") {
+        setSupplier({ id: null, name: "", contact: "" });
+        setPaid("");
+      } else if (tab === "STOCK_OUT") {
+        setOutReason("");
+        setReturned("");
+        setReturnedAmount("");
+      } else {
+        setTradeReason("");
+        setParty({ id: null, name: "", contact: "" });
+      }
+      await load();
+    } catch (err) {
+      setFormError(firstErr(err.data) ?? err.message);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const sectionSlug = section === "SHELF" ? "shelf" : "counter";
+  const nav = [
+    {
+      icon: PackagePlus,
+      label: `${sectionName} Stock In`,
+      to: `${base}/store-management/${sectionSlug}-stock-in`,
+    },
+    {
+      icon: PackageMinus,
+      label: `${sectionName} Stock Out`,
+      to: `${base}/store-management/${sectionSlug}-stock-out`,
+    },
+    {
+      icon: ArrowLeftRight,
+      label: `${sectionName} Trade`,
+      to: `${base}/store-management/${sectionSlug}-trade`,
+    },
+    {
+      icon: Truck,
+      label: `${sectionName} Transfer`,
+      to: `${base}/store-management/${sectionSlug}-transfer`,
+    },
+    {
+      icon: ClipboardCheck,
+      label: `${sectionName} Stock Take`,
+      to: `${base}/store-management/${sectionSlug}-stock-take`,
+    },
+    {
+      icon: FileText,
+      label: "Stock Movement Report",
+      to: `${base}/store-management/stock-movement-report`,
+    },
+  ];
+
+  return (
+    <DashboardLayout nav={nav} title={`${sectionName} ${theme.label}`}>
+      <div className="mx-auto max-w-6xl">
+        <div className="mb-5 flex items-start gap-3.5">
+          <span
+            className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-white shadow-md ${theme.iconBox}`}
+          >
+            <ThemeIcon className="h-5.5 w-5.5" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <h2 className="font-display text-xl font-bold sm:text-2xl">
+              {sectionName} {theme.label}
+            </h2>
+            <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
+              {theme.blurb}
+            </p>
+          </div>
+        </div>
+
+        {tab === "TRANSFER" ? (
+          <Card
+            className={`flex flex-col items-center gap-3 px-6 py-20 text-center ${theme.cardBorder}`}
+          >
+            <span
+              className={`flex h-14 w-14 items-center justify-center rounded-2xl text-white shadow-md ${theme.iconBox}`}
+            >
+              <Truck className="h-7 w-7" />
+            </span>
+            <h3 className="font-display text-lg font-bold">
+              Stock transfers — coming soon
+            </h3>
+            <p className="max-w-sm text-sm text-slate-400">
+              Moving stock between branches is not available yet. Use Stock In,
+              Stock Out or Add Trade for now.
+            </p>
+          </Card>
+        ) : (
+          <div className="grid items-start gap-5 lg:grid-cols-[1fr_20rem] xl:grid-cols-[1fr_22rem]">
+            <Card className="overflow-hidden">
+              <div className="flex flex-wrap items-center gap-3 border-b border-slate-200/80 px-4 py-3.5 sm:px-5 dark:border-white/5">
+                <div className="flex gap-1 rounded-xl border border-slate-200 p-1 dark:border-white/10">
+                  {SECTIONS.map((t) => (
+                    <Link
+                      key={t.key}
+                      to={`${base}/store-management/${t.slug}-${ROUTE_SLUGS[tab]}`}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                        section === t.key
+                          ? theme.tabActive
+                          : "text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/10"
+                      }`}
+                    >
+                      {t.label}
+                    </Link>
+                  ))}
+                </div>
+                <div className="relative min-w-44 flex-1">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    value={search}
+                    onChange={(e) =>
+                      setSearch(e.target.value.toUpperCase())
+                    }
+                    placeholder="SEARCH ITEMS"
+                    autoComplete="off"
+                    className={`${fieldCls(theme)} py-2 pl-9 uppercase`}
+                  />
+                </div>
+              </div>
+
+              {loading ? (
+                <div className="flex justify-center py-16">
+                  <Spinner />
+                </div>
+              ) : loadError && items.length === 0 ? (
+                <ErrorState message={loadError} onRetry={load} />
+              ) : visible.length === 0 ? (
+                <p className="px-6 py-16 text-center text-sm text-slate-400">
+                  No items found.
+                </p>
+              ) : (
+                <div className="overflow-x-auto scroll-slim">
+                  <table className="w-full min-w-[34rem] text-left text-sm">
+                    <thead>
+                      <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
+                        <th className="px-5 py-3 font-semibold">Item</th>
+                        <th className="px-3 py-3 text-right font-semibold">
+                          In stock
+                        </th>
+                        <th className="px-3 py-3 text-center font-semibold">
+                          Status
+                        </th>
+                        <th className="w-28 px-3 py-3 text-right font-semibold">
+                          Qty
+                        </th>
+                        {tab === "STOCK_IN" && (
+                          <th className="w-20 px-3 py-3 text-center font-semibold">
+                            Unit
+                          </th>
+                        )}
+                        {tab === "STOCK_IN" && (
+                          <th className="w-32 px-3 py-3 text-right font-semibold">
+                            Buying price
+                          </th>
+                        )}
+                        <th className="w-12 px-3 py-3" />
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+                      {visible.map((item) => {
+                        const st = stockStatus(item);
+                        const movable = canMove(item);
+                        const over =
+                          movable &&
+                          tab !== "STOCK_IN" &&
+                          Number(qty[item.id]) > Number(item.stock_qty ?? 0);
+                        return (
+                          <tr
+                            key={item.id}
+                            className={`transition-colors hover:bg-slate-50/70 dark:hover:bg-white/[0.03] ${
+                              item.is_suspended ? "opacity-50" : ""
+                            }`}
+                          >
+                            <td className="px-5 py-2.5">
+                              <div className="flex items-center gap-2">
+                                <p className="truncate font-semibold">
+                                  {item.name}
+                                </p>
+                                {item.is_suspended && (
+                                  <Badge tone="rose">SUSPENDED</Badge>
+                                )}
+                              </div>
+                              <p className="truncate text-xs text-slate-400">
+                                {item.category?.name ?? "UNCATEGORIZED"} ·{" "}
+                                {item.unit_of_measure}
+                              </p>
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-display font-bold tabular-nums">
+                              {item.track_stock
+                                ? fmtNum(item.stock_qty)
+                                : "—"}
+                            </td>
+                            <td className="px-3 py-2.5 text-center">
+                              <Badge tone={st.tone}>{st.label}</Badge>
+                            </td>
+                            <td className="px-3 py-2.5">
+                              {movable ? (
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="0.01"
+                                  inputMode="decimal"
+                                  value={qty[item.id] ?? ""}
+                                  onChange={(e) =>
+                                    setQty((prev) => ({
+                                      ...prev,
+                                      [item.id]: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="0"
+                                  aria-label={`Quantity for ${item.name}`}
+                                  className={cellCls(
+                                    theme,
+                                    over
+                                      ? "border-rose-400 dark:border-rose-500"
+                                      : ""
+                                  )}
+                                />
+                              ) : (
+                                <p className="text-center text-xs text-slate-300 dark:text-slate-600">
+                                  —
+                                </p>
+                              )}
+                            </td>
+                            {tab === "STOCK_IN" && (
+                              <td className="px-3 py-2.5 text-center text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                                {item.unit_of_measure}
+                              </td>
+                            )}
+                            {tab === "STOCK_IN" && (
+                              <td className="px-3 py-2.5">
+                                {movable ? (
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    step="0.01"
+                                    inputMode="decimal"
+                                    value={
+                                      price[item.id] ??
+                                      item.last_buying_price ??
+                                      ""
+                                    }
+                                    onChange={(e) =>
+                                      setPrice((prev) => ({
+                                        ...prev,
+                                        [item.id]: e.target.value,
+                                      }))
+                                    }
+                                    placeholder="0.00"
+                                    aria-label={`Buying price for ${item.name}`}
+                                    className={cellCls(theme)}
+                                  />
+                                ) : (
+                                  <p className="text-center text-xs text-slate-300 dark:text-slate-600">
+                                    —
+                                  </p>
+                                )}
+                              </td>
+                            )}
+                            <td className="px-3 py-2.5 text-center">
+                              {item.track_stock && item.track_serials && (
+                                <button
+                                  type="button"
+                                  onClick={() => setAdjusting(item)}
+                                  className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-indigo-50 hover:text-indigo-500 dark:hover:bg-indigo-500/10"
+                                  aria-label={`Manage serials for ${item.name}`}
+                                  title="Tracked by serial numbers — manage serials"
+                                >
+                                  <PackagePlus className="h-4 w-4" />
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </Card>
+
+            <div className="space-y-4 lg:sticky lg:top-24">
+              <Card className={`p-5 ${theme.cardBorder}`}>
+                <div className="mb-4 flex items-center gap-2.5">
+                  <span
+                    className={`flex h-9 w-9 items-center justify-center rounded-lg text-white shadow ${theme.iconBox}`}
+                  >
+                    <ThemeIcon className="h-4.5 w-4.5" />
+                  </span>
+                  <div>
+                    <h3 className="font-display text-sm font-bold">
+                      {tab === "STOCK_IN"
+                        ? "Supplier & payment"
+                        : tab === "STOCK_OUT"
+                          ? "Stock out details"
+                          : "Trade details"}
+                    </h3>
+                    <p className="text-xs text-slate-400">
+                      {lines.length} item{lines.length === 1 ? "" : "s"} ·{" "}
+                      {fmtNum(lineQtyTotal)} qty
+                    </p>
+                  </div>
+                </div>
+
+                {lines.length > 0 && (
+                  <ul className="mb-4 max-h-48 divide-y divide-slate-100 overflow-y-auto scroll-slim rounded-xl border border-slate-200/80 dark:divide-white/5 dark:border-white/10">
+                    {lines.map((l) => (
+                      <li
+                        key={l.item.id}
+                        className="flex items-center justify-between gap-2 px-3 py-2"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-semibold text-slate-700 dark:text-slate-200">
+                            {l.item.name}
+                          </p>
+                          <p className="text-[11px] tabular-nums text-slate-400">
+                            {fmtNum(l.qty)} {l.item.unit_of_measure}
+                            {tab === "STOCK_IN" &&
+                              l.buying_price != null &&
+                              ` × ${fmtMoney(l.buying_price)}`}
+                          </p>
+                        </div>
+                        {tab === "STOCK_IN" && (
+                          <span className="shrink-0 font-display text-xs font-bold tabular-nums text-slate-600 dark:text-slate-300">
+                            {fmtMoney(l.qty * (l.buying_price ?? 0))}
+                          </span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
+                {tab === "STOCK_IN" && (
+                  <div className="space-y-3.5">
+                    <LiveSuggestInput
+                      id="supplier-name"
+                      label="Supplier name"
+                      required
+                      value={supplier.name}
+                      onChange={(v) =>
+                        setSupplier((s) => ({ ...s, id: null, name: v }))
+                      }
+                      onPick={(s) =>
+                        setSupplier({
+                          id: s.id,
+                          name: s.name,
+                          contact: s.contact ?? "",
+                        })
+                      }
+                      endpoint="/suppliers/"
+                      placeholder="TYPE SUPPLIER NAME"
+                      inputCls={`${fieldCls(theme)} uppercase`}
+                      hint={
+                        supplier.id
+                          ? "Existing supplier account selected."
+                          : supplier.name.trim()
+                            ? "A new supplier account will be created."
+                            : "Pick a suggestion or type a new supplier."
+                      }
+                    />
+                    <LiveSuggestInput
+                      id="supplier-contact"
+                      label="Supplier contact"
+                      value={supplier.contact}
+                      onChange={(v) =>
+                        setSupplier((s) => ({ ...s, contact: v }))
+                      }
+                      onPick={(s) =>
+                        setSupplier({
+                          id: s.id,
+                          name: s.name,
+                          contact: s.contact ?? "",
+                        })
+                      }
+                      endpoint="/suppliers/"
+                      placeholder="PHONE / EMAIL"
+                      inputCls={`${fieldCls(theme)} uppercase`}
+                      hint={
+                        supplier.id
+                          ? "Existing supplier account selected."
+                          : "Suggestions match name or contact."
+                      }
+                    />
+                    <div className="space-y-1.5">
+                      <FieldLabel required>Paid?</FieldLabel>
+                      <select
+                        value={paid}
+                        onChange={(e) => setPaid(e.target.value)}
+                        className={fieldCls(theme)}
+                      >
+                        <option value="">Select…</option>
+                        <option value="YES">Paid</option>
+                        <option value="NO">Not paid — on credit</option>
+                      </select>
+                    </div>
+                    <div className="flex items-center justify-between rounded-xl bg-slate-50 px-3.5 py-2.5 text-xs font-semibold text-slate-500 dark:bg-white/5 dark:text-slate-400">
+                      <span>Stock-in value</span>
+                      <span className="font-display text-sm font-bold tabular-nums text-slate-700 dark:text-slate-200">
+                        {fmtMoney(lineValueTotal)}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {tab === "STOCK_OUT" && (
+                  <div className="space-y-3.5">
+                    <div className="space-y-1.5">
+                      <FieldLabel required>Reason for stock out</FieldLabel>
+                      <input
+                        value={outReason}
+                        onChange={(e) =>
+                          setOutReason(e.target.value.toUpperCase())
+                        }
+                        placeholder="E.G. DAMAGED, EXPIRED, RETURNED"
+                        autoComplete="off"
+                        className={`${fieldCls(theme)} uppercase`}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <FieldLabel required>Money returned?</FieldLabel>
+                      <select
+                        value={returned}
+                        onChange={(e) => setReturned(e.target.value)}
+                        className={fieldCls(theme)}
+                      >
+                        <option value="">Select…</option>
+                        <option value="NO">No</option>
+                        <option value="YES">Yes</option>
+                      </select>
+                    </div>
+                    {returned === "YES" && (
+                      <div className="space-y-1.5">
+                        <FieldLabel required>Amount returned</FieldLabel>
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          inputMode="decimal"
+                          value={returnedAmount}
+                          onChange={(e) =>
+                            setReturnedAmount(e.target.value)
+                          }
+                          placeholder="0.00"
+                          className={fieldCls(theme)}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {tab === "TRADE" && (
+                  <div className="space-y-3.5">
+                    <div className="space-y-1.5">
+                      <FieldLabel required>Reason for trade</FieldLabel>
+                      <select
+                        value={tradeReason}
+                        onChange={(e) => setTradeReason(e.target.value)}
+                        className={fieldCls(theme)}
+                      >
+                        <option value="">Select…</option>
+                        <option value="PRODUCTION">Production</option>
+                        <option value="OTHER">Other</option>
+                      </select>
+                      {tradeReason === "PRODUCTION" && (
+                        <p className="text-xs text-amber-600 dark:text-amber-400">
+                          Will appear in Production Management.
+                        </p>
+                      )}
+                    </div>
+                    {tradeReason && (
+                      <>
+                        <LiveSuggestInput
+                          id="party-name"
+                          label={
+                            tradeReason === "OTHER"
+                              ? "Picked up by"
+                              : "Picked up by (optional)"
+                          }
+                          required={tradeReason === "OTHER"}
+                          value={party.name}
+                          onChange={(v) =>
+                            setParty((p) => ({ ...p, id: null, name: v }))
+                          }
+                          onPick={(s) =>
+                            setParty({
+                              id: s.id,
+                              name: s.name,
+                              contact: s.contact ?? "",
+                            })
+                          }
+                          endpoint="/trade-parties/"
+                          placeholder="TYPE PERSON'S NAME"
+                          inputCls={`${fieldCls(theme)} uppercase`}
+                          hint={
+                            party.id
+                              ? "Existing account selected."
+                              : party.name.trim()
+                                ? "A new trade out account will be created."
+                                : tradeReason === "OTHER"
+                                  ? "Required — creates a trade out account."
+                                  : "Pick a suggestion or type a name."
+                          }
+                        />
+                        <div className="space-y-1.5">
+                          <FieldLabel>Person's contact</FieldLabel>
+                          <input
+                            value={party.contact}
+                            onChange={(e) =>
+                              setParty((p) => ({
+                                ...p,
+                                contact: e.target.value.toUpperCase(),
+                              }))
+                            }
+                            placeholder="PHONE / OTHER CONTACT"
+                            autoComplete="off"
+                            className={`${fieldCls(theme)} uppercase`}
+                          />
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {formError && (
+                  <p className="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-600 dark:border-rose-500/20 dark:bg-rose-500/10 dark:text-rose-400">
+                    {formError}
+                  </p>
+                )}
+
+                <button
+                  type="button"
+                  onClick={submit}
+                  disabled={submitting || loading}
+                  className={`mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition-all active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60 ${theme.button}`}
+                >
+                  {submitting && (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  )}
+                  {tab === "STOCK_IN"
+                    ? "Stock in"
+                    : tab === "STOCK_OUT"
+                      ? "Stock out"
+                      : "Record trade"}
+                </button>
+              </Card>
+            </div>
+          </div>
+        )}
+      </div>
+
+      <StockModal
+        item={adjusting}
+        open={adjusting !== null}
+        onClose={() => setAdjusting(null)}
+        onSaved={async (saved) => {
+          setAdjusting(null);
+          toast.success(
+            `"${saved.name}" stock updated to ${fmtNum(saved.stock_qty ?? 0)}.`
+          );
+          await load();
+        }}
+      />
+    </DashboardLayout>
+  );
+}

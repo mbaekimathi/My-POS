@@ -1,0 +1,256 @@
+// Per-branch point-of-sale settings, stored on the branch's `settings`
+// JSON field (Branch.pos_settings in the backend). Read/written through
+// GET|PATCH /api/branches/<id>/settings/ with the branch token.
+
+export const DEFAULT_POS_SETTINGS = {
+  theme: "indigo",
+  time: { show_clock: true, format: "12h", utc_offset: "" },
+  payment_methods: [
+    "CASH",
+    "MPESA",
+    "MPESA_TILL",
+    "MPESA_PAYBILL",
+    "MPESA_POCHI",
+    "MPESA_PHONE",
+    "VISA",
+  ],
+  pos: { default_view: "cards", default_kind: "SALE", auto_print: true },
+  receipt: {
+    footer: "Thank you!",
+    show_location: true,
+    show_contact: true,
+    show_email: true,
+    show_served_by: true,
+    copies: { customer: true, cashier: false, staff: false },
+    qr_enabled: false,
+    website: "",
+    barcode_enabled: false,
+  },
+  nav: { my_branches: true, receipts: true },
+  cart: { show_stock: true, confirm_clear: false },
+  payment_details: {},
+  printer: {
+    enabled: false,
+    connection: "usb",
+    printers: { usb: null, wifi: null, bluetooth: null },
+    auto_connect: true,
+    paper: "80",
+  },
+};
+
+const GROUP_KEYS = ["time", "pos", "receipt", "nav", "cart", "printer"];
+
+export const PRINTER_CONNECTIONS = ["usb", "wifi", "bluetooth"];
+
+// Receipt copies that can be toggled on for printing — the staff copy
+// prints without amounts.
+export const RECEIPT_COPIES = [
+  ["customer", "CUSTOMER COPY"],
+  ["cashier", "CASHIER COPY"],
+  ["staff", "STAFF COPY"],
+];
+
+// Which copies to print for a receipt (never empty — at least the
+// customer copy is always produced).
+export function receiptCopiesOf(rc) {
+  const c = { ...DEFAULT_POS_SETTINGS.receipt.copies, ...(rc?.copies ?? {}) };
+  const on = RECEIPT_COPIES.map(([key]) => key).filter((k) => c[k]);
+  return on.length ? on : ["customer"];
+}
+
+// Pay-through details a branch can save per payment mode (till/paybill/
+// phone numbers) — edited on the Payment methods tab, shown to staff when
+// recording a payment so they can tell the customer where to pay.
+export const PAYMENT_DETAIL_FIELDS = {
+  MPESA: [
+    { key: "phone", label: "M-Pesa number", short: "No." },
+  ],
+  MPESA_TILL: [
+    { key: "till", label: "Till number", short: "Till" },
+  ],
+  MPESA_PAYBILL: [
+    { key: "paybill", label: "Paybill number", short: "Paybill" },
+    { key: "account", label: "Account number", short: "Acc" },
+  ],
+  MPESA_POCHI: [
+    { key: "phone", label: "Pochi number", short: "No." },
+  ],
+  MPESA_PHONE: [
+    { key: "phone", label: "Phone number", short: "No." },
+  ],
+  VISA: [
+    { key: "account", label: "Card account / merchant ref", short: "Acc" },
+  ],
+};
+
+// One-line "pay to" hint for a mode, e.g. "Paybill 400200 · Acc 123" —
+// null when the mode has no saved details.
+export function paymentDetailText(details, mode) {
+  const spec = PAYMENT_DETAIL_FIELDS[mode];
+  const saved = details?.[mode];
+  if (!spec || !saved) return null;
+  const parts = spec
+    .filter((f) => String(saved[f.key] ?? "").trim() !== "")
+    .map((f) => `${f.short} ${String(saved[f.key]).trim()}`);
+  return parts.length ? parts.join(" · ") : null;
+}
+
+// Merge a branch's stored settings over the defaults so every key the UI
+// reads is always present.
+export function posSettingsOf(branch) {
+  const stored = branch?.settings ?? {};
+  const merged = { ...DEFAULT_POS_SETTINGS, ...stored };
+  for (const key of GROUP_KEYS) {
+    merged[key] = { ...DEFAULT_POS_SETTINGS[key], ...(stored[key] ?? {}) };
+  }
+  merged.printer.printers = {
+    ...DEFAULT_POS_SETTINGS.printer.printers,
+    ...(stored.printer?.printers ?? {}),
+  };
+  merged.receipt.copies = {
+    ...DEFAULT_POS_SETTINGS.receipt.copies,
+    ...(stored.receipt?.copies ?? {}),
+  };
+  if (!PRINTER_CONNECTIONS.includes(merged.printer.connection)) {
+    merged.printer.connection = "usb";
+  }
+  if (!["58", "80"].includes(String(merged.printer.paper))) {
+    merged.printer.paper = "80";
+  }
+  if (
+    !Array.isArray(merged.payment_methods) ||
+    merged.payment_methods.length === 0
+  ) {
+    merged.payment_methods = [...DEFAULT_POS_SETTINGS.payment_methods];
+  }
+  const pd = stored.payment_details;
+  merged.payment_details =
+    pd && typeof pd === "object" && !Array.isArray(pd) ? { ...pd } : {};
+  if (!POS_THEMES[merged.theme]) merged.theme = "indigo";
+  return merged;
+}
+
+// Accent palettes applied to the POS page. `badgeTone` maps onto the
+// tones supported by the shared <Badge> component.
+export const POS_THEMES = {
+  indigo: {
+    label: "Indigo",
+    banner: "from-indigo-600 to-violet-600",
+    grad: "from-indigo-600 to-violet-600",
+    shadow: "shadow-indigo-600/25",
+    badge: "bg-indigo-600",
+    badgeTone: "indigo",
+    text: "text-indigo-600 dark:text-indigo-400",
+    subtle:
+      "bg-indigo-50 text-indigo-500 dark:bg-indigo-500/10 dark:text-indigo-400",
+    link: "text-indigo-600 hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-500/10",
+    hover:
+      "hover:border-indigo-300 hover:shadow-indigo-600/10 dark:hover:border-indigo-500/40",
+    plus: "text-indigo-500",
+    subtitle: "text-indigo-100",
+  },
+  violet: {
+    label: "Violet",
+    banner: "from-violet-600 to-purple-600",
+    grad: "from-violet-600 to-purple-600",
+    shadow: "shadow-violet-600/25",
+    badge: "bg-violet-600",
+    badgeTone: "violet",
+    text: "text-violet-600 dark:text-violet-400",
+    subtle:
+      "bg-violet-50 text-violet-500 dark:bg-violet-500/10 dark:text-violet-400",
+    link: "text-violet-600 hover:bg-violet-50 dark:text-violet-400 dark:hover:bg-violet-500/10",
+    hover:
+      "hover:border-violet-300 hover:shadow-violet-600/10 dark:hover:border-violet-500/40",
+    plus: "text-violet-500",
+    subtitle: "text-violet-100",
+  },
+  emerald: {
+    label: "Emerald",
+    banner: "from-emerald-600 to-teal-600",
+    grad: "from-emerald-600 to-teal-600",
+    shadow: "shadow-emerald-600/25",
+    badge: "bg-emerald-600",
+    badgeTone: "emerald",
+    text: "text-emerald-600 dark:text-emerald-400",
+    subtle:
+      "bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400",
+    link: "text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-500/10",
+    hover:
+      "hover:border-emerald-300 hover:shadow-emerald-600/10 dark:hover:border-emerald-500/40",
+    plus: "text-emerald-500",
+    subtitle: "text-emerald-100",
+  },
+  amber: {
+    label: "Amber",
+    banner: "from-amber-500 to-orange-600",
+    grad: "from-amber-500 to-orange-600",
+    shadow: "shadow-amber-600/25",
+    badge: "bg-amber-600",
+    badgeTone: "amber",
+    text: "text-amber-600 dark:text-amber-400",
+    subtle:
+      "bg-amber-50 text-amber-600 dark:bg-amber-500/10 dark:text-amber-400",
+    link: "text-amber-600 hover:bg-amber-50 dark:text-amber-400 dark:hover:bg-amber-500/10",
+    hover:
+      "hover:border-amber-300 hover:shadow-amber-600/10 dark:hover:border-amber-500/40",
+    plus: "text-amber-500",
+    subtitle: "text-amber-100",
+  },
+  rose: {
+    label: "Rose",
+    banner: "from-rose-600 to-pink-600",
+    grad: "from-rose-600 to-pink-600",
+    shadow: "shadow-rose-600/25",
+    badge: "bg-rose-600",
+    badgeTone: "rose",
+    text: "text-rose-600 dark:text-rose-400",
+    subtle:
+      "bg-rose-50 text-rose-500 dark:bg-rose-500/10 dark:text-rose-400",
+    link: "text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-500/10",
+    hover:
+      "hover:border-rose-300 hover:shadow-rose-600/10 dark:hover:border-rose-500/40",
+    plus: "text-rose-500",
+    subtitle: "text-rose-100",
+  },
+  slate: {
+    label: "Slate",
+    banner: "from-slate-700 to-slate-900",
+    grad: "from-slate-700 to-slate-900",
+    shadow: "shadow-slate-900/25",
+    badge: "bg-slate-700",
+    badgeTone: "slate",
+    text: "text-slate-700 dark:text-slate-300",
+    subtle:
+      "bg-slate-100 text-slate-600 dark:bg-white/10 dark:text-slate-300",
+    link: "text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-white/10",
+    hover:
+      "hover:border-slate-400 hover:shadow-slate-900/10 dark:hover:border-slate-400/40",
+    plus: "text-slate-500",
+    subtitle: "text-slate-300",
+  },
+};
+
+export function posThemeOf(branch) {
+  return POS_THEMES[posSettingsOf(branch).theme] ?? POS_THEMES.indigo;
+}
+
+// Current time at the branch: device-local unless a fixed UTC offset
+// (in hours) is configured.
+export function branchNow(timeCfg) {
+  const off = Number(timeCfg?.utc_offset);
+  const now = new Date();
+  if (timeCfg?.utc_offset === "" || !Number.isFinite(off)) return now;
+  return new Date(
+    now.getTime() + now.getTimezoneOffset() * 60000 + off * 3600000
+  );
+}
+
+export function formatBranchTime(timeCfg) {
+  return branchNow(timeCfg).toLocaleTimeString("en-GB", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: timeCfg?.format === "12h",
+  });
+}

@@ -1,0 +1,338 @@
+import { Layers, Plus, Trash2, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import { api } from "../lib/api";
+import { Button, Card, Input } from "./ui";
+
+const selectCls =
+  "w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 shadow-sm transition-all hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-4 focus:ring-indigo-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:hover:border-white/20 dark:focus:border-indigo-400";
+
+function fieldError(err, field) {
+  const v = err?.data?.[field];
+  if (!v) return null;
+  if (!Array.isArray(v)) return String(v);
+  const first = v.find(Boolean);
+  return typeof first === "string" ? first : first ? JSON.stringify(first) : null;
+}
+
+export default function ComboFormModal({
+  section = "COUNTER",
+  open,
+  editing = null,
+  items = [],
+  onClose,
+  onSaved,
+}) {
+  const [categories, setCategories] = useState([]);
+  const [categoryName, setCategoryName] = useState("");
+  const [name, setName] = useState("");
+  const [price, setPrice] = useState("");
+  const [lines, setLines] = useState([{ item: "", portions: "" }]);
+  const [submitting, setSubmitting] = useState(false);
+  const [formError, setFormError] = useState(null);
+
+  // Reset and prefill each time the modal opens
+  useEffect(() => {
+    if (!open) return;
+    setCategoryName(editing?.category?.name ?? "");
+    setName(editing?.name ?? "");
+    setPrice(editing?.min_selling_price ?? "");
+    setLines(
+      editing?.components?.length
+        ? editing.components.map((c) => ({
+            item: String(c.item),
+            portions: String(c.portions),
+          }))
+        : [{ item: "", portions: "" }]
+    );
+    setFormError(null);
+    setSubmitting(false);
+    api(`/item-categories/?section=${section}`)
+      .then(setCategories)
+      .catch(() => setCategories([]));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
+  const eligible = items.filter(
+    (i) =>
+      !i.is_suspended && !(i.components?.length > 0) && i.id !== editing?.id
+  );
+  const itemById = (id) => eligible.find((i) => i.id === Number(id));
+
+  const setLine = (idx, patch) =>
+    setLines((prev) => prev.map((l, i) => (i === idx ? { ...l, ...patch } : l)));
+  const addLine = () =>
+    setLines((prev) => [...prev, { item: "", portions: "" }]);
+  const removeLine = (idx) =>
+    setLines((prev) => prev.filter((_, i) => i !== idx));
+
+  const submit = async (e) => {
+    e.preventDefault();
+    setFormError(null);
+
+    if (!categoryName.trim()) {
+      setFormError({ message: "Please select or enter a category." });
+      return;
+    }
+    if (!price || Number(price) < 0) {
+      setFormError({
+        data: { min_selling_price: ["Enter the selling price."] },
+      });
+      return;
+    }
+    if (lines.some((l) => (l.item === "") !== (l.portions === ""))) {
+      setFormError({
+        message: "Complete or remove the empty item rows.",
+      });
+      return;
+    }
+    const chosen = lines.filter((l) => l.item && l.portions);
+    if (!chosen.length) {
+      setFormError({
+        message: "Add at least one item with its portions.",
+      });
+      return;
+    }
+    if (new Set(chosen.map((l) => l.item)).size !== chosen.length) {
+      setFormError({ message: "Each item can only appear once." });
+      return;
+    }
+    if (chosen.some((l) => !(Number(l.portions) > 0))) {
+      setFormError({ message: "Portions must be more than zero." });
+      return;
+    }
+
+    const body = {
+      section,
+      category_name: categoryName.trim(),
+      name: name.trim(),
+      unit_of_measure: "COMBO",
+      for_sale: true,
+      min_selling_price: price,
+      components: chosen.map((l) => ({
+        item: Number(l.item),
+        portions: Number(l.portions),
+      })),
+    };
+
+    setSubmitting(true);
+    try {
+      const saved = await api(
+        editing ? `/items/${editing.id}/` : "/items/",
+        { method: editing ? "PATCH" : "POST", body }
+      );
+      onSaved?.(saved);
+    } catch (err) {
+      setFormError(err);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  if (!open) return null;
+
+  return createPortal(
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div
+        className="absolute inset-0 bg-slate-950/50 backdrop-blur-sm"
+        onClick={onClose}
+      />
+      <div className="scroll-slim relative max-h-[90vh] w-full max-w-lg animate-menu-pop overflow-y-auto">
+        <Card>
+          <div className="flex items-center justify-between border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
+            <div className="flex items-center gap-2.5">
+              <Layers className="h-4.5 w-4.5 text-indigo-600 dark:text-indigo-400" />
+              <h3 className="font-display font-semibold">
+                {editing ? "Edit Combination" : "New Combination"}
+              </h3>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-white/10"
+              aria-label="Close"
+            >
+              <X className="h-4.5 w-4.5" />
+            </button>
+          </div>
+
+          <form onSubmit={submit} className="space-y-4 p-5">
+            <div className="space-y-1.5">
+              <label
+                htmlFor="combo-category"
+                className="block text-sm font-semibold text-slate-700 dark:text-slate-300"
+              >
+                Category
+              </label>
+              <input
+                id="combo-category"
+                name="category"
+                list="combo-category-suggestions"
+                value={categoryName}
+                onChange={(e) => setCategoryName(e.target.value.toUpperCase())}
+                placeholder="E.G. COMBO DEALS"
+                required
+                autoComplete="off"
+                className={`${selectCls} uppercase`}
+              />
+              <datalist id="combo-category-suggestions">
+                {categories.map((c) => (
+                  <option key={c.id} value={c.name} />
+                ))}
+              </datalist>
+              {fieldError(formError, "category_name") ? (
+                <p className="text-xs text-rose-500">
+                  {fieldError(formError, "category_name")}
+                </p>
+              ) : (
+                <p className="text-xs text-slate-400 dark:text-slate-500">
+                  Pick a saved category or type a new one.
+                </p>
+              )}
+            </div>
+
+            <Input
+              label="Combination name"
+              name="name"
+              value={name}
+              onChange={(e) => setName(e.target.value.toUpperCase())}
+              placeholder="E.G. CHICKEN + CHIPS + SODA"
+              error={fieldError(formError, "name")}
+              required
+              autoComplete="off"
+              className="uppercase"
+            />
+
+            <Input
+              label="Selling price"
+              name="min_selling_price"
+              type="number"
+              min="0"
+              step="0.01"
+              inputMode="decimal"
+              value={price}
+              onChange={(e) => setPrice(e.target.value)}
+              placeholder="0.00"
+              error={fieldError(formError, "min_selling_price")}
+              required
+            />
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="block text-sm font-semibold text-slate-700 dark:text-slate-300">
+                  Items in this combination
+                </span>
+                <button
+                  type="button"
+                  onClick={addLine}
+                  className="flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-indigo-600 transition-colors hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-500/10"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Add item
+                </button>
+              </div>
+              <p className="text-xs text-slate-400 dark:text-slate-500">
+                Portions are counted in the item&apos;s own unit and are
+                deducted from its stock when the combination is sold.
+              </p>
+
+              <div className="space-y-2">
+                {lines.map((line, idx) => {
+                  const picked = itemById(line.item);
+                  const pickedElsewhere = new Set(
+                    lines
+                      .map((l, i) => (i === idx ? null : l.item))
+                      .filter(Boolean)
+                  );
+                  return (
+                    <div
+                      key={idx}
+                      className="flex items-start gap-2 rounded-xl border border-slate-200 p-2.5 dark:border-white/10"
+                    >
+                      <select
+                        value={line.item}
+                        onChange={(e) =>
+                          setLine(idx, { item: e.target.value })
+                        }
+                        className={`${selectCls} flex-1`}
+                        aria-label={`Item ${idx + 1}`}
+                      >
+                        <option value="">Select an item…</option>
+                        {eligible.map((i) => (
+                          <option
+                            key={i.id}
+                            value={i.id}
+                            disabled={pickedElsewhere.has(String(i.id))}
+                          >
+                            {i.name}
+                          </option>
+                        ))}
+                      </select>
+                      <div className="w-28 shrink-0">
+                        <input
+                          type="number"
+                          min="0.01"
+                          step="0.01"
+                          inputMode="decimal"
+                          value={line.portions}
+                          onChange={(e) =>
+                            setLine(idx, { portions: e.target.value })
+                          }
+                          placeholder="Portions"
+                          aria-label={`Portions for item ${idx + 1}`}
+                          className={selectCls}
+                        />
+                        {picked && (
+                          <p className="mt-1 text-center text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                            {picked.unit_of_measure}
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => removeLine(idx)}
+                        disabled={lines.length === 1}
+                        className="mt-1 rounded-lg p-2 text-slate-400 transition-colors hover:bg-rose-50 hover:text-rose-500 disabled:opacity-40 dark:hover:bg-rose-500/10"
+                        aria-label={`Remove item ${idx + 1}`}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+              {fieldError(formError, "components") && (
+                <p className="text-xs text-rose-500">
+                  {fieldError(formError, "components")}
+                </p>
+              )}
+            </div>
+
+            {formError?.message && !formError?.data && (
+              <p className="text-sm text-rose-500">{formError.message}</p>
+            )}
+            {fieldError(formError, "non_field_errors") && (
+              <p className="text-sm text-rose-500">
+                {fieldError(formError, "non_field_errors")}
+              </p>
+            )}
+
+            <Button type="submit" loading={submitting} className="w-full">
+              {editing ? "Save Combination" : "Create Combination"}
+            </Button>
+          </form>
+        </Card>
+      </div>
+    </div>,
+    document.body
+  );
+}

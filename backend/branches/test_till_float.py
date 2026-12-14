@@ -1,0 +1,112 @@
+from datetime import timedelta
+from decimal import Decimal
+
+from django.test import TestCase
+from django.utils import timezone
+
+from .models import Branch, Sale, SalePayment, TillSession
+from .views import _session_flow, _session_window_start
+
+
+def t(offset_minutes):
+    base = timezone.now() - timedelta(hours=2)
+    return base + timedelta(minutes=offset_minutes)
+
+
+def set_dt(obj, field, value):
+    type(obj).objects.filter(pk=obj.pk).update(**{field: value})
+    setattr(obj, field, value)
+
+
+class FloatingReceiptsTest(TestCase):
+    def setUp(self):
+        self.branch = Branch.objects.create(
+            name="Main", location="Town", email="m@x.com", password="x"
+        )
+
+    def sale(self, minutes, total="100"):
+        s = Sale.objects.create(
+            branch=self.branch, kind=Sale.Kind.SALE, total=total
+        )
+        set_dt(s, "created_at", t(minutes))
+        return s
+
+    def pay(self, sale, minutes, amount="100", mode="CASH"):
+        p = SalePayment.objects.create(sale=sale, mode=mode, amount=amount)
+        set_dt(p, "created_at", t(minutes))
+        return p
+
+    def till(self, opened_min, closed_min=None):
+        s = TillSession.objects.create(branch=self.branch, floats={"CASH": "0"})
+        set_dt(s, "opened_at", t(opened_min))
+        if closed_min is not None:
+            s.is_open = False
+            s.closed_at = t(closed_min)
+            s.save(update_fields=["is_open", "closed_at"])
+        return s
+
+    def test_gap_receipts_absorbed_by_next_till(self):
+        # Session 1 covers receipts issued while it was open (t 0-10).
+        s1 = self.till(0, 10)
+        # Receipts issued while NO till was open (t 20, 30) — floating.
+        sale_a = self.sale(20)
+        self.pay(sale_a, 20)
+        sale_b = self.sale(30)
+        self.pay(sale_b, 30, mode="MPESA")
+        # Next till opens at t 40.
+        s2 = self.till(40)
+        self.assertEqual(_session_window_start(s2), s1.closed_at)
+        rows, tx, info, start = _session_flow(s2)
+        self.assertEqual(start, s1.closed_at)
+        self.assertEqual(rows["sales"]["CASH"], Decimal("100"))
+        self.assertEqual(rows["sales"]["MPESA"], Decimal("100"))
+        self.assertEqual(info["sales_all"], Decimal("200"))
+        # Both carried transactions flagged.
+        self.assertEqual(len(tx), 2)
+        self.assertTrue(all(x["carried"] for x in tx))
+        # Session 1's flow is unchanged (does NOT include gap receipts).
+        rows1, tx1, info1, _ = _session_flow(s1)
+        self.assertEqual(rows1["sales"]["CASH"], Decimal("0"))
+        self.assertEqual(info1["sales_all"], Decimal("0"))
+
+    def test_first_till_absorbs_all_earlier_activity(self):
+        sale = self.sale(5)
+        self.pay(sale, 5)
+        s = self.till(10)
+        self.assertIsNone(_session_window_start(s))
+        rows, tx, info, start = _session_flow(s)
+        self.assertIsNone(start)
+        self.assertEqual(rows["sales"]["CASH"], Decimal("100"))
+
+    def test_payment_on_older_receipt_is_pending_collected(self):
+        s1 = self.till(0, 10)
+        # Receipt issued while till 1 was open, still unpaid.
+        old = self.sale(5)
+        # Paid during the gap (t 20).
+        self.pay(old, 20)
+        # Also a gap receipt paid during the gap.
+        gap = self.sale(25)
+        self.pay(gap, 25)
+        s2 = self.till(30)
+        rows, tx, info, _ = _session_flow(s2)
+        # Old receipt's payment lands in pending_collected, gap
+        # receipt's payment counts as this till's own sale collection.
+        self.assertEqual(rows["pending_collected"]["CASH"], Decimal("100"))
+        self.assertEqual(rows["sales"]["CASH"], Decimal("100"))
+        # The gap receipt is part of this till's issued values, while
+        # the old receipt stays issued to till 1 — not re-issued here.
+        self.assertEqual(info["sales_all"], Decimal("100"))
+        self.assertEqual(len(tx), 2)
+
+    def test_unpaid_gap_receipt_collected_while_open(self):
+        s1 = self.till(0, 10)
+        gap = self.sale(20)  # issued in gap, unpaid
+        s2 = self.till(30)
+        # Still unpaid: shows as pending_receipts owed to till 2.
+        rows, tx, info, _ = _session_flow(s2)
+        self.assertEqual(info["pending_receipts"], Decimal("100"))
+        # Pay it after till 2 opened.
+        self.pay(gap, 40)
+        rows, tx, info, _ = _session_flow(s2)
+        self.assertEqual(rows["sales"]["CASH"], Decimal("100"))
+        self.assertEqual(info["pending_receipts"], Decimal("0"))

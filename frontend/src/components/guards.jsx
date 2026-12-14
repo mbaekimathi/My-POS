@@ -1,0 +1,50 @@
+import { Navigate, Outlet, useLocation, useParams } from "react-router-dom";
+import { useAuth } from "../context/AuthContext";
+import {
+  canAccessSection,
+  destinationFor,
+  ROLE_SLUGS,
+  ROLE_SLUG_SET,
+} from "../lib/api";
+import { FullPageLoader } from "./ui";
+
+export function RequireAuth({ children }) {
+  const { user, loading } = useAuth();
+  const location = useLocation();
+  if (loading) return <FullPageLoader />;
+  if (!user) return <Navigate to="/login" state={{ from: location }} replace />;
+  return children;
+}
+
+export function RoleSection() {
+  const { user, loading } = useAuth();
+  const { role } = useParams();
+  const location = useLocation();
+  if (loading) return <FullPageLoader />;
+  if (!user) return <Navigate to="/login" state={{ from: location }} replace />;
+  const slug = ROLE_SLUGS[user.role];
+  if (user.status !== "APPROVED" || !slug) {
+    return <Navigate to="/pending" replace />;
+  }
+  if (role !== slug) {
+    const rest = ROLE_SLUG_SET.has(role)
+      ? location.pathname.replace(/^\/[^/]+/, "")
+      : location.pathname;
+    return <Navigate to={`/${slug}${rest}${location.search}`} replace />;
+  }
+  // Branch roles may only open the sections their role allows.
+  const section = location.pathname
+    .replace(/^\/[^/]+\/?/, "")
+    .split("/")[0];
+  if (section && !canAccessSection(user, section)) {
+    return <Navigate to={`/${slug}/dashboard`} replace />;
+  }
+  return <Outlet />;
+}
+
+export function GuestOnly({ children }) {
+  const { user, loading } = useAuth();
+  if (loading) return <FullPageLoader />;
+  if (user) return <Navigate to={destinationFor(user)} replace />;
+  return children;
+}

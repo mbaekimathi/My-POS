@@ -1,0 +1,1071 @@
+from decimal import Decimal
+
+from django.db import transaction
+from rest_framework import serializers
+
+from .models import (
+    ItemCategory,
+    ItemComponent,
+    ItemSerial,
+    ProductionLink,
+    Requisition,
+    RequisitionLine,
+    Section,
+    StockMovement,
+    StockTake,
+    StoreItem,
+    StoreRequest,
+    StoreRequestLine,
+    Supplier,
+    TradeParty,
+)
+from .utils import optimize_item_image
+
+
+class ItemCategorySerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ItemCategory
+        fields = ["id", "section", "name"]
+        read_only_fields = ["id"]
+
+    def validate_name(self, value):
+        value = value.strip().upper()
+        if not value:
+            raise serializers.ValidationError("Category name is required.")
+        return value
+
+    def validate(self, attrs):
+        qs = ItemCategory.objects.filter(
+            section=attrs["section"], name__iexact=attrs["name"]
+        )
+        if self.instance:
+            qs = qs.exclude(pk=self.instance.pk)
+        if qs.exists():
+            raise serializers.ValidationError(
+                {"name": "This category already exists for this section."}
+            )
+        return attrs
+
+
+class ItemComponentSerializer(serializers.ModelSerializer):
+    item_name = serializers.CharField(source="item.name", read_only=True)
+    unit_of_measure = serializers.CharField(
+        source="item.unit_of_measure", read_only=True
+    )
+    portions = serializers.DecimalField(
+        max_digits=12, decimal_places=2, min_value=Decimal("0.01")
+    )
+
+    class Meta:
+        model = ItemComponent
+        fields = ["id", "item", "item_name", "unit_of_measure", "portions"]
+        read_only_fields = ["id"]
+
+
+class StoreItemSerializer(serializers.ModelSerializer):
+    category = ItemCategorySerializer(read_only=True)
+    category_name = serializers.CharField(write_only=True)
+    image = serializers.ImageField(required=False, allow_null=True)
+    serials = serializers.ListField(
+        child=serializers.CharField(max_length=100, allow_blank=True),
+        required=False,
+        write_only=True,
+    )
+    components = ItemComponentSerializer(many=True, required=False)
+
+    class Meta:
+        model = StoreItem
+        fields = [
+            "id",
+            "section",
+            "category",
+            "category_name",
+            "name",
+            "unit_of_measure",
+            "description",
+            "image",
+            "for_sale",
+            "min_selling_price",
+            "last_buying_price",
+            "track_stock",
+            "track_serials",
+            "stock_qty",
+            "low_stock_alert",
+            "low_stock_level",
+            "serials",
+            "components",
+            "is_suspended",
+            "created_at",
+        ]
+        read_only_fields = ["id", "created_at"]
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        request = self.context.get("request")
+        if instance.image and request:
+            data["image"] = request.build_absolute_uri(instance.image.url)
+        data["serials"] = [
+            s.serial_number for s in instance.serials.all()
+        ]
+        return data
+
+    def validate_category_name(self, value):
+        value = value.strip().upper()
+        if not value:
+            raise serializers.ValidationError("Category is required.")
+        return value
+
+    def validate_name(self, value):
+        value = value.strip().upper()
+        if not value:
+            raise serializers.ValidationError("Item name is required.")
+        return value
+
+    def validate_unit_of_measure(self, value):
+        value = value.strip().upper()
+        if not value:
+            raise serializers.ValidationError("Unit of measure is required.")
+        return value
+
+    def validate_description(self, value):
+        return value.strip().upper()
+
+    def validate_image(self, value):
+        try:
+            return optimize_item_image(value)
+        except Exception:
+            raise serializers.ValidationError("Could not process this image file.")
+
+    def validate_serials(self, values):
+        cleaned, seen = [], set()
+        for v in values:
+            v = v.strip().upper()
+            if not v:
+                continue
+            if v in seen:
+                raise serializers.ValidationError(
+                    f'Duplicate serial number "{v}".'
+                )
+            seen.add(v)
+            cleaned.append(v)
+        return cleaned
+
+    def validate_components(self, components):
+        seen = set()
+        for line in components:
+            item = line["item"]
+            if item.pk in seen:
+                raise serializers.ValidationError(
+                    f'"{item.name}" appears more than once.'
+                )
+            seen.add(item.pk)
+            if self.instance is not None and item.pk == self.instance.pk:
+                raise serializers.ValidationError(
+                    "A combination cannot contain itself."
+                )
+            if item.is_suspended:
+                raise serializers.ValidationError(
+                    f'"{item.name}" is suspended.'
+                )
+            if item.track_serials:
+                raise serializers.ValidationError(
+                    f'"{item.name}" is tracked by serial numbers.'
+                )
+            if item.components.exists():
+                raise serializers.ValidationError(
+                    f'"{item.name}" is itself a combination.'
+                )
+        return components
+
+    def validate(self, attrs):
+        section = attrs.get(
+            "section", getattr(self.instance, "section", None)
+        )
+        if "components" in attrs:
+            has_components = bool(attrs["components"])
+        else:
+            has_components = (
+                self.instance is not None
+                and self.instance.components.exists()
+            )
+        for line in attrs.get("components") or []:
+            if line["item"].section != section:
+                raise serializers.ValidationError(
+                    {
+                        "components": (
+                            f'"{line["item"].name}" belongs to a '
+                            "different section."
+                        )
+                    }
+                )
+        for_sale = attrs.get(
+            "for_sale", getattr(self.instance, "for_sale", False)
+        )
+        price = attrs.get(
+            "min_selling_price", getattr(self.instance, "min_selling_price", None)
+        )
+        if for_sale and price is None:
+            raise serializers.ValidationError(
+                {"min_selling_price": "Required when the item is for sale."}
+            )
+        if not for_sale:
+            attrs["min_selling_price"] = None
+
+        track_stock = attrs.get(
+            "track_stock", getattr(self.instance, "track_stock", False)
+        )
+        if track_stock and has_components:
+            raise serializers.ValidationError(
+                {
+                    "track_stock": (
+                        "A combination cannot track its own stock — "
+                        "its components are deducted instead."
+                    )
+                }
+            )
+        track_serials = attrs.get(
+            "track_serials", getattr(self.instance, "track_serials", False)
+        )
+        if track_serials and not track_stock:
+            if "track_serials" in attrs:
+                raise serializers.ValidationError(
+                    {
+                        "track_serials": "Enable track stock before serial tracking."
+                    }
+                )
+            attrs["track_serials"] = False
+            track_serials = False
+        if "serials" in attrs and not track_serials:
+            raise serializers.ValidationError(
+                {"serials": "Enable serial tracking to add serial numbers."}
+            )
+        low_stock_alert = attrs.get(
+            "low_stock_alert",
+            getattr(self.instance, "low_stock_alert", False),
+        )
+        if low_stock_alert and not track_stock:
+            if "low_stock_alert" in attrs:
+                raise serializers.ValidationError(
+                    {
+                        "low_stock_alert": "Enable track stock before low stock alerts."
+                    }
+                )
+            attrs["low_stock_alert"] = False
+            low_stock_alert = False
+        if low_stock_alert:
+            if (
+                attrs.get(
+                    "low_stock_level",
+                    getattr(self.instance, "low_stock_level", None),
+                )
+                is None
+            ):
+                raise serializers.ValidationError(
+                    {
+                        "low_stock_level": "Required when the low stock alert is enabled."
+                    }
+                )
+        else:
+            attrs["low_stock_level"] = None
+        if track_stock:
+            if track_serials:
+                attrs["stock_qty"] = None
+            elif (
+                attrs.get("stock_qty") is None
+                and getattr(self.instance, "stock_qty", None) is None
+            ):
+                attrs["stock_qty"] = 0
+        else:
+            attrs["stock_qty"] = None
+        return attrs
+
+    @staticmethod
+    def _resolve_category(section, name):
+        category = ItemCategory.objects.filter(
+            section=section, name__iexact=name
+        ).first()
+        if category is None:
+            category = ItemCategory.objects.create(section=section, name=name)
+        return category
+
+    def _serials_submitted(self):
+        return any(
+            key == "serials" or str(key).startswith("serials[")
+            for key in self.initial_data
+        )
+
+    @staticmethod
+    def _sync_serials(item, serials):
+        qs = ItemSerial.objects.filter(item=item)
+        if serials is not None:
+            wanted = list(dict.fromkeys(serials))
+            qs.exclude(serial_number__in=wanted).delete()
+            existing = set(qs.values_list("serial_number", flat=True))
+            ItemSerial.objects.bulk_create(
+                [
+                    ItemSerial(item=item, serial_number=n)
+                    for n in wanted
+                    if n not in existing
+                ]
+            )
+        item.stock_qty = qs.count()
+        item.save(update_fields=["stock_qty"])
+
+    @staticmethod
+    def _sync_components(instance, components):
+        instance.components.all().delete()
+        ItemComponent.objects.bulk_create(
+            [
+                ItemComponent(combo=instance, **line)
+                for line in components
+            ]
+        )
+
+    def create(self, validated_data):
+        serials = validated_data.pop("serials", [])
+        components = validated_data.pop("components", [])
+        category_name = validated_data.pop("category_name")
+        validated_data["category"] = self._resolve_category(
+            validated_data["section"], category_name
+        )
+        instance = super().create(validated_data)
+        if instance.track_serials:
+            self._sync_serials(instance, serials)
+        if components:
+            self._sync_components(instance, components)
+        return instance
+
+    def update(self, instance, validated_data):
+        serials = (
+            validated_data.pop("serials", [])
+            if self._serials_submitted()
+            else None
+        )
+        components = validated_data.pop("components", None)
+        category_name = validated_data.pop("category_name", None)
+        if category_name:
+            validated_data["category"] = self._resolve_category(
+                validated_data.get("section", instance.section), category_name
+            )
+        instance = super().update(instance, validated_data)
+        if instance.track_serials:
+            self._sync_serials(instance, serials)
+        else:
+            ItemSerial.objects.filter(item=instance).delete()
+        if components is not None:
+            self._sync_components(instance, components)
+        return instance
+
+
+class ProductionLinkSerializer(serializers.ModelSerializer):
+    shelf_item_name = serializers.CharField(
+        source="shelf_item.name", read_only=True
+    )
+    shelf_unit = serializers.CharField(
+        source="shelf_item.unit_of_measure", read_only=True
+    )
+    counter_item_name = serializers.CharField(
+        source="counter_item.name", read_only=True
+    )
+    counter_unit = serializers.CharField(
+        source="counter_item.unit_of_measure", read_only=True
+    )
+
+    class Meta:
+        model = ProductionLink
+        fields = [
+            "id",
+            "shelf_item",
+            "shelf_item_name",
+            "shelf_unit",
+            "counter_item",
+            "counter_item_name",
+            "counter_unit",
+            "yield_qty",
+            "created_at",
+        ]
+        read_only_fields = ["id", "created_at"]
+
+    def validate_yield_qty(self, value):
+        if value is None or value <= 0:
+            raise serializers.ValidationError(
+                "Yield must be more than zero."
+            )
+        return value
+
+    def validate(self, attrs):
+        shelf = attrs.get(
+            "shelf_item", getattr(self.instance, "shelf_item", None)
+        )
+        counter = attrs.get(
+            "counter_item", getattr(self.instance, "counter_item", None)
+        )
+        if shelf is not None and shelf.section != Section.SHELF:
+            raise serializers.ValidationError(
+                {"shelf_item": "Select a shelf item."}
+            )
+        if counter is not None and counter.section != Section.COUNTER:
+            raise serializers.ValidationError(
+                {"counter_item": "Select a counter item."}
+            )
+        if shelf is not None and counter is not None:
+            qs = ProductionLink.objects.filter(
+                shelf_item=shelf, counter_item=counter
+            )
+            if self.instance:
+                qs = qs.exclude(pk=self.instance.pk)
+            if qs.exists():
+                raise serializers.ValidationError(
+                    {
+                        "counter_item": (
+                            "This counter item is already linked to "
+                            "the shelf item."
+                        )
+                    }
+                )
+        return attrs
+
+
+class RequisitionLineSerializer(serializers.ModelSerializer):
+    item_name = serializers.SerializerMethodField()
+    unit_of_measure = serializers.CharField(
+        required=False, allow_blank=True, default=""
+    )
+    buying_price = serializers.DecimalField(
+        max_digits=12, decimal_places=2, required=True
+    )
+    line_total = serializers.SerializerMethodField()
+
+    class Meta:
+        model = RequisitionLine
+        fields = [
+            "id",
+            "item",
+            "item_name",
+            "custom_name",
+            "unit_of_measure",
+            "qty",
+            "buying_price",
+            "line_total",
+        ]
+        extra_kwargs = {"item": {"required": False, "allow_null": True}}
+
+    def get_item_name(self, obj):
+        return obj.item.name if obj.item else obj.custom_name
+
+    def get_line_total(self, obj):
+        if obj.buying_price is None:
+            return None
+        return obj.qty * obj.buying_price
+
+    def validate_custom_name(self, value):
+        return value.strip().upper()
+
+    def validate_qty(self, value):
+        if value is None or value <= 0:
+            raise serializers.ValidationError("Quantity must be more than zero.")
+        return value
+
+    def validate_unit_of_measure(self, value):
+        return value.strip().upper()
+
+    def validate(self, attrs):
+        if not attrs.get("item") and not attrs.get("custom_name"):
+            raise serializers.ValidationError(
+                {"custom_name": "Select an item or enter a custom name."}
+            )
+        if not attrs.get("unit_of_measure") and attrs.get("item"):
+            attrs["unit_of_measure"] = attrs["item"].unit_of_measure
+        return attrs
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if not data.get("unit_of_measure") and instance.item_id:
+            data["unit_of_measure"] = instance.item.unit_of_measure
+        return data
+
+
+class _PartySerializer(serializers.ModelSerializer):
+    def validate_name(self, value):
+        value = value.strip().upper()
+        if not value:
+            raise serializers.ValidationError("Name is required.")
+        return value
+
+    def validate_contact(self, value):
+        return value.strip().upper()
+
+
+class SupplierSerializer(_PartySerializer):
+    class Meta:
+        model = Supplier
+        fields = ["id", "name", "contact", "created_at"]
+        read_only_fields = ["id", "created_at"]
+
+
+class TradePartySerializer(_PartySerializer):
+    class Meta:
+        model = TradeParty
+        fields = ["id", "name", "contact", "created_at"]
+        read_only_fields = ["id", "created_at"]
+
+
+class StockMovementSerializer(serializers.ModelSerializer):
+    item_name = serializers.CharField(source="item.name", read_only=True)
+    section = serializers.CharField(source="item.section", read_only=True)
+    unit_of_measure = serializers.CharField(
+        source="item.unit_of_measure", read_only=True
+    )
+    supplier_name = serializers.CharField(
+        source="supplier.name", read_only=True
+    )
+    supplier_contact = serializers.CharField(
+        source="supplier.contact", read_only=True
+    )
+    trade_party_name = serializers.CharField(
+        source="trade_party.name", read_only=True
+    )
+    trade_party_contact = serializers.CharField(
+        source="trade_party.contact", read_only=True
+    )
+    created_by_name = serializers.CharField(
+        source="created_by.full_name", read_only=True
+    )
+
+    class Meta:
+        model = StockMovement
+        fields = [
+            "id",
+            "kind",
+            "item",
+            "item_name",
+            "section",
+            "unit_of_measure",
+            "qty",
+            "buying_price",
+            "supplier",
+            "supplier_name",
+            "supplier_contact",
+            "paid",
+            "reason",
+            "money_returned",
+            "returned_amount",
+            "trade_reason",
+            "trade_party",
+            "trade_party_name",
+            "trade_party_contact",
+            "created_by_name",
+            "created_at",
+        ]
+
+
+class PartyInputSerializer(serializers.Serializer):
+    id = serializers.IntegerField(required=False)
+    name = serializers.CharField(
+        required=False, allow_blank=True, max_length=150
+    )
+    contact = serializers.CharField(
+        required=False, allow_blank=True, max_length=100
+    )
+
+    def validate(self, attrs):
+        if not attrs.get("id") and not (attrs.get("name") or "").strip():
+            raise serializers.ValidationError(
+                {"name": "Pick a suggestion or enter a name."}
+            )
+        return attrs
+
+
+def _resolve_party(model, data):
+    if not data:
+        return None
+    contact = (data.get("contact") or "").strip().upper()
+    if data.get("id"):
+        party = model.objects.filter(pk=data["id"]).first()
+        if party is None:
+            raise serializers.ValidationError(
+                {"detail": "The selected record no longer exists."}
+            )
+        if contact and party.contact != contact:
+            party.contact = contact
+            party.save(update_fields=["contact"])
+        return party
+    name = data["name"].strip().upper()
+    party = model.objects.filter(name__iexact=name).first()
+    if party is None:
+        party = model.objects.create(name=name, contact=contact)
+    elif contact and party.contact != contact:
+        party.contact = contact
+        party.save(update_fields=["contact"])
+    return party
+
+
+class StockMovementLineSerializer(serializers.Serializer):
+    item = serializers.PrimaryKeyRelatedField(
+        queryset=StoreItem.objects.all()
+    )
+    qty = serializers.DecimalField(
+        max_digits=12, decimal_places=2, min_value=Decimal("0.01")
+    )
+    buying_price = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        required=False,
+        allow_null=True,
+        min_value=Decimal("0"),
+    )
+
+
+class StockMovementBatchSerializer(serializers.Serializer):
+    kind = serializers.ChoiceField(
+        choices=[
+            StockMovement.Kind.STOCK_IN,
+            StockMovement.Kind.STOCK_OUT,
+            StockMovement.Kind.TRADE_OUT,
+        ]
+    )
+    lines = StockMovementLineSerializer(many=True)
+    supplier = PartyInputSerializer(required=False)
+    paid = serializers.BooleanField(required=False)
+    reason = serializers.CharField(
+        required=False, allow_blank=True, max_length=255
+    )
+    money_returned = serializers.BooleanField(required=False)
+    returned_amount = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        required=False,
+        allow_null=True,
+        min_value=Decimal("0"),
+    )
+    trade_reason = serializers.ChoiceField(
+        choices=StockMovement.TradeReason.choices, required=False
+    )
+    trade_party = PartyInputSerializer(required=False, allow_null=True)
+
+    def validate(self, attrs):
+        kind = attrs["kind"]
+        lines = attrs["lines"]
+        if not lines:
+            raise serializers.ValidationError(
+                {"lines": "Enter a quantity for at least one item."}
+            )
+        seen = set()
+        for line in lines:
+            item = line["item"]
+            if item.pk in seen:
+                raise serializers.ValidationError(
+                    {"lines": f'"{item.name}" appears more than once.'}
+                )
+            seen.add(item.pk)
+            if not item.track_stock:
+                raise serializers.ValidationError(
+                    {"lines": f'"{item.name}" does not track stock.'}
+                )
+            if item.track_serials:
+                raise serializers.ValidationError(
+                    {
+                        "lines": f'"{item.name}" is tracked by serial numbers.'
+                    }
+                )
+            if item.is_suspended:
+                raise serializers.ValidationError(
+                    {"lines": f'"{item.name}" is suspended.'}
+                )
+            if kind != StockMovement.Kind.STOCK_IN and line["qty"] > (
+                item.stock_qty or 0
+            ):
+                raise serializers.ValidationError(
+                    {
+                        "lines": (
+                            f'Not enough stock for "{item.name}" '
+                            f"(available {item.stock_qty or 0})."
+                        )
+                    }
+                )
+
+        if kind == StockMovement.Kind.STOCK_IN:
+            if not attrs.get("supplier"):
+                raise serializers.ValidationError(
+                    {"supplier": "Enter the supplier's details."}
+                )
+            if "paid" not in attrs:
+                raise serializers.ValidationError(
+                    {"paid": "Select whether the supplier was paid."}
+                )
+            for line in lines:
+                if line.get("buying_price") is None:
+                    raise serializers.ValidationError(
+                        {
+                            "lines": (
+                                f'Enter a buying price for '
+                                f'"{line["item"].name}".'
+                            )
+                        }
+                    )
+            attrs["trade_reason"] = None
+            attrs["trade_party"] = None
+        elif kind == StockMovement.Kind.STOCK_OUT:
+            if not (attrs.get("reason") or "").strip():
+                raise serializers.ValidationError(
+                    {"reason": "Enter the reason for the stock out."}
+                )
+            if "money_returned" not in attrs:
+                raise serializers.ValidationError(
+                    {"money_returned": "Select whether money was returned."}
+                )
+            if attrs["money_returned"]:
+                if not attrs.get("returned_amount"):
+                    raise serializers.ValidationError(
+                        {
+                            "returned_amount": (
+                                "Enter the amount that was returned."
+                            )
+                        }
+                    )
+            else:
+                attrs["returned_amount"] = None
+            attrs["supplier"] = None
+            attrs["trade_reason"] = None
+            attrs["trade_party"] = None
+        else:
+            if not attrs.get("trade_reason"):
+                raise serializers.ValidationError(
+                    {"trade_reason": "Select the reason for the trade."}
+                )
+            if (
+                attrs["trade_reason"] == StockMovement.TradeReason.OTHER
+                and not attrs.get("trade_party")
+            ):
+                raise serializers.ValidationError(
+                    {
+                        "trade_party": (
+                            "Enter the details of the person who picked "
+                            "the items."
+                        )
+                    }
+                )
+            attrs["supplier"] = None
+        return attrs
+
+    @transaction.atomic
+    def create(self, validated_data):
+        kind = validated_data["kind"]
+        is_in = kind == StockMovement.Kind.STOCK_IN
+        supplier = _resolve_party(Supplier, validated_data.get("supplier"))
+        trade_party = _resolve_party(
+            TradeParty, validated_data.get("trade_party")
+        )
+        money_returned = validated_data.get("money_returned")
+        movements = []
+        for line in validated_data["lines"]:
+            item = line["item"]
+            qty = line["qty"]
+            item.stock_qty = (item.stock_qty or Decimal("0")) + (
+                qty if is_in else -qty
+            )
+            update_fields = ["stock_qty"]
+            if is_in:
+                item.last_buying_price = line["buying_price"]
+                update_fields.append("last_buying_price")
+            item.save(update_fields=update_fields)
+            movements.append(
+                StockMovement.objects.create(
+                    item=item,
+                    kind=kind,
+                    qty=qty,
+                    buying_price=line.get("buying_price") if is_in else None,
+                    supplier=supplier,
+                    paid=validated_data.get("paid") if is_in else None,
+                    reason=(
+                        validated_data.get("reason", "").strip().upper()
+                        if kind == StockMovement.Kind.STOCK_OUT
+                        else ""
+                    ),
+                    money_returned=(
+                        money_returned
+                        if kind == StockMovement.Kind.STOCK_OUT
+                        else None
+                    ),
+                    returned_amount=(
+                        validated_data.get("returned_amount")
+                        if kind == StockMovement.Kind.STOCK_OUT
+                        and money_returned
+                        else None
+                    ),
+                    trade_reason=(
+                        validated_data.get("trade_reason")
+                        if kind == StockMovement.Kind.TRADE_OUT
+                        else None
+                    ),
+                    trade_party=trade_party,
+                    created_by=self.context["request"].user,
+                )
+            )
+        return movements
+
+
+def user_from_code(code):
+    from django.contrib.auth import get_user_model
+
+    User = get_user_model()
+    code = str(code or "").strip()
+    user = User.objects.filter(
+        login_code=code, status=User.Status.APPROVED
+    ).first()
+    if user is None:
+        raise serializers.ValidationError(
+            {"code": "Invalid code. Enter the 6-digit code of an approved user."}
+        )
+    return user
+
+
+class RequisitionSerializer(serializers.ModelSerializer):
+    lines = RequisitionLineSerializer(many=True)
+    requested_by_name = serializers.CharField(
+        source="requested_by.full_name", read_only=True
+    )
+    approved_by_name = serializers.CharField(
+        source="approved_by.full_name", read_only=True
+    )
+    issued_by_name = serializers.CharField(
+        source="issued_by.full_name", read_only=True
+    )
+    requested_by_code = serializers.CharField(write_only=True, required=True)
+
+    class Meta:
+        model = Requisition
+        fields = [
+            "id",
+            "status",
+            "department",
+            "supply_date",
+            "notes",
+            "requested_by_name",
+            "approved_by_name",
+            "issued_by_name",
+            "requested_by_code",
+            "approved_at",
+            "issued_at",
+            "lines",
+            "created_at",
+        ]
+        read_only_fields = [
+            "id",
+            "status",
+            "approved_at",
+            "issued_at",
+            "created_at",
+        ]
+
+    def validate_department(self, value):
+        value = value.strip().upper()
+        if not value:
+            raise serializers.ValidationError("Department is required.")
+        return value
+
+    def validate_notes(self, value):
+        return value.strip().upper()
+
+    def validate_lines(self, lines):
+        if not lines:
+            raise serializers.ValidationError("Add at least one item line.")
+        return lines
+
+    def create(self, validated_data):
+        lines = validated_data.pop("lines")
+        requester = user_from_code(validated_data.pop("requested_by_code"))
+        requisition = Requisition.objects.create(
+            requested_by=requester, **validated_data
+        )
+        RequisitionLine.objects.bulk_create(
+            [
+                RequisitionLine(requisition=requisition, **line)
+                for line in lines
+            ]
+        )
+        for line in lines:
+            if line.get("item") is not None:
+                StoreItem.objects.filter(pk=line["item"].pk).update(
+                    last_buying_price=line["buying_price"]
+                )
+        return requisition
+
+    def update(self, instance, validated_data):
+        lines = validated_data.pop("lines", None)
+        code = validated_data.pop("requested_by_code", None)
+        if code:
+            instance.requested_by = user_from_code(code)
+        for attr, value in validated_data.items():
+            setattr(instance, attr, value)
+        instance.save()
+        if lines is not None:
+            instance.lines.all().delete()
+            RequisitionLine.objects.bulk_create(
+                [
+                    RequisitionLine(requisition=instance, **line)
+                    for line in lines
+                ]
+            )
+            for line in lines:
+                if line.get("item") is not None:
+                    StoreItem.objects.filter(pk=line["item"].pk).update(
+                        last_buying_price=line["buying_price"]
+                    )
+        return instance
+
+
+class StoreRequestLineSerializer(serializers.ModelSerializer):
+    item_name = serializers.CharField(source="item.name", read_only=True)
+    section = serializers.CharField(source="item.section", read_only=True)
+    unit_of_measure = serializers.CharField(
+        source="item.unit_of_measure", read_only=True
+    )
+    in_stock = serializers.DecimalField(
+        source="item.stock_qty",
+        max_digits=12,
+        decimal_places=2,
+        read_only=True,
+    )
+
+    class Meta:
+        model = StoreRequestLine
+        fields = [
+            "id",
+            "item",
+            "item_name",
+            "section",
+            "unit_of_measure",
+            "in_stock",
+            "qty",
+        ]
+        read_only_fields = ["id"]
+
+    def validate_qty(self, value):
+        if value is None or value <= 0:
+            raise serializers.ValidationError("Quantity must be more than zero.")
+        return value
+
+
+class StoreRequestSerializer(serializers.ModelSerializer):
+    lines = StoreRequestLineSerializer(many=True)
+    requested_by_name = serializers.CharField(
+        source="requested_by.full_name", read_only=True
+    )
+    decided_by_name = serializers.CharField(
+        source="decided_by.full_name", read_only=True
+    )
+
+    class Meta:
+        model = StoreRequest
+        fields = [
+            "id",
+            "status",
+            "notes",
+            "requested_by_name",
+            "decided_by_name",
+            "decided_at",
+            "lines",
+            "created_at",
+        ]
+        read_only_fields = [
+            "id",
+            "status",
+            "decided_by_name",
+            "decided_at",
+            "created_at",
+        ]
+
+    def validate_notes(self, value):
+        return value.strip().upper()
+
+    def validate_lines(self, lines):
+        if not lines:
+            raise serializers.ValidationError(
+                "Enter a quantity for at least one item."
+            )
+        seen = set()
+        for line in lines:
+            item = line["item"]
+            if item.pk in seen:
+                raise serializers.ValidationError(
+                    f'"{item.name}" appears more than once.'
+                )
+            seen.add(item.pk)
+            if not item.track_stock or item.track_serials:
+                raise serializers.ValidationError(
+                    f'"{item.name}" cannot be requested from the store.'
+                )
+            if item.is_suspended:
+                raise serializers.ValidationError(
+                    f'"{item.name}" is suspended.'
+                )
+        return lines
+
+    def create(self, validated_data):
+        lines = validated_data.pop("lines")
+        store_request = StoreRequest.objects.create(
+            requested_by=self.context["request"].user, **validated_data
+        )
+        StoreRequestLine.objects.bulk_create(
+            [
+                StoreRequestLine(request=store_request, **line)
+                for line in lines
+            ]
+        )
+        return store_request
+
+
+class StockTakeSerializer(serializers.ModelSerializer):
+    item_name = serializers.CharField(source="item.name", read_only=True)
+    section = serializers.CharField(source="item.section", read_only=True)
+    unit_of_measure = serializers.CharField(
+        source="item.unit_of_measure", read_only=True
+    )
+    counted_by_name = serializers.CharField(
+        source="counted_by.full_name", read_only=True
+    )
+
+    class Meta:
+        model = StockTake
+        fields = [
+            "id",
+            "item",
+            "item_name",
+            "section",
+            "unit_of_measure",
+            "system_qty",
+            "physical_qty",
+            "variance",
+            "counted_by_name",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
+class StockTakeCreateSerializer(serializers.Serializer):
+    item = serializers.PrimaryKeyRelatedField(
+        queryset=StoreItem.objects.all()
+    )
+    physical_qty = serializers.DecimalField(
+        max_digits=12, decimal_places=2, min_value=Decimal("0")
+    )
+
+    def validate_item(self, item):
+        if not item.track_stock:
+            raise serializers.ValidationError(
+                f'"{item.name}" does not track stock.'
+            )
+        return item
+
+    def create(self, validated_data):
+        item = validated_data["item"]
+        system = item.stock_qty or Decimal("0")
+        physical = validated_data["physical_qty"]
+        return StockTake.objects.create(
+            item=item,
+            system_qty=system,
+            physical_qty=physical,
+            variance=physical - system,
+            counted_by=self.context["request"].user,
+        )

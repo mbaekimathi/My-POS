@@ -1,0 +1,400 @@
+from decimal import Decimal
+
+from django.conf import settings
+from django.contrib.auth.hashers import check_password, make_password
+from django.db import models
+
+
+class Branch(models.Model):
+    name = models.CharField(max_length=150)
+    location = models.CharField(max_length=150)
+    email = models.EmailField(unique=True)
+    contact = models.CharField(max_length=100, blank=True, default="")
+    password = models.CharField(max_length=128)
+    pos_settings = models.JSONField(default=dict, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_branches",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["name"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["name", "location"], name="unique_branch_name_location"
+            )
+        ]
+
+    def set_password(self, raw_password):
+        self.password = make_password(raw_password)
+
+    def check_password(self, raw_password):
+        return check_password(raw_password, self.password)
+
+    @property
+    def payment_modes(self):
+        """Payment modes enabled in this branch's POS settings — all
+        modes until the branch configures its own list."""
+        methods = (self.pos_settings or {}).get("payment_methods")
+        if not isinstance(methods, list) or not methods:
+            return list(SalePayment.Mode.values)
+        return [m for m in SalePayment.Mode.values if m in methods]
+
+    def __str__(self):
+        return f"{self.name} ({self.location})"
+
+
+class Client(models.Model):
+    name = models.CharField(max_length=150)
+    phone = models.CharField(max_length=30, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return f"{self.name} ({self.phone})"
+
+
+class Sale(models.Model):
+    class Kind(models.TextChoices):
+        SALE = "SALE", "Sale"
+        CREDIT = "CREDIT", "Credit"
+        QUOTATION = "QUOTATION", "Quotation"
+        GIFT = "GIFT", "Gift"
+
+    class PaymentStatus(models.TextChoices):
+        PENDING = "PENDING", "Pending"
+        PARTIAL = "PARTIAL", "Partial Payment"
+        CONFIRMED = "CONFIRMED", "Confirmed"
+
+    branch = models.ForeignKey(
+        Branch, on_delete=models.CASCADE, related_name="sales"
+    )
+    kind = models.CharField(
+        max_length=10, choices=Kind.choices, default=Kind.SALE
+    )
+    client = models.ForeignKey(
+        Client,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="sales",
+    )
+    served_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="branch_sales",
+    )
+    total = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+    cancelled_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="cancelled_sales",
+    )
+    confirmed_at = models.DateTimeField(null=True, blank=True)
+    confirmed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="confirmed_sales",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    @property
+    def receipt_no(self):
+        return f"{self.kind[:4]}-{self.pk:05d}"
+
+    @property
+    def amount_paid(self):
+        return sum(
+            (p.amount for p in self.payments.all()), Decimal("0")
+        )
+
+    @property
+    def balance(self):
+        return max(self.total - self.amount_paid, Decimal("0"))
+
+    @property
+    def payment_status(self):
+        paid = self.amount_paid
+        if paid >= self.total and self.total > 0:
+            return self.PaymentStatus.CONFIRMED
+        if paid > 0:
+            return self.PaymentStatus.PARTIAL
+        return self.PaymentStatus.PENDING
+
+    @property
+    def is_cancelled(self):
+        return self.cancelled_at is not None
+
+    @property
+    def is_confirmed(self):
+        return self.confirmed_at is not None
+
+    def __str__(self):
+        return f"{self.receipt_no} · {self.branch.name}"
+
+
+class SalePayment(models.Model):
+    """One payment installment against a sale or credit receipt."""
+
+    class Mode(models.TextChoices):
+        CASH = "CASH", "Cash"
+        MPESA = "MPESA", "M-Pesa"
+        MPESA_TILL = "MPESA_TILL", "M-Pesa Till"
+        MPESA_PAYBILL = "MPESA_PAYBILL", "M-Pesa Paybill"
+        MPESA_POCHI = "MPESA_POCHI", "Pochi la Biashara"
+        MPESA_PHONE = "MPESA_PHONE", "Phone Number"
+        VISA = "VISA", "Visa"
+
+    # Modes that ride on M-Pesa rails — a transaction code is recorded.
+    MOBILE_MODES = frozenset(
+        {
+            Mode.MPESA,
+            Mode.MPESA_TILL,
+            Mode.MPESA_PAYBILL,
+            Mode.MPESA_POCHI,
+            Mode.MPESA_PHONE,
+        }
+    )
+
+    sale = models.ForeignKey(
+        Sale, on_delete=models.CASCADE, related_name="payments"
+    )
+    mode = models.CharField(max_length=16, choices=Mode.choices)
+    amount = models.DecimalField(max_digits=14, decimal_places=2)
+    mpesa_code = models.CharField(max_length=50, blank=True, default="")
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="sale_payments",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["id"]
+
+    def __str__(self):
+        return f"{self.sale.receipt_no} · {self.mode} {self.amount}"
+
+
+class Expense(models.Model):
+    supplier = models.ForeignKey(
+        "inventory.Supplier",
+        on_delete=models.PROTECT,
+        related_name="expenses",
+    )
+    branch = models.ForeignKey(
+        Branch,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="expenses",
+    )
+    description = models.CharField(max_length=255, blank=True, default="")
+    amount = models.DecimalField(max_digits=14, decimal_places=2)
+    mode = models.CharField(
+        max_length=16,
+        choices=SalePayment.Mode.choices,
+        default=SalePayment.Mode.CASH,
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="expenses",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.supplier.name} · {self.amount}"
+
+
+class CustomerPrepayment(models.Model):
+    client = models.ForeignKey(
+        Client,
+        on_delete=models.PROTECT,
+        related_name="prepayments",
+    )
+    branch = models.ForeignKey(
+        Branch,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="prepayments",
+    )
+    note = models.CharField(max_length=255, blank=True, default="")
+    amount = models.DecimalField(max_digits=14, decimal_places=2)
+    mode = models.CharField(
+        max_length=16,
+        choices=SalePayment.Mode.choices,
+        default=SalePayment.Mode.CASH,
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="customer_prepayments",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.client.name} · {self.amount}"
+
+
+class TillSession(models.Model):
+    """An opened till (cash drawer) with its starting float per channel."""
+
+    branch = models.ForeignKey(
+        Branch,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="till_sessions",
+    )
+    floats = models.JSONField(default=dict, blank=True)
+    expected_amounts = models.JSONField(default=dict, blank=True)
+    closing_counts = models.JSONField(default=dict, blank=True)
+    is_open = models.BooleanField(default=True)
+    note = models.CharField(max_length=255, blank=True, default="")
+    opened_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="opened_tills",
+    )
+    opened_at = models.DateTimeField(auto_now_add=True)
+    closed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="closed_tills",
+    )
+    closed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-opened_at"]
+
+    @property
+    def opening_float(self):
+        return sum(
+            (Decimal(str(v)) for v in self.floats.values()), Decimal("0")
+        )
+
+    @property
+    def variance(self):
+        if self.is_open or not self.closing_counts:
+            return None
+        expected = sum(
+            (Decimal(str(v)) for v in self.expected_amounts.values()),
+            Decimal("0"),
+        )
+        counted = sum(
+            (Decimal(str(v)) for v in self.closing_counts.values()),
+            Decimal("0"),
+        )
+        return counted - expected
+
+    def __str__(self):
+        branch = self.branch.name if self.branch else "GENERAL"
+        return f"{branch} till · {self.opening_float}"
+
+
+class TillDrawing(models.Model):
+    """Money taken out of the till — banking or owner drawing."""
+
+    class Kind(models.TextChoices):
+        BANKING = "BANKING", "Banking"
+        OWNER_DRAWING = "OWNER_DRAWING", "Owner Drawing"
+
+    branch = models.ForeignKey(
+        Branch,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="till_drawings",
+    )
+    kind = models.CharField(
+        max_length=15, choices=Kind.choices, default=Kind.BANKING
+    )
+    mode = models.CharField(
+        max_length=16,
+        choices=SalePayment.Mode.choices,
+        default=SalePayment.Mode.CASH,
+    )
+    amount = models.DecimalField(max_digits=14, decimal_places=2)
+    transaction_cost = models.DecimalField(
+        max_digits=14, decimal_places=2, default=0
+    )
+    note = models.CharField(max_length=255, blank=True, default="")
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="till_drawings",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    @property
+    def total_deducted(self):
+        return self.amount + self.transaction_cost
+
+    def __str__(self):
+        return f"{self.get_kind_display()} · {self.amount}"
+
+
+class SaleLine(models.Model):
+    sale = models.ForeignKey(
+        Sale, on_delete=models.CASCADE, related_name="lines"
+    )
+    item = models.ForeignKey(
+        "inventory.StoreItem",
+        on_delete=models.PROTECT,
+        related_name="sale_lines",
+    )
+    item_name = models.CharField(max_length=150)
+    unit_of_measure = models.CharField(max_length=30)
+    qty = models.DecimalField(max_digits=12, decimal_places=2)
+    unit_price = models.DecimalField(max_digits=12, decimal_places=2)
+    serials = models.JSONField(default=list, blank=True)
+    components = models.JSONField(default=list, blank=True)
+
+    class Meta:
+        ordering = ["id"]
+
+    @property
+    def line_total(self):
+        return self.qty * self.unit_price
+
+    def __str__(self):
+        return f"{self.item_name} x {self.qty}"

@@ -1,0 +1,862 @@
+from decimal import Decimal
+
+from django.db import transaction
+from rest_framework import serializers
+
+from inventory.models import (
+    ItemSerial,
+    Section,
+    StockMovement,
+    StoreItem,
+    Supplier,
+)
+from inventory.serializers import (
+    PartyInputSerializer,
+    _resolve_party,
+    user_from_code,
+)
+
+from .models import (
+    Branch,
+    Client,
+    CustomerPrepayment,
+    Expense,
+    Sale,
+    SaleLine,
+    SalePayment,
+    TillDrawing,
+    TillSession,
+)
+from .receipt_security import receipt_token
+
+
+class BranchSerializer(serializers.ModelSerializer):
+    password = serializers.CharField(
+        write_only=True, required=False, min_length=4, max_length=64
+    )
+    created_by_name = serializers.CharField(
+        source="created_by.full_name", read_only=True
+    )
+    settings = serializers.JSONField(
+        source="pos_settings", required=False
+    )
+
+    class Meta:
+        model = Branch
+        fields = [
+            "id",
+            "name",
+            "location",
+            "email",
+            "contact",
+            "password",
+            "settings",
+            "created_by_name",
+            "created_at",
+        ]
+        read_only_fields = ["id", "created_at"]
+
+    def validate_settings(self, value):
+        if not isinstance(value, dict):
+            raise serializers.ValidationError(
+                "Settings must be an object."
+            )
+        return value
+
+    def validate_name(self, value):
+        value = value.strip().upper()
+        if not value:
+            raise serializers.ValidationError("Branch name is required.")
+        return value
+
+    def validate_location(self, value):
+        value = value.strip().upper()
+        if not value:
+            raise serializers.ValidationError("Branch location is required.")
+        return value
+
+    def validate_email(self, value):
+        return value.strip().lower()
+
+    def validate_contact(self, value):
+        return value.strip()
+
+    def validate(self, attrs):
+        if self.instance is None and not attrs.get("password"):
+            raise serializers.ValidationError(
+                {"password": "A login password is required."}
+            )
+        return attrs
+
+    def create(self, validated_data):
+        raw_password = validated_data.pop("password")
+        branch = Branch(**validated_data)
+        branch.set_password(raw_password)
+        branch.save()
+        return branch
+
+    def update(self, instance, validated_data):
+        raw_password = validated_data.pop("password", None)
+        for attr, value in validated_data.items():
+            setattr(instance, attr, value)
+        if raw_password:
+            instance.set_password(raw_password)
+        instance.save()
+        return instance
+
+
+class BranchLoginSerializer(serializers.Serializer):
+    password = serializers.CharField(max_length=64)
+
+
+class BranchOptionSerializer(serializers.ModelSerializer):
+    """Minimal branch details for the public sign-in picker."""
+
+    class Meta:
+        model = Branch
+        fields = ["id", "name", "location"]
+
+
+class BranchSignInSerializer(serializers.Serializer):
+    branch = serializers.PrimaryKeyRelatedField(
+        queryset=Branch.objects.all()
+    )
+    password = serializers.CharField(max_length=64)
+
+    def validate(self, attrs):
+        if not attrs["branch"].check_password(attrs["password"]):
+            raise serializers.ValidationError(
+                {"password": "Incorrect branch password."}
+            )
+        return attrs
+
+
+class ClientSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Client
+        fields = ["id", "name", "phone", "created_at"]
+        read_only_fields = ["id", "created_at"]
+
+
+class ClientInputSerializer(serializers.Serializer):
+    id = serializers.IntegerField(required=False)
+    name = serializers.CharField(
+        required=False, allow_blank=True, max_length=150
+    )
+    phone = serializers.CharField(
+        required=False, allow_blank=True, max_length=30
+    )
+
+    def validate_name(self, value):
+        return value.strip().upper()
+
+    def validate_phone(self, value):
+        return value.strip()
+
+    def validate(self, attrs):
+        if not attrs.get("id") and not (
+            attrs.get("name") and attrs.get("phone")
+        ):
+            raise serializers.ValidationError(
+                {"phone": "Enter the client's name and phone number."}
+            )
+        return attrs
+
+
+class SaleLineInputSerializer(serializers.Serializer):
+    item = serializers.PrimaryKeyRelatedField(
+        queryset=StoreItem.objects.all()
+    )
+    qty = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        required=False,
+        min_value=Decimal("0.01"),
+    )
+    serials = serializers.ListField(
+        child=serializers.CharField(max_length=100, allow_blank=True),
+        required=False,
+    )
+
+    def validate_serials(self, values):
+        return [
+            cleaned
+            for v in values
+            if (cleaned := v.strip().upper())
+        ]
+
+
+class SaleLineSerializer(serializers.ModelSerializer):
+    line_total = serializers.SerializerMethodField()
+
+    class Meta:
+        model = SaleLine
+        fields = [
+            "id",
+            "item",
+            "item_name",
+            "unit_of_measure",
+            "qty",
+            "unit_price",
+            "serials",
+            "line_total",
+        ]
+
+    def get_line_total(self, obj):
+        return obj.line_total
+
+
+class ExpenseSerializer(serializers.ModelSerializer):
+    supplier_name = serializers.CharField(
+        source="supplier.name", read_only=True
+    )
+    supplier_contact = serializers.CharField(
+        source="supplier.contact", read_only=True
+    )
+    branch_name = serializers.CharField(
+        source="branch.name", read_only=True, default=None
+    )
+    created_by_name = serializers.CharField(
+        source="created_by.full_name", read_only=True, default=None
+    )
+
+    class Meta:
+        model = Expense
+        fields = [
+            "id",
+            "supplier",
+            "supplier_name",
+            "supplier_contact",
+            "branch",
+            "branch_name",
+            "description",
+            "amount",
+            "mode",
+            "created_by_name",
+            "created_at",
+        ]
+        read_only_fields = ["id", "created_at"]
+
+
+class ExpenseCreateSerializer(serializers.Serializer):
+    supplier = PartyInputSerializer()
+    branch = serializers.PrimaryKeyRelatedField(
+        queryset=Branch.objects.all(), required=False, allow_null=True
+    )
+    description = serializers.CharField(
+        required=False, allow_blank=True, max_length=255
+    )
+    amount = serializers.DecimalField(
+        max_digits=14, decimal_places=2, min_value=Decimal("0.01")
+    )
+    mode = serializers.ChoiceField(
+        choices=SalePayment.Mode.choices, default=SalePayment.Mode.CASH
+    )
+
+    def validate_description(self, value):
+        return value.strip().upper()
+
+    def create(self, validated_data):
+        supplier = _resolve_party(Supplier, validated_data["supplier"])
+        if supplier is None:
+            raise serializers.ValidationError(
+                {"supplier": "Enter the supplier's details."}
+            )
+        return Expense.objects.create(
+            supplier=supplier,
+            branch=validated_data.get("branch"),
+            description=validated_data.get("description", ""),
+            amount=validated_data["amount"],
+            mode=validated_data["mode"],
+            created_by=self.context["request"].user,
+        )
+
+
+class CustomerPrepaymentSerializer(serializers.ModelSerializer):
+    client_name = serializers.CharField(
+        source="client.name", read_only=True
+    )
+    client_phone = serializers.CharField(
+        source="client.phone", read_only=True
+    )
+    branch_name = serializers.CharField(
+        source="branch.name", read_only=True, default=None
+    )
+    created_by_name = serializers.CharField(
+        source="created_by.full_name", read_only=True, default=None
+    )
+
+    class Meta:
+        model = CustomerPrepayment
+        fields = [
+            "id",
+            "client",
+            "client_name",
+            "client_phone",
+            "branch",
+            "branch_name",
+            "note",
+            "amount",
+            "mode",
+            "created_by_name",
+            "created_at",
+        ]
+        read_only_fields = ["id", "created_at"]
+
+
+class CustomerPrepaymentCreateSerializer(serializers.Serializer):
+    client = ClientInputSerializer()
+    branch = serializers.PrimaryKeyRelatedField(
+        queryset=Branch.objects.all(), required=False, allow_null=True
+    )
+    note = serializers.CharField(
+        required=False, allow_blank=True, max_length=255
+    )
+    amount = serializers.DecimalField(
+        max_digits=14, decimal_places=2, min_value=Decimal("0.01")
+    )
+    mode = serializers.ChoiceField(
+        choices=SalePayment.Mode.choices, default=SalePayment.Mode.CASH
+    )
+
+    def validate_note(self, value):
+        return value.strip().upper()
+
+    def create(self, validated_data):
+        client = SaleCreateSerializer._resolve_client(
+            validated_data["client"]
+        )
+        if client is None:
+            raise serializers.ValidationError(
+                {"client": "Enter the client's details."}
+            )
+        return CustomerPrepayment.objects.create(
+            client=client,
+            branch=validated_data.get("branch"),
+            note=validated_data.get("note", ""),
+            amount=validated_data["amount"],
+            mode=validated_data["mode"],
+            created_by=self.context["request"].user,
+        )
+
+
+class SalePaymentSerializer(serializers.ModelSerializer):
+    created_by_name = serializers.CharField(
+        source="created_by.full_name", read_only=True, default=None
+    )
+
+    class Meta:
+        model = SalePayment
+        fields = [
+            "id",
+            "mode",
+            "amount",
+            "mpesa_code",
+            "created_by_name",
+            "created_at",
+        ]
+
+
+class SaleSerializer(serializers.ModelSerializer):
+    lines = SaleLineSerializer(many=True, read_only=True)
+    payments = SalePaymentSerializer(many=True, read_only=True)
+    branch_name = serializers.CharField(
+        source="branch.name", read_only=True
+    )
+    client_name = serializers.CharField(
+        source="client.name", read_only=True, default=None
+    )
+    client_phone = serializers.CharField(
+        source="client.phone", read_only=True, default=None
+    )
+    served_by_name = serializers.CharField(
+        source="served_by.full_name", read_only=True, default=None
+    )
+    receipt_no = serializers.CharField(read_only=True)
+    amount_paid = serializers.DecimalField(
+        max_digits=14, decimal_places=2, read_only=True
+    )
+    balance = serializers.DecimalField(
+        max_digits=14, decimal_places=2, read_only=True
+    )
+    payment_status = serializers.CharField(read_only=True)
+    cancelled_by_name = serializers.CharField(
+        source="cancelled_by.full_name", read_only=True, default=None
+    )
+    confirmed_at = serializers.DateTimeField(read_only=True)
+    confirmed_by_name = serializers.CharField(
+        source="confirmed_by.full_name", read_only=True, default=None
+    )
+    is_confirmed = serializers.BooleanField(read_only=True)
+    verification_code = serializers.SerializerMethodField()
+
+    def get_verification_code(self, sale):
+        return receipt_token(sale)
+
+    class Meta:
+        model = Sale
+        fields = [
+            "id",
+            "receipt_no",
+            "branch",
+            "branch_name",
+            "kind",
+            "client",
+            "client_name",
+            "client_phone",
+            "served_by",
+            "served_by_name",
+            "total",
+            "amount_paid",
+            "balance",
+            "payment_status",
+            "is_cancelled",
+            "cancelled_at",
+            "cancelled_by_name",
+            "is_confirmed",
+            "confirmed_at",
+            "confirmed_by_name",
+            "verification_code",
+            "lines",
+            "payments",
+            "created_at",
+        ]
+
+
+class SalePaymentLineSerializer(serializers.Serializer):
+    mode = serializers.ChoiceField(choices=SalePayment.Mode.choices)
+    amount = serializers.DecimalField(
+        max_digits=14, decimal_places=2, min_value=Decimal("0.01")
+    )
+    mpesa_code = serializers.CharField(
+        required=False, allow_blank=True, max_length=50
+    )
+
+    def validate_mpesa_code(self, value):
+        return value.strip().upper()
+
+    def validate(self, attrs):
+        if attrs["mode"] in SalePayment.MOBILE_MODES:
+            if not attrs.get("mpesa_code"):
+                raise serializers.ValidationError(
+                    {
+                        "mpesa_code": "Enter the M-Pesa transaction code."
+                    }
+                )
+        else:
+            attrs["mpesa_code"] = ""
+        return attrs
+
+
+class SalePaymentCreateSerializer(serializers.Serializer):
+    """One or more payment installments (split payments allowed)."""
+
+    payments = SalePaymentLineSerializer(many=True)
+
+    def validate_payments(self, value):
+        if not value:
+            raise serializers.ValidationError("Add at least one payment.")
+        return value
+
+    def validate(self, attrs):
+        sale = self.context["sale"]
+        if sale.kind not in (Sale.Kind.SALE, Sale.Kind.CREDIT):
+            raise serializers.ValidationError(
+                "Payments apply to sales and credits only."
+            )
+        total_new = sum(p["amount"] for p in attrs["payments"])
+        if total_new > sale.balance:
+            raise serializers.ValidationError(
+                f"Payments exceed the balance of {sale.balance}."
+            )
+        return attrs
+
+    @transaction.atomic
+    def create(self, validated_data):
+        sale = self.context["sale"]
+        user = self.context["request"].user
+        for p in validated_data["payments"]:
+            SalePayment.objects.create(sale=sale, created_by=user, **p)
+        return sale
+
+
+class SaleCreateSerializer(serializers.Serializer):
+    kind = serializers.ChoiceField(choices=Sale.Kind.choices)
+    client = ClientInputSerializer(required=False, allow_null=True)
+    code = serializers.CharField(max_length=6)
+    lines = SaleLineInputSerializer(many=True)
+    payments = SalePaymentLineSerializer(many=True, required=False)
+
+    def validate(self, attrs):
+        kind = attrs["kind"]
+        lines = attrs["lines"]
+        if not lines:
+            raise serializers.ValidationError(
+                {"lines": "Add at least one item to the cart."}
+            )
+        if kind != Sale.Kind.SALE and not attrs.get("client"):
+            raise serializers.ValidationError(
+                {"client": "Client details are required."}
+            )
+        payments = attrs.get("payments") or []
+        if payments and kind not in (Sale.Kind.SALE, Sale.Kind.CREDIT):
+            raise serializers.ValidationError(
+                {
+                    "payments": (
+                        "Payments apply to sales and credits only."
+                    )
+                }
+            )
+
+        errors = []
+        moves_stock = kind != Sale.Kind.QUOTATION
+        seen = set()
+        for line in lines:
+            item = line["item"]
+            serials = line.get("serials") or []
+            if item.pk in seen:
+                errors.append(f'"{item.name}" appears more than once.')
+                continue
+            seen.add(item.pk)
+            if (
+                item.section != Section.COUNTER
+                or not item.for_sale
+                or item.is_suspended
+            ):
+                errors.append(f'"{item.name}" is not available for sale.')
+                continue
+            if item.track_serials:
+                if not serials:
+                    errors.append(
+                        f'"{item.name}" requires serial number selection.'
+                    )
+                    continue
+                if len(set(serials)) != len(serials):
+                    errors.append(
+                        f'"{item.name}" has a duplicate serial number.'
+                    )
+                    continue
+                available = set(
+                    item.serials.values_list("serial_number", flat=True)
+                )
+                missing = [s for s in serials if s not in available]
+                if missing:
+                    errors.append(
+                        f'"{item.name}" serial(s) not available: '
+                        + ", ".join(missing)
+                    )
+                    continue
+                line["qty"] = Decimal(len(serials))
+            elif item.track_stock:
+                if line.get("qty") is None:
+                    errors.append(f'Enter a quantity for "{item.name}".')
+                    continue
+                if moves_stock and line["qty"] > (item.stock_qty or 0):
+                    errors.append(
+                        f'Not enough stock for "{item.name}" '
+                        f"(available {item.stock_qty or 0})."
+                    )
+            else:
+                if line.get("qty") is None:
+                    errors.append(f'Enter a quantity for "{item.name}".')
+            if moves_stock and line.get("qty") is not None:
+                for comp in item.components.select_related("item"):
+                    component = comp.item
+                    if not component.track_stock or component.track_serials:
+                        continue
+                    needed = line["qty"] * comp.portions
+                    if needed > (component.stock_qty or 0):
+                        errors.append(
+                            f'Not enough "{component.name}" for '
+                            f'{line["qty"]} x "{item.name}" '
+                            f"(available {component.stock_qty or 0})."
+                        )
+        if errors:
+            raise serializers.ValidationError({"lines": errors})
+        if payments:
+            expected = sum(
+                line["qty"]
+                * (line["item"].min_selling_price or Decimal("0"))
+                for line in lines
+            )
+            if sum(p["amount"] for p in payments) > expected:
+                raise serializers.ValidationError(
+                    {
+                        "payments": (
+                            f"Payments exceed the total of {expected}."
+                        )
+                    }
+                )
+        return attrs
+
+    @staticmethod
+    def _resolve_client(data):
+        if not data:
+            return None
+        if data.get("id"):
+            client = Client.objects.filter(pk=data["id"]).first()
+            if client is None:
+                raise serializers.ValidationError(
+                    {"client": "The selected client no longer exists."}
+                )
+            phone = data.get("phone") or client.phone
+            name = data.get("name") or client.name
+            if phone != client.phone:
+                other = Client.objects.filter(phone=phone).first()
+                if other is not None:
+                    if other.name != name:
+                        other.name = name
+                        other.save(update_fields=["name"])
+                    return other
+                client.phone = phone
+            if name != client.name:
+                client.name = name
+            client.save()
+            return client
+        phone = data["phone"]
+        name = data["name"]
+        client = Client.objects.filter(phone=phone).first()
+        if client is None:
+            client = Client.objects.create(name=name, phone=phone)
+        elif client.name != name:
+            client.name = name
+            client.save(update_fields=["name"])
+        return client
+
+    @transaction.atomic
+    def create(self, validated_data):
+        branch = self.context["branch"]
+        kind = validated_data["kind"]
+        client = self._resolve_client(validated_data.get("client"))
+        served_by = user_from_code(validated_data["code"])
+        moves_stock = kind != Sale.Kind.QUOTATION
+
+        sale = Sale.objects.create(
+            branch=branch, kind=kind, client=client, served_by=served_by
+        )
+        total = Decimal("0")
+        for line in validated_data["lines"]:
+            item = line["item"]
+            serials = line.get("serials") or []
+            qty = line["qty"]
+            price = item.min_selling_price or Decimal("0")
+            total += qty * price
+            components = list(item.components.select_related("item"))
+            SaleLine.objects.create(
+                sale=sale,
+                item=item,
+                item_name=item.name,
+                unit_of_measure=item.unit_of_measure,
+                qty=qty,
+                unit_price=price,
+                serials=serials,
+                components=[
+                    {"item": c.item_id, "portions": str(c.portions)}
+                    for c in components
+                ],
+            )
+            if not moves_stock:
+                continue
+            if item.track_stock:
+                if item.track_serials:
+                    ItemSerial.objects.filter(
+                        item=item, serial_number__in=serials
+                    ).delete()
+                    item.stock_qty = item.serials.count()
+                else:
+                    item.stock_qty = (item.stock_qty or Decimal("0")) - qty
+                item.save(update_fields=["stock_qty"])
+                StockMovement.objects.create(
+                    item=item,
+                    kind=StockMovement.Kind.STOCK_OUT,
+                    qty=qty,
+                    reason=f"POS {kind} {sale.receipt_no}",
+                    created_by=served_by,
+                )
+            for comp in components:
+                component = comp.item
+                if not component.track_stock or component.track_serials:
+                    continue
+                deduct = qty * comp.portions
+                component.stock_qty = (
+                    component.stock_qty or Decimal("0")
+                ) - deduct
+                component.save(update_fields=["stock_qty"])
+                StockMovement.objects.create(
+                    item=component,
+                    kind=StockMovement.Kind.STOCK_OUT,
+                    qty=deduct,
+                    reason=f"POS {kind} {sale.receipt_no} ({item.name})",
+                    created_by=served_by,
+                )
+        sale.total = total
+        sale.save(update_fields=["total"])
+        for p in validated_data.get("payments") or []:
+            SalePayment.objects.create(
+                sale=sale, created_by=served_by, **p
+            )
+        return sale
+
+
+class TillSessionSerializer(serializers.ModelSerializer):
+    branch_name = serializers.CharField(
+        source="branch.name", read_only=True, default=None
+    )
+    opened_by_name = serializers.CharField(
+        source="opened_by.full_name", read_only=True, default=None
+    )
+    closed_by_name = serializers.CharField(
+        source="closed_by.full_name", read_only=True, default=None
+    )
+    opening_float = serializers.DecimalField(
+        max_digits=14, decimal_places=2, read_only=True
+    )
+    variance = serializers.DecimalField(
+        max_digits=14, decimal_places=2, read_only=True, allow_null=True
+    )
+
+    class Meta:
+        model = TillSession
+        fields = [
+            "id",
+            "branch",
+            "branch_name",
+            "floats",
+            "opening_float",
+            "expected_amounts",
+            "closing_counts",
+            "variance",
+            "is_open",
+            "note",
+            "opened_by_name",
+            "opened_at",
+            "closed_by_name",
+            "closed_at",
+        ]
+        read_only_fields = ["id", "is_open", "opened_at", "closed_at"]
+
+
+class TillSessionOpenSerializer(serializers.Serializer):
+    branch = serializers.PrimaryKeyRelatedField(
+        queryset=Branch.objects.all(), required=False, allow_null=True
+    )
+    floats = serializers.DictField(
+        child=serializers.DecimalField(
+            max_digits=14, decimal_places=2, min_value=Decimal("0")
+        )
+    )
+    note = serializers.CharField(
+        required=False, allow_blank=True, max_length=255
+    )
+
+    def validate_note(self, value):
+        return value.strip().upper()
+
+    def validate_floats(self, value):
+        cleaned = {
+            k: v
+            for k, v in value.items()
+            if k in SalePayment.Mode.values and v > 0
+        }
+        if not cleaned:
+            raise serializers.ValidationError(
+                "Enter a float amount for at least one channel."
+            )
+        return {k: str(v) for k, v in cleaned.items()}
+
+    def validate(self, attrs):
+        branch = attrs.get("branch")
+        qs = TillSession.objects.filter(is_open=True)
+        qs = (
+            qs.filter(branch=branch)
+            if branch is not None
+            else qs.filter(branch__isnull=True)
+        )
+        if qs.exists():
+            raise serializers.ValidationError(
+                {"branch": "A till is already open for this branch."}
+            )
+        return attrs
+
+    def create(self, validated_data):
+        return TillSession.objects.create(
+            opened_by=self.context["request"].user, **validated_data
+        )
+
+
+class TillSessionCloseSerializer(serializers.Serializer):
+    counts = serializers.DictField(
+        child=serializers.DecimalField(
+            max_digits=14, decimal_places=2, min_value=Decimal("0")
+        ),
+        required=False,
+        default=dict,
+    )
+
+    def validate_counts(self, value):
+        return {
+            k: str(v)
+            for k, v in value.items()
+            if k in SalePayment.Mode.values
+        }
+
+
+class TillDrawingSerializer(serializers.ModelSerializer):
+    branch_name = serializers.CharField(
+        source="branch.name", read_only=True, default=None
+    )
+    created_by_name = serializers.CharField(
+        source="created_by.full_name", read_only=True, default=None
+    )
+    total_deducted = serializers.DecimalField(
+        max_digits=14, decimal_places=2, read_only=True
+    )
+
+    class Meta:
+        model = TillDrawing
+        fields = [
+            "id",
+            "branch",
+            "branch_name",
+            "kind",
+            "mode",
+            "amount",
+            "transaction_cost",
+            "total_deducted",
+            "note",
+            "created_by_name",
+            "created_at",
+        ]
+        read_only_fields = ["id", "created_at"]
+
+
+class TillDrawingCreateSerializer(serializers.Serializer):
+    branch = serializers.PrimaryKeyRelatedField(
+        queryset=Branch.objects.all(), required=False, allow_null=True
+    )
+    kind = serializers.ChoiceField(
+        choices=TillDrawing.Kind.choices, default=TillDrawing.Kind.BANKING
+    )
+    mode = serializers.ChoiceField(
+        choices=SalePayment.Mode.choices, default=SalePayment.Mode.CASH
+    )
+    amount = serializers.DecimalField(
+        max_digits=14, decimal_places=2, min_value=Decimal("0.01")
+    )
+    transaction_cost = serializers.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        min_value=Decimal("0"),
+        default=Decimal("0"),
+    )
+    note = serializers.CharField(
+        required=False, allow_blank=True, max_length=255
+    )
+
+    def validate_note(self, value):
+        return value.strip().upper()
+
+    def create(self, validated_data):
+        return TillDrawing.objects.create(
+            created_by=self.context["request"].user, **validated_data
+        )

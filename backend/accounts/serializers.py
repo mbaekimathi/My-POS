@@ -1,0 +1,130 @@
+from django.contrib.auth import authenticate
+from rest_framework import serializers
+
+from branches.models import Branch
+
+from .models import User
+
+
+class UserBranchSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Branch
+        fields = ["id", "name", "location"]
+
+
+class SignupSerializer(serializers.ModelSerializer):
+    password = serializers.CharField(write_only=True, min_length=6, max_length=6)
+    confirm_password = serializers.CharField(write_only=True)
+    profile_photo = serializers.ImageField(required=False, allow_null=True)
+
+    class Meta:
+        model = User
+        fields = [
+            "first_name", "last_name", "email", "phone",
+            "login_code", "password", "confirm_password", "profile_photo",
+        ]
+
+    def validate_login_code(self, value):
+        if not value.isdigit() or len(value) != 6:
+            raise serializers.ValidationError("Login code must be exactly 6 digits.")
+        return value
+
+    def validate_password(self, value):
+        if not value.isdigit() or len(value) != 6:
+            raise serializers.ValidationError("Password must be exactly 6 digits.")
+        return value
+
+    def validate(self, attrs):
+        if attrs["password"] != attrs.pop("confirm_password"):
+            raise serializers.ValidationError({"confirm_password": "Passwords do not match."})
+        return attrs
+
+    def create(self, validated_data):
+        return User.objects.create_user(**validated_data)
+
+
+class LoginSerializer(serializers.Serializer):
+    login_code = serializers.CharField(max_length=6)
+    password = serializers.CharField(max_length=6)
+
+    def validate(self, attrs):
+        request = self.context.get("request")
+        user = authenticate(
+            request,
+            login_code=attrs["login_code"],
+            password=attrs["password"],
+        )
+        if user is None:
+            raise serializers.ValidationError("Invalid login code or password.")
+        if user.status == User.Status.PENDING:
+            raise serializers.ValidationError(
+                "Your account is pending approval. Please wait for an administrator."
+            )
+        if user.status == User.Status.REJECTED:
+            raise serializers.ValidationError("Your account registration was rejected.")
+        if user.status == User.Status.SUSPENDED:
+            raise serializers.ValidationError("Your account has been suspended.")
+        attrs["user"] = user
+        return attrs
+
+
+class UserSerializer(serializers.ModelSerializer):
+    full_name = serializers.CharField(read_only=True)
+    profile_photo = serializers.SerializerMethodField()
+    branches = UserBranchSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = User
+        fields = [
+            "id", "login_code", "first_name", "last_name", "full_name",
+            "email", "phone", "profile_photo", "status", "role", "branches",
+            "date_joined",
+        ]
+
+    def get_profile_photo(self, obj):
+        if not obj.profile_photo:
+            return None
+        request = self.context.get("request")
+        url = obj.profile_photo.url
+        return request.build_absolute_uri(url) if request else url
+
+
+class AdminUserUpdateSerializer(serializers.ModelSerializer):
+    branch_ids = serializers.PrimaryKeyRelatedField(
+        many=True,
+        queryset=Branch.objects.all(),
+        source="branches",
+        required=False,
+    )
+
+    class Meta:
+        model = User
+        fields = [
+            "first_name", "last_name", "email", "phone", "login_code",
+            "status", "role", "branch_ids",
+        ]
+
+    def validate_role(self, value):
+        if value == User.Role.PENDING:
+            raise serializers.ValidationError("Allocate a real role, not PENDING.")
+        return value
+
+    def validate(self, attrs):
+        role = attrs.get("role")
+        if role and role.startswith("BRANCH_"):
+            branches = attrs.get("branches")
+            has_branch = (
+                self.instance.branches.exists()
+                if branches is None
+                else len(branches) > 0
+            )
+            if not has_branch:
+                raise serializers.ValidationError(
+                    {
+                        "branch_ids": (
+                            f"{User.Role(role).label} requires at least one "
+                            "allocated branch."
+                        )
+                    }
+                )
+        return attrs

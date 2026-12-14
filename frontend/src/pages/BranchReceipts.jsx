@@ -1,0 +1,474 @@
+import {
+  CreditCard,
+  FileText,
+  Gift,
+  KeyRound,
+  Lock,
+  Printer,
+  ReceiptText,
+  Search,
+  ShoppingBag,
+  Store,
+} from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { useNavigate, useParams } from "react-router-dom";
+import BranchHeader from "../components/BranchHeader";
+import DashboardLayout from "../components/DashboardLayout";
+import DateFilter from "../components/DateFilter";
+import { useDateRange, withRange } from "../lib/dateRange";
+import ReceiptModal from "../components/ReceiptModal";
+import {
+  Badge,
+  Button,
+  Card,
+  ErrorState,
+  Spinner,
+} from "../components/ui";
+import { useAuth } from "../context/AuthContext";
+import { useToast } from "../context/ToastContext";
+import { api, canAccessSection, roleBase } from "../lib/api";
+import { PAYMENT_MODES } from "../components/DrawingModal";
+import {
+  paymentDetailText,
+  posSettingsOf,
+} from "../lib/posSettings";
+import { autoConnectPrinters, printSaleTicket } from "../lib/printer";
+import { KIND_TONES, PaymentStatusBadge } from "../components/receiptMeta";
+
+const PAGE = 100;
+
+const fmtMoney = (v) =>
+  Number(v).toLocaleString(undefined, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+
+const fmtDT = (v) =>
+  new Date(v).toLocaleString("en-GB", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+
+const inputCls =
+  "w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 shadow-sm transition-all placeholder:text-slate-400 hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-4 focus:ring-indigo-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:placeholder:text-slate-500 dark:hover:border-white/20 dark:focus:border-indigo-400";
+
+const KIND_META = {
+  SALE: { label: "Sale", icon: ShoppingBag },
+  CREDIT: { label: "Credit", icon: CreditCard },
+  QUOTATION: { label: "Quotation", icon: FileText },
+  GIFT: { label: "Gift", icon: Gift },
+};
+
+export default function BranchReceipts() {
+  const { branchId } = useParams();
+  const { user, loading: authLoading } = useAuth();
+  const toast = useToast();
+  const navigate = useNavigate();
+  const base = roleBase(user);
+
+  const tokenKey = `ma_branch_token_${branchId}`;
+  const infoKey = `ma_branch_info_${branchId}`;
+  const posTo = user
+    ? `${base}/my-branches/${branchId}`
+    : `/branch/${branchId}`;
+
+  const nav = [
+    ...(user && canAccessSection(user, "my-branches")
+      ? [{ icon: Store, label: "My Branches", to: `${base}/my-branches` }]
+      : user
+        ? []
+        : [{ icon: KeyRound, label: "Branch Login", to: "/login" }]),
+    { icon: ShoppingBag, label: "Point of Sale", to: posTo },
+    { icon: ReceiptText, label: "Receipts", to: `${posTo}/receipts` },
+  ];
+
+  const [branch, setBranch] = useState(() => {
+    try {
+      return JSON.parse(sessionStorage.getItem(infoKey) ?? "null");
+    } catch {
+      return null;
+    }
+  });
+  const [token, setToken] = useState(() =>
+    sessionStorage.getItem(tokenKey)
+  );
+
+  const bcfg = posSettingsOf(branch);
+  const payThrough = PAYMENT_MODES.map(([m, label]) => {
+    const d =
+      bcfg.payment_methods.includes(m) &&
+      paymentDetailText(bcfg.payment_details, m);
+    return d ? `${label}: ${d}` : null;
+  }).filter(Boolean);
+
+  const [sales, setSales] = useState(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [loadError, setLoadError] = useState(null);
+  const [viewing, setViewing] = useState(null);
+
+  const [search, setSearch] = useState("");
+  const [debounced, setDebounced] = useState("");
+  const [kind, setKind] = useState("");
+  const { range, onRange } = useDateRange();
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebounced(search), 350);
+    return () => clearTimeout(t);
+  }, [search]);
+
+  // Branch details for the header (staff-authenticated lookup; branch-only
+  // sessions already have them cached from the sign-in response).
+  useEffect(() => {
+    if (branch || authLoading || !user) return;
+    api(`/branches/${branchId}/`)
+      .then((b) => {
+        setBranch(b);
+        sessionStorage.setItem(infoKey, JSON.stringify(b));
+      })
+      .catch(() => {});
+  }, [branch, branchId, infoKey, user, authLoading]);
+
+  // Reconnect the saved default printer — reprints go straight to it.
+  useEffect(() => {
+    const p = posSettingsOf(branch).printer;
+    if (p.enabled && p.auto_connect) autoConnectPrinters(p);
+  }, [branch]);
+
+  const printTicket = (sale) => {
+    const c = posSettingsOf(branch);
+    return printSaleTicket(
+      c.printer,
+      sale,
+      branch,
+      c.receipt,
+      payThrough
+    ).then(
+      (sent) => {
+        if (!sent) window.print();
+      }
+    );
+  };
+
+  const loadSales = useCallback(
+    async (tok, offset = 0) => {
+      const params = withRange(range);
+      if (kind) params.set("kind", kind);
+      if (debounced.trim()) params.set("q", debounced.trim());
+      if (offset) params.set("offset", String(offset));
+      const qs = params.toString();
+      try {
+        const page = await api(
+          `/branches/${branchId}/sales/${qs ? `?${qs}` : ""}`,
+          { token: tok }
+        );
+        setSales((prev) => (offset ? [...(prev ?? []), ...page] : page));
+        setHasMore(page.length === PAGE);
+        setLoadError(null);
+      } catch (err) {
+        if (err.status === 401 || err.status === 403) {
+          sessionStorage.removeItem(tokenKey);
+          setToken(null);
+          setSales(null);
+        } else {
+          setLoadError(err.message);
+          if (!offset) setSales([]);
+        }
+      }
+    },
+    [branchId, tokenKey, kind, range, debounced]
+  );
+
+  useEffect(() => {
+    if (token) loadSales(token);
+  }, [token, loadSales]);
+
+  const loadMore = async () => {
+    setLoadingMore(true);
+    await loadSales(token, sales?.length ?? 0);
+    setLoadingMore(false);
+  };
+
+  const applyCancelled = useCallback(
+    (updated) => {
+      setSales((prev) =>
+        (prev ?? []).map((s) => (s.id === updated.id ? updated : s))
+      );
+      setViewing(updated);
+      toast.success(
+        Number(updated.amount_paid) > 0
+          ? `${updated.receipt_no} cancelled — ${fmtMoney(updated.amount_paid)} returned.`
+          : `${updated.receipt_no} cancelled.`
+      );
+    },
+    [toast]
+  );
+
+  /* ---------- locked state ---------- */
+
+  if (!token) {
+    return (
+      <DashboardLayout nav={nav} title="Receipts">
+        <div className="mx-auto max-w-md">
+          <Card className="overflow-hidden">
+            <div className="flex items-center gap-4 bg-gradient-to-r from-indigo-600 to-violet-600 px-6 py-5 text-white">
+              <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-white/15 ring-1 ring-white/25">
+                <Lock className="h-6 w-6" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="truncate font-display text-lg font-bold">
+                  {branch?.name ?? "Branch"}
+                </p>
+                <p className="truncate text-xs text-indigo-100">
+                  {branch?.location ?? ""}
+                </p>
+              </div>
+              <Badge
+                tone="indigo"
+                className="bg-white/15 text-white ring-white/25"
+              >
+                LOCKED
+              </Badge>
+            </div>
+            <div className="space-y-4 p-6">
+              <p className="text-sm text-slate-500 dark:text-slate-400">
+                Log in to this branch to view and reprint its receipts.
+              </p>
+              <Button className="w-full" onClick={() => navigate(posTo)}>
+                <KeyRound className="h-4 w-4" />
+                Log in to branch
+              </Button>
+            </div>
+          </Card>
+        </div>
+      </DashboardLayout>
+    );
+  }
+
+  /* ---------- receipts list ---------- */
+
+  return (
+    <DashboardLayout
+      nav={nav}
+      title={`${branch?.name ?? "Branch"} · Receipts`}
+      header={
+        <BranchHeader branch={branch} badge="RECEIPTS" icon={ReceiptText} />
+      }
+    >
+      <div className="space-y-5">
+        {/* filters */}
+        <Card className="space-y-3 p-4">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <div className="relative min-w-0 flex-1">
+              <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value.toUpperCase())}
+                placeholder="SEARCH RECEIPT NO, CLIENT NAME OR PHONE"
+                autoComplete="off"
+                className={`${inputCls} pl-10 uppercase`}
+              />
+            </div>
+          </div>
+          <div className="border-t border-slate-100 pt-3 dark:border-white/5">
+            <DateFilter onChange={onRange} />
+          </div>
+          <div className="flex flex-wrap gap-1.5 border-t border-slate-100 pt-3 dark:border-white/5">
+            {["", ...Object.keys(KIND_META)].map((k) => {
+              const meta = KIND_META[k];
+              const active = kind === k;
+              return (
+                <button
+                  key={k || "ALL"}
+                  type="button"
+                  onClick={() => setKind(k)}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold transition-all ${
+                    active
+                      ? "bg-gradient-to-b from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/25"
+                      : "bg-slate-100 text-slate-500 hover:bg-slate-200 dark:bg-white/5 dark:text-slate-400 dark:hover:bg-white/10"
+                  }`}
+                >
+                  {meta ? <meta.icon className="h-3.5 w-3.5" /> : null}
+                  {meta?.label ?? "All"}
+                </button>
+              );
+            })}
+          </div>
+        </Card>
+
+        {/* list */}
+        {sales === null ? (
+          loadError ? (
+            <Card>
+              <ErrorState
+                message={loadError}
+                onRetry={() => loadSales(token)}
+              />
+            </Card>
+          ) : (
+            <div className="flex justify-center py-16">
+              <Spinner />
+            </div>
+          )
+        ) : sales.length === 0 ? (
+          <Card>
+            <div className="flex flex-col items-center gap-2 px-6 py-16 text-center">
+              <ReceiptText className="h-10 w-10 text-slate-300 dark:text-slate-600" />
+              <p className="text-sm font-medium text-slate-500 dark:text-slate-400">
+                No receipts found.
+              </p>
+              <p className="text-xs text-slate-400 dark:text-slate-500">
+                Completed sales, credits, quotations and gifts appear here
+                for viewing and reprinting.
+              </p>
+            </div>
+          </Card>
+        ) : (
+          <Card className="overflow-hidden p-0">
+            <div className="overflow-x-auto scroll-slim">
+              <table className="w-full min-w-[62rem] text-sm">
+                <thead>
+                  <tr className="border-b border-slate-200/80 bg-slate-50/60 text-left text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
+                    <th className="px-5 py-3">Receipt</th>
+                    <th className="px-4 py-3">Type</th>
+                    <th className="px-4 py-3">Date &amp; Time</th>
+                    <th className="px-4 py-3">Client</th>
+                    <th className="px-4 py-3">Items</th>
+                    <th className="px-4 py-3">Employee</th>
+                    <th className="px-4 py-3 text-right">Amount</th>
+                    <th className="px-4 py-3">Status</th>
+                    <th className="w-10 px-3 py-3" />
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+                  {sales.map((s) => {
+                    const meta = KIND_META[s.kind] ?? KIND_META.SALE;
+                    const Icon = meta.icon;
+                    const balance = Number(s.balance ?? 0);
+                    return (
+                      <tr
+                        key={s.id}
+                        onClick={() => setViewing(s)}
+                        className="cursor-pointer transition-colors hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
+                      >
+                        <td className="px-5 py-3.5">
+                          <div className="flex items-center gap-2.5">
+                            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-indigo-500 dark:bg-indigo-500/10 dark:text-indigo-400">
+                              <Icon className="h-4 w-4" />
+                            </span>
+                            <span className="font-display font-bold">
+                              {s.receipt_no}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="px-4 py-3.5">
+                          <Badge tone={KIND_TONES[s.kind] ?? "slate"}>
+                            {meta.label}
+                          </Badge>
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3.5 text-slate-500 dark:text-slate-400">
+                          {fmtDT(s.created_at)}
+                        </td>
+                        <td className="px-4 py-3.5">
+                          {s.client_name ? (
+                            <div className="min-w-0">
+                              <p className="truncate font-medium">
+                                {s.client_name}
+                              </p>
+                              {s.client_phone && (
+                                <p className="truncate text-xs text-slate-400">
+                                  {s.client_phone}
+                                </p>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-slate-300 dark:text-slate-600">
+                              Walk-in
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3.5 tabular-nums text-slate-500 dark:text-slate-400">
+                          {s.lines?.length ?? 0}
+                        </td>
+                        <td className="px-4 py-3.5 text-slate-500 dark:text-slate-400">
+                          {s.served_by_name ?? (
+                            <span className="text-slate-300 dark:text-slate-600">
+                              —
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3.5 text-right">
+                          <p className="font-semibold tabular-nums">
+                            {fmtMoney(s.total)}
+                          </p>
+                          {balance > 0 && !s.is_cancelled && (
+                            <p className="text-xs font-medium tabular-nums text-amber-500">
+                              Bal {fmtMoney(balance)}
+                            </p>
+                          )}
+                        </td>
+                        <td className="px-4 py-3.5">
+                          <PaymentStatusBadge
+                            kind={s.kind}
+                            status={s.payment_status}
+                            cancelled={s.is_cancelled}
+                          />
+                        </td>
+                        <td className="px-3 py-3.5 text-slate-300 dark:text-slate-600">
+                          <Printer className="h-4 w-4" />
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 px-5 py-3 dark:border-white/5">
+              <p className="text-xs text-slate-400 dark:text-slate-500">
+                {sales.length} receipt{sales.length === 1 ? "" : "s"}
+                {hasMore ? " loaded" : ""} · Total{" "}
+                <span className="font-semibold text-slate-600 tabular-nums dark:text-slate-300">
+                  {fmtMoney(
+                    sales
+                      .filter((s) => !s.is_cancelled)
+                      .reduce((a, s) => a + Number(s.total || 0), 0)
+                  )}
+                </span>
+              </p>
+              {hasMore && (
+                <Button
+                  variant="secondary"
+                  loading={loadingMore}
+                  onClick={loadMore}
+                >
+                  Load older receipts
+                </Button>
+              )}
+            </div>
+          </Card>
+        )}
+      </div>
+
+      {viewing && (
+        <ReceiptModal
+          sale={viewing}
+          branch={branch}
+          onClose={() => setViewing(null)}
+          reprinted
+          autoPrint={false}
+          onPrint={() => printTicket(viewing)}
+          printLabel="Reprint"
+          closeLabel="Close"
+          onCancelled={applyCancelled}
+          cancelToken={token}
+          settings={bcfg.receipt}
+          payThrough={payThrough}
+          paper={bcfg.printer.paper}
+        />
+      )}
+    </DashboardLayout>
+  );
+}

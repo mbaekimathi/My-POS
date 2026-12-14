@@ -1,0 +1,90 @@
+from rest_framework import generics, status
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
+from rest_framework_simplejwt.tokens import RefreshToken
+
+from .models import User
+from .permissions import IsAdminItSupportOrBranchManager, IsAdminOrItSupport
+from .serializers import (
+    AdminUserUpdateSerializer,
+    LoginSerializer,
+    SignupSerializer,
+    UserSerializer,
+)
+
+
+def tokens_for(user):
+    refresh = RefreshToken.for_user(user)
+    return {"refresh": str(refresh), "access": str(refresh.access_token)}
+
+
+class SignupView(generics.CreateAPIView):
+    serializer_class = SignupSerializer
+
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        user = serializer.save()
+        return Response(
+            {
+                "detail": "Account created. It is pending approval by an administrator.",
+                "user": UserSerializer(user, context={"request": request}).data,
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class LoginView(APIView):
+    def post(self, request):
+        serializer = LoginSerializer(data=request.data, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        user = serializer.validated_data["user"]
+        return Response(
+            {
+                "tokens": tokens_for(user),
+                "user": UserSerializer(user, context={"request": request}).data,
+            }
+        )
+
+
+class MeView(generics.RetrieveAPIView):
+    serializer_class = UserSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_object(self):
+        return self.request.user
+
+
+class AdminUserListView(generics.ListAPIView):
+    serializer_class = UserSerializer
+    permission_classes = [IsAdminItSupportOrBranchManager]
+
+    def get_queryset(self):
+        qs = User.objects.prefetch_related("branches").order_by("-date_joined")
+        user = self.request.user
+        if (
+            user.role == "BRANCH_MANAGER"
+            and not user.is_staff
+            and not user.is_superuser
+        ):
+            # Branch managers only see employees in their own branches.
+            qs = qs.filter(branches__in=user.branches.all()).distinct()
+        status_param = self.request.query_params.get("status")
+        status_param = self.request.query_params.get("status")
+        role_param = self.request.query_params.get("role")
+        if status_param:
+            qs = qs.filter(status=status_param.upper())
+        if role_param:
+            qs = qs.filter(role=role_param.upper())
+        return qs
+
+
+class AdminUserDetailView(generics.RetrieveUpdateAPIView):
+    queryset = User.objects.prefetch_related("branches")
+    permission_classes = [IsAdminOrItSupport]
+
+    def get_serializer_class(self):
+        if self.request.method in ("PATCH", "PUT"):
+            return AdminUserUpdateSerializer
+        return UserSerializer

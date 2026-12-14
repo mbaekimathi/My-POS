@@ -1,0 +1,393 @@
+import {
+  ArrowLeftRight,
+  Check,
+  ClipboardCheck,
+  FileText,
+  History,
+  Loader2,
+  PackageMinus,
+  PackagePlus,
+  Search,
+  Truck,
+} from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import DashboardLayout from "../components/DashboardLayout";
+import { Badge, Card, ErrorState, Spinner, StatCard } from "../components/ui";
+import { useAuth } from "../context/AuthContext";
+import { useToast } from "../context/ToastContext";
+import { api, roleBase } from "../lib/api";
+import { LAST_STORE_SECTION_KEY } from "../lib/storeNav";
+
+const fmtNum = (v) =>
+  Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
+
+const fmtDT = (v) =>
+  new Date(v).toLocaleString("en-GB", {
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+
+const firstErr = (d) => {
+  if (!d) return null;
+  if (typeof d === "string") return d;
+  if (Array.isArray(d)) return firstErr(d[0]);
+  if (typeof d === "object") return firstErr(Object.values(d)[0]);
+  return String(d);
+};
+
+const varianceCls = (v) =>
+  v === 0
+    ? "text-slate-400"
+    : v > 0
+      ? "text-emerald-600 dark:text-emerald-400"
+      : "text-rose-600 dark:text-rose-400";
+
+export default function StockTake({ section = "COUNTER" }) {
+  const { user } = useAuth();
+  const toast = useToast();
+  const base = roleBase(user);
+  const sectionName = section === "SHELF" ? "Shelf" : "Counter";
+  const sectionSlug = section === "SHELF" ? "shelf" : "counter";
+
+  const [items, setItems] = useState([]);
+  const [takes, setTakes] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(null);
+  const [search, setSearch] = useState("");
+  const [counts, setCounts] = useState({});
+  const [saving, setSaving] = useState({});
+
+  const nav = [
+    {
+      icon: PackagePlus,
+      label: `${sectionName} Stock In`,
+      to: `${base}/store-management/${sectionSlug}-stock-in`,
+    },
+    {
+      icon: PackageMinus,
+      label: `${sectionName} Stock Out`,
+      to: `${base}/store-management/${sectionSlug}-stock-out`,
+    },
+    {
+      icon: ArrowLeftRight,
+      label: `${sectionName} Trade`,
+      to: `${base}/store-management/${sectionSlug}-trade`,
+    },
+    {
+      icon: Truck,
+      label: `${sectionName} Transfer`,
+      to: `${base}/store-management/${sectionSlug}-transfer`,
+    },
+    {
+      icon: ClipboardCheck,
+      label: `${sectionName} Stock Take`,
+      to: `${base}/store-management/${sectionSlug}-stock-take`,
+    },
+    {
+      icon: FileText,
+      label: "Stock Movement Report",
+      to: `${base}/store-management/stock-movement-report`,
+    },
+  ];
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [itemData, takeData] = await Promise.all([
+        api("/items/"),
+        api(`/stock-takes/?section=${section}`),
+      ]);
+      setItems(itemData);
+      setTakes(takeData);
+      setLoadError(null);
+    } catch (err) {
+      setLoadError(err.message);
+      toast.error(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [section, toast]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  useEffect(() => {
+    sessionStorage.setItem(LAST_STORE_SECTION_KEY, section);
+  }, [section]);
+
+  const latest = useMemo(() => {
+    const m = {};
+    for (const t of takes) if (!(t.item in m)) m[t.item] = t;
+    return m;
+  }, [takes]);
+
+  useEffect(() => {
+    setCounts((prev) => {
+      const next = { ...prev };
+      for (const [id, t] of Object.entries(latest)) {
+        if (next[id] === undefined) next[id] = String(Number(t.physical_qty));
+      }
+      return next;
+    });
+  }, [latest]);
+
+  const query = search.trim().toUpperCase();
+  const tracked = items.filter(
+    (i) => i.section === section && i.track_stock
+  );
+  const visible = tracked.filter(
+    (i) =>
+      !query ||
+      i.name.includes(query) ||
+      (i.category?.name ?? "").includes(query)
+  );
+
+  const countedCount = tracked.filter((i) => latest[i.id]).length;
+  const varianceCount = tracked.filter(
+    (i) => latest[i.id] && Number(latest[i.id].variance) !== 0
+  ).length;
+
+  const save = async (item) => {
+    const raw = counts[item.id];
+    if (raw == null || raw === "") return;
+    const qty = Number(raw);
+    if (!Number.isFinite(qty) || qty < 0) {
+      toast.error(`Enter a valid count for "${item.name}".`);
+      return;
+    }
+    const prev = latest[item.id];
+    if (prev && Number(prev.physical_qty) === qty) return;
+    setSaving((s) => ({ ...s, [item.id]: true }));
+    try {
+      const take = await api("/stock-takes/", {
+        method: "POST",
+        body: { item: item.id, physical_qty: qty },
+      });
+      setTakes((t) => [take, ...t]);
+    } catch (err) {
+      toast.error(firstErr(err.data) ?? err.message);
+    } finally {
+      setSaving((s) => ({ ...s, [item.id]: false }));
+    }
+  };
+
+  const varianceFor = (item) => {
+    const raw = counts[item.id];
+    if (raw == null || raw === "") return null;
+    return Number(raw) - Number(item.stock_qty ?? 0);
+  };
+
+  return (
+    <DashboardLayout nav={nav} title={`${sectionName} Stock Take`}>
+      <div className="mx-auto max-w-5xl">
+        <div className="mb-5 flex items-start gap-3.5">
+          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/25">
+            <ClipboardCheck className="h-5.5 w-5.5" />
+          </span>
+          <div>
+            <h2 className="font-display text-xl font-bold sm:text-2xl">
+              {sectionName} Stock Take
+            </h2>
+            <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
+              Enter the physical count for each item — the variance is shown
+              against the system balance. Counts are saved as you go and do not
+              change the system stock.
+            </p>
+          </div>
+        </div>
+
+        <div className="mb-5 grid grid-cols-2 gap-4 sm:grid-cols-3">
+          <StatCard
+            icon={ClipboardCheck}
+            label="Counted"
+            value={`${countedCount} / ${visible.length}`}
+            tone="indigo"
+          />
+          <StatCard
+            icon={History}
+            label="With Variance"
+            value={varianceCount}
+            tone={varianceCount ? "amber" : "emerald"}
+          />
+        </div>
+
+        <Card className="overflow-hidden">
+          <div className="border-b border-slate-200/80 px-4 py-3.5 sm:px-5 dark:border-white/5">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value.toUpperCase())}
+                placeholder="SEARCH ITEMS"
+                autoComplete="off"
+                className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 pl-9 text-sm uppercase text-slate-900 shadow-sm transition-all placeholder:text-slate-400 hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-4 focus:ring-indigo-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:placeholder:text-slate-500 dark:hover:border-white/20 dark:focus:border-indigo-400"
+              />
+            </div>
+          </div>
+
+          {loading ? (
+            <div className="flex justify-center py-16">
+              <Spinner />
+            </div>
+          ) : loadError && items.length === 0 ? (
+            <ErrorState message={loadError} onRetry={load} />
+          ) : visible.length === 0 ? (
+            <p className="px-6 py-16 text-center text-sm text-slate-400">
+              No tracked {sectionName.toLowerCase()} items found.
+            </p>
+          ) : (
+            <div className="overflow-x-auto scroll-slim">
+              <table className="w-full min-w-[40rem] text-left text-sm">
+                <thead>
+                  <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
+                    <th className="px-5 py-3 font-semibold">Item</th>
+                    <th className="px-3 py-3 text-right font-semibold">
+                      System Stock
+                    </th>
+                    <th className="w-32 px-3 py-3 text-right font-semibold">
+                      Physical Count
+                    </th>
+                    <th className="px-3 py-3 text-right font-semibold">
+                      Variance
+                    </th>
+                    <th className="w-28 px-5 py-3 text-center font-semibold">
+                      Saved
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+                  {visible.map((item) => {
+                    const variance = varianceFor(item);
+                    const take = latest[item.id];
+                    return (
+                      <tr
+                        key={item.id}
+                        className={`transition-colors hover:bg-slate-50/70 dark:hover:bg-white/[0.03] ${
+                          item.is_suspended ? "opacity-50" : ""
+                        }`}
+                      >
+                        <td className="px-5 py-2.5">
+                          <div className="flex items-center gap-2">
+                            <p className="truncate font-semibold">
+                              {item.name}
+                            </p>
+                            {item.is_suspended && (
+                              <Badge tone="rose">SUSPENDED</Badge>
+                            )}
+                          </div>
+                          <p className="truncate text-xs text-slate-400">
+                            {item.category?.name ?? "UNCATEGORIZED"} ·{" "}
+                            {item.unit_of_measure}
+                          </p>
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-display font-bold tabular-nums">
+                          {fmtNum(item.stock_qty)}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            inputMode="decimal"
+                            value={counts[item.id] ?? ""}
+                            disabled={saving[item.id]}
+                            onChange={(e) =>
+                              setCounts((prev) => ({
+                                ...prev,
+                                [item.id]: e.target.value,
+                              }))
+                            }
+                            onBlur={() => save(item)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") e.target.blur();
+                            }}
+                            placeholder="0"
+                            className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-sm text-right tabular-nums text-slate-900 shadow-sm transition-all placeholder:text-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/15 disabled:opacity-60 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:placeholder:text-slate-600 dark:focus:border-indigo-400"
+                          />
+                        </td>
+                        <td
+                          className={`px-3 py-2.5 text-right font-display font-bold tabular-nums ${
+                            variance === null
+                              ? "text-slate-300 dark:text-slate-600"
+                              : varianceCls(variance)
+                          }`}
+                        >
+                          {variance === null
+                            ? "—"
+                            : `${
+                                variance > 0 ? "+" : ""
+                              }${fmtNum(variance)}`}
+                        </td>
+                        <td className="px-5 py-2.5 text-center">
+                          {saving[item.id] ? (
+                            <Loader2 className="mx-auto h-4 w-4 animate-spin text-indigo-500" />
+                          ) : take ? (
+                            <span
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-600 dark:text-emerald-400"
+                              title={`Counted by ${
+                                take.counted_by_name ?? "—"
+                              } · ${fmtDT(take.created_at)}`}
+                            >
+                              <Check className="h-3.5 w-3.5" />
+                              {new Date(take.created_at).toLocaleTimeString(
+                                "en-GB",
+                                { hour: "2-digit", minute: "2-digit" }
+                              )}
+                            </span>
+                          ) : (
+                            <span className="text-slate-300 dark:text-slate-600">
+                              —
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+
+        {takes.length > 0 && (
+          <Card className="mt-6 overflow-hidden">
+            <div className="border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
+              <h3 className="font-display font-semibold">Recent counts</h3>
+            </div>
+            <ul className="divide-y divide-slate-100 dark:divide-white/5">
+              {takes.slice(0, 8).map((t) => {
+                const v = Number(t.variance);
+                return (
+                  <li
+                    key={t.id}
+                    className="flex items-center gap-3.5 px-5 py-3 text-sm"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate font-semibold">{t.item_name}</p>
+                      <p className="truncate text-xs text-slate-400">
+                        Counted {fmtNum(t.physical_qty)} vs system{" "}
+                        {fmtNum(t.system_qty)} · {t.counted_by_name ?? "—"} ·{" "}
+                        {fmtDT(t.created_at)}
+                      </p>
+                    </div>
+                    <span
+                      className={`shrink-0 font-display text-sm font-bold tabular-nums ${varianceCls(
+                        v
+                      )}`}
+                    >
+                      {v > 0 ? "+" : ""}
+                      {fmtNum(v)}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          </Card>
+        )}
+      </div>
+    </DashboardLayout>
+  );
+}

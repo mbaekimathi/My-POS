@@ -1,0 +1,293 @@
+import {
+  ChevronRight,
+  CreditCard,
+  FileText,
+  Gift,
+  ReceiptText,
+  ScanBarcode,
+  ShoppingBag,
+} from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import DashboardLayout from "../components/DashboardLayout";
+import DateFilter from "../components/DateFilter";
+import { useDateRange, withRange } from "../lib/dateRange";
+import ReceiptDetailModal from "../components/ReceiptDetailModal";
+import ScanConfirmModal from "../components/ScanConfirmModal";
+import {
+  KIND_TONES,
+  PAYABLE_KINDS,
+  PaymentStatusBadge,
+} from "../components/receiptMeta";
+import { Badge, Button, Card, ErrorState, Spinner } from "../components/ui";
+import { useAuth } from "../context/AuthContext";
+import { useToast } from "../context/ToastContext";
+import { accountsNav } from "../lib/accountsNav";
+import { api, roleBase } from "../lib/api";
+
+const fmtNum = (v) =>
+  Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
+
+const fmtDT = (v) =>
+  new Date(v).toLocaleString("en-GB", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+
+const selectCls =
+  "rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm text-slate-900 shadow-sm transition-all hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-4 focus:ring-indigo-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:hover:border-white/20 dark:focus:border-indigo-400";
+
+const KIND_TABS = [
+  { key: "SALE", label: "Sales", icon: ShoppingBag },
+  { key: "CREDIT", label: "Credits", icon: CreditCard },
+  { key: "GIFT", label: "Gifts", icon: Gift },
+  { key: "QUOTATION", label: "Quotations", icon: FileText },
+  { key: "", label: "All Receipts", icon: ReceiptText },
+];
+
+export {
+  KIND_TONES,
+  PAYABLE_KINDS,
+  PaymentStatusBadge,
+  STATUS_LABELS,
+  STATUS_TONES,
+} from "../components/receiptMeta";
+
+export default function Receipts() {
+  const { user } = useAuth();
+  const toast = useToast();
+  const base = roleBase(user);
+
+  const nav = accountsNav(base);
+
+  const [receipts, setReceipts] = useState([]);
+  const [selected, setSelected] = useState(null);
+  const [branches, setBranches] = useState([]);
+  const [branch, setBranch] = useState("");
+  const [kind, setKind] = useState("SALE");
+  const [status, setStatus] = useState("");
+  const { range, onRange } = useDateRange();
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(null);
+  const [scanOpen, setScanOpen] = useState(false);
+
+  useEffect(() => {
+    api("/branches/")
+      .then(setBranches)
+      .catch(() => setBranches([]));
+  }, []);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const params = withRange(range);
+      if (branch) params.set("branch", branch);
+      if (kind) params.set("kind", kind);
+      const qs = params.toString();
+      setReceipts(await api(`/receipts/${qs ? `?${qs}` : ""}`));
+      setLoadError(null);
+    } catch (err) {
+      setLoadError(err.message);
+      toast.error(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [branch, kind, range, toast]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const statusFilterable = !kind || PAYABLE_KINDS.has(kind);
+  const visible =
+    status && statusFilterable
+      ? receipts.filter(
+          (r) => !r.is_cancelled && r.payment_status === status
+        )
+      : receipts;
+
+  return (
+    <DashboardLayout nav={nav} title="Receipts">
+      <div className="mx-auto max-w-6xl">
+        <div className="mb-6 flex flex-wrap items-start gap-3.5">
+          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/25">
+            <ReceiptText className="h-5.5 w-5.5" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <h2 className="font-display text-xl font-bold sm:text-2xl">
+              Receipts
+            </h2>
+            <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
+              Every point-of-sale receipt — click one to confirm its payment.
+            </p>
+          </div>
+          <Button variant="secondary" onClick={() => setScanOpen(true)}>
+            <ScanBarcode className="h-4 w-4" />
+            Scan to confirm
+          </Button>
+          {statusFilterable && (
+            <select
+              value={status}
+              onChange={(e) => setStatus(e.target.value)}
+              className={selectCls}
+              aria-label="Filter by payment status"
+            >
+              <option value="">All statuses</option>
+              <option value="PENDING">Pending</option>
+              <option value="PARTIAL">Partial</option>
+              <option value="CONFIRMED">Confirmed</option>
+            </select>
+          )}
+          <select
+            value={branch}
+            onChange={(e) => setBranch(e.target.value)}
+            className={selectCls}
+            aria-label="Filter by branch"
+          >
+            <option value="">All branches</option>
+            {branches.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.name} — {b.location}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="mb-4">
+          <DateFilter onChange={onRange} />
+        </div>
+
+        <div className="mb-6 flex flex-wrap gap-1.5">
+          {KIND_TABS.map((t) => {
+            const active = kind === t.key;
+            return (
+              <button
+                key={t.key || "ALL"}
+                type="button"
+                onClick={() => setKind(t.key)}
+                className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold transition-all ${
+                  active
+                    ? "bg-gradient-to-b from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/25"
+                    : "bg-slate-100 text-slate-500 hover:bg-slate-200 dark:bg-white/5 dark:text-slate-400 dark:hover:bg-white/10"
+                }`}
+              >
+                <t.icon className="h-3.5 w-3.5" />
+                {t.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {loading ? (
+          <div className="flex justify-center py-16">
+            <Spinner />
+          </div>
+        ) : loadError && receipts.length === 0 ? (
+          <Card>
+            <ErrorState message={loadError} onRetry={load} />
+          </Card>
+        ) : visible.length === 0 ? (
+          <Card className="flex flex-col items-center gap-2 px-6 py-16 text-center">
+            <ReceiptText className="h-10 w-10 text-slate-300 dark:text-slate-600" />
+            <p className="text-sm font-medium text-slate-500 dark:text-slate-400">
+              No receipts found.
+            </p>
+          </Card>
+        ) : (
+          <Card className="overflow-hidden p-0">
+            <div className="overflow-x-auto scroll-slim">
+              <table className="w-full min-w-[55rem] text-sm">
+                <thead>
+                  <tr className="border-b border-slate-200/80 bg-slate-50/60 text-left text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
+                    <th className="px-5 py-3">Receipt</th>
+                    <th className="px-4 py-3">Type</th>
+                    <th className="px-4 py-3">Branch</th>
+                    <th className="px-4 py-3">Date &amp; Time</th>
+                    <th className="px-4 py-3">Employee</th>
+                    <th className="px-4 py-3 text-right">Amount</th>
+                    <th className="px-4 py-3">Status</th>
+                    <th className="w-8 px-3 py-3" />
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+                  {visible.map((r) => (
+                    <tr
+                      key={r.id}
+                      onClick={() => setSelected(r.id)}
+                      className="cursor-pointer transition-colors hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
+                    >
+                      <td className="px-5 py-3.5">
+                        <span className="font-display font-bold">
+                          {r.receipt_no}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3.5">
+                        <Badge tone={KIND_TONES[r.kind] ?? "slate"}>
+                          {r.kind}
+                        </Badge>
+                      </td>
+                      <td className="px-4 py-3.5 text-slate-500 dark:text-slate-400">
+                        {r.branch_name}
+                      </td>
+                      <td className="px-4 py-3.5 text-slate-500 dark:text-slate-400">
+                        {fmtDT(r.created_at)}
+                      </td>
+                      <td className="px-4 py-3.5">
+                        {r.served_by_name ?? (
+                          <span className="text-slate-300 dark:text-slate-600">
+                            —
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3.5 text-right font-semibold tabular-nums">
+                        {fmtNum(r.total)}
+                      </td>
+                      <td className="px-4 py-3.5">
+                        <PaymentStatusBadge
+                          kind={r.kind}
+                          status={r.payment_status}
+                          cancelled={r.is_cancelled}
+                        />
+                      </td>
+                      <td className="px-3 py-3.5 text-slate-300 dark:text-slate-600">
+                        <ChevronRight className="h-4 w-4" />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+        )}
+      </div>
+
+      {scanOpen && (
+        <ScanConfirmModal
+          onClose={() => setScanOpen(false)}
+          onConfirmed={(r) => {
+            setScanOpen(false);
+            toast.success(
+              r.already_confirmed
+                ? `${r.sale.receipt_no} was already confirmed${
+                    r.sale.confirmed_by_name
+                      ? ` by ${r.sale.confirmed_by_name}`
+                      : ""
+                  }.`
+                : `${r.sale.receipt_no} confirmed.`
+            );
+            setSelected(r.sale.id);
+            load();
+          }}
+        />
+      )}
+
+      <ReceiptDetailModal
+        saleId={selected}
+        onClose={() => setSelected(null)}
+        onChanged={load}
+      />
+    </DashboardLayout>
+  );
+}

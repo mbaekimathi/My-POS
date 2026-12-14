@@ -1,0 +1,420 @@
+# My Accountant — agent notes
+
+## Previewing / testing URLs — role is part of the URL
+
+All app routes except `/`, `/login`, `/signup`, `/pending` live under a
+**role prefix**: `/{role}/...` — e.g. `http://127.0.0.1:5173/admin/accounts`,
+`http://127.0.0.1:5173/manager/hr-management`. Auth is JWT stored in
+`localStorage` as `ma_access` / `ma_refresh`, and the user (with `role` and
+`status`) is fetched from `GET /api/auth/me/` on load.
+
+`RoleSection` (`frontend/src/components/guards.jsx`) wraps the `/:role` route
+and enforces that the `:role` segment matches the session user's role:
+
+- Not logged in → `/login` (returns to the URL after sign-in via `state.from`)
+- Wrong role in URL (`/manager/accounts` as an admin) → rewritten to the
+  session role (`/admin/accounts`)
+- Bare/legacy URL (`/accounts`, `/kra/settings`) → prefixed automatically
+  (`/admin/kra/settings`)
+- `PENDING` users → `/pending`
+- `/{role}` alone → `/{role}/dashboard`
+
+So when opening a page for the user, always use the full role-prefixed URL for
+their session role (or a bare URL — it self-corrects after login).
+
+Role → URL prefix (`ROLE_SLUGS` in `frontend/src/lib/api.js`):
+
+| Role                  | Prefix                  |
+|-----------------------|-------------------------|
+| ADMIN                 | /admin                  |
+| IT_SUPPORT            | /it-support             |
+| COMPANY_MANAGER       | /company-manager        |
+| COMPANY_STORE_MANAGER | /company-store-manager  |
+| COMPANY_ACCOUNTANT    | /company-accountant     |
+| BRANCH_MANAGER        | /branch-manager         |
+| BRANCH_ACCOUNTANT     | /branch-accountant      |
+| BRANCH_STORE_MANAGER  | /branch-store-manager   |
+| BRANCH_EMPLOYEE       | /branch-employee        |
+| BRANCH_PRODUCTION     | /branch-production      |
+
+Branch roles (`BRANCH_*`) must have at least one branch allocated — enforced
+in `AdminUserUpdateSerializer.validate()` and mirrored in the approval/edit
+UI (`BRANCH_ROLES` in `frontend/src/lib/api.js`). Migration
+`accounts/0003_alter_user_role` renamed MANAGER→BRANCH_MANAGER,
+CASHIER→BRANCH_ACCOUNTANT, STORE_KEEPER→BRANCH_STORE_MANAGER.
+
+Pages: `dashboard`, `my-branches`, `hr-management`, `store-management`,
+`production-management`, `accounts`, `kra`, `kra/settings`, `analytics`,
+`profile`. Nav links are built with `roleBase(user)` — always use it rather
+than hardcoding paths.
+
+### Per-role section access + branch scoping
+
+`BRANCH_ROLE_SECTIONS` (mirrored in `backend/accounts/permissions.py` and
+`frontend/src/lib/api.js` as `canAccessSection()`) restricts which sections
+each branch role may open — non-branch roles are unrestricted:
+
+| Role                 | Sections                                        |
+|----------------------|-------------------------------------------------|
+| BRANCH_MANAGER       | all                                             |
+| BRANCH_STORE_MANAGER | store-management, production-management         |
+| BRANCH_ACCOUNTANT    | accounts (+kra), analytics                      |
+| BRANCH_EMPLOYEE      | analytics — scoped to their own `served_by`     |
+| BRANCH_PRODUCTION    | production-management                           |
+
+Enforced twice: `RoleSection` (guards.jsx) redirects disallowed
+`/{role}/{section}` URLs to `/{role}/dashboard`, and backend views use
+`SectionAccess("<section>")` (a permission factory; extra `read=(...)`
+sections grant safe-method access only) — `accounts` covers
+receipts/expenses/prepayments/till/drawings/daily-reports/clients,
+`store`/`production` cover inventory endpoints, `analytics` is open to all.
+`/api/suppliers/` allows `store` OR `accounts` (expense supplier lookup).
+`store` also grants `production` READ on `/api/items/` +
+`/api/stock-movements/`, and full access on `/api/store-requests/` GET|POST
+(production sends requests) — approve/reject stay `store`-only.
+
+Data scoping: `branch_scope_ids(user)` / `assert_branch_write(user, branch)`
+in `branches/views.py` filter every branch-linked queryset to the user's
+allocated branches (via `visible_branches()`) and 403 writes to other
+branches (expenses, prepayments, drawings, till-open). Branch roles also
+can't POST `/api/branches/`. `GET /api/admin/users/` additionally accepts
+BRANCH_MANAGER — scoped to users sharing their branches (view-only; the
+frontend hides edit/suspend/approvals for non-ADMIN/IT_SUPPORT). The
+Analytics endpoint scopes BRANCH_EMPLOYEE to `served_by=self` and hides
+expenses/prepayments. `mainNav(user)` (`lib/mainNav.js`) builds the
+top-level sidebar links for the role — use it instead of hardcoding the
+6-item nav. `StoreRequestsContext` only polls when the user can see
+`store-management`.
+
+## Branches
+
+`branches` Django app: `Branch` model (name, location, email, contact,
+hashed login password) with CRUD at `/api/branches/` (staff JWT).
+`GET /api/branches/` (and branch detail) is scoped by `visible_branches()` in
+`branches/views.py`: `BRANCH_*` role users only see their allocated branches
+(`members` M2M); all other roles see every branch.
+`POST /api/branches/<id>/login/` verifies the branch password and returns a
+branch-scoped JWT (`type="branch"`, `branch_id`), which the frontend stores in
+`sessionStorage` as `ma_branch_token_<id>` / `ma_branch_info_<id>`.
+`GET /api/branches/<id>/items/` accepts ONLY that branch token (custom
+`IsBranchToken` permission, `authentication_classes=[]`) and lists counter
+items for sale. `api()` in `lib/api.js` takes a `token` option to override
+the staff bearer token. Users are assigned to branches via the
+`User.branches` M2M (`branch_ids` on the admin user update endpoint).
+Frontend: `/{role}/my-branches` (register + list + unlock modal) and
+`/{role}/my-branches/:branchId` (branch dashboard — the POS).
+
+Branches can also sign in WITHOUT a staff account: `POST /api/branches/login/`
+(public, `{branch: <id>, password}` → `{token, branch}`; `GET` on the same
+endpoint returns `[{id, name, location}]` for the picker) powers the "Branch" tab on
+`/login`, which lands on the public route `/branch/:branchId` (same
+`BranchDashboard` component; `user == null` → simplified sidebar, sign-out
+returns to `/login`). Staff `logout()` also clears all `ma_branch_*`
+sessionStorage keys.
+
+### Point of sale
+
+The branch dashboard is a POS: item grid + cart → transaction type
+(SALE / CREDIT / QUOTATION / GIFT) → client details → 6-digit code →
+printable receipt. Branch-token endpoints (all under
+`/api/branches/<id>/`, same `IsBranchToken` auth as items):
+
+- `GET clients/?q=` — live client suggestions (name/phone icontains).
+- `POST verify-code/` — `{code}` → `{name}` for the live signature check.
+- `GET|POST sales/` — paged sale list (filters: `?kind=`, `?date=YYYY-MM-DD`,
+  `?q=` client name/phone or receipt number digits, `?offset=`; page size 100)
+  / complete a sale.
+  Body: `{kind, code, client:{id?|name,phone}|null, lines:[{item,qty,serials[]}]}`.
+- `POST sales/<sale_id>/cancel/` — `{code}` verifies an approved user's
+  6-digit code (`user_from_code`) then cancels (never deletes) the receipt
+  via the shared `_cancel_sale()` helper — same stock restore as the
+  staff-side `POST /api/receipts/<id>/cancel/` — recording that user as
+  `cancelled_by` (`cancelled_by_name`/`cancelled_at`/`is_cancelled` on the
+  serialized sale).
+
+**POS settings**: `Branch.pos_settings` JSONField (exposed as `settings` on
+`BranchSerializer`; migration `0010_branch_settings`) holds per-branch POS
+preferences. `GET|PATCH /api/branches/<id>/settings/` (`BranchSettingsView`,
+same `IsBranchToken` auth) returns/updates the branch — PATCH partial-updates
+details + `settings` and ignores `password` (password changes stay on the
+staff `PATCH /api/branches/<id>/`). Defaults + merge helper
+(`posSettingsOf`), accent palettes (`POS_THEMES`) and the branch-clock
+helpers live in `frontend/src/lib/posSettings.js` — keys: `theme`, `time`
+(`show_clock`/`format`/`utc_offset`), `payment_methods`,
+`payment_details` (per-mode pay-through details — till/paybill+account/
+phone numbers; `PAYMENT_DETAIL_FIELDS` spec + `paymentDetailText()`
+helper in `posSettings.js`, shown at payment entry and as "Pay through:"
+lines on unpaid receipts incl. ESC/POS tickets via `printSaleTicket`'s
+`payThrough` arg), `pos`
+(`default_view`/`default_kind`/`auto_print`), `receipt` (`footer` +
+show_location/contact/email/served_by + `copies` {customer/cashier/
+staff — staff copy is smaller, items-only, no amounts} + `qr_enabled` +
+`website` (QR on the receipt opens the company website) +
+`barcode_enabled`), `nav` (`my_branches`/`receipts`),
+`cart` (`show_stock`/`confirm_clear`), `printer` (`enabled`,
+`connection` usb/wifi/bluetooth — usb is the default, `printers`
+per-connection saved default, `auto_connect`, `paper` 58/80). The
+sidebar "POS Settings" entry
+(`footerNav` on `DashboardLayout`, above Sign Out) opens
+`components/PosSettingsModal.jsx` — an 8-section grouped modal (Branch:
+details / theme / time · Checkout: payment methods / POS / printer /
+receipt · Layout: sidebar & cart) saved with the
+branch token. The Printer section's "Connect to printer" enables direct
+ESC/POS printing via `frontend/src/lib/printer.js`: USB/Bluetooth
+printers are picked with WebUSB / Web Bluetooth
+(`pickUsbPrinter`/`pickBluetoothPrinter` — Chrome-only; saved as
+`{name, vendorId, productId, serialNumber}` / `{name, id}`), Wi-Fi
+printers are name+IP bookkeeping only (browsers can't reach network
+printers — always falls back to `window.print()`).
+`autoConnectPrinters()` silently re-opens the saved device via
+`navigator.usb/bluetooth.getDevices()` on POS/receipts-page mount;
+`printSaleTicket()` builds the ESC/POS ticket (`buildTicket`, honours
+`receipt.*` show flags + paper width) and sends it — anything that
+fails returns false so callers fall back to `window.print()`.
+`ReceiptModal` takes an `onPrint` prop for this (default
+`window.print`); `BranchDashboard` + `BranchReceipts` wire it.
+
+**Receipt copies + codes**: `receiptCopiesOf(rc)` (`lib/posSettings.js`)
+returns the enabled copies (`RECEIPT_COPIES` order) — `ReceiptModal`
+renders each inside `#pos-receipt` separated by a dashed rule (staff
+copy `zoom:0.8`, amounts stripped); `printSaleTicket` sends one ticket
+per copy (`buildTicket` `opts.label`/`opts.minimal`). The website QR
+uses `qrcode.react` (`QRCodeSVG`) on screen and native ESC/POS `GS ( k`
+on thermal (`qrChunks` in `printer.js`).
+
+**Verification barcode**: `SaleSerializer.verification_code` is a
+~39-char base32 encrypted token (`branches/receipt_security.py` —
+payload sale id + created epoch + served_by id, XOR keystream + HMAC
+tag keyed off `SECRET_KEY`; only this system can decrypt it).
+`ReceiptModal` draws it as a real Code 128-B (`lib/barcode.js` +
+`components/Barcode.jsx`, flex-cell module widths) with a "SCAN TO
+CONFIRM" caption when `receipt.barcode_enabled`; thermal tickets print
+it as a QR instead (a 39-char linear code won't fit 80 mm).
+`POST /api/receipts/scan-confirm/` (`ReceiptScanConfirmView`,
+`SectionAccess("accounts")`) decrypts a scanned `{code}` and stamps
+`Sale.confirmed_at`/`confirmed_by` (`is_confirmed` on the serializer,
+migration `0012`); the "Scan to confirm" button on
+`/{role}/accounts/receipts` opens `components/ScanConfirmModal.jsx` —
+a scanner acts as a keyboard (Enter submits); success opens the receipt
+detail. `ReceiptDetailModal`'s barcode is now the same real Code 128 of
+`verification_code`. `payment_methods` scopes every payment-channel picker: the
+POS checkout select (`BranchDashboard`), the payment tiles + split rows in
+`ReceiptDetailModal` (branch fetched staff-side there), the `ModeSelect`
+in `ExpenseModal`/`PrepaymentModal`/`DrawingModal` and the float channels
+in `TillOpenModal` — shared helper `paymentMethodsOf(branch)` +
+`modalBranch()` in `components/DrawingModal.jsx` (empty/unconfigured →
+all modes). `Branch.payment_modes` is the backend mirror;
+`TillSessionDetailView` scopes its `modes` to enabled ∪ used channels so
+money in a disabled channel is never hidden (also drives the till flow
+matrix + `TillCloseModal` channels).
+
+### Item combinations (combos)
+
+Counter items can be defined as **combinations**: `ItemComponent` rows
+(combo FK → component `StoreItem` + `portions`) hang off a `StoreItem`
+created with `unit_of_measure="COMBO"`, `for_sale=True` and
+`track_stock=False` — it sells at the POS like any item but has no
+stock of its own. `components` is a read/write nested field on
+`StoreItemSerializer` (`[{item, portions}]`; components must be
+same-section, non-suspended, non-serial-tracked, non-combo). Selling a
+combo deducts `qty × portions` from each stock-tracked component
+(`STOCK_OUT` movement `POS … (combo name)`), with the recipe snapshotted
+onto `SaleLine.components`; receipt cancellation restores component
+stock from that snapshot. Frontend: `components/ComboFormModal.jsx`,
+opened from the "New Combination" sidebar link on
+`/{role}/store-management/counter-items` (the pencil on a combo row
+opens it for editing).
+
+Receipts: the POS sidebar "Receipts" link opens
+`/{role}/my-branches/:branchId/receipts` (public variant
+`/branch/:branchId/receipts`) — `BranchReceipts.jsx`, same branch-token auth.
+Clicking a row opens the shared `components/ReceiptModal.jsx` (extracted from
+`BranchDashboard.jsx`) with `reprinted` → prints "*** REPRINTED ***" at the
+top; pass `autoPrint={false}` when viewing history (the post-sale flow still
+auto-prints). The receipt also renders PAID/BALANCE when the sale has
+`SalePayment` rows, and a "*** CANCELLED ***" banner + `Cancelled by:` line
+when `sale.is_cancelled`. Passing `onCancelled` + `cancelToken` (branch
+token) adds a "Cancel receipt" action that opens `CodePromptModal` (6-digit
+code → `sales/<id>/cancel/`); `BranchReceipts` wires it, `BranchDashboard`'s
+post-sale receipt does not. Company side: `/{role}/accounts/receipts` (`Receipts.jsx`)
+opens `components/ReceiptDetailModal.jsx` — a paper-style popup (zigzag edges,
+status stamp, barcode footer, `#pos-receipt` print CSS) that fetches
+`GET /api/receipts/<id>/` (staff JWT), records payments via
+`POST /api/receipts/<id>/` and cancels via `POST /api/receipts/<id>/cancel/`.
+`/{role}/accounts/receipts/:id` (`ReceiptDetail.jsx`) is a thin wrapper
+rendering the same modal for deep links. Shared kind/status badges live in
+`components/receiptMeta.jsx` (re-exported from `Receipts.jsx`).
+
+### Store requests (production → store)
+
+`StoreRequest` + `StoreRequestLine` in `inventory/models.py` let production
+request stock from the store. `GET|POST /api/store-requests/` (any staff JWT;
+`?status=` filter), `POST /api/store-requests/<id>/approve/` and `.../reject/`.
+Approving validates stock, deducts `stock_qty`, and logs a `TRADE_OUT`
+`StockMovement` with `trade_reason=PRODUCTION` (reason `STORE REQUEST
+STR-####`) — so it appears as "USED" in Production Management activity.
+Frontend: `/{role}/production-management/requests` (`ProductionRequests`,
+send form + history, link in `productionNav`) and
+`/{role}/store-management/requests` (`StoreRequests`, approve/reject +
+decisions, link in `storeNav`).
+
+Notifications: `context/StoreRequestsContext.jsx` (mounted in `main.jsx`
+inside `ToastProvider`) polls `GET /api/store-requests/?status=PENDING`
+every 15s while a staff user is logged in. New pending ids → bell ring
+(`animate-bell-ring` keyframe in `index.css`) + chime (WebAudio, guarded) +
+toast; opening any `/store-management/*` page (except the requests page
+itself) with pending requests auto-opens `components/StoreRequestPopup.jsx`
+(also on a new arrival while inside the store section). The header bell is
+`components/StoreRequestBell.jsx` in `DashboardLayout` — live count badge,
+click → `/{role}/store-management/requests`. `NavEntries` in
+`DashboardLayout` auto-renders the same live count pill on ANY sidebar link
+whose `to` ends with `/store-management` or `/store-management/requests`
+(storeNav's "Store Requests", the "Store Management" links in
+`MyBranches`/`RoleDashboard`, etc.) — no per-page wiring needed.
+`StoreRequests.jsx` refetches
+when the context's pending id-set changes and calls `ctx.refresh()` after
+approve/reject.
+
+Models: `Client` (unique phone, auto-registered on sale), `Sale`,
+`SaleLine` (snapshot name/uom/price + `serials` JSON list).
+Stock rules in `SaleCreateSerializer`: serial-tracked items must list
+existing serials (qty = serial count; serials deleted on non-quotation),
+stock-tracked items decrement `stock_qty` and log a `STOCK_OUT`
+`StockMovement`, untracked items just record the line, QUOTATION never
+moves stock. Client is optional for SALE, required otherwise.
+
+Payments are `SalePayment` rows against a sale (split payments allowed) —
+modes CASH, MPESA, MPESA_TILL, MPESA_PAYBILL, MPESA_POCHI, MPESA_PHONE,
+VISA. `mpesa_code` is required for every mode in
+`SalePayment.MOBILE_MODES` (all five M-Pesa-rail modes; for MPESA_PHONE it
+holds the phone number paid from), enforced by `SalePaymentLineSerializer`
+— shared by POS checkout `payments` and `POST /api/receipts/<id>/`.
+`POST /api/receipts/<id>/` records payment(s);
+`POST /api/receipts/<id>/cancel/` cancels a receipt: restores stock
+(recreates serials / adds qty back + `STOCK_IN` movement `CANCELLED
+<receipt>`) and any amount already paid counts as a return in the day's
+money flow. Pending receipts deduct nothing when cancelled.
+
+### Accounts — expenses, prepayments, till, daily reports
+
+`branches` app also holds `Expense` (supplier FK, optional branch FK,
+description, amount, `mode`) and `CustomerPrepayment` (client FK, optional
+branch FK, note, amount, `mode`). Staff endpoints:
+`GET|POST /api/expenses/`, `GET|POST /api/prepayments/` (supplier/client
+resolved by name like `_resolve_party` / POS client logic — new accounts
+auto-created), and `GET /api/clients/?q=` for staff-side client
+suggestions (the branch-token one is under `/api/branches/<id>/clients/`).
+
+Till: `TillSession` (branch FK nullable, `floats` JSON `{MODE: amount}`,
+`opening_float` property = total, `expected_amounts` + `closing_counts`
+JSON captured at close, `variance` property = counted − expected,
+`is_open`, opened/closed by+at — one open session per branch incl.
+NULL/general) and
+`TillDrawing` (kind BANKING/OWNER_DRAWING, `mode`, `amount`,
+`transaction_cost`; `total_deducted` = amount + cost). Endpoints:
+`GET|POST /api/till/sessions/` (`?branch=`, `?open=1`),
+`POST /api/till/sessions/<id>/close/` (optional `{counts:{MODE: amt}}`),
+`GET|POST /api/till/drawings/`,
+`GET /api/till/sessions/<id>/` — session detail: its money-flow `rows`
+(`_session_flow()` helper — opening_float / sales [payments on receipts
+issued in-window] / pending_collected [payments on older pending
+receipts] / credits / prepayments / returns / expenses / banking /
+expected), `info` (no-money issued values: sales_all [SALE+CREDIT+GIFT],
+credits_sold, pending_receipts [outstanding], gifts), plus a
+chronological `transactions` list (type/ref/detail/mode/signed amount).
+
+**Floating receipts**: a session's coverage window starts where the
+previous till for the same branch closed (`_session_window_start()`) —
+or is unbounded for the branch's very first till — NOT at `opened_at`.
+So receipts/payments/expenses/etc. recorded while no till was open stay
+"floating" only until the next till opens, which absorbs them (none
+remains floating). Transactions pre-dating `opened_at` carry
+`carried: true`; the detail response includes `window_start`; the
+session-open response includes `carried_receipts` (count absorbed).
+
+Daily reports: `GET /api/reports/daily/` lists every date with activity
+(incl. till/payment/cancel-only days); `GET /api/reports/daily/<YYYY-MM-DD>/`
+returns the **money flow** — `rows` keyed opening_float / sales / credits /
+prepayments / returns / expenses / banking / expected, each split by payment
+mode — plus `pending_receipts` (outstanding balance of the day's SALE
+receipts) and `credit_balance` (same for CREDIT receipts), and itemized
+lists: `items_sold`, `sale_payments`, `pending_sale_receipts`,
+`credit_payments`, `credit_receipts`, `returns` (cancelled receipts),
+`expenses`, `prepayments`, `drawings`, `till_sessions`, `employees`
+(per-`served_by` receipts/items/value). Collections are grouped by the day
+the *payment* was made, so paying an old receipt shows on today.
+`?branch=<id>` scopes everything.
+
+Party portals: `GET /api/clients/?all=1` lists every client with
+`receipts`/`billed`/`paid`/`balance`/`prepaid` totals (without it, the
+endpoint still returns ≤8 name/phone suggestions). `GET /api/clients/<id>/`
+is the client portal — `{client(+billed/paid/balance), sales, prepayments}`.
+`GET /api/supplier-accounts/` lists suppliers with
+`expenses_total`/`expenses_count`/`deliveries`/`deliveries_value`/
+`credit_deliveries`; `GET /api/supplier-accounts/<id>/` returns
+`{supplier(+totals), expenses, deliveries}` (deliveries = STOCK_IN
+StockMovements). All four are `SectionAccess("accounts")` and
+branch-scoped via `branch_scope_ids()` where the data has a branch FK.
+Credits reuse `GET /api/receipts/?kind=CREDIT` (grouped by client
+frontend-side).
+
+Frontend: `/{role}/accounts` is a hub — "Daily Reports" →
+`/{role}/accounts/reports` → `/{role}/accounts/reports/:date` (money-flow
+matrix + itemized sections). "Till" → `/{role}/accounts/till`
+(`AccountsTill` — sessions table: branch/opened/closed/employee/
+variance/status; clicking a row goes to `/{role}/accounts/till/<id>`
+(`AccountsTillSession`: session's money flow + counted/variance rows +
+transactions). "Open new till" → `TillOpenModal` (per-channel floats);
+"Close till" → `TillCloseModal` (per-channel counted amounts prefilled
+with expected → variance). The entry modals (`ExpenseModal` /
+`PrepaymentModal` / `DrawingModal`) are reachable ONLY from the till
+session page sidebar — `tillActionsNav({onExpense, onPrepayment,
+onDrawing, locked})` (`locked` greys + disables them with a lock icon on
+closed tills; `lockedBranch` pins each modal's branch to the till's).
+"Clients" → `/{role}/accounts/clients` (`AccountsClients` — full client
+list w/ totals) → `accounts/clients/:id` (`AccountsClientDetail` — portal:
+stat header, receipts [click → `ReceiptDetailModal`], payments,
+prepayments). "Suppliers" → `accounts/suppliers` (`AccountsSuppliers`)
+→ `accounts/suppliers/:id` (`AccountsSupplierDetail` — deliveries +
+expenses). "Credits" → `accounts/credits` (`AccountsCredits` — credit
+receipts grouped per client, Outstanding/All filter) → rows open the
+client portal. All are wired in `accountsNav(base)`.
+
+Everywhere else uses `accountsNav(base)` — navigation links only.
+
+### Analytics
+
+`GET /api/analytics/` (staff JWT; `?from=`/`?to=YYYY-MM-DD`, `?branch=` —
+`to` defaults to today, omitting `from` means all time; `BRANCH_*` users
+are scoped to their allocated branches) returns five blocks —
+`sales` (receipts/total/avg basket/items qty, by-kind, cancelled,
+payment-status split, daily series, by-branch), `revenue` (payments
+received in range by mode + daily, issued, outstanding, expenses,
+prepayments, returns, net), `items` (top 15 by amount/qty + by-category),
+`employees` (per-`served_by` receipts/items/value/collected/avg), and
+`time` (weekday + hour buckets + 7×24 heatmap matrix) — plus `branches`
+for the filter dropdown. Frontend: `/{role}/analytics` (`Analytics.jsx`)
+is a hub (cards, like `/accounts`); each block is its own page —
+`analytics/sales`, `analytics/revenue`, `analytics/items`,
+`analytics/employees`, `analytics/time` (`Analytics{Sales,Revenue,Items,
+Employees,Time}.jsx`) — sidebar links come from `analyticsNav(base)` in
+`lib/analyticsNav.js`. Every page is wrapped in `AnalyticsShell`
+(`components/analytics.jsx`): range presets 7D/30D/90D/All + custom dates
++ branch filter + a **Visual / Raw data** tab switch (persisted as
+`?tab=raw`); `visual`/`raw` are render props receiving the payload. The
+same file holds the shared chart primitives (`Panel`, `ColChart`, `HBar`,
+`Heatmap`, `Empty`, `fmtNum`/`fmtDay`, `RawTable` for raw tabs); charts
+are hand-rolled Tailwind (no chart lib).
+
+## Running the app
+
+- `start.ps1` (or `start.bat`) boots MariaDB (XAMPP) if needed, runs
+  migrations, then starts Django on :8000 and Vite on :5173.
+- Backend: `backend/venv/Scripts/python.exe manage.py runserver 127.0.0.1:8000 --nothreading`
+  (`--nothreading` is required: `runserver` spawns a thread per TCP
+  connection and Django DB connections are thread-local, so without it
+  every new connection re-opens MySQL — which takes ~3-8s on this host.
+  `CONN_MAX_AGE`/`CONN_HEALTH_CHECKS` in `config/settings.py` keep the
+  single worker's connection alive; `DB_CONN_MAX_AGE` env overrides it.)
+- Frontend: `npm run dev -- --host 127.0.0.1` in `frontend/`
+- Verify: `npx vite build` in `frontend/`

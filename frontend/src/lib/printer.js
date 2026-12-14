@@ -1,0 +1,428 @@
+// Direct thermal-printer support for the POS. When a printer is set up
+// in POS settings ("Connect to printer"), receipts are sent as ESC/POS
+// bytes over WebUSB or Web Bluetooth instead of opening the system
+// print dialog. Wi-Fi printers can't be reached from a browser, so they
+// always fall back to the system dialog — the saved name is only a
+// reminder of which printer to pick there.
+//
+// Saved printer identities persist in the branch's pos_settings; the
+// live device handles below last for the page session. USB/Bluetooth
+// permissions granted via the pickers are remembered by the browser,
+// which is what makes auto-connect possible.
+
+import { RECEIPT_COPIES, receiptCopiesOf } from "./posSettings";
+
+const COPY_LABELS = Object.fromEntries(RECEIPT_COPIES);
+
+const BT_SERVICE_UUIDS = [
+  "000018f0-0000-1000-8000-00805f9b34fb",
+  "0000ff00-0000-1000-8000-00805f9b34fb",
+  "49535343-fe7d-4ae5-8fa9-9fafd205e455",
+  "e7810a71-73ae-499d-8c15-faa9aef0c3f2",
+];
+
+const COLS = { 58: 32, 80: 48 };
+
+const live = { usb: null, usbEp: null, ble: null, bleChar: null };
+
+export const usbSupported = () => Boolean(navigator.usb);
+export const bluetoothSupported = () => Boolean(navigator.bluetooth);
+
+const hex = (n) => Number(n).toString(16).padStart(4, "0");
+
+/* ---------- device pickers (must be called from a user gesture) ---------- */
+
+// Returns {name, vendorId, productId, serialNumber} or null if the
+// picker was cancelled.
+export async function pickUsbPrinter() {
+  if (!usbSupported()) {
+    throw new Error("USB printer selection needs a Chrome-based browser.");
+  }
+  try {
+    const d = await navigator.usb.requestDevice({
+      // printer class + vendor-specific class (many thermal printers
+      // don't declare themselves as printer-class devices)
+      filters: [{ classCode: 7 }, { classCode: 255 }],
+    });
+    return {
+      name: d.productName || `USB printer ${hex(d.vendorId)}:${hex(d.productId)}`,
+      vendorId: d.vendorId,
+      productId: d.productId,
+      serialNumber: d.serialNumber || null,
+    };
+  } catch (err) {
+    if (err.name === "NotFoundError") return null; // picker cancelled
+    throw new Error("Could not open the USB device picker.");
+  }
+}
+
+// Returns {name, id} or null if the picker was cancelled.
+export async function pickBluetoothPrinter() {
+  if (!bluetoothSupported()) {
+    throw new Error(
+      "Bluetooth printer selection needs a Chrome-based browser."
+    );
+  }
+  try {
+    const d = await navigator.bluetooth.requestDevice({
+      acceptAllDevices: true,
+      optionalServices: BT_SERVICE_UUIDS,
+    });
+    return { name: d.name || "Bluetooth printer", id: d.id };
+  } catch (err) {
+    if (err.name === "NotFoundError") return null; // picker cancelled
+    throw new Error("Could not open the Bluetooth device picker.");
+  }
+}
+
+/* ---------- transports ---------- */
+
+const usbMatch = (d, saved) =>
+  d &&
+  saved &&
+  d.vendorId === saved.vendorId &&
+  d.productId === saved.productId &&
+  (!saved.serialNumber || d.serialNumber === saved.serialNumber);
+
+// Open a USB device and claim the interface that has a bulk-OUT
+// endpoint. Returns the endpoint number; the device is cached live.
+async function prepareUsb(dev) {
+  if (!dev.opened) await dev.open();
+  if (!dev.configuration) await dev.selectConfiguration(1);
+  for (const iface of dev.configuration.interfaces) {
+    for (const alt of iface.alternates) {
+      const ep = alt.endpoints.find(
+        (e) => e.direction === "out" && e.type === "bulk"
+      );
+      if (ep) {
+        await dev.claimInterface(iface.interfaceNumber);
+        return ep.endpointNumber;
+      }
+    }
+  }
+  throw new Error("Printer has no output endpoint.");
+}
+
+async function sendUsb(saved, bytes) {
+  if (!usbSupported()) throw new Error("WebUSB unavailable");
+  let dev = usbMatch(live.usb, saved) ? live.usb : null;
+  if (!dev) {
+    dev = (await navigator.usb.getDevices()).find((d) => usbMatch(d, saved));
+  }
+  if (!dev) throw new Error("USB printer not found");
+  const ep = live.usb === dev && live.usbEp ? live.usbEp : await prepareUsb(dev);
+  live.usb = dev;
+  live.usbEp = ep;
+  await dev.transferOut(ep, bytes);
+}
+
+// First writable characteristic across the common BLE printer services.
+async function bleWriteChar(dev) {
+  if (live.ble === dev && live.bleChar) return live.bleChar;
+  const server = await dev.gatt.connect();
+  for (const uuid of BT_SERVICE_UUIDS) {
+    let svc;
+    try {
+      svc = await server.getPrimaryService(uuid);
+    } catch {
+      continue;
+    }
+    const c = (await svc.getCharacteristics()).find(
+      (x) => x.properties.write || x.properties.writeWithoutResponse
+    );
+    if (c) {
+      live.ble = dev;
+      live.bleChar = c;
+      return c;
+    }
+  }
+  throw new Error("Printer has no writable characteristic.");
+}
+
+async function sendBle(saved, bytes) {
+  if (!bluetoothSupported()) throw new Error("Web Bluetooth unavailable");
+  let dev = live.ble && (live.ble.id === saved.id || live.ble.name === saved.name)
+    ? live.ble
+    : null;
+  if (!dev && navigator.bluetooth.getDevices) {
+    dev = (await navigator.bluetooth.getDevices()).find(
+      (d) => d.id === saved.id || d.name === saved.name
+    );
+  }
+  if (!dev) throw new Error("Bluetooth printer not found");
+  const c = await bleWriteChar(dev);
+  const CHUNK = 160;
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    const part = bytes.slice(i, i + CHUNK);
+    if (c.properties.writeWithoutResponse) {
+      await c.writeValueWithoutResponse(part);
+    } else {
+      await c.writeValue(part);
+    }
+    await new Promise((r) => setTimeout(r, 15));
+  }
+}
+
+/* ---------- ESC/POS ticket ---------- */
+
+const ENC = new TextEncoder();
+const ascii = (s) => String(s ?? "").replace(/[^\x20-\x7e]/g, " ").trim();
+
+const money = (v) =>
+  Number(v).toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+
+const num = (v) => Number(v).toLocaleString("en-US", { maximumFractionDigits: 2 });
+
+// Two-column line padded/truncated to `cols` characters.
+const row = (l, r, cols) =>
+  (l + " ".repeat(Math.max(1, cols - l.length - r.length)) + r).slice(0, cols);
+
+const KIND_TITLES = {
+  SALE: "SALES RECEIPT",
+  CREDIT: "CREDIT SALE",
+  QUOTATION: "QUOTATION",
+  GIFT: "GIFT VOUCHER",
+};
+
+// GS ( k — native ESC/POS QR printing (model 2, ECC level L).
+const qrChunks = (data, size = 6) => {
+  const d = ENC.encode(data);
+  const len = d.length + 3;
+  const GS = 0x1d;
+  return [
+    Uint8Array.from([GS, 0x28, 0x6b, 4, 0, 49, 65, 50, 0]),
+    Uint8Array.from([GS, 0x28, 0x6b, 3, 0, 49, 67, size]),
+    Uint8Array.from([GS, 0x28, 0x6b, 3, 0, 49, 69, 48]),
+    Uint8Array.from([GS, 0x28, 0x6b, len & 0xff, len >> 8, 49, 80, 48]),
+    d,
+    Uint8Array.from([GS, 0x28, 0x6b, 3, 0, 49, 81, 48]),
+  ];
+};
+
+// opts: {label: copy banner like "CASHIER COPY", minimal: staff copy —
+// items only, no amounts}
+export function buildTicket(
+  sale,
+  branch,
+  rc = {},
+  cols = 48,
+  payThrough = [],
+  opts = {}
+) {
+  const { label = null, minimal = false } = opts;
+  const chunks = [];
+  const cmd = (...b) => chunks.push(Uint8Array.from(b));
+  const line = (s = "") => chunks.push(ENC.encode(s + "\n"));
+  const ESC = 0x1b,
+    GS = 0x1d;
+  const center = () => cmd(ESC, 0x61, 1);
+  const left = () => cmd(ESC, 0x61, 0);
+  const bold = (on) => cmd(ESC, 0x45, on ? 1 : 0);
+  const divider = () => line("-".repeat(cols));
+
+  cmd(ESC, 0x40); // init
+  center();
+  bold(true);
+  line(ascii(branch?.name ?? "BRANCH").toUpperCase());
+  bold(false);
+  if (branch?.location && rc.show_location !== false)
+    line(ascii(branch.location).toUpperCase());
+  if (branch?.contact && rc.show_contact !== false) line(ascii(branch.contact));
+  if (branch?.email && rc.show_email !== false) line(ascii(branch.email));
+  divider();
+  bold(true);
+  line(KIND_TITLES[sale.kind] ?? "RECEIPT");
+  bold(false);
+  if (label) line(`-- ${label} --`);
+  divider();
+  left();
+  line(row("No:", ascii(sale.receipt_no), cols));
+  line(row("Date:", new Date(sale.created_at).toLocaleString(), cols));
+  if (sale.client_name) line(row("Client:", ascii(sale.client_name), cols));
+  if (sale.client_phone) line(row("Phone:", ascii(sale.client_phone), cols));
+  if (sale.is_cancelled) {
+    line(row("Cancelled:", new Date(sale.cancelled_at).toLocaleString(), cols));
+    line(row("Cancelled by:", ascii(sale.cancelled_by_name ?? "-"), cols));
+  }
+  divider();
+  for (const l of sale.lines ?? []) {
+    if (minimal) {
+      line(
+        row(
+          ascii(l.item_name),
+          `${num(l.qty)} ${ascii(l.unit_of_measure)}`,
+          cols
+        )
+      );
+    } else {
+      line(ascii(l.item_name));
+      line(
+        row(
+          `  ${num(l.qty)} ${ascii(l.unit_of_measure)} x ${money(l.unit_price)}`,
+          money(l.line_total),
+          cols
+        )
+      );
+    }
+    if (l.serials?.length) line(`  S/N: ${l.serials.map(ascii).join(", ")}`);
+  }
+  divider();
+  const paid = Number(sale.amount_paid ?? 0);
+  if (!minimal) {
+    cmd(GS, 0x21, 0x11); // double width+height
+    bold(true);
+    line(row("TOTAL", money(sale.total), Math.floor(cols / 2)));
+    bold(false);
+    cmd(GS, 0x21, 0x00);
+    if (paid > 0) {
+      line(row("PAID", money(sale.amount_paid), cols));
+      line(row("BALANCE", money(sale.balance), cols));
+    }
+    divider();
+  }
+  center();
+  if (sale.served_by_name && rc.show_served_by !== false)
+    line(`Served by: ${ascii(sale.served_by_name)}`);
+  if (!minimal) {
+    if (sale.kind === "QUOTATION") line("* Quotation, not an invoice *");
+    if (sale.kind === "CREDIT" && !sale.is_cancelled)
+      line(
+        Number(sale.balance) > 0
+          ? "* Goods on credit - payment pending *"
+          : "* Credit paid in full *"
+      );
+    if (Number(sale.balance ?? sale.total) > 0 && !sale.is_cancelled) {
+      const lines = payThrough.filter(Boolean);
+      if (lines.length) {
+        bold(true);
+        line("Pay through:");
+        bold(false);
+        for (const p of lines) line(ascii(p));
+      }
+    }
+    if (rc.qr_enabled && rc.website) chunks.push(...qrChunks(rc.website, 6));
+  }
+  if (rc.barcode_enabled && sale.verification_code) {
+    // A linear CODE128 of the 39-char token is too wide for receipt
+    // paper — the printer renders it as a QR instead; same code,
+    // scanned the same way.
+    line("SCAN TO CONFIRM");
+    chunks.push(...qrChunks(sale.verification_code, 5));
+  }
+  if (rc.footer) line(ascii(rc.footer));
+  line("\n\n");
+  cmd(GS, 0x56, 1); // partial cut
+
+  const total = chunks.reduce((n, c) => n + c.length, 0);
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    out.set(c, off);
+    off += c.length;
+  }
+  return out;
+}
+
+export function buildTestTicket(details = {}, cols = 48) {
+  const sale = {
+    kind: "SALE",
+    receipt_no: "TEST-0001",
+    created_at: new Date().toISOString(),
+    total: 0,
+    amount_paid: 0,
+    lines: [],
+  };
+  return buildTicket(
+    sale,
+    details,
+    { footer: "*** TEST PRINT - PRINTER OK ***" },
+    cols
+  );
+}
+
+/* ---------- session connect + print ---------- */
+
+// Silently re-attach the saved default printer (browsers keep the
+// device permission after the first pick). Best-effort — failures are
+// ignored and printing just falls back to the system dialog.
+export async function autoConnectPrinters(printerCfg) {
+  if (!printerCfg?.enabled || !printerCfg.auto_connect) return;
+  const conn = printerCfg.connection;
+  const saved = printerCfg.printers?.[conn];
+  if (!saved) return;
+  try {
+    if (conn === "usb" && usbSupported()) {
+      const dev = (await navigator.usb.getDevices()).find((d) =>
+        usbMatch(d, saved)
+      );
+      if (dev) {
+        const ep = await prepareUsb(dev);
+        live.usb = dev;
+        live.usbEp = ep;
+      }
+    } else if (conn === "bluetooth" && navigator.bluetooth?.getDevices) {
+      const dev = (await navigator.bluetooth.getDevices()).find(
+        (d) => d.id === saved.id || d.name === saved.name
+      );
+      if (dev) await bleWriteChar(dev);
+    }
+  } catch {
+    /* printer off, busy, or revoked — printing falls back */
+  }
+}
+
+// Send raw ticket bytes to the configured default printer.
+// Returns true when delivered directly; false → caller should
+// window.print() (wifi printers, unsupported browsers, offline devices).
+export async function printTicket(printerCfg, bytes) {
+  if (!printerCfg?.enabled) return false;
+  const conn = printerCfg.connection;
+  const saved = printerCfg.printers?.[conn];
+  if (!saved?.name && conn !== "wifi") return false;
+  try {
+    if (conn === "usb") {
+      await sendUsb(saved, bytes);
+      return true;
+    }
+    if (conn === "bluetooth") {
+      await sendBle(saved, bytes);
+      return true;
+    }
+  } catch {
+    /* fall through to system dialog */
+  }
+  return false;
+}
+
+export async function printSaleTicket(
+  printerCfg,
+  sale,
+  branch,
+  rc,
+  payThrough
+) {
+  const cols = COLS[printerCfg?.paper] ?? COLS[80];
+  const copies = receiptCopiesOf(rc);
+  const multi = copies.length > 1;
+  const parts = copies.map((copy) =>
+    buildTicket(sale, branch, rc, cols, payThrough, {
+      label: multi ? COPY_LABELS[copy] : null,
+      minimal: copy === "staff",
+    })
+  );
+  const bytes = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let off = 0;
+  for (const p of parts) {
+    bytes.set(p, off);
+    off += p.length;
+  }
+  return printTicket(printerCfg, bytes);
+}
+
+export async function testPrint(printerCfg, details) {
+  const bytes = buildTestTicket(details, COLS[printerCfg?.paper] ?? COLS[80]);
+  return printTicket(printerCfg, bytes);
+}

@@ -1,0 +1,28 @@
+# Python
+venv/
+.venv/
+__pycache__/
+*.pyc
+db.sqlite3
+media/
+staticfiles/
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+
+# Node
+node_modules/
+dist/
+
+# Logs
+*.log
+
+# Deploy hosts
+.vercel
+.netlify
+
+# OS
+.DS_Store
+Thumbs.db

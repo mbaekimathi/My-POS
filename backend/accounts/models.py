@@ -1,0 +1,66 @@
+from django.contrib.auth.models import AbstractUser
+from django.core.validators import RegexValidator
+from django.db import models
+
+from .managers import UserManager
+
+six_digits = RegexValidator(r"^\d{6}$", "Must be exactly 6 digits.")
+
+
+class User(AbstractUser):
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "Pending Approval"
+        APPROVED = "APPROVED", "Approved"
+        REJECTED = "REJECTED", "Rejected"
+        SUSPENDED = "SUSPENDED", "Suspended"
+
+    class Role(models.TextChoices):
+        PENDING = "PENDING", "Pending Allocation"
+        ADMIN = "ADMIN", "Admin"
+        IT_SUPPORT = "IT_SUPPORT", "IT Support"
+        COMPANY_MANAGER = "COMPANY_MANAGER", "Company Manager"
+        COMPANY_STORE_MANAGER = "COMPANY_STORE_MANAGER", "Company Store Manager"
+        COMPANY_ACCOUNTANT = "COMPANY_ACCOUNTANT", "Company Accountant"
+        BRANCH_MANAGER = "BRANCH_MANAGER", "Branch Manager"
+        BRANCH_ACCOUNTANT = "BRANCH_ACCOUNTANT", "Branch Accountant"
+        BRANCH_STORE_MANAGER = "BRANCH_STORE_MANAGER", "Branch Store Manager"
+        BRANCH_EMPLOYEE = "BRANCH_EMPLOYEE", "Employee"
+        BRANCH_PRODUCTION = "BRANCH_PRODUCTION", "Branch Production Team"
+
+    username = None
+    login_code = models.CharField(
+        max_length=6, unique=True, validators=[six_digits],
+        help_text="Unique 6-digit code used to sign in.",
+    )
+    email = models.EmailField(unique=True)
+    phone = models.CharField(max_length=20, blank=True)
+    profile_photo = models.ImageField(upload_to="profiles/", blank=True, null=True)
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.PENDING
+    )
+    role = models.CharField(
+        max_length=30, choices=Role.choices, default=Role.PENDING
+    )
+    branches = models.ManyToManyField(
+        "branches.Branch", blank=True, related_name="members"
+    )
+
+    USERNAME_FIELD = "login_code"
+    REQUIRED_FIELDS = ["email", "first_name", "last_name"]
+
+    objects = UserManager()
+
+    @property
+    def is_branch_role(self):
+        return self.role.startswith("BRANCH_")
+
+    @property
+    def full_name(self):
+        return f"{self.first_name} {self.last_name}".strip()
+
+    @property
+    def is_approved(self):
+        return self.status == self.Status.APPROVED
+
+    def __str__(self):
+        return f"{self.full_name} ({self.login_code})"

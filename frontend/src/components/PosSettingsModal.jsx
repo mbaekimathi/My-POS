@@ -1,0 +1,991 @@
+import {
+  Banknote,
+  Bluetooth,
+  Clock,
+  CreditCard,
+  Palette,
+  PanelLeft,
+  Printer,
+  ReceiptText,
+  Settings2,
+  ShoppingBag,
+  Smartphone,
+  Store,
+  Usb,
+  Wallet,
+  Wifi,
+  X,
+} from "lucide-react";
+import { useState } from "react";
+import { createPortal } from "react-dom";
+import { api } from "../lib/api";
+import {
+  PAYMENT_DETAIL_FIELDS,
+  POS_THEMES,
+  posSettingsOf,
+} from "../lib/posSettings";
+import {
+  bluetoothSupported,
+  pickBluetoothPrinter,
+  pickUsbPrinter,
+  testPrint,
+  usbSupported,
+} from "../lib/printer";
+import { MOBILE_MODES, PAYMENT_MODES } from "./DrawingModal";
+import { Button, Card, Input } from "./ui";
+
+const inputCls =
+  "w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 shadow-sm transition-all placeholder:text-slate-400 hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-4 focus:ring-indigo-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:placeholder:text-slate-500 dark:hover:border-white/20 dark:focus:border-indigo-400";
+
+const KIND_OPTIONS = [
+  ["SALE", "Sale"],
+  ["CREDIT", "Credit"],
+  ["QUOTATION", "Quotation"],
+  ["GIFT", "Gift"],
+];
+
+const CONNECTION_TYPES = [
+  { id: "usb", label: "USB", icon: Usb, hint: "Default" },
+  { id: "wifi", label: "Wi-Fi", icon: Wifi, hint: "Network" },
+  { id: "bluetooth", label: "Bluetooth", icon: Bluetooth, hint: "Wireless" },
+];
+
+const hexId = (n) => Number(n).toString(16).padStart(4, "0");
+
+const SECTIONS = [
+  {
+    id: "details",
+    label: "Branch details",
+    icon: Store,
+    group: "Branch",
+    description:
+      "Identity shown on the point of sale and printed on receipts.",
+  },
+  {
+    id: "theme",
+    label: "Theme",
+    icon: Palette,
+    group: "Branch",
+    description:
+      "Accent colour used across this branch's point of sale.",
+  },
+  {
+    id: "time",
+    label: "Clock & timezone",
+    icon: Clock,
+    group: "Branch",
+    description: "The branch clock displayed on the POS banner.",
+  },
+  {
+    id: "payments",
+    label: "Payment methods",
+    icon: Wallet,
+    group: "Checkout",
+    description:
+      "Payment channels staff can record — checkout, receipts, till and the entry modals.",
+  },
+  {
+    id: "pos",
+    label: "Point of sale",
+    icon: ShoppingBag,
+    group: "Checkout",
+    description:
+      "Default items view, transaction type and print behaviour.",
+  },
+  {
+    id: "printer",
+    label: "Printer",
+    icon: Printer,
+    group: "Checkout",
+    description:
+      "Thermal printer connection, paper size and a test ticket.",
+  },
+  {
+    id: "receipt",
+    label: "Receipt",
+    icon: ReceiptText,
+    group: "Checkout",
+    description:
+      "The footer message and branch details printed on every receipt.",
+  },
+  {
+    id: "sidebar",
+    label: "Sidebar & cart",
+    icon: PanelLeft,
+    group: "Layout",
+    description: "Sidebar links and cart behaviour on the point of sale.",
+  },
+];
+
+const SECTION_GROUPS = ["Branch", "Checkout", "Layout"];
+
+function ToggleRow({ label, hint, checked, onChange }) {
+  return (
+    <label className="group flex cursor-pointer select-none items-center justify-between gap-4 rounded-xl border border-slate-200/80 px-4 py-3 transition-colors hover:border-slate-300 hover:bg-slate-50/70 dark:border-white/10 dark:hover:border-white/20 dark:hover:bg-white/[0.03]">
+      <span className="min-w-0">
+        <span className="block text-sm font-semibold">{label}</span>
+        {hint && (
+          <span className="mt-0.5 block text-xs text-slate-400 dark:text-slate-500">
+            {hint}
+          </span>
+        )}
+      </span>
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={onChange}
+        className="sr-only"
+      />
+      <span className="inline-flex h-6.5 w-12 shrink-0 items-center rounded-full bg-slate-300 transition-colors duration-200 group-focus-within:ring-2 group-focus-within:ring-indigo-500 group-focus-within:ring-offset-2 group-has-checked:bg-gradient-to-r group-has-checked:from-indigo-600 group-has-checked:to-violet-600 group-has-checked:shadow-md group-has-checked:shadow-indigo-600/25 dark:bg-white/15 dark:group-focus-within:ring-offset-[#060a14]">
+        <span className="ml-0.5 h-5.5 w-5.5 rounded-full bg-white shadow ring-1 ring-black/10 transition-transform duration-200 group-has-checked:translate-x-[22px]" />
+      </span>
+    </label>
+  );
+}
+
+export default function PosSettingsModal({ branch, token, onClose, onSaved }) {
+  const [tab, setTab] = useState("details");
+  const [details, setDetails] = useState({
+    name: branch?.name ?? "",
+    location: branch?.location ?? "",
+    email: branch?.email ?? "",
+    contact: branch?.contact ?? "",
+  });
+  const [cfg, setCfg] = useState(() => posSettingsOf(branch));
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState(null);
+  const [pickMsg, setPickMsg] = useState(null);
+  const [testing, setTesting] = useState(false);
+
+  const setGroup = (group, key, value) =>
+    setCfg((c) => ({ ...c, [group]: { ...c[group], [key]: value } }));
+
+  const toggleMethod = (m) =>
+    setCfg((c) => ({
+      ...c,
+      payment_methods: c.payment_methods.includes(m)
+        ? c.payment_methods.filter((x) => x !== m)
+        : [...c.payment_methods, m],
+    }));
+
+  const setPayDetail = (mode, key, value) =>
+    setCfg((c) => ({
+      ...c,
+      payment_details: {
+        ...c.payment_details,
+        [mode]: { ...c.payment_details?.[mode], [key]: value },
+      },
+    }));
+
+  const setCopy = (key) =>
+    setCfg((c) => ({
+      ...c,
+      receipt: {
+        ...c.receipt,
+        copies: {
+          ...c.receipt.copies,
+          [key]: !c.receipt.copies?.[key],
+        },
+      },
+    }));
+
+  const setPrinter = (conn, p) =>
+    setCfg((c) => ({
+      ...c,
+      printer: {
+        ...c.printer,
+        printers: { ...c.printer.printers, [conn]: p },
+      },
+    }));
+
+  const chooseDevice = async (conn) => {
+    setPickMsg(null);
+    try {
+      const p =
+        conn === "usb" ? await pickUsbPrinter() : await pickBluetoothPrinter();
+      if (p) {
+        setPrinter(conn, p);
+        setPickMsg({
+          ok: true,
+          text: `${p.name} selected — save settings to keep it as the default.`,
+        });
+      }
+    } catch (err) {
+      setPickMsg({ ok: false, text: err.message });
+    }
+  };
+
+  const doTestPrint = async () => {
+    setTesting(true);
+    setPickMsg(null);
+    try {
+      const ok = await testPrint(cfg.printer, details);
+      setPickMsg(
+        ok
+          ? { ok: true, text: "Test ticket sent to the printer." }
+          : {
+              ok: false,
+              text: "Printer not reachable — receipts will use the system print dialog.",
+            }
+      );
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const save = async () => {
+    if (!branch?.id) {
+      setError("Branch details are still loading — try again in a moment.");
+      return;
+    }
+    if (cfg.payment_methods.length === 0) {
+      setError("Keep at least one payment method enabled.");
+      setTab("payments");
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      const updated = await api(`/branches/${branch.id}/settings/`, {
+        method: "PATCH",
+        token,
+        body: { ...details, settings: cfg },
+      });
+      onSaved?.(updated);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const field = (key, label, opts = {}) => (
+    <Input
+      label={label}
+      value={details[key]}
+      onChange={(e) => setDetails((d) => ({ ...d, [key]: e.target.value }))}
+      autoComplete="off"
+      {...opts}
+    />
+  );
+
+  const printerPicker = () => {
+    const conn = cfg.printer.connection;
+    const saved = cfg.printer.printers[conn];
+    if (conn === "wifi") {
+      return (
+        <div className="space-y-3">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Input
+              label="Printer name"
+              value={saved?.name ?? ""}
+              onChange={(e) =>
+                setPrinter("wifi", {
+                  ...saved,
+                  name: e.target.value,
+                })
+              }
+              placeholder="e.g. Kitchen printer"
+              autoComplete="off"
+            />
+            <Input
+              label="IP address / host"
+              value={saved?.address ?? ""}
+              onChange={(e) =>
+                setPrinter("wifi", {
+                  ...saved,
+                  name: saved?.name ?? "",
+                  address: e.target.value,
+                })
+              }
+              placeholder="e.g. 192.168.1.50"
+              autoComplete="off"
+            />
+          </div>
+          <p className="text-xs text-slate-400">
+            Browsers can't send jobs to network printers directly — receipts
+            print through this device's print dialog, where this printer
+            should be chosen.
+          </p>
+        </div>
+      );
+    }
+    const canPick = conn === "usb" ? usbSupported() : bluetoothSupported();
+    if (saved?.name) {
+      return (
+        <div className="flex items-center gap-3 rounded-xl border border-emerald-200 bg-emerald-50/60 p-3.5 dark:border-emerald-500/30 dark:bg-emerald-500/10">
+          <Printer className="h-5 w-5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-sm font-semibold">{saved.name}</p>
+            <p className="truncate text-xs text-slate-400">
+              {conn === "usb"
+                ? `USB · ${hexId(saved.vendorId)}:${hexId(saved.productId)}`
+                : "Bluetooth · paired on this device"}
+            </p>
+          </div>
+          <Button
+            variant="secondary"
+            onClick={() => chooseDevice(conn)}
+            disabled={!canPick}
+          >
+            Change
+          </Button>
+          <button
+            type="button"
+            onClick={() => setPrinter(conn, null)}
+            className="text-xs font-semibold text-slate-400 hover:text-rose-500"
+          >
+            Clear
+          </button>
+        </div>
+      );
+    }
+    return (
+      <div className="rounded-xl border border-dashed border-slate-300 p-4 text-center dark:border-white/15">
+        <p className="text-xs text-slate-400">
+          {conn === "usb"
+            ? "Pick the USB receipt printer for this device."
+            : "Pair and pick the Bluetooth printer for this device."}
+        </p>
+        <Button
+          variant="secondary"
+          className="mt-3"
+          onClick={() => chooseDevice(conn)}
+          disabled={!canPick}
+        >
+          Select {conn === "usb" ? "USB" : "Bluetooth"} printer
+        </Button>
+        {!canPick && (
+          <p className="mt-2 text-xs font-semibold text-amber-600 dark:text-amber-400">
+            {conn === "usb" ? "USB" : "Bluetooth"} printer selection needs a
+            Chrome-based browser.
+          </p>
+        )}
+      </div>
+    );
+  };
+
+  const active = SECTIONS.find((s) => s.id === tab);
+
+  return createPortal(
+    <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
+      <div
+        className="absolute inset-0 bg-slate-950/60 backdrop-blur-sm"
+        onClick={onClose}
+      />
+      <div className="relative w-full max-w-5xl animate-menu-pop">
+        <Card className="flex h-[92vh] max-h-[820px] flex-col overflow-hidden">
+          {/* header */}
+          <div className="flex items-center justify-between border-b border-slate-200/80 px-6 py-4 dark:border-white/5">
+            <div className="flex min-w-0 items-center gap-3.5">
+              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/25">
+                <Settings2 className="h-5.5 w-5.5" />
+              </span>
+              <div className="min-w-0">
+                <h3 className="truncate font-display text-lg font-bold">
+                  Point of Sale Settings
+                </h3>
+                <p className="truncate text-xs text-slate-400">
+                  {branch?.name ?? "Branch"} · saved for everyone using
+                  this branch
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-white/10"
+              aria-label="Close"
+            >
+              <X className="h-4.5 w-4.5" />
+            </button>
+          </div>
+
+          {/* body */}
+          <div className="flex min-h-0 flex-1">
+            {/* section nav */}
+            <nav className="scroll-slim w-14 shrink-0 space-y-5 overflow-y-auto border-r border-slate-200/80 bg-slate-50/60 p-2 sm:w-60 sm:p-3.5 dark:border-white/5 dark:bg-white/[0.02]">
+              {SECTION_GROUPS.map((g) => (
+                <div key={g}>
+                  <p className="hidden px-3 pb-1.5 text-[10px] font-bold uppercase tracking-[0.15em] text-slate-400 sm:block dark:text-slate-500">
+                    {g}
+                  </p>
+                  <div className="space-y-1">
+                    {SECTIONS.filter((s) => s.group === g).map(
+                      ({ id, label, icon: Icon }) => (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => setTab(id)}
+                          title={label}
+                          className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm font-medium transition-colors ${
+                            tab === id
+                              ? "bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/25"
+                              : "text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/5 dark:hover:text-slate-200"
+                          }`}
+                        >
+                          <Icon className="h-4 w-4 shrink-0" />
+                          <span className="hidden truncate sm:inline">
+                            {label}
+                          </span>
+                        </button>
+                      )
+                    )}
+                  </div>
+                </div>
+              ))}
+            </nav>
+
+            {/* section body */}
+            <div className="scroll-slim min-w-0 flex-1 overflow-y-auto p-6">
+              <div className="mb-5 border-b border-slate-100 pb-4 dark:border-white/5">
+                <h4 className="font-display text-base font-bold">
+                  {active.label}
+                </h4>
+                <p className="mt-0.5 text-xs leading-relaxed text-slate-400">
+                  {active.description}
+                </p>
+              </div>
+              <div className="space-y-4">
+                {tab === "details" && (
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    {field("name", "Branch name")}
+                    {field("location", "Location")}
+                    {field("email", "Email", { type: "email" })}
+                    {field("contact", "Contact")}
+                  </div>
+              )}
+
+              {tab === "theme" && (
+                  <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+                    {Object.entries(POS_THEMES).map(([key, t]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setCfg((c) => ({ ...c, theme: key }))}
+                        className={`flex items-center gap-3 rounded-xl border p-3 text-left transition-all ${
+                          cfg.theme === key
+                            ? "border-indigo-500 ring-2 ring-indigo-500/20 dark:border-indigo-400"
+                            : "border-slate-200 hover:border-slate-300 dark:border-white/10 dark:hover:border-white/20"
+                        }`}
+                      >
+                        <span
+                          className={`h-9 w-9 shrink-0 rounded-lg bg-gradient-to-br ${t.grad}`}
+                        />
+                        <span className="text-sm font-semibold">
+                          {t.label}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+              )}
+
+              {tab === "time" && (
+                <>
+                  <ToggleRow
+                    label="Show clock"
+                    hint="Display the branch's current time on the point of sale."
+                    checked={cfg.time.show_clock}
+                    onChange={() =>
+                      setGroup("time", "show_clock", !cfg.time.show_clock)
+                    }
+                  />
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <label className="block text-sm font-semibold text-slate-700 dark:text-slate-300">
+                        Clock format
+                      </label>
+                      <select
+                        value={cfg.time.format}
+                        onChange={(e) =>
+                          setGroup("time", "format", e.target.value)
+                        }
+                        className={inputCls}
+                      >
+                        <option value="12h">12-hour (2:30 PM)</option>
+                        <option value="24h">24-hour (14:30)</option>
+                      </select>
+                    </div>
+                    <Input
+                      label="UTC offset (hours)"
+                      type="number"
+                      min="-12"
+                      max="14"
+                      step="0.5"
+                      placeholder="e.g. 3"
+                      value={cfg.time.utc_offset}
+                      onChange={(e) =>
+                        setGroup("time", "utc_offset", e.target.value)
+                      }
+                      hint="Leave empty to use this device's time."
+                    />
+                  </div>
+                </>
+              )}
+
+              {tab === "payments" && (
+                <>
+                  <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                    {PAYMENT_MODES.map(([m, label]) => {
+                      const on = cfg.payment_methods.includes(m);
+                      const ModeIcon = MOBILE_MODES.has(m)
+                        ? Smartphone
+                        : m === "VISA"
+                          ? CreditCard
+                          : Banknote;
+                      return (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => toggleMethod(m)}
+                          className={`flex items-center gap-3 rounded-xl border p-3.5 text-left transition-all ${
+                            on
+                              ? "border-indigo-500 bg-indigo-50 ring-2 ring-indigo-500/20 dark:border-indigo-400 dark:bg-indigo-500/10"
+                              : "border-slate-200 text-slate-500 hover:border-slate-300 dark:border-white/10 dark:hover:border-white/20"
+                          }`}
+                        >
+                          <ModeIcon
+                            className={`h-4.5 w-4.5 shrink-0 ${
+                              on
+                                ? "text-indigo-600 dark:text-indigo-400"
+                                : "text-slate-400"
+                            }`}
+                          />
+                          <span
+                            className={`text-sm font-semibold ${
+                              on ? "" : "text-slate-500 dark:text-slate-400"
+                            }`}
+                          >
+                            {label}
+                          </span>
+                          <span
+                            className={`ml-auto text-xs font-bold uppercase ${
+                              on
+                                ? "text-indigo-600 dark:text-indigo-400"
+                                : "text-slate-400"
+                            }`}
+                          >
+                            {on ? "On" : "Off"}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {PAYMENT_MODES.some(
+                    ([m]) =>
+                      cfg.payment_methods.includes(m) &&
+                      PAYMENT_DETAIL_FIELDS[m]
+                  ) && (
+                    <div className="space-y-3 rounded-xl border border-slate-200/80 p-4 dark:border-white/10">
+                      <p className="text-xs text-slate-400">
+                        Pay-through details — shown to staff when recording a
+                        payment so they can tell the customer where to send
+                        the money.
+                      </p>
+                      {PAYMENT_MODES.map(
+                        ([m, label]) =>
+                          cfg.payment_methods.includes(m) &&
+                          PAYMENT_DETAIL_FIELDS[m] && (
+                            <div key={m} className="space-y-2">
+                              <p className="text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                                {label}
+                              </p>
+                              <div className="grid gap-3 sm:grid-cols-2">
+                                {PAYMENT_DETAIL_FIELDS[m].map((f) => (
+                                  <Input
+                                    key={f.key}
+                                    label={f.label}
+                                    value={
+                                      cfg.payment_details?.[m]?.[f.key] ??
+                                      ""
+                                    }
+                                    onChange={(e) =>
+                                      setPayDetail(
+                                        m,
+                                        f.key,
+                                        e.target.value
+                                      )
+                                    }
+                                    autoComplete="off"
+                                  />
+                                ))}
+                              </div>
+                            </div>
+                          )
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
+
+              {tab === "pos" && (
+                <>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <label className="block text-sm font-semibold text-slate-700 dark:text-slate-300">
+                        Default items view
+                      </label>
+                      <select
+                        value={cfg.pos.default_view}
+                        onChange={(e) =>
+                          setGroup("pos", "default_view", e.target.value)
+                        }
+                        className={inputCls}
+                      >
+                        <option value="cards">Cards</option>
+                        <option value="list">List</option>
+                        <option value="split">Split</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1.5">
+                      <label className="block text-sm font-semibold text-slate-700 dark:text-slate-300">
+                        Default transaction type
+                      </label>
+                      <select
+                        value={cfg.pos.default_kind}
+                        onChange={(e) =>
+                          setGroup("pos", "default_kind", e.target.value)
+                        }
+                        className={inputCls}
+                      >
+                        {KIND_OPTIONS.map(([v, label]) => (
+                          <option key={v} value={v}>
+                            {label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                  <ToggleRow
+                    label="Auto-print receipt"
+                    hint="Print automatically after each completed transaction."
+                    checked={cfg.pos.auto_print}
+                    onChange={() =>
+                      setGroup("pos", "auto_print", !cfg.pos.auto_print)
+                    }
+                  />
+                </>
+              )}
+
+              {tab === "printer" && (
+                <>
+                  <ToggleRow
+                    label="Connect to printer"
+                    hint="Send receipts straight to a thermal printer — anything not reachable falls back to the print dialog."
+                    checked={cfg.printer.enabled}
+                    onChange={() =>
+                      setGroup("printer", "enabled", !cfg.printer.enabled)
+                    }
+                  />
+                  {cfg.printer.enabled && (
+                    <>
+                      <p className="pt-1 text-xs font-bold uppercase tracking-wide text-slate-400">
+                        Connection type
+                      </p>
+                      <div className="grid gap-2.5 sm:grid-cols-3">
+                        {CONNECTION_TYPES.map(({ id, label, icon: Icon, hint }) => {
+                          const on = cfg.printer.connection === id;
+                          return (
+                            <button
+                              key={id}
+                              type="button"
+                              onClick={() =>
+                                setGroup("printer", "connection", id)
+                              }
+                              className={`flex flex-col items-center gap-1 rounded-xl border p-3.5 text-center transition-all ${
+                                on
+                                  ? "border-indigo-500 bg-indigo-50 ring-2 ring-indigo-500/20 dark:border-indigo-400 dark:bg-indigo-500/10"
+                                  : "border-slate-200 text-slate-500 hover:border-slate-300 dark:border-white/10 dark:hover:border-white/20"
+                              }`}
+                            >
+                              <Icon
+                                className={`h-5 w-5 ${
+                                  on
+                                    ? "text-indigo-600 dark:text-indigo-400"
+                                    : "text-slate-400"
+                                }`}
+                              />
+                              <span className="text-sm font-semibold">
+                                {label}
+                              </span>
+                              <span className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
+                                {hint}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <p className="pt-2 text-xs font-bold uppercase tracking-wide text-slate-400">
+                        Default printer
+                      </p>
+                      {printerPicker()}
+                      {pickMsg && (
+                        <p
+                          className={`text-xs font-semibold ${
+                            pickMsg.ok
+                              ? "text-emerald-600 dark:text-emerald-400"
+                              : "text-amber-600 dark:text-amber-400"
+                          }`}
+                        >
+                          {pickMsg.text}
+                        </p>
+                      )}
+
+                      <ToggleRow
+                        label="Auto-connect"
+                        hint="Reconnect the default printer when the point of sale opens."
+                        checked={cfg.printer.auto_connect}
+                        onChange={() =>
+                          setGroup(
+                            "printer",
+                            "auto_connect",
+                            !cfg.printer.auto_connect
+                          )
+                        }
+                      />
+                      <ToggleRow
+                        label="Auto-print receipts"
+                        hint="Print automatically after each completed transaction."
+                        checked={cfg.pos.auto_print}
+                        onChange={() =>
+                          setGroup("pos", "auto_print", !cfg.pos.auto_print)
+                        }
+                      />
+                      <div className="grid items-end gap-4 sm:grid-cols-2">
+                        <div className="space-y-1.5">
+                          <label className="block text-sm font-semibold text-slate-700 dark:text-slate-300">
+                            Paper width
+                          </label>
+                          <select
+                            value={cfg.printer.paper}
+                            onChange={(e) =>
+                              setGroup("printer", "paper", e.target.value)
+                            }
+                            className={inputCls}
+                          >
+                            <option value="80">80 mm</option>
+                            <option value="58">58 mm</option>
+                          </select>
+                        </div>
+                        <Button
+                          variant="secondary"
+                          onClick={doTestPrint}
+                          loading={testing}
+                        >
+                          {testing ? "Printing…" : "Print test ticket"}
+                        </Button>
+                      </div>
+                    </>
+                  )}
+                </>
+              )}
+
+              {tab === "receipt" && (
+                <>
+                  <Input
+                    label="Receipt footer message"
+                    value={cfg.receipt.footer}
+                    onChange={(e) =>
+                      setGroup("receipt", "footer", e.target.value)
+                    }
+                    placeholder="Thank you!"
+                    hint="Printed at the bottom of every receipt."
+                  />
+                  <div className="space-y-2.5">
+                    <ToggleRow
+                      label="Show location"
+                      checked={cfg.receipt.show_location}
+                      onChange={() =>
+                        setGroup(
+                          "receipt",
+                          "show_location",
+                          !cfg.receipt.show_location
+                        )
+                      }
+                    />
+                    <ToggleRow
+                      label="Show contact"
+                      checked={cfg.receipt.show_contact}
+                      onChange={() =>
+                        setGroup(
+                          "receipt",
+                          "show_contact",
+                          !cfg.receipt.show_contact
+                        )
+                      }
+                    />
+                    <ToggleRow
+                      label="Show email"
+                      checked={cfg.receipt.show_email}
+                      onChange={() =>
+                        setGroup("receipt", "show_email", !cfg.receipt.show_email)
+                      }
+                    />
+                    <ToggleRow
+                      label="Show “Served by”"
+                      checked={cfg.receipt.show_served_by}
+                      onChange={() =>
+                        setGroup(
+                          "receipt",
+                          "show_served_by",
+                          !cfg.receipt.show_served_by
+                        )
+                      }
+                    />
+                  </div>
+                  <p className="pt-2 text-xs font-bold uppercase tracking-wide text-slate-400">
+                    Copies to print
+                  </p>
+                  <div className="space-y-2.5">
+                    <ToggleRow
+                      label="Customer receipt"
+                      hint="The full receipt handed to the customer."
+                      checked={cfg.receipt.copies?.customer !== false}
+                      onChange={() => setCopy("customer")}
+                    />
+                    <ToggleRow
+                      label="Cashier receipt"
+                      hint="An extra full copy kept at the till."
+                      checked={Boolean(cfg.receipt.copies?.cashier)}
+                      onChange={() => setCopy("cashier")}
+                    />
+                    <ToggleRow
+                      label="Staff receipt"
+                      hint="A smaller items-only copy — no amounts."
+                      checked={Boolean(cfg.receipt.copies?.staff)}
+                      onChange={() => setCopy("staff")}
+                    />
+                  </div>
+                  <p className="pt-2 text-xs font-bold uppercase tracking-wide text-slate-400">
+                    QR code
+                  </p>
+                  <div className="space-y-2.5">
+                    <ToggleRow
+                      label="Show QR code"
+                      hint="Prints a QR code on the receipt that opens your website."
+                      checked={Boolean(cfg.receipt.qr_enabled)}
+                      onChange={() =>
+                        setGroup(
+                          "receipt",
+                          "qr_enabled",
+                          !cfg.receipt.qr_enabled
+                        )
+                      }
+                    />
+                  </div>
+                  {cfg.receipt.qr_enabled && (
+                    <Input
+                      label="Website address"
+                      value={cfg.receipt.website}
+                      onChange={(e) =>
+                        setGroup("receipt", "website", e.target.value)
+                      }
+                      placeholder="https://www.example.com"
+                      hint="The page the QR code opens."
+                      autoComplete="off"
+                    />
+                  )}
+                  <p className="pt-2 text-xs font-bold uppercase tracking-wide text-slate-400">
+                    Verification barcode
+                  </p>
+                  <div className="space-y-2.5">
+                    <ToggleRow
+                      label="Verification barcode"
+                      hint="Prints an encrypted barcode (receipt no, date & time, served by) — scan it on the Receipts page to confirm the receipt."
+                      checked={Boolean(cfg.receipt.barcode_enabled)}
+                      onChange={() =>
+                        setGroup(
+                          "receipt",
+                          "barcode_enabled",
+                          !cfg.receipt.barcode_enabled
+                        )
+                      }
+                    />
+                  </div>
+                </>
+              )}
+
+              {tab === "sidebar" && (
+                <>
+                  <p className="text-xs font-bold uppercase tracking-wide text-slate-400">
+                    Sidebar links
+                  </p>
+                  <div className="space-y-2.5">
+                    <ToggleRow
+                      label="“My Branches” link"
+                      hint="Show the link back to the branch list."
+                      checked={cfg.nav.my_branches}
+                      onChange={() =>
+                        setGroup("nav", "my_branches", !cfg.nav.my_branches)
+                      }
+                    />
+                    <ToggleRow
+                      label="“Receipts” link"
+                      hint="Show the receipts history link."
+                      checked={cfg.nav.receipts}
+                      onChange={() =>
+                        setGroup("nav", "receipts", !cfg.nav.receipts)
+                      }
+                    />
+                  </div>
+                  <p className="pt-2 text-xs font-bold uppercase tracking-wide text-slate-400">
+                    Cart
+                  </p>
+                  <div className="space-y-2.5">
+                    <ToggleRow
+                      label="Show stock counts"
+                      hint="Display remaining stock next to each item."
+                      checked={cfg.cart.show_stock}
+                      onChange={() =>
+                        setGroup("cart", "show_stock", !cfg.cart.show_stock)
+                      }
+                    />
+                    <ToggleRow
+                      label="Confirm before clearing cart"
+                      hint="Ask before removing all items from the cart."
+                      checked={cfg.cart.confirm_clear}
+                      onChange={() =>
+                        setGroup(
+                          "cart",
+                          "confirm_clear",
+                          !cfg.cart.confirm_clear
+                        )
+                      }
+                    />
+                  </div>
+                </>
+              )}
+              </div>
+            </div>
+          </div>
+
+          {/* footer */}
+          <div className="flex items-center gap-3 border-t border-slate-200/80 bg-slate-50/60 px-6 py-4 dark:border-white/5 dark:bg-white/[0.02]">
+            {error && (
+              <p className="min-w-0 flex-1 truncate text-xs font-semibold text-rose-500">
+                {error}
+              </p>
+            )}
+            <div className="ml-auto flex gap-2.5">
+              <Button variant="secondary" onClick={onClose}>
+                Cancel
+              </Button>
+              <Button onClick={save} loading={saving}>
+                {saving ? (
+                  "Saving…"
+                ) : (
+                  <>
+                    <Settings2 className="h-4 w-4" />
+                    Save settings
+                  </>
+                )}
+              </Button>
+            </div>
+          </div>
+        </Card>
+      </div>
+    </div>,
+    document.body
+  );
+}
