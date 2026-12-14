@@ -379,11 +379,11 @@ export default function BranchDashboard() {
       setBranch(fresh);
       sessionStorage.setItem(infoKey, JSON.stringify(fresh));
       setSettingsOpen(true);
-    } catch {
+    } catch (err) {
       if (branch?.settings) {
         setSettingsOpen(true);
       } else {
-        toast.error("Couldn't load the branch settings — try again.");
+        toast.error(err.message);
       }
     }
   };

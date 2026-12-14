@@ -17,6 +17,20 @@ export const tokens = {
   },
 };
 
+async function doFetch(path, options) {
+  try {
+    return await fetch(`${BASE}${path}`, options);
+  } catch (cause) {
+    const err = new Error(
+      `Cannot reach the server at ${BASE} — check that the backend is running and your connection is up.`
+    );
+    err.status = 0;
+    err.network = true;
+    err.cause = cause;
+    throw err;
+  }
+}
+
 async function raw(path, { method = "GET", body, auth = true, token } = {}) {
   const headers = {};
   const bearer = token ?? tokens.access;
@@ -26,24 +40,25 @@ async function raw(path, { method = "GET", body, auth = true, token } = {}) {
     headers["Content-Type"] = "application/json";
     payload = JSON.stringify(body);
   }
-  const res = await fetch(`${BASE}${path}`, { method, headers, body: payload });
+  const res = await doFetch(path, { method, headers, body: payload });
   const data = res.status === 204 ? null : await res.json().catch(() => null);
   return { res, data };
 }
 
-function firstError(data) {
-  if (!data) return "Something went wrong. Please try again.";
+function firstError(data, status) {
+  const fallback = `Request failed — server returned HTTP ${status ?? "?"}.`;
+  if (!data) return fallback;
   if (typeof data.detail === "string") return data.detail;
   if (Array.isArray(data.non_field_errors)) return data.non_field_errors[0];
   const key = Object.keys(data)[0];
-  if (!key) return "Something went wrong. Please try again.";
+  if (!key) return fallback;
   const v = data[key];
   return `${key.replaceAll("_", " ")}: ${Array.isArray(v) ? v[0] : v}`;
 }
 
 export async function apiBlob(path) {
   const fetchWithAuth = async () => {
-    const res = await fetch(`${BASE}${path}`, {
+    const res = await doFetch(path, {
       headers: tokens.access ? { Authorization: `Bearer ${tokens.access}` } : {},
     });
     if (res.status === 401 && tokens.refresh) {
@@ -81,7 +96,7 @@ export async function api(path, opts = {}) {
     }
   }
   if (!res.ok) {
-    const err = new Error(firstError(data));
+    const err = new Error(firstError(data, res.status));
     err.data = data;
     err.status = res.status;
     throw err;

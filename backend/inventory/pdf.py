@@ -1,6 +1,8 @@
 import datetime
 import io
 
+from xml.sax.saxutils import escape
+
 from django.utils import timezone
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
@@ -9,6 +11,7 @@ from reportlab.lib.units import mm
 from reportlab.pdfgen import canvas as canvas_module
 from reportlab.platypus import (
     HRFlowable,
+    LongTable,
     Paragraph,
     SimpleDocTemplate,
     Spacer,
@@ -72,6 +75,14 @@ def _fmt_num(v):
     return s[:-3] if s.endswith(".00") else s
 
 
+def _esc(v):
+    """Escape user-supplied text for reportlab's Paragraph XML parser.
+
+    Names/reasons/notes containing ``<tag`` or ``&#;``-style fragments would
+    otherwise raise a paraparser ValueError and 500 the whole PDF."""
+    return escape(str(v))
+
+
 def _fmt_dt(v):
     return v.strftime("%d %b %Y, %H:%M") if v else "—"
 
@@ -104,7 +115,7 @@ def _story(req):
                 Paragraph(
                     f'<font name="Helvetica-Bold" size="8.5" '
                     f'color="{status_color.hexval().replace("0x", "#")}">'
-                    f"{req.status}</font>",
+                    f"{_esc(req.status)}</font>",
                     ParagraphStyle("pill", alignment=1),
                 )
             ]
@@ -168,7 +179,7 @@ def _story(req):
         [
             [
                 Table(
-                    [[Paragraph(k, LABEL)], [Paragraph(v, VALUE)]],
+                    [[Paragraph(k, LABEL)], [Paragraph(_esc(v), VALUE)]],
                     colWidths=["*"],
                     style=TableStyle(
                         [
@@ -223,9 +234,9 @@ def _story(req):
         if lt is not None:
             total += lt
         label = (
-            f'{name}<font color="#d97706" size="7">  · CUSTOM</font>'
+            f'{_esc(name)}<font color="#d97706" size="7">  · CUSTOM</font>'
             if custom
-            else name
+            else _esc(name)
         )
         rows.append(
             [
@@ -297,7 +308,7 @@ def _story(req):
         notes_tbl = Table(
             [
                 [Paragraph("NOTES", LABEL)],
-                [Paragraph(req.notes, BODY)],
+                [Paragraph(_esc(req.notes), BODY)],
             ],
             colWidths=[CONTENT_W],
             style=TableStyle(
@@ -479,7 +490,7 @@ def _meta_strip(pairs):
         [
             [
                 Table(
-                    [[Paragraph(k, LABEL)], [Paragraph(v, VALUE)]],
+                    [[Paragraph(k, LABEL)], [Paragraph(_esc(v), VALUE)]],
                     colWidths=["*"],
                     style=TableStyle(
                         [
@@ -512,7 +523,7 @@ def _meta_strip(pairs):
 
 def _report_table(headers, rows, widths, aligns, footers):
     data = [headers, *rows, *[cells for cells, _ in footers]]
-    tbl = Table(
+    tbl = LongTable(
         data,
         colWidths=[CONTENT_W * w for w in widths],
         repeatRows=1,
@@ -587,7 +598,9 @@ def _fmt_dtm(v):
 
 def _status_para(status):
     color = STATUS_COLORS.get(status, SLATE).hexval().replace("0x", "#")
-    return Paragraph(f'<font color="{color}"><b>{status}</b></font>', BODY)
+    return Paragraph(
+        f'<font color="{color}"><b>{_esc(status)}</b></font>', BODY
+    )
 
 
 def build_requisitions_report_pdf(requisitions):
@@ -607,7 +620,7 @@ def build_requisitions_report_pdf(requisitions):
         rows.append(
             [
                 f"REQ-{req.pk:04d}",
-                Paragraph(req.department or "—", BODY),
+                Paragraph(_esc(req.department or "—"), BODY),
                 _status_para(req.status),
                 str(len(lines)),
                 _fmt_num(amount),
@@ -658,12 +671,12 @@ def build_purchase_report_pdf(movements):
         rows.append(
             [
                 _fmt_dtm(m.created_at),
-                Paragraph(m.item.name, BODY),
+                Paragraph(_esc(m.item.name), BODY),
                 m.item.unit_of_measure,
                 _fmt_num(m.qty),
                 _fmt_num(m.buying_price),
                 _fmt_num(amount),
-                Paragraph(m.supplier.name if m.supplier else "—", BODY),
+                Paragraph(_esc(m.supplier.name if m.supplier else "—"), BODY),
                 (
                     "PAID"
                     if m.paid
@@ -745,14 +758,14 @@ def build_movement_report_pdf(movements):
                 _fmt_dtm(m.created_at),
                 Paragraph(
                     f'<font color="{color.hexval().replace("0x", "#")}">'
-                    f"<b>{label}</b></font>",
+                    f"<b>{_esc(label)}</b></font>",
                     BODY,
                 ),
-                Paragraph(m.item.name, BODY),
+                Paragraph(_esc(m.item.name), BODY),
                 m.item.unit_of_measure,
                 _fmt_num(m.qty) if is_in else "",
                 "" if is_in else _fmt_num(m.qty),
-                Paragraph(details, BODY),
+                Paragraph(_esc(details), BODY),
                 m.created_by.full_name if m.created_by else "—",
             ]
         )

@@ -7,6 +7,7 @@ import {
   Package,
   PackagePlus,
   Pencil,
+  Search,
   Tag,
   ToggleLeft,
   ToggleRight,
@@ -33,6 +34,9 @@ const lowStockActive = (item) =>
 
 const chipCls =
   "rounded-md px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ring-1 ring-inset";
+
+const fieldCls =
+  "w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 shadow-sm transition-all placeholder:text-slate-400 hover:border-slate-300 focus:outline-none focus:ring-4 focus:border-indigo-500 focus:ring-indigo-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:placeholder:text-slate-500 dark:hover:border-white/20 dark:focus:border-indigo-400";
 const chipTones = {
   unit: "bg-indigo-100 text-indigo-700 ring-indigo-600/20 dark:bg-indigo-500/15 dark:text-indigo-400 dark:ring-indigo-400/20",
   min: "bg-emerald-100 text-emerald-700 ring-emerald-600/20 dark:bg-emerald-500/15 dark:text-emerald-400 dark:ring-emerald-400/20",
@@ -57,6 +61,7 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
   const [editingCombo, setEditingCombo] = useState(null);
   const [reqOpen, setReqOpen] = useState(false);
   const [codeAction, setCodeAction] = useState(null);
+  const [search, setSearch] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -179,7 +184,16 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
     };
   };
 
-  const grouped = items.reduce((acc, item) => {
+  const query = search.trim().toUpperCase();
+  const visible = items.filter(
+    (i) =>
+      !query ||
+      i.name.includes(query) ||
+      (i.description ?? "").toUpperCase().includes(query) ||
+      (i.category?.name ?? "").includes(query)
+  );
+
+  const grouped = visible.reduce((acc, item) => {
     const key = item.category?.name ?? "UNCATEGORIZED";
     (acc[key] ??= []).push(item);
     return acc;
@@ -344,10 +358,20 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
 
         {/* Registered items */}
         <Card className="overflow-hidden">
-          <div className="flex items-center justify-between border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
+          <div className="flex flex-wrap items-center gap-3 border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
             <div className="flex items-center gap-2.5">
               <Tag className="h-4.5 w-4.5 text-indigo-600 dark:text-indigo-400" />
               <h3 className="font-display font-semibold">Registered items</h3>
+            </div>
+            <div className="relative min-w-44 flex-1">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value.toUpperCase())}
+                placeholder={`SEARCH ${itemLabel.toUpperCase()}S`}
+                autoComplete="off"
+                className={`${fieldCls} py-2 pl-9 uppercase`}
+              />
             </div>
             <div className="flex items-center gap-2">
               {trackable.length > 0 && (
@@ -368,7 +392,7 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
               {items.length > activeCount && (
                 <Badge tone="rose">{items.length - activeCount} suspended</Badge>
               )}
-              <Badge tone="indigo">{items.length}</Badge>
+              <Badge tone="indigo">{visible.length}</Badge>
             </div>
           </div>
 
@@ -387,6 +411,13 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
               <p className="text-xs text-slate-400 dark:text-slate-500">
                 Use “Register {itemLabel}” in the sidebar to add the first item
                 in this section.
+              </p>
+            </div>
+          ) : visible.length === 0 ? (
+            <div className="flex flex-col items-center gap-2 px-6 py-16 text-center">
+              <Package className="h-10 w-10 text-slate-300 dark:text-slate-600" />
+              <p className="text-sm font-medium text-slate-500 dark:text-slate-400">
+                No items match “{search.trim()}”.
               </p>
             </div>
           ) : (

@@ -61,11 +61,7 @@ export default function Signup() {
     } catch (err) {
       if (err.data && typeof err.data === "object") setErrors(err.data);
       if (err.status >= 500 || !err.data) {
-        toast.error(
-          err.status >= 500
-            ? "Server error. Please try again."
-            : err.message
-        );
+        toast.error(err.message);
       }
     } finally {
       setLoading(false);

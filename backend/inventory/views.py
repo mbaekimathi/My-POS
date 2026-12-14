@@ -1,3 +1,4 @@
+import logging
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.db import transaction
@@ -39,6 +40,32 @@ from .serializers import (
     TradePartySerializer,
     user_from_code,
 )
+
+logger = logging.getLogger(__name__)
+
+
+def _pdf_response(filename, build):
+    """Run a reportlab builder and stream the result.
+
+    reportlab is imported lazily inside `build` so a missing/broken install
+    — or a bad row — is logged and answered with a regular JSON 500 (which
+    still carries CORS headers) instead of an opaque failure."""
+    try:
+        buf = build()
+    except Exception:
+        logger.exception("PDF generation failed for %s", filename)
+        return Response(
+            {"detail": "The report could not be generated."},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
+    return FileResponse(
+        buf,
+        as_attachment=False,
+        filename=filename,
+        content_type="application/pdf",
+    )
+
+
 class RequisitionActionView(APIView):
     permission_classes = [SectionAccess("store")]
     action = None
@@ -106,15 +133,13 @@ class RequisitionPdfView(APIView):
             )
         except Requisition.DoesNotExist:
             raise Http404
-        from .pdf import build_requisition_pdf
 
-        buf = build_requisition_pdf(req)
-        return FileResponse(
-            buf,
-            as_attachment=False,
-            filename=f"REQ-{req.pk:04d}.pdf",
-            content_type="application/pdf",
-        )
+        def build():
+            from .pdf import build_requisition_pdf
+
+            return build_requisition_pdf(req)
+
+        return _pdf_response(f"REQ-{req.pk:04d}.pdf", build)
 
 
 class RequisitionsReportPdfView(APIView):
@@ -125,15 +150,13 @@ class RequisitionsReportPdfView(APIView):
             "requested_by"
         ).prefetch_related("lines")
         reqs = filter_date_range(reqs, *date_range(request))
-        from .pdf import build_requisitions_report_pdf
 
-        buf = build_requisitions_report_pdf(list(reqs))
-        return FileResponse(
-            buf,
-            as_attachment=False,
-            filename="requisitions-report.pdf",
-            content_type="application/pdf",
-        )
+        def build():
+            from .pdf import build_requisitions_report_pdf
+
+            return build_requisitions_report_pdf(list(reqs))
+
+        return _pdf_response("requisitions-report.pdf", build)
 
 
 class PurchaseReportPdfView(APIView):
@@ -147,15 +170,13 @@ class PurchaseReportPdfView(APIView):
         if section:
             qs = qs.filter(item__section=section.upper())
         qs = filter_date_range(qs, *date_range(request))
-        from .pdf import build_purchase_report_pdf
 
-        buf = build_purchase_report_pdf(list(qs))
-        return FileResponse(
-            buf,
-            as_attachment=False,
-            filename="purchase-report.pdf",
-            content_type="application/pdf",
-        )
+        def build():
+            from .pdf import build_purchase_report_pdf
+
+            return build_purchase_report_pdf(list(qs))
+
+        return _pdf_response("purchase-report.pdf", build)
 
 
 class StockMovementReportPdfView(APIView):
@@ -169,15 +190,13 @@ class StockMovementReportPdfView(APIView):
         if section:
             qs = qs.filter(item__section=section.upper())
         qs = filter_date_range(qs, *date_range(request))
-        from .pdf import build_movement_report_pdf
 
-        buf = build_movement_report_pdf(list(qs))
-        return FileResponse(
-            buf,
-            as_attachment=False,
-            filename="stock-movement-report.pdf",
-            content_type="application/pdf",
-        )
+        def build():
+            from .pdf import build_movement_report_pdf
+
+            return build_movement_report_pdf(list(qs))
+
+        return _pdf_response("stock-movement-report.pdf", build)
 
 
 class ItemCategoryListCreateView(generics.ListCreateAPIView):
