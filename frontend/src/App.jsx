@@ -5,7 +5,6 @@ import { useAuth } from "./context/AuthContext";
 import { roleBase } from "./lib/api";
 import { LAST_STORE_SECTION_KEY } from "./lib/storeNav";
 import DashboardRedirect from "./pages/dashboard";
-import AdminDashboard from "./pages/dashboard/AdminDashboard";
 import RoleDashboard from "./pages/dashboard/RoleDashboard";
 import Accounts from "./pages/Accounts";
 import AccountsClientDetail from "./pages/AccountsClientDetail";
@@ -56,7 +55,7 @@ import Suppliers from "./pages/Suppliers";
 
 function DashboardByRole() {
   const { user } = useAuth();
-  return user.role === "ADMIN" ? <AdminDashboard /> : <RoleDashboard role={user.role} />;
+  return <RoleDashboard role={user.role} />;
 }
 
 function StockRedirect() {
