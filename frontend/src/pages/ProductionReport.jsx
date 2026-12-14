@@ -184,8 +184,8 @@ export default function ProductionReport() {
                     total − usage − sales · Variation = live balance vs actual
                     closing stock.
                   </p>
-                  <p className="mt-1 text-[11px] font-medium text-amber-600/80 sm:hidden dark:text-amber-400/80">
-                    Swipe sideways to view all columns
+                  <p className="mt-1 text-[11px] font-medium text-slate-400 sm:hidden">
+                    Tap an item for its full breakdown
                   </p>
                 </div>
                 <Badge tone="amber">{visible.length}</Badge>
@@ -195,7 +195,95 @@ export default function ProductionReport() {
                   No {isShelf ? "shelf" : "counter"} items found.
                 </p>
               ) : (
-                <div className="scroll-slim max-h-[calc(100vh-9rem)] overflow-auto">
+                <>
+                {/* Mobile: compact list — fits the screen, no sideways scroll */}
+                <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
+                  {visible.map((r) => (
+                    <li
+                      key={r.id}
+                      className={r.is_suspended ? "opacity-50" : ""}
+                    >
+                      <Link
+                        to={`${base}/production-management/${
+                          isShelf ? "shelf" : "counter"
+                        }/${r.id}`}
+                        className="block px-4 py-3"
+                      >
+                        <div className="flex items-center gap-3">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2">
+                              <p className="truncate text-sm font-semibold">
+                                {r.name}
+                              </p>
+                              {r.is_suspended && (
+                                <Badge tone="rose">SUSPENDED</Badge>
+                              )}
+                            </div>
+                            <p className="truncate text-xs text-slate-400">
+                              {r.category ?? "UNCATEGORIZED"} ·{" "}
+                              {r.unit_of_measure}
+                            </p>
+                          </div>
+                          <div className="shrink-0 text-right">
+                            {r.closing === null ? (
+                              <span className="text-[10px] font-semibold text-slate-400">
+                                NOT TRACKED
+                              </span>
+                            ) : (
+                              <p className="font-display text-sm font-bold tabular-nums">
+                                {fmtNum(r.closing)}
+                              </p>
+                            )}
+                            <p className="text-[9px] font-bold uppercase tracking-wider text-slate-400">
+                              Closing
+                            </p>
+                          </div>
+                        </div>
+                        <div className="mt-2.5 grid grid-cols-3 gap-1.5">
+                          {[
+                            ["Opening", r.opening],
+                            ["Traded in", r.traded_in],
+                            ["Total", r.total, "font-semibold"],
+                            [
+                              "Usage",
+                              r.usage,
+                              "text-amber-600 dark:text-amber-400",
+                            ],
+                            [
+                              "Sales",
+                              r.sold,
+                              "text-emerald-600 dark:text-emerald-400",
+                            ],
+                            [
+                              "Variation",
+                              r.variation,
+                              Number(r.variation) !== 0
+                                ? "font-semibold text-rose-600 dark:text-rose-400"
+                                : "text-slate-500 dark:text-slate-400",
+                            ],
+                          ].map(([label, v, cls]) => (
+                            <div
+                              key={label}
+                              className="rounded-lg bg-slate-50 px-2 py-1.5 dark:bg-white/[0.04]"
+                            >
+                              <p className="text-[9px] font-bold uppercase tracking-wider text-slate-400">
+                                {label}
+                              </p>
+                              <p
+                                className={`mt-0.5 text-xs tabular-nums ${cls ?? ""}`}
+                              >
+                                {v === null ? "—" : fmtNum(v)}
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+
+                {/* Tablet / desktop: sticky-column table */}
+                <div className="scroll-slim hidden max-h-[calc(100vh-9rem)] overflow-auto sm:block">
                   <table className="w-full min-w-[52rem] text-left text-sm">
                     <thead>
                       <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
@@ -311,6 +399,7 @@ export default function ProductionReport() {
                     </tbody>
                   </table>
                 </div>
+                </>
               )}
             </Card>
           </div>

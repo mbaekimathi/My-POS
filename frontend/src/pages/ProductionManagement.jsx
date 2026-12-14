@@ -1,4 +1,11 @@
-import { Boxes, Factory, Search, ShoppingBasket } from "lucide-react";
+import {
+  Boxes,
+  ChevronDown,
+  ChevronUp,
+  Factory,
+  Search,
+  ShoppingBasket,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import DashboardLayout from "../components/DashboardLayout";
@@ -34,6 +41,7 @@ export default function ProductionManagement() {
 
   const [tab, setTab] = useState("COUNTER");
   const [search, setSearch] = useState("");
+  const [expanded, setExpanded] = useState({});
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -187,8 +195,8 @@ export default function ProductionManagement() {
                 Each cell is the portions of the counter item produced from 1
                 unit of the shelf source.
               </p>
-              <p className="mt-1 text-[11px] font-medium text-amber-600/80 sm:hidden dark:text-amber-400/80">
-                Swipe sideways to view all columns
+              <p className="mt-1 text-[11px] font-medium text-slate-400 sm:hidden">
+                Tap the arrow for the linked-item breakdown
               </p>
             </div>
             <Badge tone="amber">{visible.length}</Badge>
@@ -205,7 +213,114 @@ export default function ProductionManagement() {
               links in Production Settings.
             </p>
           ) : (
-            <div className="scroll-slim max-h-[calc(100vh-7rem)] overflow-auto">
+            <>
+            {/* Mobile: expandable list — fits the screen */}
+            <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
+              {visible.map((item) => {
+                const count = linkCounts[item.id] ?? 0;
+                const stat =
+                  tab === "SHELF"
+                    ? shelfUsage[item.id] ?? 0
+                    : soldMap[item.id] ?? 0;
+                const open = !!expanded[item.id];
+                return (
+                  <li
+                    key={item.id}
+                    className={`px-4 py-3 ${
+                      item.is_suspended ? "opacity-50" : ""
+                    }`}
+                  >
+                    <div className="flex items-center gap-3">
+                      <Link
+                        to={`${base}/production-management/${
+                          tab === "SHELF" ? "shelf" : "counter"
+                        }/${item.id}`}
+                        className="min-w-0 flex-1"
+                      >
+                        <p className="truncate text-sm font-semibold">
+                          {item.name}
+                        </p>
+                        <p className="truncate text-xs text-slate-400">
+                          {item.category?.name ?? "UNCATEGORIZED"} ·{" "}
+                          {item.track_stock
+                            ? `${fmtNum(item.stock_qty)} ${item.unit_of_measure} in stock`
+                            : "STOCK NOT TRACKED"}
+                        </p>
+                      </Link>
+                      <div className="shrink-0 text-right">
+                        <p
+                          className={`font-display text-sm font-bold tabular-nums ${
+                            tab === "SHELF"
+                              ? "text-amber-600 dark:text-amber-400"
+                              : "text-emerald-600 dark:text-emerald-400"
+                          }`}
+                        >
+                          {fmtNum(stat)}
+                        </p>
+                        <p className="text-[9px] font-bold uppercase tracking-wider text-slate-400">
+                          {tab === "SHELF" ? "Used" : "Sold"}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpanded((prev) => ({
+                            ...prev,
+                            [item.id]: !prev[item.id],
+                          }))
+                        }
+                        aria-label={`Toggle links for ${item.name}`}
+                        aria-expanded={open}
+                        className="shrink-0 rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-slate-100 dark:hover:bg-white/10"
+                      >
+                        {open ? (
+                          <ChevronUp className="h-4 w-4" />
+                        ) : (
+                          <ChevronDown className="h-4 w-4" />
+                        )}
+                      </button>
+                    </div>
+                    <p className="mt-1 text-[11px] text-slate-400">
+                      {count} linked {tab === "SHELF" ? "counter" : "shelf"}{" "}
+                      item{count === 1 ? "" : "s"}
+                    </p>
+                    {open && (
+                      <ul className="mt-2 space-y-1 rounded-xl bg-slate-50 p-2.5 dark:bg-white/[0.04]">
+                        {colItems.map((c) => {
+                          const l = linkMap.get(
+                            tab === "SHELF"
+                              ? `${item.id}:${c.id}`
+                              : `${c.id}:${item.id}`
+                          );
+                          if (!l) return null;
+                          return (
+                            <li
+                              key={c.id}
+                              className="flex items-center justify-between gap-2 text-xs"
+                            >
+                              <Link
+                                to={`${base}/production-management/${
+                                  tab === "SHELF" ? "counter" : "shelf"
+                                }/${c.id}`}
+                                className="min-w-0 truncate font-semibold text-slate-600 transition-colors hover:text-amber-600 dark:text-slate-300 dark:hover:text-amber-400"
+                              >
+                                {c.name}
+                              </Link>
+                              <span className="shrink-0 font-display font-bold tabular-nums text-amber-600 dark:text-amber-400">
+                                {fmtNum(l.yield_qty)} {l.counter_unit}
+                              </span>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+
+            {/* Tablet / desktop: sticky-column matrix */}
+            <div className="scroll-slim hidden max-h-[calc(100vh-7rem)] overflow-auto sm:block">
               <table className="w-full text-left text-sm">
                 <thead>
                   <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
@@ -312,6 +427,7 @@ export default function ProductionManagement() {
                 </tbody>
               </table>
             </div>
+            </>
           )}
         </Card>
 
@@ -322,9 +438,6 @@ export default function ProductionManagement() {
               <h3 className="font-display font-semibold">
                 Production activity
               </h3>
-              <p className="mt-1 text-[11px] font-medium text-amber-600/80 sm:hidden dark:text-amber-400/80">
-                Swipe sideways to view all columns
-              </p>
             </div>
             <Badge tone="amber">{moves.length}</Badge>
           </div>
@@ -334,7 +447,52 @@ export default function ProductionManagement() {
               No production activity yet.
             </p>
           ) : (
-            <div className="overflow-x-auto scroll-slim">
+            <>
+            {/* Mobile: compact list — fits the screen */}
+            <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
+              {moves.map((m) => (
+                <li key={`${m.kind}-${m.id}`} className="px-4 py-3">
+                  <div className="flex items-center gap-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <p className="truncate text-sm font-semibold">
+                          {m.item_name}
+                        </p>
+                        <Badge
+                          tone={m.kind === "PRODUCED" ? "emerald" : "amber"}
+                        >
+                          {m.kind === "PRODUCED" ? "PRODUCED" : "USED"}
+                        </Badge>
+                      </div>
+                      <p className="truncate text-xs text-slate-400">
+                        {m.section}
+                        {m.kind === "PRODUCED"
+                          ? ` · ${m.reason}`
+                          : m.trade_party_name
+                            ? ` · ${m.trade_party_name}`
+                            : ""}
+                      </p>
+                      <p className="mt-0.5 truncate text-[11px] text-slate-400">
+                        {new Date(m.created_at).toLocaleString(undefined, {
+                          dateStyle: "medium",
+                          timeStyle: "short",
+                        })}{" "}
+                        · {m.created_by_name ?? "—"}
+                      </p>
+                    </div>
+                    <p className="shrink-0 font-display text-sm font-bold tabular-nums">
+                      {fmtNum(m.qty)}{" "}
+                      <span className="text-[10px] font-normal text-slate-400">
+                        {m.unit_of_measure}
+                      </span>
+                    </p>
+                  </div>
+                </li>
+              ))}
+            </ul>
+
+            {/* Tablet / desktop: table */}
+            <div className="hidden overflow-x-auto scroll-slim sm:block">
               <table className="w-full min-w-[40rem] text-left text-sm">
                 <thead>
                   <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
@@ -398,6 +556,7 @@ export default function ProductionManagement() {
                 </tbody>
               </table>
             </div>
+            </>
           )}
         </Card>
       </div>
