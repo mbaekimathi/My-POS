@@ -19,6 +19,8 @@
   --animate-toast-in: toast-in 0.35s cubic-bezier(0.22, 1, 0.36, 1) both;
   --animate-toast-out: toast-out 0.22s ease-in both;
   --animate-bell-ring: bell-ring 1s ease-in-out 3;
+  --animate-hint-arrow: hint-arrow 1.7s ease-in-out infinite;
+  --animate-tap-click: tap-click 1.7s ease-in-out infinite;
 
   @keyframes float {
     0%, 100% { transform: translateY(0); }
@@ -56,6 +58,15 @@
   @keyframes toast-out {
     from { opacity: 1; transform: translateY(0) scale(1); }
     to { opacity: 0; transform: translateY(-10px) scale(0.97); }
+  }
+  @keyframes hint-arrow {
+    0%, 100% { transform: translate(0, 0); opacity: 0.45; }
+    50% { transform: translate(-10px, -10px); opacity: 1; }
+  }
+  @keyframes tap-click {
+    0%, 100% { transform: translate(0, 0) scale(1); }
+    40% { transform: translate(-5px, -5px) scale(0.8); }
+    55% { transform: translate(-5px, -5px) scale(0.88); }
   }
   @keyframes bell-ring {
     0%, 100% { transform: rotate(0deg); }
