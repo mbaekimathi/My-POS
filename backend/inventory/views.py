@@ -332,11 +332,11 @@ class ProductionRunView(APIView):
             links = []
             if item.section != Section.SHELF:
                 errors.append(f'"{item.name}" is not a shelf item.')
-            elif not item.track_stock or item.track_serials:
+            elif item.track_serials:
                 errors.append(f'"{item.name}" cannot be used in production.')
             elif item.is_suspended:
                 errors.append(f'"{item.name}" is suspended.')
-            elif qty > (item.stock_qty or Decimal("0")):
+            elif item.track_stock and qty > (item.stock_qty or Decimal("0")):
                 errors.append(
                     f'Not enough stock for "{item.name}" '
                     f"(available {item.stock_qty or 0})."
@@ -353,11 +353,7 @@ class ProductionRunView(APIView):
                 else:
                     for link in links:
                         ci = link.counter_item
-                        if (
-                            not ci.track_stock
-                            or ci.track_serials
-                            or ci.is_suspended
-                        ):
+                        if ci.track_serials or ci.is_suspended:
                             errors.append(
                                 f'Linked counter item "{ci.name}" cannot '
                                 "receive produced stock."
@@ -370,8 +366,11 @@ class ProductionRunView(APIView):
 
         movements = []
         for item, qty, links in lines:
-            item.stock_qty = (item.stock_qty or Decimal("0")) - qty
-            item.save(update_fields=["stock_qty"])
+            # Untracked items still log usage/production movements (the
+            # report reads those) — only tracked items move stock_qty.
+            if item.track_stock:
+                item.stock_qty = (item.stock_qty or Decimal("0")) - qty
+                item.save(update_fields=["stock_qty"])
             movements.append(
                 StockMovement.objects.create(
                     item=item,
@@ -386,8 +385,9 @@ class ProductionRunView(APIView):
                 produced = (qty * link.yield_qty).quantize(
                     Decimal("0.01"), rounding=ROUND_HALF_UP
                 )
-                ci.stock_qty = (ci.stock_qty or Decimal("0")) + produced
-                ci.save(update_fields=["stock_qty"])
+                if ci.track_stock:
+                    ci.stock_qty = (ci.stock_qty or Decimal("0")) + produced
+                    ci.save(update_fields=["stock_qty"])
                 movements.append(
                     StockMovement.objects.create(
                         item=ci,
