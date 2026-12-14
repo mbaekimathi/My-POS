@@ -129,8 +129,12 @@ export default function ProductionDetail({ section = "SHELF" }) {
     0
   );
   const overStock = isShelf
-    ? (Number(useQty) || 0) > Number(item?.stock_qty ?? 0)
-    : rows.some((r) => r.qty > Number(r.other?.stock_qty ?? 0));
+    ? item?.track_stock &&
+      (Number(useQty) || 0) > Number(item?.stock_qty ?? 0)
+    : rows.some(
+        (r) =>
+          r.other?.track_stock && r.qty > Number(r.other?.stock_qty ?? 0)
+      );
   const canSubmit = rows.some((r) => r.qty > 0) && !overStock;
 
   const submit = async () => {
@@ -184,8 +188,16 @@ export default function ProductionDetail({ section = "SHELF" }) {
             <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
               {item &&
                 (isShelf
-                  ? `${fmtNum(item.stock_qty)} ${item.unit_of_measure} in stock · ${fmtNum(totalUsage)} ${item.unit_of_measure} used by sold portions`
-                  : `${fmtNum(item.stock_qty)} ${item.unit_of_measure} in stock · ${fmtNum(soldQty)} ${item.unit_of_measure} sold`)}
+                  ? `${
+                      item.track_stock
+                        ? `${fmtNum(item.stock_qty)} ${item.unit_of_measure} in stock`
+                        : "Stock not tracked"
+                    } · ${fmtNum(totalUsage)} ${item.unit_of_measure} used by sold portions`
+                  : `${
+                      item.track_stock
+                        ? `${fmtNum(item.stock_qty)} ${item.unit_of_measure} in stock`
+                        : "Stock not tracked"
+                    } · ${fmtNum(soldQty)} ${item.unit_of_measure} sold`)}
             </p>
           </div>
           {item?.is_suspended && <Badge tone="rose">SUSPENDED</Badge>}
@@ -209,7 +221,7 @@ export default function ProductionDetail({ section = "SHELF" }) {
           <>
             {/* Breakdown of linked items */}
             <Card className="overflow-hidden">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 px-4 py-4 sm:px-5 dark:border-white/5">
                 <h3 className="font-display font-semibold">
                   {isShelf
                     ? `1 ${item.unit_of_measure} produces`
@@ -257,12 +269,14 @@ export default function ProductionDetail({ section = "SHELF" }) {
                 <ul className="divide-y divide-slate-100 dark:divide-white/5">
                   {rows.map(({ link, other, otherId, sold, usage, qty }) => {
                     const over =
-                      !isShelf && qty > Number(other?.stock_qty ?? 0);
+                      !isShelf &&
+                      other?.track_stock &&
+                      qty > Number(other?.stock_qty ?? 0);
                     const produced = qty * Number(link.yield_qty);
                     return (
                       <li
                         key={link.id}
-                        className="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3.5"
+                        className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3.5 sm:px-5"
                       >
                         <Link
                           to={`${base}/production-management/${
@@ -286,8 +300,10 @@ export default function ProductionDetail({ section = "SHELF" }) {
                             ) : (
                               <>
                                 {fmtNum(link.yield_qty)} {link.counter_unit}/
-                                {link.shelf_unit} · {fmtNum(other?.stock_qty)}{" "}
-                                {link.shelf_unit} available
+                                {link.shelf_unit} ·{" "}
+                                {other?.track_stock
+                                  ? `${fmtNum(other?.stock_qty)} ${link.shelf_unit} available`
+                                  : "stock not tracked"}
                                 {soldQty > 0 &&
                                   ` · sold used ${fmtNum(usage)} ${link.shelf_unit}`}
                               </>
@@ -325,7 +341,7 @@ export default function ProductionDetail({ section = "SHELF" }) {
                         )}
 
                         <span
-                          className={`w-32 text-right font-display text-sm font-bold tabular-nums ${
+                          className={`w-full text-left font-display text-sm font-bold tabular-nums sm:w-32 sm:text-right ${
                             produced > 0
                               ? "text-emerald-600 dark:text-emerald-400"
                               : "text-slate-400"
@@ -341,7 +357,7 @@ export default function ProductionDetail({ section = "SHELF" }) {
               )}
 
               {rows.length > 0 && (
-                <div className="flex flex-wrap items-center gap-3 border-t border-slate-200/80 bg-slate-50/60 px-5 py-4 dark:border-white/5 dark:bg-white/[0.02]">
+                <div className="flex flex-wrap items-center gap-3 border-t border-slate-200/80 bg-slate-50/60 px-4 py-4 sm:px-5 dark:border-white/5 dark:bg-white/[0.02]">
                   <div className="min-w-0 flex-1">
                     {overStock ? (
                       <p className="text-xs font-medium text-rose-500">
@@ -374,10 +390,15 @@ export default function ProductionDetail({ section = "SHELF" }) {
 
             {/* Activity for this item */}
             <Card className="mt-6 overflow-hidden">
-              <div className="flex items-center justify-between border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
-                <h3 className="font-display font-semibold">
-                  Production activity
-                </h3>
+              <div className="flex items-center justify-between border-b border-slate-200/80 px-4 py-4 sm:px-5 dark:border-white/5">
+                <div>
+                  <h3 className="font-display font-semibold">
+                    Production activity
+                  </h3>
+                  <p className="mt-1 text-[11px] font-medium text-amber-600/80 sm:hidden dark:text-amber-400/80">
+                    Swipe sideways to view all columns
+                  </p>
+                </div>
                 <Badge tone="amber">{moves.length}</Badge>
               </div>
               {moves.length === 0 ? (

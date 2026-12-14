@@ -176,7 +176,7 @@ export default function ProductionManagement() {
         </div>
 
         <Card className="overflow-hidden">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 px-4 py-4 sm:px-5 dark:border-white/5">
             <div>
               <h3 className="font-display font-semibold">
                 {tab === "SHELF"
@@ -186,6 +186,9 @@ export default function ProductionManagement() {
               <p className="mt-0.5 text-xs text-slate-400">
                 Each cell is the portions of the counter item produced from 1
                 unit of the shelf source.
+              </p>
+              <p className="mt-1 text-[11px] font-medium text-amber-600/80 sm:hidden dark:text-amber-400/80">
+                Swipe sideways to view all columns
               </p>
             </div>
             <Badge tone="amber">{visible.length}</Badge>
@@ -206,7 +209,7 @@ export default function ProductionManagement() {
               <table className="w-full text-left text-sm">
                 <thead>
                   <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
-                    <th className="sticky left-0 top-0 z-30 min-w-52 border-b border-slate-200/80 bg-slate-50 px-5 py-3 font-semibold dark:border-white/5 dark:bg-[#0a0f1e]">
+                    <th className="sticky left-0 top-0 z-30 min-w-40 border-b border-slate-200/80 bg-slate-50 px-3 py-3 font-semibold sm:min-w-52 sm:px-5 dark:border-white/5 dark:bg-[#0a0f1e]">
                       {tab === "SHELF" ? "Shelf item" : "Counter item"}
                     </th>
                     <th className="sticky top-0 z-20 min-w-16 border-b border-slate-200/80 bg-slate-50 px-3 py-3 text-right font-semibold dark:border-white/5 dark:bg-[#0a0f1e]">
@@ -222,13 +225,13 @@ export default function ProductionManagement() {
                             tab === "SHELF" ? "counter" : "shelf"
                           }/${c.id}`}
                           title={`${c.name} (${c.unit_of_measure})`}
-                          className="inline-block max-h-36 overflow-hidden whitespace-nowrap align-bottom transition-colors [writing-mode:vertical-rl] rotate-180 hover:text-amber-600 dark:hover:text-amber-400"
+                          className="inline-block max-h-28 overflow-hidden whitespace-nowrap align-bottom transition-colors [writing-mode:vertical-rl] rotate-180 hover:text-amber-600 sm:max-h-36 dark:hover:text-amber-400"
                         >
                           {c.name}
                         </Link>
                       </th>
                     ))}
-                    <th className="sticky top-0 z-20 min-w-16 border-b border-slate-200/80 bg-slate-50 px-5 py-3 text-right font-semibold dark:border-white/5 dark:bg-[#0a0f1e]">
+                    <th className="sticky top-0 z-20 min-w-16 border-b border-slate-200/80 bg-slate-50 px-3 py-3 text-right font-semibold sm:px-5 dark:border-white/5 dark:bg-[#0a0f1e]">
                       {tab === "SHELF" ? "Items" : "Sources"}
                     </th>
                   </tr>
@@ -247,7 +250,7 @@ export default function ProductionManagement() {
                           item.is_suspended ? "opacity-50" : ""
                         }`}
                       >
-                        <td className="sticky left-0 z-10 min-w-52 bg-white px-5 py-3 dark:bg-[#0a0f1e]">
+                        <td className="sticky left-0 z-10 min-w-40 bg-white px-3 py-3 sm:min-w-52 sm:px-5 dark:bg-[#0a0f1e]">
                           <Link
                             to={`${base}/production-management/${
                               tab === "SHELF" ? "shelf" : "counter"
@@ -300,7 +303,7 @@ export default function ProductionManagement() {
                             </td>
                           );
                         })}
-                        <td className="px-5 py-3 text-right font-display font-bold tabular-nums">
+                        <td className="px-3 py-3 text-right font-display font-bold tabular-nums sm:px-5">
                           {count}
                         </td>
                       </tr>
@@ -314,8 +317,15 @@ export default function ProductionManagement() {
 
         {/* Production activity */}
         <Card className="mt-6 overflow-hidden">
-          <div className="flex items-center justify-between border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
-            <h3 className="font-display font-semibold">Production activity</h3>
+          <div className="flex items-center justify-between border-b border-slate-200/80 px-4 py-4 sm:px-5 dark:border-white/5">
+            <div>
+              <h3 className="font-display font-semibold">
+                Production activity
+              </h3>
+              <p className="mt-1 text-[11px] font-medium text-amber-600/80 sm:hidden dark:text-amber-400/80">
+                Swipe sideways to view all columns
+              </p>
+            </div>
             <Badge tone="amber">{moves.length}</Badge>
           </div>
 

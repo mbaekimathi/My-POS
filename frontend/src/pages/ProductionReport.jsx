@@ -172,7 +172,7 @@ export default function ProductionReport() {
             </div>
 
             <Card className="overflow-hidden">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 px-4 py-4 sm:px-5 dark:border-white/5">
                 <div>
                   <h3 className="font-display font-semibold">
                     {isShelf
@@ -183,6 +183,9 @@ export default function ProductionReport() {
                     Total = opening + traded in + produced · Live balance =
                     total − usage − sales · Variation = live balance vs actual
                     closing stock.
+                  </p>
+                  <p className="mt-1 text-[11px] font-medium text-amber-600/80 sm:hidden dark:text-amber-400/80">
+                    Swipe sideways to view all columns
                   </p>
                 </div>
                 <Badge tone="amber">{visible.length}</Badge>
@@ -196,7 +199,7 @@ export default function ProductionReport() {
                   <table className="w-full min-w-[52rem] text-left text-sm">
                     <thead>
                       <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
-                        <th className="sticky left-0 top-0 z-30 min-w-52 border-b border-slate-200/80 bg-slate-50 px-5 py-3.5 font-semibold dark:border-white/5 dark:bg-[#0a0f1e]">
+                        <th className="sticky left-0 top-0 z-30 min-w-40 border-b border-slate-200/80 bg-slate-50 px-3 py-3.5 font-semibold sm:min-w-52 sm:px-5 dark:border-white/5 dark:bg-[#0a0f1e]">
                           Item
                         </th>
                         <th className="sticky top-0 z-20 border-b border-slate-200/80 bg-slate-50 px-3 py-3.5 font-semibold dark:border-white/5 dark:bg-[#0a0f1e]">
@@ -220,7 +223,7 @@ export default function ProductionReport() {
                         <th className="sticky top-0 z-20 border-b border-slate-200/80 bg-slate-50 px-3 py-3.5 text-right font-semibold dark:border-white/5 dark:bg-[#0a0f1e]">
                           Variation
                         </th>
-                        <th className="sticky top-0 z-20 border-b border-slate-200/80 bg-slate-50 px-5 py-3.5 text-right font-semibold dark:border-white/5 dark:bg-[#0a0f1e]">
+                        <th className="sticky top-0 z-20 border-b border-slate-200/80 bg-slate-50 px-3 py-3.5 text-right font-semibold sm:px-5 dark:border-white/5 dark:bg-[#0a0f1e]">
                           Closing
                         </th>
                       </tr>
@@ -233,7 +236,7 @@ export default function ProductionReport() {
                             r.is_suspended ? "opacity-50" : ""
                           }`}
                         >
-                          <td className="sticky left-0 z-10 min-w-52 bg-white px-5 py-3 dark:bg-[#0a0f1e]">
+                          <td className="sticky left-0 z-10 min-w-40 bg-white px-3 py-3 sm:min-w-52 sm:px-5 dark:bg-[#0a0f1e]">
                             <Link
                               to={`${base}/production-management/${
                                 isShelf ? "shelf" : "counter"
@@ -294,7 +297,7 @@ export default function ProductionReport() {
                               </span>
                             )}
                           </td>
-                          <td className="px-5 py-3 text-right font-display font-bold tabular-nums">
+                          <td className="px-3 py-3 text-right font-display font-bold tabular-nums sm:px-5">
                             {r.closing === null ? (
                               <span className="text-xs font-normal text-slate-400">
                                 NOT TRACKED
