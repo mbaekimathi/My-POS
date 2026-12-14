@@ -19,6 +19,7 @@ import {
   paymentDetailText,
   posSettingsOf,
 } from "../lib/posSettings";
+import { printReceipt } from "../lib/printer";
 import {
   ALL_MODE_KEYS,
   MOBILE_MODES,
@@ -253,8 +254,6 @@ export default function ReceiptDetailModal({ saleId, onClose, onChanged }) {
 
   if (!saleId) return null;
 
-  const dashed = "border-t border-dashed border-slate-300";
-
   const stamp = sale?.is_cancelled
     ? { label: "CANCELLED", cls: "border-rose-500/70 text-rose-600/80" }
     : payable
@@ -305,7 +304,7 @@ export default function ReceiptDetailModal({ saleId, onClose, onChanged }) {
               <Zigzag />
               <div
                 id="pos-receipt"
-                className={`scroll-slim relative max-h-[62vh] overflow-y-auto bg-white px-6 py-5 font-mono text-[13px] leading-relaxed text-slate-800 shadow-2xl ${
+                className={`scroll-slim relative max-h-[62vh] overflow-y-auto bg-white px-5 py-4 font-sans text-[13px] leading-snug text-slate-900 shadow-2xl ${
                   bcfg.printer.paper === "58" ? "receipt-58" : ""
                 }`}
               >
@@ -318,220 +317,260 @@ export default function ReceiptDetailModal({ saleId, onClose, onChanged }) {
                   </div>
                 )}
 
-                <p className="text-center text-[10px] font-bold tracking-[0.35em] text-slate-400">
+                <p className="text-center text-[10px] font-extrabold tracking-[0.35em] text-slate-400">
                   REPRINTED
                 </p>
-                <div className="mt-1.5 text-center">
-                  <span className="mx-auto mb-1.5 flex h-9 w-9 items-center justify-center rounded-xl bg-slate-900 text-white">
-                    <ReceiptText className="h-4.5 w-4.5" />
+                <div className="mt-1 text-center">
+                  <span className="mx-auto mb-1 flex h-8 w-8 items-center justify-center rounded-xl bg-slate-900 text-white">
+                    <ReceiptText className="h-4 w-4" />
                   </span>
-                  <p className="text-base font-bold uppercase tracking-wide">
+                  <p className="text-lg font-extrabold uppercase leading-tight tracking-wide">
                     {branch?.name ?? sale.branch_name ?? "Branch"}
                   </p>
-                  {branch?.location && rc.show_location && (
-                    <p className="text-[11px] uppercase">
-                      {branch.location}
+                  {[
+                    branch?.location && rc.show_location
+                      ? branch.location
+                      : null,
+                    branch?.contact && rc.show_contact
+                      ? branch.contact
+                      : null,
+                    branch?.email && rc.show_email ? branch.email : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ") && (
+                    <p className="mt-0.5 text-[11px] font-semibold uppercase leading-snug">
+                      {[
+                        branch?.location && rc.show_location
+                          ? branch.location
+                          : null,
+                        branch?.contact && rc.show_contact
+                          ? branch.contact
+                          : null,
+                        branch?.email && rc.show_email
+                          ? branch.email
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
                     </p>
-                  )}
-                  {branch?.contact && rc.show_contact && (
-                    <p className="text-[11px]">{branch.contact}</p>
-                  )}
-                  {branch?.email && rc.show_email && (
-                    <p className="text-[11px]">{branch.email}</p>
                   )}
                 </div>
-                <div className={`my-3 ${dashed}`} />
-                <p className="text-center text-sm font-bold tracking-[0.2em]">
+                <p className="mt-2 bg-slate-900 py-1 text-center text-[12px] font-extrabold uppercase tracking-[0.25em] text-white">
                   {KIND_TITLES[sale.kind] ?? "RECEIPT"}
                 </p>
-                <div className={`my-3 ${dashed}`} />
-                <div className="space-y-0.5 text-xs">
-                  <p>
-                    <span className="text-slate-500">No:</span>{" "}
-                    <span className="font-bold">{sale.receipt_no}</span>
-                  </p>
-                  <p>
-                    <span className="text-slate-500">Date:</span>{" "}
-                    {fmtDT(sale.created_at)}
-                  </p>
+                <div className="mt-2 space-y-px text-[11px]">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="shrink-0 font-bold uppercase text-slate-500">
+                      No
+                    </span>
+                    <span className="font-extrabold">{sale.receipt_no}</span>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="shrink-0 font-bold uppercase text-slate-500">
+                      Date
+                    </span>
+                    <span className="font-semibold">
+                      {fmtDT(sale.created_at)}
+                    </span>
+                  </div>
                   {sale.client_name && (
-                    <p>
-                      <span className="text-slate-500">Client:</span>{" "}
-                      {sale.client_name}
-                    </p>
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="shrink-0 font-bold uppercase text-slate-500">
+                        Client
+                      </span>
+                      <span className="font-semibold">
+                        {sale.client_name}
+                      </span>
+                    </div>
                   )}
                   {sale.client_phone && (
-                    <p>
-                      <span className="text-slate-500">Phone:</span>{" "}
-                      {sale.client_phone}
-                    </p>
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="shrink-0 font-bold uppercase text-slate-500">
+                        Phone
+                      </span>
+                      <span className="font-semibold">
+                        {sale.client_phone}
+                      </span>
+                    </div>
                   )}
                   {sale.served_by_name && rc.show_served_by && (
-                    <p>
-                      <span className="text-slate-500">Served by:</span>{" "}
-                      {sale.served_by_name}
-                    </p>
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="shrink-0 font-bold uppercase text-slate-500">
+                        Served by
+                      </span>
+                      <span className="font-semibold">
+                        {sale.served_by_name}
+                      </span>
+                    </div>
                   )}
                   {sale.is_confirmed && (
-                    <p>
-                      <span className="text-slate-500">Confirmed:</span>{" "}
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="shrink-0 font-bold uppercase text-emerald-600">
+                        Confirmed
+                      </span>
                       <span className="font-bold text-emerald-600">
                         {fmtDT(sale.confirmed_at)}
                         {sale.confirmed_by_name
                           ? ` · ${sale.confirmed_by_name}`
                           : ""}
                       </span>
-                    </p>
+                    </div>
                   )}
                 </div>
-                <div className={`my-3 ${dashed}`} />
-                <table className="w-full text-xs">
+                <table className="mt-2 w-full text-[11px]">
                   <thead>
-                    <tr className="text-left uppercase text-slate-500">
-                      <th className="pb-1 font-semibold">Item</th>
-                      <th className="pb-1 text-right font-semibold">Qty</th>
-                      <th className="pb-1 text-right font-semibold">
+                    <tr className="border-b-2 border-slate-900 text-left uppercase">
+                      <th className="py-0.5 font-extrabold">Item</th>
+                      <th className="py-0.5 text-right font-extrabold">
+                        Qty
+                      </th>
+                      <th className="py-0.5 text-right font-extrabold">
                         Total
                       </th>
                     </tr>
                   </thead>
                   <tbody>
                     {sale.lines.map((l) => (
-                      <tr key={l.id} className="align-top">
-                        <td className="py-1 pr-2">
-                          <p className="font-semibold">{l.item_name}</p>
-                          <p className="text-slate-500">
+                      <tr
+                        key={l.id}
+                        className="border-b border-slate-200 align-top"
+                      >
+                        <td className="py-1 pr-1.5">
+                          <p className="font-bold leading-tight">
+                            {l.item_name}
+                          </p>
+                          <p className="font-medium text-slate-600">
                             {fmtNum(l.qty)} {l.unit_of_measure} x{" "}
                             {fmtMoney(l.unit_price)}
                           </p>
                           {l.serials?.length > 0 && (
-                            <p className="text-slate-500">
+                            <p className="font-medium text-slate-600">
                               S/N: {l.serials.join(", ")}
                             </p>
                           )}
                         </td>
-                        <td className="py-1 text-right tabular-nums">
+                        <td className="py-1 text-right font-semibold tabular-nums">
                           {fmtNum(l.qty)}
                         </td>
-                        <td className="py-1 text-right font-semibold tabular-nums">
+                        <td className="py-1 text-right font-bold tabular-nums">
                           {fmtMoney(l.line_total)}
                         </td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
-                <div className={`my-3 ${dashed}`} />
-                <div className="flex items-baseline justify-between">
-                  <span className="text-sm font-bold">TOTAL</span>
-                  <span className="text-base font-bold tabular-nums">
-                    {fmtMoney(sale.total)}
-                  </span>
-                </div>
-                {payable && (
-                  <div className="mt-1 space-y-0.5 text-xs">
-                    <div className="flex items-baseline justify-between">
-                      <span className="font-semibold text-slate-500">
-                        PAID
-                      </span>
-                      <span className="font-bold tabular-nums">
-                        {fmtMoney(sale.amount_paid)}
-                      </span>
-                    </div>
-                    <div className="flex items-baseline justify-between">
-                      <span className="font-semibold text-slate-500">
-                        BALANCE
-                      </span>
-                      <span className="font-bold tabular-nums">
-                        {fmtMoney(sale.balance)}
-                      </span>
-                    </div>
+                <div className="mt-1.5 border-t-2 border-slate-900 pt-1">
+                  <div className="flex items-baseline justify-between">
+                    <span className="text-[13px] font-extrabold uppercase tracking-widest">
+                      Total
+                    </span>
+                    <span className="text-lg font-extrabold tabular-nums">
+                      {fmtMoney(sale.total)}
+                    </span>
                   </div>
-                )}
+                  {payable && (
+                    <div className="mt-0.5 space-y-px text-[11px]">
+                      <div className="flex items-baseline justify-between">
+                        <span className="font-bold uppercase text-slate-500">
+                          Paid
+                        </span>
+                        <span className="font-bold tabular-nums">
+                          {fmtMoney(sale.amount_paid)}
+                        </span>
+                      </div>
+                      <div className="flex items-baseline justify-between">
+                        <span className="font-bold uppercase text-slate-500">
+                          Balance
+                        </span>
+                        <span className="font-bold tabular-nums">
+                          {fmtMoney(sale.balance)}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </div>
                 {sale.payments?.length > 0 && (
-                  <>
-                    <div className={`my-3 ${dashed}`} />
-                    <p className="mb-1 text-[10px] font-bold uppercase tracking-widest text-slate-400">
+                  <div className="mt-1.5 border-t border-dashed border-slate-400 pt-1.5">
+                    <p className="mb-0.5 text-[10px] font-extrabold uppercase tracking-widest text-slate-500">
                       Payments
                     </p>
-                    <div className="space-y-1 text-xs">
+                    <div className="space-y-0.5 text-[11px]">
                       {sale.payments.map((p) => (
                         <div
                           key={p.id}
                           className="flex items-baseline justify-between gap-2"
                         >
-                          <span className="min-w-0">
+                          <span className="min-w-0 font-semibold">
                             {MODE_LABELS[p.mode] ?? p.mode}
                             {p.mpesa_code && (
-                              <span className="text-slate-500">
+                              <span className="font-medium text-slate-500">
                                 {" "}
                                 · {p.mpesa_code}
                               </span>
                             )}
                           </span>
-                          <span className="shrink-0 font-semibold tabular-nums">
+                          <span className="shrink-0 font-bold tabular-nums">
                             {fmtMoney(p.amount)}
                           </span>
                         </div>
                       ))}
                     </div>
-                  </>
+                  </div>
                 )}
                 {sale.is_cancelled && (
-                  <>
-                    <div className={`my-3 ${dashed}`} />
-                    <p className="text-center text-xs font-bold text-rose-600">
+                  <div className="mt-1.5 border-t border-dashed border-slate-400 pt-1.5">
+                    <p className="text-center text-[11px] font-extrabold text-rose-600">
                       * CANCELLED {fmtDT(sale.cancelled_at)}
                       {sale.cancelled_by_name
                         ? ` · ${sale.cancelled_by_name}`
                         : ""}{" "}
                       *
                     </p>
-                    <p className="text-center text-[10px] text-slate-500">
+                    <p className="text-center text-[10px] font-medium text-slate-500">
                       Stock restored
                       {Number(sale.amount_paid) > 0 &&
                         ` · ${fmtNum(sale.amount_paid)} returned`}
                     </p>
-                  </>
+                  </div>
                 )}
                 {rc.qr_enabled && rc.website && (
-                  <div className="py-1">
+                  <div className="pt-1.5">
                     <QRCodeSVG
                       value={rc.website}
-                      size={72}
+                      size={64}
                       className="mx-auto block"
                     />
-                    <p className="mt-1 break-all text-center text-[10px] text-slate-500">
+                    <p className="mt-1 break-all text-center text-[10px] font-medium text-slate-500">
                       {rc.website}
                     </p>
                   </div>
                 )}
-                <div className={`my-3 ${dashed}`} />
-                <Barcode
-                  value={sale.verification_code || sale.receipt_no}
-                  height={36}
-                />
-                <p className="mt-1 text-center text-xs font-bold tracking-[0.4em]">
-                  {sale.receipt_no}
-                </p>
-                <div className="mt-2 space-y-0.5 text-center text-xs">
+                <div className="mt-2 border-t-2 border-slate-900 pt-1.5">
+                  <Barcode
+                    value={sale.verification_code || sale.receipt_no}
+                    height={34}
+                  />
+                  <p className="mt-1 text-center text-[11px] font-extrabold tracking-[0.4em]">
+                    {sale.receipt_no}
+                  </p>
+                </div>
+                <div className="mt-1.5 space-y-0.5 text-center text-[11px]">
                   {sale.kind === "QUOTATION" && (
-                    <p className="font-semibold">
+                    <p className="font-bold">
                       * This is a quotation, not an invoice *
                     </p>
                   )}
                   {sale.kind === "CREDIT" &&
                     !sale.is_cancelled &&
                     (balance > 0 ? (
-                      <p className="font-semibold">
+                      <p className="font-bold">
                         * Goods taken on credit — payment pending *
                       </p>
                     ) : (
-                      <p className="font-semibold">
-                        * Credit paid in full *
-                      </p>
+                      <p className="font-bold">* Credit paid in full *</p>
                     ))}
                   {rc.footer && (
-                    <p className="pt-1 font-semibold">{rc.footer}</p>
+                    <p className="pt-0.5 font-bold">{rc.footer}</p>
                   )}
                 </div>
               </div>
@@ -542,7 +581,7 @@ export default function ReceiptDetailModal({ saleId, onClose, onChanged }) {
                 <div className="flex gap-2.5">
                   <Button
                     className="flex-1"
-                    onClick={() => window.print()}
+                    onClick={printReceipt}
                   >
                     <Printer className="h-4 w-4" />
                     Print

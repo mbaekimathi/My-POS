@@ -54,7 +54,11 @@ import {
   posSettingsOf,
   posThemeOf,
 } from "../lib/posSettings";
-import { autoConnectPrinters, printSaleTicket } from "../lib/printer";
+import {
+  autoConnectPrinters,
+  printReceipt,
+  printSaleTicket,
+} from "../lib/printer";
 
 const fmtMoney = (v) =>
   Number(v).toLocaleString(undefined, {
@@ -370,7 +374,7 @@ export default function BranchDashboard() {
       cfg.receipt,
       payThrough
     ).then((sent) => {
-      if (!sent) window.print();
+      if (!sent) printReceipt();
     });
 
   const openSettings = async () => {

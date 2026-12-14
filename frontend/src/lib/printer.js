@@ -426,3 +426,33 @@ export async function testPrint(printerCfg, details) {
   const bytes = buildTestTicket(details, COLS[printerCfg?.paper] ?? COLS[80]);
   return printTicket(printerCfg, bytes);
 }
+
+/* ---------- browser print (system dialog) ---------- */
+
+// Fit the printed page to the receipt's real height so the browser
+// doesn't force a full 297mm sheet for a short sale. Injects a @page
+// rule sized to #pos-receipt right before printing; the named
+// receipt-80/58 pages in index.css stay as the fallback. The element
+// is measured at its real print width/padding since it renders wider
+// on screen.
+export function printReceipt() {
+  const el = document.getElementById("pos-receipt");
+  if (el) {
+    const paper = el.classList.contains("receipt-58") ? 58 : 80;
+    const w = el.style.width;
+    const p = el.style.padding;
+    el.style.width = `${paper}mm`;
+    el.style.padding = paper === 58 ? "3mm 2mm" : "4mm 3mm";
+    const height = (el.scrollHeight * 25.4) / 96 + 6;
+    el.style.width = w;
+    el.style.padding = p;
+    let tag = document.getElementById("receipt-page-style");
+    if (!tag) {
+      tag = document.createElement("style");
+      tag.id = "receipt-page-style";
+      document.head.appendChild(tag);
+    }
+    tag.textContent = `@page receipt-${paper} { size: ${paper}mm ${height.toFixed(1)}mm; }`;
+  }
+  window.print();
+}

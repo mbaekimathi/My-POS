@@ -7,6 +7,7 @@ import {
   RECEIPT_COPIES,
   receiptCopiesOf,
 } from "../lib/posSettings";
+import { printReceipt } from "../lib/printer";
 import Barcode from "./Barcode";
 import CodePromptModal from "./CodePromptModal";
 import { Button } from "./ui";
@@ -34,125 +35,133 @@ function ReceiptCopy({ sale, branch, rc, copy, label, reprinted, payThrough }) {
   const minimal = copy === "staff";
   const paid = Number(sale.amount_paid ?? 0);
   const balance = Number(sale.balance ?? sale.total);
-  const dashed = "border-t border-dashed border-slate-300";
+  const contact = [
+    branch?.location && rc.show_location ? branch.location : null,
+    branch?.contact && rc.show_contact ? branch.contact : null,
+    branch?.email && rc.show_email ? branch.email : null,
+  ].filter(Boolean);
+  const metaLabel = "shrink-0 font-bold uppercase text-slate-500";
+  const metaRow = "flex items-baseline justify-between gap-2";
   return (
     <div style={minimal ? { zoom: 0.8 } : undefined}>
       {reprinted && (
-        <p className="pb-2 text-center text-sm font-bold tracking-[0.3em]">
+        <p className="pb-1.5 text-center text-xs font-extrabold tracking-[0.3em]">
           *** REPRINTED ***
         </p>
       )}
       {label && (
-        <p className="pb-2 text-center text-xs font-bold tracking-[0.3em]">
+        <p className="pb-1.5 text-center text-[11px] font-extrabold tracking-[0.3em]">
           — {label} —
         </p>
       )}
       {sale.is_cancelled && (
-        <p className="pb-2 text-center text-sm font-bold tracking-[0.3em] text-rose-600">
+        <p className="pb-1.5 text-center text-xs font-extrabold tracking-[0.3em] text-rose-600">
           *** CANCELLED ***
         </p>
       )}
       <div className="text-center">
-        <p className="text-base font-bold uppercase tracking-wide">
+        <p className="text-lg font-extrabold uppercase leading-tight tracking-wide">
           {branch?.name ?? "Branch"}
         </p>
-        {branch?.location && rc.show_location && (
-          <p className="text-xs uppercase">{branch.location}</p>
-        )}
-        {branch?.contact && rc.show_contact && (
-          <p className="text-xs">{branch.contact}</p>
-        )}
-        {branch?.email && rc.show_email && (
-          <p className="text-xs">{branch.email}</p>
+        {contact.length > 0 && (
+          <p className="mt-0.5 text-[11px] font-semibold uppercase leading-snug">
+            {contact.join(" · ")}
+          </p>
         )}
       </div>
-      <div className={`my-3 ${dashed}`} />
-      <p className="text-center text-sm font-bold tracking-[0.2em]">
+      <p className="mt-2 bg-slate-900 py-1 text-center text-[12px] font-extrabold uppercase tracking-[0.25em] text-white">
         {KIND_TITLES[sale.kind] ?? "RECEIPT"}
       </p>
-      <div className={`my-3 ${dashed}`} />
-      <div className="space-y-0.5 text-xs">
-        <p>
-          <span className="text-slate-500">No:</span>{" "}
-          <span className="font-bold">{sale.receipt_no}</span>
-        </p>
-        <p>
-          <span className="text-slate-500">Date:</span>{" "}
-          {new Date(sale.created_at).toLocaleString()}
-        </p>
+      <div className="mt-2 space-y-px text-[11px]">
+        <div className={metaRow}>
+          <span className={metaLabel}>No</span>
+          <span className="font-extrabold">{sale.receipt_no}</span>
+        </div>
+        <div className={metaRow}>
+          <span className={metaLabel}>Date</span>
+          <span className="font-semibold">
+            {new Date(sale.created_at).toLocaleString()}
+          </span>
+        </div>
         {sale.client_name && (
-          <p>
-            <span className="text-slate-500">Client:</span>{" "}
-            {sale.client_name}
-          </p>
+          <div className={metaRow}>
+            <span className={metaLabel}>Client</span>
+            <span className="font-semibold">{sale.client_name}</span>
+          </div>
         )}
         {sale.client_phone && (
-          <p>
-            <span className="text-slate-500">Phone:</span>{" "}
-            {sale.client_phone}
-          </p>
+          <div className={metaRow}>
+            <span className={metaLabel}>Phone</span>
+            <span className="font-semibold">{sale.client_phone}</span>
+          </div>
         )}
         {sale.is_cancelled && (
           <>
-            <p>
-              <span className="text-slate-500">Cancelled:</span>{" "}
+            <div className={metaRow}>
+              <span className="shrink-0 font-bold uppercase text-rose-500">
+                Cancelled
+              </span>
               <span className="font-bold text-rose-600">
                 {new Date(sale.cancelled_at).toLocaleString()}
               </span>
-            </p>
-            <p>
-              <span className="text-slate-500">Cancelled by:</span>{" "}
+            </div>
+            <div className={metaRow}>
+              <span className="shrink-0 font-bold uppercase text-rose-500">
+                By
+              </span>
               <span className="font-bold text-rose-600">
                 {sale.cancelled_by_name ?? "—"}
               </span>
-            </p>
+            </div>
           </>
         )}
         {sale.is_confirmed && (
-          <p>
-            <span className="text-slate-500">Confirmed:</span>{" "}
+          <div className={metaRow}>
+            <span className="shrink-0 font-bold uppercase text-emerald-600">
+              Confirmed
+            </span>
             <span className="font-bold text-emerald-600">
               {new Date(sale.confirmed_at).toLocaleString()}
-              {sale.confirmed_by_name
-                ? ` · ${sale.confirmed_by_name}`
-                : ""}
+              {sale.confirmed_by_name ? ` · ${sale.confirmed_by_name}` : ""}
             </span>
-          </p>
+          </div>
         )}
       </div>
-      <div className={`my-3 ${dashed}`} />
-      <table className="w-full text-xs">
+      <table className="mt-2 w-full text-[11px]">
         <thead>
-          <tr className="text-left uppercase text-slate-500">
-            <th className="pb-1 font-semibold">Item</th>
-            <th className="pb-1 text-right font-semibold">Qty</th>
+          <tr className="border-b-2 border-slate-900 text-left uppercase">
+            <th className="py-0.5 font-extrabold">Item</th>
+            <th className="py-0.5 text-right font-extrabold">Qty</th>
             {!minimal && (
-              <th className="pb-1 text-right font-semibold">Total</th>
+              <th className="py-0.5 text-right font-extrabold">Total</th>
             )}
           </tr>
         </thead>
         <tbody>
           {sale.lines.map((l) => (
-            <tr key={l.id} className="align-top">
-              <td className="py-1 pr-2">
-                <p className="font-semibold">{l.item_name}</p>
+            <tr
+              key={l.id}
+              className="border-b border-slate-200 align-top"
+            >
+              <td className="py-1 pr-1.5">
+                <p className="font-bold leading-tight">{l.item_name}</p>
                 {!minimal && (
-                  <p className="text-slate-500">
+                  <p className="font-medium text-slate-600">
                     {fmtNum(l.qty)} {l.unit_of_measure} x{" "}
                     {fmtMoney(l.unit_price)}
                   </p>
                 )}
                 {l.serials?.length > 0 && (
-                  <p className="text-slate-500">
+                  <p className="font-medium text-slate-600">
                     S/N: {l.serials.join(", ")}
                   </p>
                 )}
               </td>
-              <td className="py-1 text-right tabular-nums">
+              <td className="py-1 text-right font-semibold tabular-nums">
                 {fmtNum(l.qty)} {minimal ? l.unit_of_measure : ""}
               </td>
               {!minimal && (
-                <td className="py-1 text-right font-semibold tabular-nums">
+                <td className="py-1 text-right font-bold tabular-nums">
                   {fmtMoney(l.line_total)}
                 </td>
               )}
@@ -160,85 +169,93 @@ function ReceiptCopy({ sale, branch, rc, copy, label, reprinted, payThrough }) {
           ))}
         </tbody>
       </table>
-      <div className={`my-3 ${dashed}`} />
-      {!minimal && (
-        <>
+      {!minimal ? (
+        <div className="mt-1.5 border-t-2 border-slate-900 pt-1">
           <div className="flex items-baseline justify-between">
-            <span className="text-sm font-bold">TOTAL</span>
-            <span className="text-base font-bold tabular-nums">
+            <span className="text-[13px] font-extrabold uppercase tracking-widest">
+              Total
+            </span>
+            <span className="text-lg font-extrabold tabular-nums">
               {fmtMoney(sale.total)}
             </span>
           </div>
           {paid > 0 && (
-            <div className="mt-1 space-y-0.5 text-xs">
+            <div className="mt-0.5 space-y-px text-[11px]">
               <div className="flex items-baseline justify-between">
-                <span className="font-semibold text-slate-500">PAID</span>
+                <span className="font-bold uppercase text-slate-500">
+                  Paid
+                </span>
                 <span className="font-bold tabular-nums">
                   {fmtMoney(sale.amount_paid)}
                 </span>
               </div>
               <div className="flex items-baseline justify-between">
-                <span className="font-semibold text-slate-500">BALANCE</span>
+                <span className="font-bold uppercase text-slate-500">
+                  Balance
+                </span>
                 <span className="font-bold tabular-nums">
                   {fmtMoney(sale.balance)}
                 </span>
               </div>
             </div>
           )}
-          <div className={`my-3 ${dashed}`} />
-        </>
+        </div>
+      ) : (
+        <div className="my-2 border-t border-dashed border-slate-400" />
       )}
-      <div className="space-y-0.5 text-center text-xs">
+      <div className="mt-2 space-y-0.5 text-center text-[11px]">
         {sale.served_by_name && rc.show_served_by && (
-          <p>Served by: {sale.served_by_name}</p>
+          <p className="font-medium">
+            Served by: {sale.served_by_name}
+          </p>
         )}
         {sale.kind === "QUOTATION" && (
-          <p className="font-semibold">
-            * This is a quotation, not an invoice *
-          </p>
+          <p className="font-bold">* This is a quotation, not an invoice *</p>
         )}
         {!minimal &&
           sale.kind === "CREDIT" &&
           !sale.is_cancelled &&
           (balance > 0 ? (
-            <p className="font-semibold">
+            <p className="font-bold">
               * Goods taken on credit — payment pending *
             </p>
           ) : (
-            <p className="font-semibold">* Credit paid in full *</p>
+            <p className="font-bold">* Credit paid in full *</p>
           ))}
         {!minimal &&
           balance > 0 &&
           !sale.is_cancelled &&
           payThrough.length > 0 && (
             <div className="pt-1">
-              <p className="font-semibold">Pay through:</p>
+              <p className="font-bold">Pay through:</p>
               {payThrough.map((line) => (
-                <p key={line}>{line}</p>
+                <p key={line} className="font-medium">
+                  {line}
+                </p>
               ))}
             </div>
           )}
         {!minimal && rc.qr_enabled && rc.website && (
-          <div className="pt-2">
+          <div className="pt-1.5">
             <QRCodeSVG
               value={rc.website}
-              size={72}
+              size={64}
               className="mx-auto block"
             />
-            <p className="mt-1 break-all text-[10px] text-slate-500">
+            <p className="mt-1 break-all text-[10px] font-medium text-slate-500">
               {rc.website}
             </p>
           </div>
         )}
         {rc.barcode_enabled && sale.verification_code && (
-          <div className="pt-2">
-            <Barcode value={sale.verification_code} height={36} />
-            <p className="mt-1 text-[10px] font-bold tracking-[0.2em] text-slate-500">
+          <div className="pt-1.5">
+            <Barcode value={sale.verification_code} height={34} />
+            <p className="mt-1 text-[10px] font-extrabold tracking-[0.2em]">
               SCAN TO CONFIRM · {sale.receipt_no}
             </p>
           </div>
         )}
-        {rc.footer && <p className="pt-1 font-semibold">{rc.footer}</p>}
+        {rc.footer && <p className="pt-0.5 font-bold">{rc.footer}</p>}
       </div>
     </div>
   );
@@ -261,7 +278,7 @@ export default function ReceiptModal({
 }) {
   const [confirmCancel, setConfirmCancel] = useState(false);
   const rc = { ...DEFAULT_POS_SETTINGS.receipt, ...(settings ?? {}) };
-  const doPrint = onPrint ?? (() => window.print());
+  const doPrint = onPrint ?? printReceipt;
 
   useEffect(() => {
     if (!sale || !autoPrint) return;
@@ -288,14 +305,14 @@ export default function ReceiptModal({
       <div className="relative w-full max-w-sm animate-menu-pop">
         <div
           id="pos-receipt"
-          className={`scroll-slim max-h-[80vh] overflow-y-auto rounded-lg bg-white px-6 py-6 font-mono text-[13px] leading-relaxed text-slate-800 shadow-2xl ${
+          className={`scroll-slim max-h-[80vh] overflow-y-auto rounded-lg bg-white px-5 py-5 font-sans text-[13px] leading-snug text-slate-900 shadow-2xl ${
             paper === "58" ? "receipt-58" : ""
           }`}
         >
           {copies.map((copy, i) => (
             <div key={copy}>
               {i > 0 && (
-                <div className="my-4 border-t-2 border-dashed border-slate-300" />
+                <div className="my-3 border-t-2 border-dashed border-slate-400" />
               )}
               <ReceiptCopy
                 sale={sale}

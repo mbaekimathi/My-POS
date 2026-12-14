@@ -32,7 +32,11 @@ import {
   paymentDetailText,
   posSettingsOf,
 } from "../lib/posSettings";
-import { autoConnectPrinters, printSaleTicket } from "../lib/printer";
+import {
+  autoConnectPrinters,
+  printReceipt,
+  printSaleTicket,
+} from "../lib/printer";
 import { KIND_TONES, PaymentStatusBadge } from "../components/receiptMeta";
 
 const PAGE = 100;
@@ -148,7 +152,7 @@ export default function BranchReceipts() {
       payThrough
     ).then(
       (sent) => {
-        if (!sent) window.print();
+        if (!sent) printReceipt();
       }
     );
   };
