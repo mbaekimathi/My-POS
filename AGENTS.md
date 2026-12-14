@@ -213,17 +213,24 @@ matrix + `TillCloseModal` channels).
 Counter items can be defined as **combinations**: `ItemComponent` rows
 (combo FK → component `StoreItem` + `portions`) hang off a `StoreItem`
 created with `unit_of_measure="COMBO"`, `for_sale=True` and
-`track_stock=False` — it sells at the POS like any item but has no
-stock of its own. `components` is a read/write nested field on
-`StoreItemSerializer` (`[{item, portions}]`; components must be
-same-section, non-suspended, non-serial-tracked, non-combo). Selling a
-combo deducts `qty × portions` from each stock-tracked component
-(`STOCK_OUT` movement `POS … (combo name)`), with the recipe snapshotted
-onto `SaleLine.components`; receipt cancellation restores component
-stock from that snapshot. Frontend: `components/ComboFormModal.jsx`,
-opened from the "New Combination" sidebar link on
-`/{role}/store-management/counter-items` (the pencil on a combo row
-opens it for editing).
+`track_stock=True` — the combo tracks its own stock like any tracked
+item, so at `stock_qty` 0 it shows OUT OF STOCK at the POS and cannot
+be sold (serial tracking is blocked on combos). `components` is a
+read/write nested field on `StoreItemSerializer` (`[{item, portions}]`;
+components must be same-section, non-suspended, non-serial-tracked,
+non-combo). Selling a combo deducts `qty` from the combo's own stock
+AND `qty × portions` from each stock-tracked component (`STOCK_OUT`
+movements `POS …` and `POS … (combo name)`); component stock is allowed
+to go 0/negative — it never blocks a sale. The recipe is snapshotted
+onto `SaleLine.components`; receipt cancellation restores the combo
+stock and component stock from that snapshot. Migration
+`inventory/0017` flipped existing combos to `track_stock=True` with
+`stock_qty=0` — stock them in from the Stock page before they sell.
+Frontend: `components/ComboFormModal.jsx`, opened from the "New
+Combination" sidebar link on `/{role}/store-management/counter-items`
+(the pencil on a combo row opens it for editing); combos show the same
+stock-tracking toggle as other items in `ItemManagement.jsx` and are
+included in the bulk `/items/track-stock/` toggle.
 
 Receipts: the POS sidebar "Receipts" link opens
 `/{role}/my-branches/:branchId/receipts` (public variant

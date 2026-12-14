@@ -104,7 +104,7 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
     setModalOpen(true);
   };
 
-  const trackable = items.filter((i) => !i.components?.length);
+  const trackable = items;
   const allTracked =
     trackable.length > 0 && trackable.every((i) => i.track_stock);
 
@@ -262,37 +262,29 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
       </p>
     ) : null;
 
-  const trackSwitch = (item) =>
-    item.components?.length ? (
+  const trackSwitch = (item) => (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={item.track_stock}
+      aria-label={`Stock tracking for ${item.name}`}
+      onClick={() => setCodeAction({ kind: "track", item })}
+      title={`Stock tracking ${item.track_stock ? "on" : "off"}${
+        item.updated_by_name
+          ? ` — last changed by ${item.updated_by_name}`
+          : ""
+      }`}
+      className={`relative mx-auto block h-5 w-9 rounded-full transition-colors duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+        item.track_stock ? "bg-indigo-600" : "bg-slate-300 dark:bg-white/15"
+      }`}
+    >
       <span
-        className="text-xs text-slate-300 dark:text-slate-600"
-        title="Combinations track component stock"
-      >
-        —
-      </span>
-    ) : (
-      <button
-        type="button"
-        role="switch"
-        aria-checked={item.track_stock}
-        aria-label={`Stock tracking for ${item.name}`}
-        onClick={() => setCodeAction({ kind: "track", item })}
-        title={`Stock tracking ${item.track_stock ? "on" : "off"}${
-          item.updated_by_name
-            ? ` — last changed by ${item.updated_by_name}`
-            : ""
+        className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all duration-200 ${
+          item.track_stock ? "left-[1.125rem]" : "left-0.5"
         }`}
-        className={`relative mx-auto block h-5 w-9 rounded-full transition-colors duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
-          item.track_stock ? "bg-indigo-600" : "bg-slate-300 dark:bg-white/15"
-        }`}
-      >
-        <span
-          className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all duration-200 ${
-            item.track_stock ? "left-[1.125rem]" : "left-0.5"
-          }`}
-        />
-      </button>
-    );
+      />
+    </button>
+  );
 
   const itemActions = (item) => (
     <>
@@ -464,28 +456,26 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
                                   SN
                                 </span>
                               )}
-                              {!item.components?.length && (
-                                <button
-                                  type="button"
-                                  role="switch"
-                                  aria-checked={item.track_stock}
-                                  onClick={() =>
-                                    setCodeAction({ kind: "track", item })
-                                  }
-                                  title={`Stock tracking ${
-                                    item.track_stock ? "on" : "off"
-                                  }`}
-                                  className={`${chipCls} ${
-                                    item.track_stock
-                                      ? chipTones.qty
-                                      : "bg-slate-100 text-slate-400 ring-slate-400/20 dark:bg-white/5 dark:text-slate-500 dark:ring-white/10"
-                                  }`}
-                                >
-                                  {item.track_stock
-                                    ? `Qty ${fmtNum(item.stock_qty)}`
-                                    : "STOCK OFF"}
-                                </button>
-                              )}
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={item.track_stock}
+                                onClick={() =>
+                                  setCodeAction({ kind: "track", item })
+                                }
+                                title={`Stock tracking ${
+                                  item.track_stock ? "on" : "off"
+                                }`}
+                                className={`${chipCls} ${
+                                  item.track_stock
+                                    ? chipTones.qty
+                                    : "bg-slate-100 text-slate-400 ring-slate-400/20 dark:bg-white/5 dark:text-slate-500 dark:ring-white/10"
+                                }`}
+                              >
+                                {item.track_stock
+                                  ? `Qty ${fmtNum(item.stock_qty)}`
+                                  : "STOCK OFF"}
+                              </button>
                             </div>
                             {item.description && (
                               <p className="mt-1 truncate text-xs text-slate-400">

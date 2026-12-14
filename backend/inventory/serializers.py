@@ -236,18 +236,17 @@ class StoreItemSerializer(serializers.ModelSerializer):
         track_stock = attrs.get(
             "track_stock", getattr(self.instance, "track_stock", False)
         )
-        if track_stock and has_components:
-            raise serializers.ValidationError(
-                {
-                    "track_stock": (
-                        "A combination cannot track its own stock — "
-                        "its components are deducted instead."
-                    )
-                }
-            )
         track_serials = attrs.get(
             "track_serials", getattr(self.instance, "track_serials", False)
         )
+        if track_serials and has_components:
+            raise serializers.ValidationError(
+                {
+                    "track_serials": (
+                        "A combination cannot use serial tracking."
+                    )
+                }
+            )
         if track_serials and not track_stock:
             if "track_serials" in attrs:
                 raise serializers.ValidationError(

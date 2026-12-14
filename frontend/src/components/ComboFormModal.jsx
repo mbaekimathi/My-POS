@@ -125,6 +125,7 @@ export default function ComboFormModal({
       name: name.trim(),
       unit_of_measure: "COMBO",
       for_sale: true,
+      track_stock: true,
       min_selling_price: price,
       components: chosen.map((l) => ({
         item: Number(l.item),
@@ -251,7 +252,11 @@ export default function ComboFormModal({
               </div>
               <p className="text-xs text-slate-400 dark:text-slate-500">
                 Portions are counted in the item&apos;s own unit and are
-                deducted from its stock when the combination is sold.
+                deducted from its stock when the combination is sold —
+                sales still go through when a component runs out (its
+                stock can go negative). The combination&apos;s own stock
+                controls availability: at 0 it shows OUT OF STOCK and
+                cannot be sold.
               </p>
 
               <div className="space-y-2">

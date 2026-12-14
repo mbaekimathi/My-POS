@@ -559,18 +559,6 @@ class SaleCreateSerializer(serializers.Serializer):
             else:
                 if line.get("qty") is None:
                     errors.append(f'Enter a quantity for "{item.name}".')
-            if moves_stock and line.get("qty") is not None:
-                for comp in item.components.select_related("item"):
-                    component = comp.item
-                    if not component.track_stock or component.track_serials:
-                        continue
-                    needed = line["qty"] * comp.portions
-                    if needed > (component.stock_qty or 0):
-                        errors.append(
-                            f'Not enough "{component.name}" for '
-                            f'{line["qty"]} x "{item.name}" '
-                            f"(available {component.stock_qty or 0})."
-                        )
         if errors:
             raise serializers.ValidationError({"lines": errors})
         if payments:

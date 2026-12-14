@@ -13,7 +13,6 @@ from accounts.permissions import SectionAccess
 from accounts.utils import date_range, filter_date_range
 from .models import (
     ItemCategory,
-    ItemComponent,
     ItemSerial,
     ProductionLink,
     Requisition,
@@ -239,9 +238,9 @@ class StoreItemDetailView(generics.RetrieveUpdateDestroyAPIView):
 
 
 class ItemTrackStockView(APIView):
-    """Bulk-enable/disable stock tracking for every non-combo item in a
-    section. Requires the 6-digit code of an approved user — recorded on
-    each item's `updated_by`."""
+    """Bulk-enable/disable stock tracking for every item in a section —
+    combinations included. Requires the 6-digit code of an approved user —
+    recorded on each item's `updated_by`."""
 
     permission_classes = [SectionAccess("store")]
 
@@ -258,9 +257,9 @@ class ItemTrackStockView(APIView):
             "1",
         )
         item_ids = list(
-            StoreItem.objects.filter(section=section)
-            .exclude(pk__in=ItemComponent.objects.values("combo_id"))
-            .values_list("id", flat=True)
+            StoreItem.objects.filter(section=section).values_list(
+                "id", flat=True
+            )
         )
         with transaction.atomic():
             if track_stock:
