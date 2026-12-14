@@ -31,6 +31,18 @@ const DEPARTMENT_SUGGESTIONS = [
   "ADMINISTRATION",
 ];
 
+const DEFAULT_LOW_STOCK_LEVEL = 5;
+
+const lowStockInfo = (item) => {
+  if (!item.track_stock) return null;
+  const qty = Number(item.stock_qty ?? 0);
+  const level = item.low_stock_alert
+    ? Number(item.low_stock_level ?? DEFAULT_LOW_STOCK_LEVEL)
+    : DEFAULT_LOW_STOCK_LEVEL;
+  if (qty > level) return null;
+  return { qty, level, out: qty <= 0 };
+};
+
 export default function RequisitionModal({
   section,
   open,
@@ -80,7 +92,35 @@ export default function RequisitionModal({
     setRegisterOpen(false);
     setItemsLoading(true);
     api(`/items/?section=${section}`)
-      .then((list) => setItems(list.filter((i) => !i.is_suspended)))
+      .then((list) => {
+        const available = list.filter((i) => !i.is_suspended);
+        setItems(available);
+        if (editing) return;
+        const autoLines = available
+          .map((i) => ({ i, info: lowStockInfo(i) }))
+          .filter((e) => e.info)
+          .sort((a, b) =>
+            a.info.out !== b.info.out
+              ? a.info.out
+                ? -1
+                : 1
+              : a.i.name.localeCompare(b.i.name)
+          )
+          .map(({ i, info }) => ({
+            item: i.id,
+            name: i.name,
+            unit: i.unit_of_measure,
+            qty: String(
+              Math.max(Number((info.level - info.qty).toFixed(2)), 1)
+            ),
+            buying_price: i.last_buying_price ?? "",
+            lowStock: info,
+          }));
+        setLines((prev) => {
+          const have = new Set(prev.map((l) => l.item));
+          return [...autoLines.filter((l) => !have.has(l.item)), ...prev];
+        });
+      })
       .catch((err) => setFormError(err.message))
       .finally(() => setItemsLoading(false));
   }, [open, section, editing]);
@@ -346,9 +386,17 @@ export default function RequisitionModal({
 
             {/* Requisition lines */}
             <div className="space-y-2">
-              <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
-                Requisition items
-              </p>
+              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
+                  Requisition items
+                </p>
+                {!editing && lines.some((l) => l.lowStock) && (
+                  <p className="text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                    Low-stock items added automatically — remove any you don't
+                    need.
+                  </p>
+                )}
+              </div>
               {lines.length === 0 ? (
                 <p className="rounded-xl border border-dashed border-slate-200 px-4 py-6 text-center text-xs text-slate-400 dark:border-white/10">
                   Search and select items above to add them here.
@@ -376,6 +424,15 @@ export default function RequisitionModal({
                             </p>
                             {line.custom && (
                               <Badge tone="amber">CUSTOM</Badge>
+                            )}
+                            {line.lowStock && (
+                              <Badge
+                                tone={line.lowStock.out ? "rose" : "amber"}
+                              >
+                                {line.lowStock.out
+                                  ? "OUT OF STOCK"
+                                  : `LOW · ${fmtNum(line.lowStock.qty)} LEFT`}
+                              </Badge>
                             )}
                           </div>
                         </div>
