@@ -376,7 +376,7 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved }) {
       <div className="relative w-full max-w-5xl animate-menu-pop">
         <Card className="flex h-[92vh] max-h-[820px] flex-col overflow-hidden">
           {/* header */}
-          <div className="flex items-center justify-between border-b border-slate-200/80 px-6 py-4 dark:border-white/5">
+          <div className="flex items-center justify-between border-b border-slate-200/80 px-4 py-4 sm:px-6 dark:border-white/5">
             <div className="flex min-w-0 items-center gap-3.5">
               <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/25">
                 <Settings2 className="h-5.5 w-5.5" />
@@ -437,7 +437,7 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved }) {
             </nav>
 
             {/* section body */}
-            <div className="scroll-slim min-w-0 flex-1 overflow-y-auto p-6">
+            <div className="scroll-slim min-w-0 flex-1 overflow-y-auto p-4 sm:p-6">
               <div className="mb-5 border-b border-slate-100 pb-4 dark:border-white/5">
                 <h4 className="font-display text-base font-bold">
                   {active.label}
@@ -961,7 +961,7 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved }) {
           </div>
 
           {/* footer */}
-          <div className="flex items-center gap-3 border-t border-slate-200/80 bg-slate-50/60 px-6 py-4 dark:border-white/5 dark:bg-white/[0.02]">
+          <div className="flex items-center gap-3 border-t border-slate-200/80 bg-slate-50/60 px-4 py-4 sm:px-6 dark:border-white/5 dark:bg-white/[0.02]">
             {error && (
               <p className="min-w-0 flex-1 truncate text-xs font-semibold text-rose-500">
                 {error}

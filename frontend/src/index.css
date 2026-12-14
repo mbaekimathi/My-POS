@@ -79,8 +79,28 @@ body {
   overflow-x: clip;
 }
 
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
 body {
   @apply bg-slate-50 text-slate-900 antialiased dark:bg-[#060a14] dark:text-slate-100;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Mobile density: shrink the root font size so every rem-based text size,
+   spacing token, icon and radius scales down on phones. Two steps —
+   standard phones get ~94%, very narrow phones get ~88%. */
+@media (max-width: 639.98px) {
+  html {
+    font-size: 15px;
+  }
+}
+@media (max-width: 374.98px) {
+  html {
+    font-size: 14px;
+  }
 }
 
 ::selection {

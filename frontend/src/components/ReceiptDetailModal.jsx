@@ -562,7 +562,7 @@ export default function ReceiptDetailModal({ saleId, onClose, onChanged }) {
                       Confirm payment
                     </h3>
                     <form onSubmit={submit} className="mt-3 space-y-3">
-                      <div className="grid grid-cols-3 gap-1.5">
+                      <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
                         {modes.map(({ key, label, icon: Icon }) => (
                           <button
                             key={key}

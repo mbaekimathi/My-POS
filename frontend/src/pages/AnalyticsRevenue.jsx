@@ -132,9 +132,9 @@ function RevenueVisual({ revenue }) {
                   cls: "text-emerald-600 dark:text-emerald-400",
                 },
               ].map((s) => (
-                <div key={s.label} className="px-4 py-5 text-center">
+                <div key={s.label} className="min-w-0 px-2 py-4 text-center sm:px-4 sm:py-5">
                   <p
-                    className={`font-display text-lg font-bold tabular-nums ${s.cls}`}
+                    className={`font-display text-base font-bold tabular-nums sm:text-lg ${s.cls}`}
                   >
                     {fmtNum(s.value)}
                   </p>

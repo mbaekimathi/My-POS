@@ -239,7 +239,7 @@ const STAT_TONES = {
 export function StatCard({ icon: Icon, label, value, sub, tone = "indigo" }) {
   const t = STAT_TONES[tone] ?? STAT_TONES.indigo;
   return (
-    <Card className="group relative overflow-hidden p-5 transition-all duration-300 hover:-translate-y-1 hover:shadow-xl hover:shadow-slate-900/[0.07] dark:hover:bg-white/[0.06]">
+    <Card className="group relative overflow-hidden p-4 transition-all duration-300 hover:-translate-y-1 hover:shadow-xl hover:shadow-slate-900/[0.07] sm:p-5 dark:hover:bg-white/[0.06]">
       <div
         className={cx(
           "pointer-events-none absolute -right-8 -top-8 h-28 w-28 rounded-full bg-gradient-to-br opacity-[0.08] blur-xl transition-opacity duration-300 group-hover:opacity-[0.18]",
@@ -251,7 +251,7 @@ export function StatCard({ icon: Icon, label, value, sub, tone = "indigo" }) {
           <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
             {label}
           </p>
-          <p className="mt-1.5 font-display text-[1.7rem] font-bold leading-none tracking-tight">
+          <p className="mt-1.5 font-display text-2xl font-bold leading-none tracking-tight sm:text-[1.7rem]">
             {value}
           </p>
           {sub && (

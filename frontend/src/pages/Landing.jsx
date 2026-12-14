@@ -245,7 +245,7 @@ export default function Landing() {
             <Sparkles className="h-3.5 w-3.5" />
             Complete bookkeeping for your business
           </span>
-          <h1 className="mx-auto mt-6 max-w-4xl animate-fade-up font-display text-5xl font-bold leading-[1.05] tracking-tight [animation-delay:100ms] sm:text-6xl lg:text-7xl">
+          <h1 className="mx-auto mt-6 max-w-4xl animate-fade-up font-display text-4xl font-bold leading-[1.05] tracking-tight [animation-delay:100ms] sm:text-6xl lg:text-7xl">
             All your accounts,{" "}
             <span className="text-gradient">one clean ledger</span>
           </h1>

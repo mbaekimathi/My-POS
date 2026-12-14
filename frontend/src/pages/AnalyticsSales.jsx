@@ -139,9 +139,9 @@ function SalesVisual({ sales }) {
                 cls: "text-amber-600 dark:text-amber-400",
               },
             ].map((s) => (
-              <div key={s.label} className="px-5 py-5 text-center">
+              <div key={s.label} className="min-w-0 px-2 py-4 text-center sm:px-5 sm:py-5">
                 <p
-                  className={`font-display text-2xl font-bold tabular-nums ${s.cls}`}
+                  className={`font-display text-xl font-bold tabular-nums sm:text-2xl ${s.cls}`}
                 >
                   {fmtNum(s.count)}
                 </p>
