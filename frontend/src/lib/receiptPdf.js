@@ -15,6 +15,12 @@ const PX_PER_MM = 96 / 25.4;
 const loadLibs = () =>
   Promise.all([import("html-to-image"), import("jspdf")]);
 
+// Kick off the lazy chunk download ahead of time (when a receipt modal
+// opens) so the first print doesn't stall on ~400KB of libraries.
+export function warmReceiptPdfLibs() {
+  loadLibs().catch(() => {});
+}
+
 // Print a blob URL through a hidden iframe — the browser's PDF viewer
 // opens its print dialog for the document (jsPDF's autoPrint is a second
 // trigger for viewers that run embedded print actions). Resolves once
@@ -91,9 +97,11 @@ export async function buildReceiptPdf(el) {
       const margin = wholeReceipt ? 0 : 2;
       const pageW = wholeReceipt ? wMm : paper;
       // Keep the image inside the printer's printable area — drivers on
-      // 80mm rolls typically print ~72mm; a full-width raster loses its
-      // right edge when the sheet is clipped/centred by the driver.
-      const imgW = Math.min(wMm, pageW - 8);
+      // 80mm rolls typically print ~72mm, and the printable strip may be
+      // left-justified or centred on the sheet. 68mm starting at 4mm
+      // stays inside either way; a full-width raster loses its right
+      // edge (POS-80C reports "80(72.1)" — a 72.1mm printable width).
+      const imgW = Math.min(wMm, pageW - 12);
       const imgH = imgW * (hMm / wMm);
       const pageH = imgH + margin * 2;
       // jsPDF normalizes a format array to the orientation (portrait =
@@ -110,7 +118,7 @@ export async function buildReceiptPdf(el) {
       } else {
         doc.addPage([pageW, pageH], orient);
       }
-      doc.addImage(png, "PNG", (pageW - imgW) / 2, margin, imgW, imgH);
+      doc.addImage(png, "PNG", 4, margin, imgW, imgH);
     }
     doc.autoPrint();
     return doc.output("bloburl");

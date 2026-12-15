@@ -20,6 +20,7 @@ import {
   posSettingsOf,
 } from "../lib/posSettings";
 import { printReceipt } from "../lib/printer";
+import { warmReceiptPdfLibs } from "../lib/receiptPdf";
 import {
   ALL_MODE_KEYS,
   MOBILE_MODES,
@@ -146,6 +147,12 @@ export default function ReceiptDetailModal({ saleId, onClose, onChanged }) {
     setBranch(null);
     load();
   }, [load]);
+
+  // Preload the PDF-print libraries so the Print button's dialog opens
+  // without a chunk-download delay.
+  useEffect(() => {
+    if (sale) warmReceiptPdfLibs();
+  }, [sale]);
 
   // branch contact lines for the receipt header
   useEffect(() => {

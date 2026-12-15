@@ -8,6 +8,7 @@ import {
   receiptCopiesOf,
 } from "../lib/posSettings";
 import { printReceipt } from "../lib/printer";
+import { warmReceiptPdfLibs } from "../lib/receiptPdf";
 import CodePromptModal from "./CodePromptModal";
 import { Button } from "./ui";
 
@@ -288,6 +289,13 @@ export default function ReceiptModal({
     Promise.resolve()
       .then(() => doPrint())
       .finally(() => onClose?.());
+
+  // Preload the PDF-print libraries while the receipt is on screen so
+  // printing (auto or button) opens the dialog without a chunk-download
+  // delay.
+  useEffect(() => {
+    if (sale) warmReceiptPdfLibs();
+  }, [sale]);
 
   useEffect(() => {
     if (!sale || !autoPrint) return;
