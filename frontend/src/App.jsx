@@ -32,7 +32,9 @@ const AnalyticsSales = lazy(() => import("./pages/AnalyticsSales"));
 const AnalyticsTime = lazy(() => import("./pages/AnalyticsTime"));
 const BranchDashboard = lazy(() => import("./pages/BranchDashboard"));
 const BranchReceipts = lazy(() => import("./pages/BranchReceipts"));
+const EmployeePermissions = lazy(() => import("./pages/EmployeePermissions"));
 const HrManagement = lazy(() => import("./pages/HrManagement"));
+const HrPermissions = lazy(() => import("./pages/HrPermissions"));
 const ItemManagement = lazy(() => import("./pages/ItemManagement"));
 const Kra = lazy(() => import("./pages/Kra"));
 const KraSettings = lazy(() => import("./pages/KraSettings"));
@@ -121,6 +123,14 @@ export default function App() {
           element={<BranchReceipts />}
         />
         <Route path="hr-management" element={<HrManagement />} />
+        <Route
+          path="hr-management/permissions"
+          element={<HrPermissions />}
+        />
+        <Route
+          path="hr-management/permissions/:userId"
+          element={<EmployeePermissions />}
+        />
         <Route path="store-management" element={<StoreManagement />} />
         <Route
           path="store-management/counter-items"

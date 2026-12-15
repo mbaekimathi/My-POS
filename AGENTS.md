@@ -95,6 +95,23 @@ the expense/prepayment/drawing/till-open modals (which also hide
 "General (no branch)" for `BRANCH_*` roles — `assert_branch_write`
 rejects null branches for them).
 
+### Per-user permissions (void receipts)
+
+`User.can_void_receipts` (migration `accounts/0007`, exposed on
+`UserSerializer` + writable via `AdminUserUpdateSerializer`) gates
+receipt cancellation — only toggled-on users may void, regardless of
+role: `ReceiptCancelView` (`POST /api/receipts/<id>/cancel/`) 403s when
+`request.user.can_void_receipts` is false, and `BranchSaleCancelView`
+(POS `sales/<id>/cancel/`) 403s when the authorising 6-digit code
+belongs to a user without the flag. Frontend: `/{role}/hr-management`
+has a **Permissions** link → `hr-management/permissions` lists
+employees → `hr-management/permissions/:userId` is the per-employee
+portal with the toggle (editable only by ADMIN/IT_SUPPORT; the detail
+page resolves the employee from `/api/admin/users/` since the
+detail GET is admin-only). `ReceiptDetailModal` hides its
+Cancel-receipt action when `me.can_void_receipts` is false; the POS
+still prompts for a code and lets the backend reject non-toggled users.
+
 ## Branches
 
 `branches` Django app: `Branch` model (name, location, email, contact,

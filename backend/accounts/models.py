@@ -44,6 +44,10 @@ class User(AbstractUser):
     branches = models.ManyToManyField(
         "branches.Branch", blank=True, related_name="members"
     )
+    can_void_receipts = models.BooleanField(
+        default=False,
+        help_text="May void (cancel) receipts at the POS and in accounts.",
+    )
 
     USERNAME_FIELD = "login_code"
     REQUIRED_FIELDS = ["email", "first_name", "last_name"]

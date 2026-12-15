@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
+import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { api } from "../lib/api";
 import {
@@ -102,6 +103,7 @@ function Zigzag({ flip = false }) {
 /* ---------- modal ---------- */
 
 export default function ReceiptDetailModal({ saleId, onClose, onChanged }) {
+  const { user: me } = useAuth();
   const toast = useToast();
   const [sale, setSale] = useState(null);
   const [branch, setBranch] = useState(null);
@@ -778,6 +780,7 @@ export default function ReceiptDetailModal({ saleId, onClose, onChanged }) {
                   )}
 
                 {!sale.is_cancelled &&
+                  me?.can_void_receipts &&
                   (confirmCancel ? (
                     <Card className="border-rose-200 p-4 dark:border-rose-500/20">
                       <p className="text-sm font-semibold text-rose-700 dark:text-rose-400">

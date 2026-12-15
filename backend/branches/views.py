@@ -519,6 +519,10 @@ class BranchSaleCancelView(BranchScopedView):
     def post(self, request, pk, sale_pk):
         branch = self.get_branch()
         user = user_from_code(request.data.get("code"))
+        if not user.can_void_receipts:
+            raise PermissionDenied(
+                f"{user.full_name} is not allowed to void receipts."
+            )
         try:
             sale = receipt_queryset().get(pk=sale_pk, branch=branch)
         except Sale.DoesNotExist:
@@ -1066,6 +1070,10 @@ class ReceiptCancelView(APIView):
     permission_classes = [SectionAccess("accounts")]
 
     def post(self, request, pk):
+        if not request.user.can_void_receipts:
+            raise PermissionDenied(
+                "You are not allowed to void receipts."
+            )
         qs = receipt_queryset()
         ids = branch_scope_ids(request.user)
         if ids is not None:

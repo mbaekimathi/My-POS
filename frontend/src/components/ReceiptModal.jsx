@@ -372,7 +372,7 @@ export default function ReceiptModal({
           paid > 0
             ? ` and ${fmtNum(paid)} already collected is recorded as a return`
             : ""
-        }. Enter your 6-digit code to authorise.`}
+        }. Enter the 6-digit code of a user allowed to void receipts.`}
         endpoint={`/branches/${sale.branch}/sales/${sale.id}/cancel/`}
         token={cancelToken}
         submitLabel="Confirm cancellation"
