@@ -277,15 +277,33 @@ class BranchItemsView(APIView):
             # here every 10 s. sold_qty only orders the POS category
             # sections, so a minute of staleness is fine and cuts the
             # repeated scan ~6x per worker.
+            sold_qs = SaleLine.objects.filter(
+                sale__branch_id=pk, sale__cancelled_at__isnull=True
+            ).exclude(sale__kind=Sale.Kind.QUOTATION)
             sold = {
                 r["item"]: r["sold"]
-                for r in SaleLine.objects.filter(
-                    sale__branch_id=pk, sale__cancelled_at__isnull=True
-                )
-                .exclude(sale__kind=Sale.Kind.QUOTATION)
-                .values("item")
-                .annotate(sold=Sum("qty"))
+                for r in sold_qs.values("item").annotate(sold=Sum("qty"))
             }
+            # Tally combo-component portions onto the component items —
+            # a combo sale consumes them even though the line item is
+            # the combination itself.
+            for r in sold_qs.exclude(components=[]).values(
+                "qty", "components"
+            ):
+                for comp in r["components"] or []:
+                    try:
+                        cid = int(comp["item"])
+                        portions = Decimal(str(comp["portions"]))
+                    except (
+                        KeyError,
+                        TypeError,
+                        ValueError,
+                        InvalidOperation,
+                    ):
+                        continue
+                    sold[cid] = sold.get(cid, Decimal("0")) + (
+                        r["qty"] * portions
+                    )
             cache.set(cache_key, sold, 60)
         data = StoreItemSerializer(
             items, many=True, context={"request": request}
