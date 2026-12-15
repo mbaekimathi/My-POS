@@ -56,9 +56,11 @@ python manage.py createsuperuser   # first ADMIN account
   run `collectstatic` in the build step.
 - On Render/Railway set the service **root directory** to `backend` and paste
   the build/start commands above.
-- **cPanel (CloudLinux Python App / Passenger)**: two layouts are supported —
-  point the app root at `backend/` (uses `backend/passenger_wsgi.py`), or at
-  the repo root (root `passenger_wsgi.py` delegates into `backend/`). Set the
+- **cPanel (CloudLinux Python App / Passenger)**: point the app root at the
+  repo root and set "Application startup file" to
+  **`backend/passenger_wsgi.py`** — never `passenger_wsgi.py`, because the
+  Python Selector writes its own shim under that name which would then
+  import itself (RecursionError). Set the
   app to the repo virtualenv, run the install/migrate steps above, then
   restart via the cPanel UI or `touch <app-root>/tmp/restart.txt`. To expose
   media uploads when the app root is `backend/`, run
