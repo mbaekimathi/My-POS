@@ -687,6 +687,24 @@ class ProductionReportView(APIView):
             r["item"]: r["qty"]
             for r in sold_qs.values("item").annotate(qty=Sum("qty"))
         }
+        # Combo sales also consume their components — each line snapshots
+        # them (`components: [{item, portions}]`) and logs a POS stock-out
+        # on the component item. Count those portions as sold too —
+        # otherwise a component (typically untracked, allowed to go
+        # negative) shows zero sales and its stock-out reads as
+        # unexplained variation.
+        for r in (
+            sold_qs.exclude(components=[]).values("qty", "components")
+        ):
+            for comp in r["components"] or []:
+                try:
+                    cid = int(comp["item"])
+                    portions = Decimal(str(comp["portions"]))
+                except (KeyError, TypeError, ValueError, InvalidOperation):
+                    continue
+                sold[cid] = sold.get(cid, Decimal("0")) + (
+                    r["qty"] * portions
+                )
 
         # Portion sales per shelf item — linked counter-item sales summed
         # per shelf item, both as raw portions and converted back to shelf

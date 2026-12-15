@@ -2,7 +2,7 @@ import datetime
 import random
 import time
 from bisect import bisect_left
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from django.core.cache import cache
 from django.db import OperationalError, transaction
@@ -319,14 +319,27 @@ class SalesSummaryView(APIView):
                 ),
             )
         )
+        out = {
+            r["item"]: {"qty": r["sold_qty"], "amount": r["amount"]}
+            for r in rows
+        }
+        # Combo sales consume their components — count those portions
+        # against the component item's sold qty (no amount: the money
+        # sits on the combo line), so combination-driven consumption
+        # still reports as sold.
+        for r in qs.exclude(components=[]).values("qty", "components"):
+            for comp in r["components"] or []:
+                try:
+                    cid = int(comp["item"])
+                    portions = Decimal(str(comp["portions"]))
+                except (KeyError, TypeError, ValueError, InvalidOperation):
+                    continue
+                row = out.setdefault(cid, {"qty": Decimal("0"), "amount": None})
+                row["qty"] += r["qty"] * portions
         return Response(
             [
-                {
-                    "item": r["item"],
-                    "qty": r["sold_qty"],
-                    "amount": r["amount"],
-                }
-                for r in rows
+                {"item": item, "qty": r["qty"], "amount": r["amount"]}
+                for item, r in out.items()
             ]
         )
 
