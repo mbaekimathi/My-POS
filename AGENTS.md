@@ -243,6 +243,13 @@ iframe (`printUrl`). A PDF page box is authoritative — Chrome drops
 (HTML→real printer = centre-on-paper scaling → receipt centred on a
 driver-sized 80×297 sheet), so the PDF path is the only reliable way to
 cut where the content ends; PDFs also get no browser header/footer.
+The image is capped at `pageW - 8`mm — drivers on 80mm rolls typically
+print only ~72mm, and a full-width raster gets its right edge clipped.
+Sheet length is still the DRIVER's paper size when going through the
+system dialog (a fixed "80x297" form prints a 297mm sheet no matter how
+short the PDF page is) — a true cut-at-content needs either the direct
+ESC/POS path ("Connect to printer" in POS Settings → raw bytes, `GS V`
+cut, no dialog) or the driver paper set to roll/cut-at-document-end.
 jsPDF normalizes `format:[w,h]` to the orientation (portrait swaps when
 w>h) — pick `orientation` per page so short copies don't get rotated.
 Callers must `return`/`await printReceipt()` — rasterization needs the
@@ -310,12 +317,14 @@ to go 0/negative — it never blocks a sale. The recipe is snapshotted
 onto `SaleLine.components`; receipt cancellation restores the combo
 stock and component stock for the components that were actually
 deducted (matched by the `POS … (combo name)` movement). In the
-production report (`/api/production-report/`) and sales summary
-(`/api/branches/sales-summary/`), those snapshotted component portions
-count toward the component item's `sold`/`portions` too — otherwise a
-combo-consumed item would show zero sales and its stock-out would read
-as unexplained variation (the `qty` in sales-summary includes them;
-`amount` stays on the combo line only). Migration
+production report (`/api/production-report/`), sales summary
+(`/api/branches/sales-summary/`) and the POS `sold_qty` aggregate
+(`pos-sold` cache on `GET /api/branches/<id>/items/`), those
+snapshotted component portions count toward the component item's sold
+tally too — otherwise a combo-consumed item would show zero sales and
+its stock-out would read as unexplained variation (the `qty` in
+sales-summary includes them; `amount` stays on the combo line only).
+Migration
 `inventory/0017` flipped existing combos to `track_stock=True` with
 `stock_qty=0` — stock them in from the Stock page before they sell.
 Frontend: `components/ComboFormModal.jsx`, opened from the "New

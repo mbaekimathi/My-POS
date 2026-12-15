@@ -90,7 +90,10 @@ export async function buildReceiptPdf(el) {
       // whole-receipt raster already carries the receipt's own padding.
       const margin = wholeReceipt ? 0 : 2;
       const pageW = wholeReceipt ? wMm : paper;
-      const imgW = Math.min(wMm, pageW);
+      // Keep the image inside the printer's printable area — drivers on
+      // 80mm rolls typically print ~72mm; a full-width raster loses its
+      // right edge when the sheet is clipped/centred by the driver.
+      const imgW = Math.min(wMm, pageW - 8);
       const imgH = imgW * (hMm / wMm);
       const pageH = imgH + margin * 2;
       // jsPDF normalizes a format array to the orientation (portrait =
