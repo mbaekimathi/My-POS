@@ -42,6 +42,11 @@ class Migration(migrations.Migration):
     non-MySQL databases this is a no-op (the CharField columns are
     already correct)."""
 
+    # MySQL can't run DDL inside a transaction (ALTER TABLE implicitly
+    # commits), and Django forbids DDL in atomic migrations on backends
+    # without transactional DDL — so this must run non-atomically.
+    atomic = False
+
     dependencies = [
         ("accounts", "0005_alter_user_role"),
     ]
