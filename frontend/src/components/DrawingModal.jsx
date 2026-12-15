@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import { useAuth } from "../context/AuthContext";
 import { api, BRANCH_ROLES } from "../lib/api";
 import { initialBranchPick, useBranchPick } from "../lib/branchPick";
-import { posSettingsOf } from "../lib/posSettings";
+import { PAYMENT_METHOD_MODES, posSettingsOf } from "../lib/posSettings";
 import { Button, Card, Input } from "./ui";
 
 const inputCls =
@@ -15,15 +15,7 @@ const selectCls = inputCls;
 const fmtNum = (v) =>
   Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
 
-export const PAYMENT_MODES = [
-  ["CASH", "Cash"],
-  ["MPESA", "M-Pesa"],
-  ["MPESA_TILL", "M-Pesa Till"],
-  ["MPESA_PAYBILL", "M-Pesa Paybill"],
-  ["MPESA_POCHI", "Pochi la Biashara"],
-  ["MPESA_PHONE", "Phone Number"],
-  ["VISA", "Visa Card"],
-];
+export const PAYMENT_MODES = PAYMENT_METHOD_MODES;
 
 // Modes that ride on M-Pesa rails — a transaction code is recorded.
 export const MOBILE_MODES = new Set([

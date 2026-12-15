@@ -297,11 +297,19 @@ export function buildTicket(
           ? "* Goods on credit - payment pending *"
           : "* Credit paid in full *"
       );
-    if (Number(sale.balance ?? sale.total) > 0 && !sale.is_cancelled) {
+    if (
+      rc.show_payment_methods !== false &&
+      !sale.is_cancelled &&
+      sale.kind !== "GIFT"
+    ) {
       const lines = payThrough.filter(Boolean);
       if (lines.length) {
         bold(true);
-        line("Pay through:");
+        line(
+          Number(sale.balance ?? sale.total) > 0
+            ? "Pay through:"
+            : "Payment methods:"
+        );
         bold(false);
         for (const p of lines) line(ascii(p));
       }

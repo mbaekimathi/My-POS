@@ -28,9 +28,8 @@ import {
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { api, canAccessSection, roleBase } from "../lib/api";
-import { PAYMENT_MODES } from "../components/DrawingModal";
 import {
-  paymentDetailText,
+  payThroughLines,
   posSettingsOf,
 } from "../lib/posSettings";
 import {
@@ -100,12 +99,7 @@ export default function BranchReceipts() {
   );
 
   const bcfg = posSettingsOf(branch);
-  const payThrough = PAYMENT_MODES.map(([m, label]) => {
-    const d =
-      bcfg.payment_methods.includes(m) &&
-      paymentDetailText(bcfg.payment_details, m);
-    return d ? `${label}: ${d}` : null;
-  }).filter(Boolean);
+  const payThrough = payThroughLines(bcfg);
 
   const [sales, setSales] = useState(null);
   const [hasMore, setHasMore] = useState(false);

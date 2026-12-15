@@ -97,11 +97,12 @@ export async function buildReceiptPdf(el) {
       const margin = wholeReceipt ? 0 : 2;
       const pageW = wholeReceipt ? wMm : paper;
       // Keep the image inside the printer's printable area — drivers on
-      // 80mm rolls typically print ~72mm, and the printable strip may be
-      // left-justified or centred on the sheet. 68mm starting at 4mm
-      // stays inside either way; a full-width raster loses its right
-      // edge (POS-80C reports "80(72.1)" — a 72.1mm printable width).
-      const imgW = Math.min(wMm, pageW - 12);
+      // 80mm rolls typically print ~72mm and 58mm rolls ~48mm, and the
+      // printable strip may be left-justified or centred on the sheet.
+      // 68mm starting at 4mm stays inside either way on 80mm (POS-80C
+      // reports "80(72.1)"); 44mm does the same on 58mm. A full-width
+      // raster loses its right edge.
+      const imgW = Math.min(wMm, pageW - (paper === 58 ? 14 : 12));
       const imgH = imgW * (hMm / wMm);
       const pageH = imgH + margin * 2;
       // jsPDF normalizes a format array to the orientation (portrait =

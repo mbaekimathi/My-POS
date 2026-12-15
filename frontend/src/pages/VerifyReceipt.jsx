@@ -4,7 +4,7 @@ import ReceiptModal from "../components/ReceiptModal";
 import { Button, Card, FullPageLoader } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { api, destinationFor } from "../lib/api";
-import { posSettingsOf } from "../lib/posSettings";
+import { payThroughLines, posSettingsOf } from "../lib/posSettings";
 
 // Landing page for the verification QR printed on receipts. The code
 // is encrypted, so receipt details can only be viewed inside a staff
@@ -73,6 +73,7 @@ export default function VerifyReceipt() {
       autoPrint={false}
       closeLabel="Done"
       paper={cfg.printer.paper}
+      payThrough={payThroughLines(cfg)}
       onClose={() => navigate(home, { replace: true })}
     />
   );

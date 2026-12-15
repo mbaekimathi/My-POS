@@ -6,6 +6,20 @@
 // which of them a branch shows at checkout.
 export const SALE_KINDS = ["SALE", "CREDIT", "QUOTATION", "GIFT"];
 
+// Payment channels the POS can record — `payment_methods` holds the
+// subset a branch accepts. Canonical home is here (the receipt
+// pay-through lines need the labels); DrawingModal re-exports it as
+// PAYMENT_MODES for the rest of the app.
+export const PAYMENT_METHOD_MODES = [
+  ["CASH", "Cash"],
+  ["MPESA", "M-Pesa"],
+  ["MPESA_TILL", "M-Pesa Till"],
+  ["MPESA_PAYBILL", "M-Pesa Paybill"],
+  ["MPESA_POCHI", "Pochi la Biashara"],
+  ["MPESA_PHONE", "Phone Number"],
+  ["VISA", "Visa Card"],
+];
+
 export const DEFAULT_POS_SETTINGS = {
   theme: "indigo",
   time: { show_clock: true, format: "12h", utc_offset: "" },
@@ -29,6 +43,7 @@ export const DEFAULT_POS_SETTINGS = {
     qr_enabled: false,
     website: "",
     barcode_enabled: false,
+    show_payment_methods: true,
   },
   nav: { my_branches: true, receipts: true },
   cart: {
@@ -114,6 +129,21 @@ export function paymentDetailText(details, mode) {
     .filter((f) => String(saved[f.key] ?? "").trim() !== "")
     .map((f) => `${f.short} ${String(saved[f.key]).trim()}`);
   return parts.length ? parts.join(" · ") : null;
+}
+
+// Receipt "Pay through" lines — every activated payment channel with
+// its saved pay-to details when set ("M-Pesa Till: Till 123456"), just
+// the channel name otherwise. `cfg` is a posSettingsOf() result.
+export function payThroughLines(cfg) {
+  const labels = Object.fromEntries(PAYMENT_METHOD_MODES);
+  return (cfg?.payment_methods ?? [])
+    .map((m) => {
+      const label = labels[m];
+      if (!label) return null;
+      const d = paymentDetailText(cfg?.payment_details, m);
+      return d ? `${label}: ${d}` : label;
+    })
+    .filter(Boolean);
 }
 
 // Merge a branch's stored settings over the defaults so every key the UI

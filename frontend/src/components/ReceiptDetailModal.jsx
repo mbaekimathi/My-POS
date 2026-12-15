@@ -18,6 +18,7 @@ import { useToast } from "../context/ToastContext";
 import { api } from "../lib/api";
 import {
   paymentDetailText,
+  payThroughLines,
   posSettingsOf,
 } from "../lib/posSettings";
 import { printReceipt } from "../lib/printer";
@@ -170,6 +171,7 @@ export default function ReceiptDetailModal({ saleId, onClose, onChanged }) {
   // Per-branch POS settings: receipt layout + enabled payment methods.
   const bcfg = posSettingsOf(branch);
   const rc = bcfg.receipt;
+  const payThrough = payThroughLines(bcfg);
   const splitModes = SPLIT_MODES.filter((m) =>
     bcfg.payment_methods.includes(m)
   );
@@ -741,6 +743,23 @@ export default function ReceiptDetailModal({ saleId, onClose, onChanged }) {
                     ) : (
                       <p className="font-bold">* Credit paid in full *</p>
                     ))}
+                  {rc.show_payment_methods !== false &&
+                    !sale.is_cancelled &&
+                    sale.kind !== "GIFT" &&
+                    payThrough.length > 0 && (
+                      <div className="pt-1">
+                        <p className="font-bold">
+                          {balance > 0
+                            ? "Pay through:"
+                            : "Payment methods:"}
+                        </p>
+                        {payThrough.map((line) => (
+                          <p key={line} className="font-medium">
+                            {line}
+                          </p>
+                        ))}
+                      </div>
+                    )}
                   {rc.footer && (
                     <p className="pt-0.5 font-bold">{rc.footer}</p>
                   )}

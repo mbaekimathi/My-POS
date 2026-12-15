@@ -201,14 +201,16 @@ helpers live in `frontend/src/lib/posSettings.js` — keys: `theme`, `time`
 (`show_clock`/`format`/`utc_offset`), `payment_methods`,
 `payment_details` (per-mode pay-through details — till/paybill+account/
 phone numbers; `PAYMENT_DETAIL_FIELDS` spec + `paymentDetailText()`
-helper in `posSettings.js`, shown at payment entry and as "Pay through:"
-lines on unpaid receipts incl. ESC/POS tickets via `printSaleTicket`'s
-`payThrough` arg), `pos`
+helper in `posSettings.js`, shown at payment entry and as
+"Pay through:"/"Payment methods:" lines on every non-cancelled
+receipt when `receipt.show_payment_methods` is on — all activated
+channels listed via `payThroughLines(cfg)`, not just unpaid receipts;
+incl. ESC/POS tickets via `printSaleTicket`'s `payThrough` arg), `pos`
 (`default_view`/`default_kind`/`auto_print`), `receipt` (`footer` +
 show_location/contact/email/served_by + `copies` {customer/cashier/
 staff — staff copy is smaller, items-only, no amounts} + `qr_enabled` +
 `website` (QR on the receipt opens the company website) +
-`barcode_enabled`), `nav` (`my_branches`/`receipts`),
+`barcode_enabled` + `show_payment_methods`), `nav` (`my_branches`/`receipts`),
 `cart` (`show_stock`/`confirm_clear`/`show_payment`/`show_client`/
 `kinds` — which SALE/CREDIT/QUOTATION/GIFT buttons the checkout
 offers; the client block still shows whenever the selected kind

@@ -63,6 +63,7 @@ export default function ProductionReport() {
   }, [load]);
 
   const query = search.trim().toUpperCase();
+  // Highest-transacting items first — usage for shelf, sales for counter.
   const visible = rows
     .filter((r) => r.section === tab)
     .filter(
@@ -70,6 +71,13 @@ export default function ProductionReport() {
         !query ||
         r.name.includes(query) ||
         (r.category ?? "").includes(query)
+    )
+    .sort(
+      (a, b) =>
+        (tab === "SHELF"
+          ? Number(b.usage) - Number(a.usage)
+          : Number(b.sold) - Number(a.sold)) ||
+        a.name.localeCompare(b.name)
     );
 
   const inProduction = visible.filter((r) => r.linked > 0).length;
@@ -79,6 +87,25 @@ export default function ProductionReport() {
   );
   const suspended = visible.filter((r) => r.is_suspended).length;
   const isShelf = tab === "SHELF";
+
+  const sumCol = (key) => {
+    let any = false;
+    const s = visible.reduce((acc, r) => {
+      if (r[key] === null || r[key] === undefined) return acc;
+      any = true;
+      return acc + Number(r[key]);
+    }, 0);
+    return any ? s : null;
+  };
+  const totals = {
+    opening: sumCol("opening"),
+    traded_in: sumCol("traded_in"),
+    total: sumCol("total"),
+    usage: sumCol("usage"),
+    main: sumCol(isShelf ? "portions" : "sold"),
+    variation: sumCol("variation"),
+    closing: sumCol("closing"),
+  };
 
   return (
     <DashboardLayout nav={nav} title="Production Report">
@@ -297,6 +324,51 @@ export default function ProductionReport() {
                     </li>
                   ))}
                 </ul>
+                <div className="border-t border-slate-200/80 bg-slate-50/40 px-4 py-4 sm:hidden dark:border-white/5 dark:bg-white/[0.02]">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Totals · {visible.length} item
+                    {visible.length === 1 ? "" : "s"}
+                  </p>
+                  <div className="mt-2 grid grid-cols-3 gap-1.5">
+                    {[
+                      ["Opening", totals.opening],
+                      ["Traded in", totals.traded_in],
+                      ["Total", totals.total, "font-semibold"],
+                      [
+                        "Usage",
+                        totals.usage,
+                        "text-amber-600 dark:text-amber-400",
+                      ],
+                      [
+                        isShelf ? "Portions" : "Sales",
+                        totals.main,
+                        "text-emerald-600 dark:text-emerald-400",
+                      ],
+                      [
+                        "Variation",
+                        totals.variation,
+                        Number(totals.variation) !== 0
+                          ? "font-semibold text-rose-600 dark:text-rose-400"
+                          : "text-slate-500 dark:text-slate-400",
+                      ],
+                      ["Closing", totals.closing, "font-semibold"],
+                    ].map(([label, v, cls]) => (
+                      <div
+                        key={label}
+                        className="rounded-lg bg-white px-2 py-1.5 dark:bg-white/[0.06]"
+                      >
+                        <p className="text-[9px] font-bold uppercase tracking-wider text-slate-400">
+                          {label}
+                        </p>
+                        <p
+                          className={`mt-0.5 text-xs font-semibold tabular-nums ${cls ?? ""}`}
+                        >
+                          {v === null ? "—" : fmtNum(v)}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
 
                 {/* Tablet / desktop: sticky-column table */}
                 <div className="scroll-slim hidden max-h-[calc(100dvh-9rem)] overflow-auto sm:block">
@@ -428,6 +500,55 @@ export default function ProductionReport() {
                         </tr>
                       ))}
                     </tbody>
+                    <tfoot>
+                      <tr className="border-t-2 border-slate-200 bg-slate-100/70 dark:border-white/10 dark:bg-white/[0.05]">
+                        <td className="sticky left-0 z-10 bg-slate-100 px-3 py-3 sm:px-5 dark:bg-[#0a0f1e]">
+                          <p className="font-display text-sm font-bold">
+                            TOTALS
+                          </p>
+                          <p className="text-xs font-normal text-slate-400">
+                            {visible.length} item
+                            {visible.length === 1 ? "" : "s"}
+                          </p>
+                        </td>
+                        <td className="px-3 py-3" />
+                        <td className="px-3 py-3 text-right font-semibold tabular-nums">
+                          {totals.opening === null ? "—" : fmtNum(totals.opening)}
+                        </td>
+                        <td className="px-3 py-3 text-right font-semibold tabular-nums">
+                          {fmtNum(totals.traded_in)}
+                        </td>
+                        <td className="px-3 py-3 text-right font-display font-bold tabular-nums">
+                          {fmtNum(totals.total)}
+                        </td>
+                        <td className="px-3 py-3 text-right font-semibold tabular-nums text-amber-600 dark:text-amber-400">
+                          {fmtNum(totals.usage)}
+                        </td>
+                        <td className="px-3 py-3 text-right font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
+                          {totals.main === null ? "—" : fmtNum(totals.main)}
+                        </td>
+                        <td className="px-3 py-3 text-right tabular-nums">
+                          {totals.variation === null ? (
+                            <span className="text-slate-300 dark:text-slate-600">
+                              —
+                            </span>
+                          ) : (
+                            <span
+                              className={
+                                Number(totals.variation) !== 0
+                                  ? "font-semibold text-rose-600 dark:text-rose-400"
+                                  : "text-slate-500 dark:text-slate-400"
+                              }
+                            >
+                              {fmtNum(totals.variation)}
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-3 py-3 text-right font-display font-bold tabular-nums sm:px-5">
+                          {totals.closing === null ? "—" : fmtNum(totals.closing)}
+                        </td>
+                      </tr>
+                    </tfoot>
                   </table>
                 </div>
                 </>

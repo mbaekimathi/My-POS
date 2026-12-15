@@ -919,6 +919,18 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved, defa
                         )
                       }
                     />
+                    <ToggleRow
+                      label="Show payment methods"
+                      hint="Lists the activated payment channels and their pay-to details (till, paybill, phone) so clients know how to pay."
+                      checked={cfg.receipt.show_payment_methods !== false}
+                      onChange={() =>
+                        setGroup(
+                          "receipt",
+                          "show_payment_methods",
+                          cfg.receipt.show_payment_methods === false
+                        )
+                      }
+                    />
                   </div>
                   <p className="pt-2 text-xs font-bold uppercase tracking-wide text-slate-400">
                     Copies to print

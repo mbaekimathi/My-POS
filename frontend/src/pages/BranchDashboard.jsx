@@ -52,6 +52,7 @@ import {
   formatBranchTime,
   POS_THEMES,
   paymentDetailText,
+  payThroughLines,
   posSettingsOf,
   posThemeOf,
 } from "../lib/posSettings";
@@ -654,12 +655,7 @@ export default function BranchDashboard() {
   const payModes = PAY_METHODS.filter((m) =>
     cfg.payment_methods.includes(m.id)
   );
-  const payThrough = payModes
-    .map((m) => {
-      const d = paymentDetailText(cfg.payment_details, m.id);
-      return d ? `${m.label}: ${d}` : null;
-    })
-    .filter(Boolean);
+  const payThrough = payThroughLines(cfg);
   const paySum = payRows.reduce(
     (s, r) => s + (Number(r.amount) || 0),
     0

@@ -143,7 +143,7 @@ function ReceiptCopy({ sale, branch, rc, copy, label, reprinted, payThrough }) {
           </tr>
         </thead>
         <tbody>
-          {sale.lines.map((l) => (
+          {(sale.lines ?? []).map((l) => (
             <tr
               key={l.id}
               className="border-b border-slate-200 align-top"
@@ -228,11 +228,14 @@ function ReceiptCopy({ sale, branch, rc, copy, label, reprinted, payThrough }) {
             <p className="font-bold">* Credit paid in full *</p>
           ))}
         {!minimal &&
-          balance > 0 &&
+          rc.show_payment_methods !== false &&
           !sale.is_cancelled &&
+          sale.kind !== "GIFT" &&
           payThrough.length > 0 && (
             <div className="pt-1">
-              <p className="font-bold">Pay through:</p>
+              <p className="font-bold">
+                {balance > 0 ? "Pay through:" : "Payment methods:"}
+              </p>
               {payThrough.map((line) => (
                 <p key={line} className="font-medium">
                   {line}

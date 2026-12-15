@@ -37,6 +37,7 @@ export default function ProductionManagement() {
   const [items, setItems] = useState([]);
   const [links, setLinks] = useState([]);
   const [moves, setMoves] = useState([]);
+  const [moveSums, setMoveSums] = useState({ used: {}, produced: {} });
   const [soldMap, setSoldMap] = useState({});
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
@@ -70,6 +71,14 @@ export default function ProductionManagement() {
           .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
           .slice(0, 100)
       );
+      const sumByItem = (list) => {
+        const m = {};
+        for (const mv of list) {
+          m[mv.item] = (m[mv.item] ?? 0) + Number(mv.qty);
+        }
+        return m;
+      };
+      setMoveSums({ used: sumByItem(traded), produced: sumByItem(produced) });
       setSoldMap(
         Object.fromEntries(sales.map((r) => [r.item, Number(r.qty)]))
       );
@@ -119,8 +128,51 @@ export default function ProductionManagement() {
         (i.category?.name ?? "").includes(query)
     );
 
-  const rowKey = tab === "SHELF" ? "shelf_item" : "counter_item";
-  const colKey = tab === "SHELF" ? "counter_item" : "shelf_item";
+  const isShelf = tab === "SHELF";
+
+  // Report rows: per-item stock, movement and sales figures for the period.
+  const rows = visible.map((item) => {
+    const sold = soldMap[item.id] ?? 0;
+    const stock = Number(item.stock_qty);
+    return {
+      item,
+      stock,
+      sold,
+      produced: moveSums.produced[item.id] ?? 0,
+      used: moveSums.used[item.id] ?? 0,
+      implied: shelfUsage[item.id] ?? 0,
+      toProduce: Math.max(0, sold - stock),
+      linked: linkCounts[item.id] ?? 0,
+    };
+  });
+
+  // Highest-transacting items first — sold for counter, used for shelf.
+  rows.sort(
+    (a, b) =>
+      (isShelf ? b.used - a.used : b.sold - a.sold) ||
+      a.item.name.localeCompare(b.item.name)
+  );
+
+  const totals = rows.reduce(
+    (t, r) => ({
+      stock: t.stock + r.stock,
+      sold: t.sold + r.sold,
+      produced: t.produced + r.produced,
+      used: t.used + r.used,
+      implied: t.implied + r.implied,
+      toProduce: t.toProduce + r.toProduce,
+      linked: t.linked + r.linked,
+    }),
+    {
+      stock: 0,
+      sold: 0,
+      produced: 0,
+      used: 0,
+      implied: 0,
+      toProduce: 0,
+      linked: 0,
+    }
+  );
 
   const linkMap = useMemo(() => {
     const m = new Map();
@@ -129,6 +181,8 @@ export default function ProductionManagement() {
   }, [links]);
 
   // Matrix columns: every opposite-section item linked to a visible row.
+  const rowKey = isShelf ? "shelf_item" : "counter_item";
+  const colKey = isShelf ? "counter_item" : "shelf_item";
   const rowIds = new Set(visible.map((i) => i.id));
   const colIds = new Set();
   for (const l of links) {
@@ -201,7 +255,7 @@ export default function ProductionManagement() {
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 px-4 py-4 sm:px-5 dark:border-white/5">
             <div>
               <h3 className="font-display font-semibold">
-                {tab === "SHELF"
+                {isShelf
                   ? "Shelf × counter matrix"
                   : "Counter × shelf matrix"}
               </h3>
@@ -223,46 +277,42 @@ export default function ProductionManagement() {
             <ErrorState message={loadError} onRetry={load} />
           ) : visible.length === 0 ? (
             <p className="px-6 py-16 text-center text-sm text-slate-400">
-              No linked {tab === "SHELF" ? "shelf" : "counter"} items. Set up
-              links in Production Settings.
+              No linked {isShelf ? "shelf" : "counter"} items. Set up links in
+              Production Settings.
             </p>
           ) : (
             <>
             {/* Mobile: expandable list — fits the screen */}
             <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
-              {visible.map((item) => {
-                const count = linkCounts[item.id] ?? 0;
-                const stat =
-                  tab === "SHELF"
-                    ? shelfUsage[item.id] ?? 0
-                    : soldMap[item.id] ?? 0;
-                const open = !!expanded[item.id];
+              {rows.map((r) => {
+                const open = !!expanded[r.item.id];
+                const stat = isShelf ? r.implied : r.sold;
                 return (
                   <li
-                    key={item.id}
+                    key={r.item.id}
                     className={`px-4 py-3 ${
-                      item.is_suspended ? "opacity-50" : ""
+                      r.item.is_suspended ? "opacity-50" : ""
                     }`}
                   >
                     <div className="flex items-center gap-3">
                       <Link
                         to={`${base}/production-management/${
-                          tab === "SHELF" ? "shelf" : "counter"
-                        }/${item.id}`}
+                          isShelf ? "shelf" : "counter"
+                        }/${r.item.id}`}
                         className="min-w-0 flex-1"
                       >
                         <p className="truncate text-sm font-semibold">
-                          {item.name}
+                          {r.item.name}
                         </p>
                         <p className="truncate text-xs text-slate-400">
-                          {item.category?.name ?? "UNCATEGORIZED"} ·{" "}
-                          {`${fmtNum(item.stock_qty)} ${item.unit_of_measure} in stock`}
+                          {r.item.category?.name ?? "UNCATEGORIZED"} ·{" "}
+                          {`${fmtNum(r.stock)} ${r.item.unit_of_measure} in stock`}
                         </p>
                       </Link>
                       <div className="shrink-0 text-right">
                         <p
                           className={`font-display text-sm font-bold tabular-nums ${
-                            tab === "SHELF"
+                            isShelf
                               ? "text-amber-600 dark:text-amber-400"
                               : "text-emerald-600 dark:text-emerald-400"
                           }`}
@@ -270,7 +320,7 @@ export default function ProductionManagement() {
                           {fmtNum(stat)}
                         </p>
                         <p className="text-[9px] font-bold uppercase tracking-wider text-slate-400">
-                          {tab === "SHELF" ? "Used" : "Sold"}
+                          {isShelf ? "Used" : "Sold"}
                         </p>
                       </div>
                       <button
@@ -278,10 +328,10 @@ export default function ProductionManagement() {
                         onClick={() =>
                           setExpanded((prev) => ({
                             ...prev,
-                            [item.id]: !prev[item.id],
+                            [r.item.id]: !prev[r.item.id],
                           }))
                         }
-                        aria-label={`Toggle links for ${item.name}`}
+                        aria-label={`Toggle links for ${r.item.name}`}
                         aria-expanded={open}
                         className="shrink-0 rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-slate-100 dark:hover:bg-white/10"
                       >
@@ -293,16 +343,16 @@ export default function ProductionManagement() {
                       </button>
                     </div>
                     <p className="mt-1 text-[11px] text-slate-400">
-                      {count} linked {tab === "SHELF" ? "counter" : "shelf"}{" "}
-                      item{count === 1 ? "" : "s"}
+                      {r.linked} linked {isShelf ? "counter" : "shelf"} item
+                      {r.linked === 1 ? "" : "s"}
                     </p>
                     {open && (
                       <ul className="mt-2 space-y-1 rounded-xl bg-slate-50 p-2.5 dark:bg-white/[0.04]">
                         {colItems.map((c) => {
                           const l = linkMap.get(
-                            tab === "SHELF"
-                              ? `${item.id}:${c.id}`
-                              : `${c.id}:${item.id}`
+                            isShelf
+                              ? `${r.item.id}:${c.id}`
+                              : `${c.id}:${r.item.id}`
                           );
                           if (!l) return null;
                           return (
@@ -312,7 +362,7 @@ export default function ProductionManagement() {
                             >
                               <Link
                                 to={`${base}/production-management/${
-                                  tab === "SHELF" ? "counter" : "shelf"
+                                  isShelf ? "counter" : "shelf"
                                 }/${c.id}`}
                                 className="min-w-0 truncate font-semibold text-slate-600 transition-colors hover:text-amber-600 dark:text-slate-300 dark:hover:text-amber-400"
                               >
@@ -337,10 +387,10 @@ export default function ProductionManagement() {
                 <thead>
                   <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
                     <th className="sticky left-0 top-0 z-30 min-w-40 border-b border-slate-200/80 bg-slate-50 px-3 py-3 font-semibold sm:min-w-52 sm:px-5 dark:border-white/5 dark:bg-[#0a0f1e]">
-                      {tab === "SHELF" ? "Shelf item" : "Counter item"}
+                      {isShelf ? "Shelf item" : "Counter item"}
                     </th>
                     <th className="sticky top-0 z-20 min-w-16 border-b border-slate-200/80 bg-slate-50 px-3 py-3 text-right font-semibold dark:border-white/5 dark:bg-[#0a0f1e]">
-                      {tab === "SHELF" ? "Used" : "Sold"}
+                      {isShelf ? "Used" : "Sold"}
                     </th>
                     {colItems.map((c) => (
                       <th
@@ -349,7 +399,7 @@ export default function ProductionManagement() {
                       >
                         <Link
                           to={`${base}/production-management/${
-                            tab === "SHELF" ? "counter" : "shelf"
+                            isShelf ? "counter" : "shelf"
                           }/${c.id}`}
                           title={`${c.name} (${c.unit_of_measure})`}
                           className="inline-block max-h-28 overflow-hidden whitespace-nowrap align-bottom transition-colors [writing-mode:vertical-rl] rotate-180 hover:text-amber-600 sm:max-h-36 dark:hover:text-amber-400"
@@ -359,43 +409,39 @@ export default function ProductionManagement() {
                       </th>
                     ))}
                     <th className="sticky top-0 z-20 min-w-16 border-b border-slate-200/80 bg-slate-50 px-3 py-3 text-right font-semibold sm:px-5 dark:border-white/5 dark:bg-[#0a0f1e]">
-                      {tab === "SHELF" ? "Items" : "Sources"}
+                      {isShelf ? "Items" : "Sources"}
                     </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-white/5">
-                  {visible.map((item) => {
-                    const count = linkCounts[item.id] ?? 0;
-                    const stat =
-                      tab === "SHELF"
-                        ? shelfUsage[item.id] ?? 0
-                        : soldMap[item.id] ?? 0;
+                  {rows.map((r) => {
+                    const stat = isShelf ? r.implied : r.sold;
                     return (
                       <tr
-                        key={item.id}
+                        key={r.item.id}
                         className={`transition-colors hover:bg-slate-50/70 dark:hover:bg-white/[0.03] ${
-                          item.is_suspended ? "opacity-50" : ""
+                          r.item.is_suspended ? "opacity-50" : ""
                         }`}
                       >
                         <td className="sticky left-0 z-10 min-w-40 bg-white px-3 py-3 sm:min-w-52 sm:px-5 dark:bg-[#0a0f1e]">
                           <Link
                             to={`${base}/production-management/${
-                              tab === "SHELF" ? "shelf" : "counter"
-                            }/${item.id}`}
+                              isShelf ? "shelf" : "counter"
+                            }/${r.item.id}`}
                             className="group block"
                           >
                             <p className="truncate text-sm font-semibold transition-colors group-hover:text-amber-600 dark:group-hover:text-amber-400">
-                              {item.name}
+                              {r.item.name}
                             </p>
                             <p className="truncate text-xs font-normal normal-case tracking-normal text-slate-400">
-                              {item.category?.name ?? "UNCATEGORIZED"} ·{" "}
-                              {`${fmtNum(item.stock_qty)} ${item.unit_of_measure} in stock`}
+                              {r.item.category?.name ?? "UNCATEGORIZED"} ·{" "}
+                              {`${fmtNum(r.stock)} ${r.item.unit_of_measure} in stock`}
                             </p>
                           </Link>
                         </td>
                         <td
                           className={`px-3 py-3 text-right font-display font-bold tabular-nums ${
-                            tab === "SHELF"
+                            isShelf
                               ? "text-amber-600 dark:text-amber-400"
                               : "text-emerald-600 dark:text-emerald-400"
                           }`}
@@ -404,9 +450,9 @@ export default function ProductionManagement() {
                         </td>
                         {colItems.map((c) => {
                           const l = linkMap.get(
-                            tab === "SHELF"
-                              ? `${item.id}:${c.id}`
-                              : `${c.id}:${item.id}`
+                            isShelf
+                              ? `${r.item.id}:${c.id}`
+                              : `${c.id}:${r.item.id}`
                           );
                           return (
                             <td
@@ -429,7 +475,7 @@ export default function ProductionManagement() {
                           );
                         })}
                         <td className="px-3 py-3 text-right font-display font-bold tabular-nums sm:px-5">
-                          {count}
+                          {r.linked}
                         </td>
                       </tr>
                     );
@@ -440,6 +486,344 @@ export default function ProductionManagement() {
             </>
           )}
         </Card>
+
+        {!loading && rows.length > 0 && (
+        <Card className="mt-6 overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 px-4 py-4 sm:px-5 dark:border-white/5">
+            <div>
+              <h3 className="font-display font-semibold">
+                {isShelf
+                  ? "Shelf items — usage report"
+                  : "Counter items — production report"}
+              </h3>
+              <p className="mt-0.5 text-xs text-slate-400">
+                {isShelf
+                  ? "Used = shelf units traded out to production in the period · Implied = usage the linked counter-item sales imply (sold ÷ yield)."
+                  : "Sold = portions sold in the period · Produced = portions stocked in from production · To Produce = max(0, sold − stock)."}
+              </p>
+              <p className="mt-1 text-[11px] font-medium text-slate-400 sm:hidden">
+                Tap an item for its full breakdown
+              </p>
+            </div>
+            <Badge tone="amber">{visible.length}</Badge>
+          </div>
+          <>
+            {/* Mobile: stacked report cards — fits the screen */}
+            <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
+              {rows.map((r) => (
+                <li
+                  key={r.item.id}
+                  className={r.item.is_suspended ? "opacity-50" : ""}
+                >
+                  <Link
+                    to={`${base}/production-management/${
+                      isShelf ? "shelf" : "counter"
+                    }/${r.item.id}`}
+                    className="block px-4 py-3"
+                  >
+                    <div className="flex items-center gap-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <p className="truncate text-sm font-semibold">
+                            {r.item.name}
+                          </p>
+                          {r.item.is_suspended && (
+                            <Badge tone="rose">SUSPENDED</Badge>
+                          )}
+                          {!r.item.track_stock && (
+                            <Badge tone="slate">TRACKING OFF</Badge>
+                          )}
+                        </div>
+                        <p className="truncate text-xs text-slate-400">
+                          {r.item.category?.name ?? "UNCATEGORIZED"} ·{" "}
+                          {r.item.unit_of_measure}
+                        </p>
+                      </div>
+                      <div className="shrink-0 text-right">
+                        <p
+                          className={`font-display text-sm font-bold tabular-nums ${
+                            isShelf
+                              ? "text-amber-600 dark:text-amber-400"
+                              : "text-emerald-600 dark:text-emerald-400"
+                          }`}
+                        >
+                          {fmtNum(isShelf ? r.used : r.sold)}
+                        </p>
+                        <p className="text-[9px] font-bold uppercase tracking-wider text-slate-400">
+                          {isShelf ? "Used" : "Sold"}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="mt-2.5 grid grid-cols-3 gap-1.5">
+                      {(isShelf
+                        ? [
+                            ["Stock", r.stock],
+                            [
+                              "Used",
+                              r.used,
+                              "text-amber-600 dark:text-amber-400",
+                            ],
+                            [
+                              "Implied",
+                              r.implied,
+                              "text-indigo-600 dark:text-indigo-400",
+                            ],
+                            ["Linked", r.linked, "font-semibold"],
+                          ]
+                        : [
+                            ["Stock", r.stock],
+                            [
+                              "Sold",
+                              r.sold,
+                              "text-emerald-600 dark:text-emerald-400",
+                            ],
+                            [
+                              "Produced",
+                              r.produced,
+                              "text-indigo-600 dark:text-indigo-400",
+                            ],
+                            [
+                              "To produce",
+                              r.toProduce,
+                              r.toProduce > 0
+                                ? "font-semibold text-amber-600 dark:text-amber-400"
+                                : "text-slate-500 dark:text-slate-400",
+                            ],
+                            ["Sources", r.linked, "font-semibold"],
+                          ]
+                      ).map(([label, v, cls]) => (
+                        <div
+                          key={label}
+                          className="rounded-lg bg-slate-50 px-2 py-1.5 dark:bg-white/[0.04]"
+                        >
+                          <p className="text-[9px] font-bold uppercase tracking-wider text-slate-400">
+                            {label}
+                          </p>
+                          <p
+                            className={`mt-0.5 text-xs tabular-nums ${cls ?? ""}`}
+                          >
+                            {fmtNum(v)}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+            <div className="border-t border-slate-200/80 bg-slate-50/40 px-4 py-4 sm:hidden dark:border-white/5 dark:bg-white/[0.02]">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Totals · {rows.length} item{rows.length === 1 ? "" : "s"}
+              </p>
+              <div className="mt-2 grid grid-cols-3 gap-1.5">
+                {(isShelf
+                  ? [
+                      ["Stock", totals.stock],
+                      [
+                        "Used",
+                        totals.used,
+                        "text-amber-600 dark:text-amber-400",
+                      ],
+                      [
+                        "Implied",
+                        totals.implied,
+                        "text-indigo-600 dark:text-indigo-400",
+                      ],
+                      ["Linked", totals.linked, "font-semibold"],
+                    ]
+                  : [
+                      ["Stock", totals.stock],
+                      [
+                        "Sold",
+                        totals.sold,
+                        "text-emerald-600 dark:text-emerald-400",
+                      ],
+                      [
+                        "Produced",
+                        totals.produced,
+                        "text-indigo-600 dark:text-indigo-400",
+                      ],
+                      [
+                        "To produce",
+                        totals.toProduce,
+                        "font-semibold text-amber-600 dark:text-amber-400",
+                      ],
+                      ["Sources", totals.linked, "font-semibold"],
+                    ]
+                ).map(([label, v, cls]) => (
+                  <div
+                    key={label}
+                    className="rounded-lg bg-white px-2 py-1.5 dark:bg-white/[0.06]"
+                  >
+                    <p className="text-[9px] font-bold uppercase tracking-wider text-slate-400">
+                      {label}
+                    </p>
+                    <p
+                      className={`mt-0.5 text-xs font-semibold tabular-nums ${cls ?? ""}`}
+                    >
+                      {fmtNum(v)}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Tablet / desktop: report table with totals */}
+            <div className="scroll-slim hidden max-h-[calc(100dvh-7rem)] overflow-auto sm:block">
+              <table className="w-full min-w-[44rem] text-left text-sm">
+                <thead>
+                  <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
+                    <th className="sticky left-0 top-0 z-30 min-w-40 border-b border-slate-200/80 bg-slate-50 px-3 py-3.5 font-semibold sm:min-w-52 sm:px-5 dark:border-white/5 dark:bg-[#0a0f1e]">
+                      {isShelf ? "Shelf item" : "Counter item"}
+                    </th>
+                    <th className="sticky top-0 z-20 border-b border-slate-200/80 bg-slate-50 px-3 py-3.5 font-semibold dark:border-white/5 dark:bg-[#0a0f1e]">
+                      Unit
+                    </th>
+                    <th className="sticky top-0 z-20 border-b border-slate-200/80 bg-slate-50 px-3 py-3.5 text-right font-semibold dark:border-white/5 dark:bg-[#0a0f1e]">
+                      Stock
+                    </th>
+                    {isShelf ? (
+                      <>
+                        <th className="sticky top-0 z-20 border-b border-slate-200/80 bg-slate-50 px-3 py-3.5 text-right font-semibold dark:border-white/5 dark:bg-[#0a0f1e]">
+                          Used
+                        </th>
+                        <th className="sticky top-0 z-20 border-b border-slate-200/80 bg-slate-50 px-3 py-3.5 text-right font-semibold dark:border-white/5 dark:bg-[#0a0f1e]">
+                          Implied
+                        </th>
+                      </>
+                    ) : (
+                      <>
+                        <th className="sticky top-0 z-20 border-b border-slate-200/80 bg-slate-50 px-3 py-3.5 text-right font-semibold dark:border-white/5 dark:bg-[#0a0f1e]">
+                          Sold
+                        </th>
+                        <th className="sticky top-0 z-20 border-b border-slate-200/80 bg-slate-50 px-3 py-3.5 text-right font-semibold dark:border-white/5 dark:bg-[#0a0f1e]">
+                          Produced
+                        </th>
+                        <th className="sticky top-0 z-20 border-b border-slate-200/80 bg-slate-50 px-3 py-3.5 text-right font-semibold dark:border-white/5 dark:bg-[#0a0f1e]">
+                          To Produce
+                        </th>
+                      </>
+                    )}
+                    <th className="sticky top-0 z-20 border-b border-slate-200/80 bg-slate-50 px-3 py-3.5 text-right font-semibold sm:px-5 dark:border-white/5 dark:bg-[#0a0f1e]">
+                      {isShelf ? "Items" : "Sources"}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+                  {rows.map((r) => (
+                    <tr
+                      key={r.item.id}
+                      className={`transition-colors hover:bg-slate-50/70 dark:hover:bg-white/[0.03] ${
+                        r.item.is_suspended ? "opacity-50" : ""
+                      }`}
+                    >
+                      <td className="sticky left-0 z-10 min-w-40 bg-white px-3 py-3 sm:min-w-52 sm:px-5 dark:bg-[#0a0f1e]">
+                        <Link
+                          to={`${base}/production-management/${
+                            isShelf ? "shelf" : "counter"
+                          }/${r.item.id}`}
+                          className="group block"
+                        >
+                          <div className="flex items-center gap-2">
+                            <p className="truncate font-semibold transition-colors group-hover:text-amber-600 dark:group-hover:text-amber-400">
+                              {r.item.name}
+                            </p>
+                            {r.item.is_suspended && (
+                              <Badge tone="rose">SUSPENDED</Badge>
+                            )}
+                            {!r.item.track_stock && (
+                              <Badge tone="slate">TRACKING OFF</Badge>
+                            )}
+                          </div>
+                          <p className="truncate text-xs font-normal normal-case tracking-normal text-slate-400">
+                            {r.item.category?.name ?? "UNCATEGORIZED"}
+                          </p>
+                        </Link>
+                      </td>
+                      <td className="px-3 py-3 text-xs text-slate-500 dark:text-slate-400">
+                        {r.item.unit_of_measure}
+                      </td>
+                      <td className="px-3 py-3 text-right tabular-nums">
+                        {fmtNum(r.stock)}
+                      </td>
+                      {isShelf ? (
+                        <>
+                          <td className="px-3 py-3 text-right font-display font-bold tabular-nums text-amber-600 dark:text-amber-400">
+                            {fmtNum(r.used)}
+                          </td>
+                          <td className="px-3 py-3 text-right tabular-nums text-indigo-600 dark:text-indigo-400">
+                            {fmtNum(r.implied)}
+                          </td>
+                        </>
+                      ) : (
+                        <>
+                          <td className="px-3 py-3 text-right font-display font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
+                            {fmtNum(r.sold)}
+                          </td>
+                          <td className="px-3 py-3 text-right tabular-nums text-indigo-600 dark:text-indigo-400">
+                            {fmtNum(r.produced)}
+                          </td>
+                          <td
+                            className={`px-3 py-3 text-right tabular-nums ${
+                              r.toProduce > 0
+                                ? "font-semibold text-amber-600 dark:text-amber-400"
+                                : "text-slate-400 dark:text-slate-500"
+                            }`}
+                          >
+                            {fmtNum(r.toProduce)}
+                          </td>
+                        </>
+                      )}
+                      <td className="px-3 py-3 text-right font-display font-bold tabular-nums sm:px-5">
+                        {r.linked}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr className="border-t-2 border-slate-200 bg-slate-100/70 dark:border-white/10 dark:bg-white/[0.05]">
+                    <td className="sticky left-0 z-10 bg-slate-100 px-3 py-3 sm:px-5 dark:bg-[#0a0f1e]">
+                      <p className="font-display text-sm font-bold">TOTALS</p>
+                      <p className="text-xs font-normal text-slate-400">
+                        {rows.length} item{rows.length === 1 ? "" : "s"}
+                      </p>
+                    </td>
+                    <td className="px-3 py-3" />
+                    <td className="px-3 py-3 text-right font-semibold tabular-nums">
+                      {fmtNum(totals.stock)}
+                    </td>
+                    {isShelf ? (
+                      <>
+                        <td className="px-3 py-3 text-right font-display font-bold tabular-nums text-amber-600 dark:text-amber-400">
+                          {fmtNum(totals.used)}
+                        </td>
+                        <td className="px-3 py-3 text-right font-semibold tabular-nums text-indigo-600 dark:text-indigo-400">
+                          {fmtNum(totals.implied)}
+                        </td>
+                      </>
+                    ) : (
+                      <>
+                        <td className="px-3 py-3 text-right font-display font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
+                          {fmtNum(totals.sold)}
+                        </td>
+                        <td className="px-3 py-3 text-right font-semibold tabular-nums text-indigo-600 dark:text-indigo-400">
+                          {fmtNum(totals.produced)}
+                        </td>
+                        <td className="px-3 py-3 text-right font-semibold tabular-nums text-amber-600 dark:text-amber-400">
+                          {fmtNum(totals.toProduce)}
+                        </td>
+                      </>
+                    )}
+                    <td className="px-3 py-3 text-right font-display font-bold tabular-nums sm:px-5">
+                      {totals.linked}
+                    </td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          </>
+        </Card>
+        )}
 
         {/* Production activity */}
         <Card className="mt-6 overflow-hidden">
