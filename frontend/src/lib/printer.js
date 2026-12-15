@@ -318,8 +318,15 @@ export function buildTicket(
     );
   }
   if (rc.footer) line(ascii(rc.footer));
-  line("\n\n");
-  cmd(GS, 0x56, 0); // full cut — separates each copy
+  // Cut with almost no blank tail: a small manual feed clears the
+  // print head, then GS V 65 feeds to the printer's own cutting
+  // position (+3 motion units) and full-cuts — the slip ends right
+  // after the last line whatever the head-to-blade distance is.
+  // GS V 0 stays as the plain full-cut fallback for printers that
+  // don't know function 65.
+  line("\n");
+  cmd(GS, 0x56, 65, 3); // feed to cutting position, full cut
+  cmd(GS, 0x56, 0); // full cut fallback — separates each copy
 
   const total = chunks.reduce((n, c) => n + c.length, 0);
   const out = new Uint8Array(total);

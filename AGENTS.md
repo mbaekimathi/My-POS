@@ -218,8 +218,13 @@ returns the enabled copies (`RECEIPT_COPIES` order) — `ReceiptModal`
 renders each inside `#pos-receipt` in `.receipt-copy` wrappers
 separated by a dashed rule (staff copy `zoom:0.8`, amounts stripped);
 `printSaleTicket` sends one ticket per copy (`buildTicket`
-`opts.label`/`opts.minimal`), each ending in a **full cut** (`GS V 0`)
-so copies detach. The browser-print path (`printReceipt`) gives each
+`opts.label`/`opts.minimal`), each ending in a **full cut** so copies
+detach — a 2-line feed, then `GS V 65 3` (feed to the printer's own
+cutting position + full cut → the slip ends right after the last
+line), then `GS V 0` as the plain full-cut fallback for printers that
+don't know function 65. The ~5–10mm blank at the top of each slip is
+the physical print-head-to-blade distance, not margin — it can't be
+removed in software. The browser-print path (`printReceipt`) gives each
 `.receipt-copy` its own named `@page` sized to its real height +
 `break-before: page`, so driver printers cut between copies too.
 Measurement gotchas: `el.style.height = "max-content"` while measuring
