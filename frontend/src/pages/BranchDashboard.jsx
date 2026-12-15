@@ -433,7 +433,9 @@ export default function BranchDashboard() {
       cfg.receipt,
       payThrough
     ).then((sent) => {
-      if (!sent) printReceipt();
+      // Return the print promise — the receipt must stay mounted until
+      // it's rasterized for the PDF.
+      if (!sent) return printReceipt();
     });
 
   const openSettings = async () => {

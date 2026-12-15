@@ -152,7 +152,7 @@ export default function BranchReceipts() {
       payThrough
     ).then(
       (sent) => {
-        if (!sent) printReceipt();
+        if (!sent) return printReceipt();
       }
     );
   };

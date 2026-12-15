@@ -11,6 +11,11 @@ export default defineConfig({
         // Split third-party libs from app code — the vendor chunk is
         // cached across deploys and page chunks stay small.
         manualChunks(id) {
+          // jspdf + html-to-image are only used when printing a receipt —
+          // keep them out of the eager vendor bundle (dynamically imported
+          // by lib/receiptPdf.js on the first print).
+          if (/node_modules[\\/](jspdf|html-to-image)[\\/]/.test(id))
+            return "receipt-print";
           if (id.includes("node_modules")) return "vendor";
         },
       },

@@ -11,6 +11,7 @@
 // which is what makes auto-connect possible.
 
 import { RECEIPT_COPIES, receiptCopiesOf } from "./posSettings";
+import { printReceiptPdf } from "./receiptPdf";
 
 const COPY_LABELS = Object.fromEntries(RECEIPT_COPIES);
 
@@ -452,6 +453,14 @@ export async function testPrint(printerCfg, details) {
 
 /* ---------- browser print (system dialog) ---------- */
 
+// Print the on-screen receipt through the system dialog. Preferred path:
+// render it to an exact-height PDF (receiptPdf.js) — a PDF page box can't
+// be overridden by print-dialog settings, whereas the @page-size path
+// below is ignored by Chrome whenever the dialog's margins aren't
+// "Default" (the page then becomes the driver's sheet, e.g. 80x297, with
+// the receipt centred on it). The @page rules stay as the fallback when
+// PDF generation isn't possible.
+//
 // Fit the printed page to the receipt's real height so the browser
 // doesn't force a full 297mm sheet for a short sale. Injects a @page
 // rule sized to #pos-receipt right before printing; the named
@@ -460,8 +469,16 @@ export async function testPrint(printerCfg, details) {
 // on screen. Multi-copy receipts get one named page per .receipt-copy
 // so a receipt-printer driver cuts between copies instead of printing
 // them as a single strip.
-export function printReceipt() {
+export async function printReceipt() {
   const el = document.getElementById("pos-receipt");
+  if (el) {
+    try {
+      await printReceiptPdf();
+      return;
+    } catch {
+      // PDF path unavailable — fall back to @page sizing + window.print()
+    }
+  }
   if (el) {
     const paper = el.classList.contains("receipt-58") ? 58 : 80;
     const w = el.style.width;

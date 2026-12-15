@@ -233,8 +233,21 @@ cutting position + full cut → the slip ends right after the last
 line), then `GS V 0` as the plain full-cut fallback for printers that
 don't know function 65. The ~5–10mm blank at the top of each slip is
 the physical print-head-to-blade distance, not margin — it can't be
-removed in software. The browser-print path (`printReceipt`) gives each
-`.receipt-copy` its own named `@page` sized to its real height +
+removed in software. The browser-print path (`printReceipt`) renders the
+receipt to a **PDF** (`lib/receiptPdf.js`, lazy `jspdf`+`html-to-image`,
+in the `receipt-print` vite chunk — kept out of `manualChunks`' vendor
+lump): each `.receipt-copy` is rasterized at 4× and becomes a PDF page
+sized to exactly that copy's height, then printed through a hidden
+iframe (`printUrl`). A PDF page box is authoritative — Chrome drops
+`@page size` whenever the print dialog's margins aren't "Default"
+(HTML→real printer = centre-on-paper scaling → receipt centred on a
+driver-sized 80×297 sheet), so the PDF path is the only reliable way to
+cut where the content ends; PDFs also get no browser header/footer.
+jsPDF normalizes `format:[w,h]` to the orientation (portrait swaps when
+w>h) — pick `orientation` per page so short copies don't get rotated.
+Callers must `return`/`await printReceipt()` — rasterization needs the
+modal still mounted. The old `@page` sizing stays as fallback: it gives
+each `.receipt-copy` its own named `@page` sized to its real height +
 `break-before: page`, so driver printers cut between copies too.
 Measurement gotchas: `el.style.height = "max-content"` while measuring
 (flex stretch inflates `scrollHeight`), inline `zoom` (staff copy 0.8)
@@ -296,7 +309,13 @@ movements `POS …` and `POS … (combo name)`); component stock is allowed
 to go 0/negative — it never blocks a sale. The recipe is snapshotted
 onto `SaleLine.components`; receipt cancellation restores the combo
 stock and component stock for the components that were actually
-deducted (matched by the `POS … (combo name)` movement). Migration
+deducted (matched by the `POS … (combo name)` movement). In the
+production report (`/api/production-report/`) and sales summary
+(`/api/branches/sales-summary/`), those snapshotted component portions
+count toward the component item's `sold`/`portions` too — otherwise a
+combo-consumed item would show zero sales and its stock-out would read
+as unexplained variation (the `qty` in sales-summary includes them;
+`amount` stays on the combo line only). Migration
 `inventory/0017` flipped existing combos to `track_stock=True` with
 `stock_qty=0` — stock them in from the Stock page before they sell.
 Frontend: `components/ComboFormModal.jsx`, opened from the "New
