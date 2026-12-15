@@ -36,6 +36,7 @@ migrations, `web` starts gunicorn).
 | `CSRF_TRUSTED_ORIGINS`         | `https://api.example.com` (Django admin)     |
 | `DJANGO_SECURE_PROXY_SSL_HEADER` | `1` when behind a TLS-terminating proxy    |
 | `DJANGO_SECURE_SSL_REDIRECT`   | `1` to force HTTPS redirects (optional)    |
+| `DJANGO_SECURE_HSTS_SECONDS`   | e.g. `31536000` — opt-in HSTS (optional)   |
 | `DJANGO_STATIC_ROOT`           | optional; defaults to `backend/staticfiles`  |
 
 ### First-run

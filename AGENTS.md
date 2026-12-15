@@ -338,11 +338,17 @@ stock and component stock for the components that were actually
 deducted (matched by the `POS … (combo name)` movement). In the
 production report (`/api/production-report/`), sales summary
 (`/api/branches/sales-summary/`) and the POS `sold_qty` aggregate
-(`pos-sold` cache on `GET /api/branches/<id>/items/`), those
-snapshotted component portions count toward the component item's sold
-tally too — otherwise a combo-consumed item would show zero sales and
-its stock-out would read as unexplained variation (the `qty` in
-sales-summary includes them; `amount` stays on the combo line only).
+(`pos-sold` cache on `GET /api/branches/<id>/items/`) and the item
+analytics block (`items.all`/`top_amount`/`top_qty` on
+`GET /api/analytics/`), those snapshotted component portions count
+toward the component item's sold tally too — otherwise a
+combo-consumed item would show zero sales and its stock-out would read
+as unexplained variation (the `qty` in sales-summary includes them;
+`amount` stays on the combo line only). Item analytics also counts the
+combo's receipts toward each component and reports the combinations
+separately in `items.combos` (with their current recipe as
+`components: [{name, portions}]`) — rendered as a Combinations panel
+at the bottom of `/{role}/analytics/items`, excluded from the tally.
 Migration
 `inventory/0017` flipped existing combos to `track_stock=True` with
 `stock_qty=0` — stock them in from the Stock page before they sell.
@@ -558,8 +564,11 @@ passes its theme through `section()`/`_report_table` calls.
 
 `lib/pdf.js` (`openPdf`/`downloadPdf`/`printPdf`/`sharePdf`, all on
 `apiBlob`) backs the Open/Share/Download/Print buttons on `PdfReport`
-(Stock Movement + Purchase reports), `RequisitionsReport` and
-`Requisitions`. They return a result code (`opened`/`downloaded`/
+(Stock Movement + Purchase reports), `RequisitionsReport`,
+`Requisitions`, `Suppliers` and `ItemManagement` — the item catalogue
+report is `GET /api/reports/items/pdf/?section=&q=` (`ItemsReportPdfView`
++ `build_items_report_pdf`, teal "IT" theme, grouped by category with
+tracking/status flags; `?q=` mirrors the page search box). They return a result code (`opened`/`downloaded`/
 `printed`/`shared`/`copied`/`aborted`) that callers map to toasts via a
 `messages` arg. Gotchas the implementation works around: `window.open`
 must run synchronously inside the click handler (`openPdf` pre-opens a

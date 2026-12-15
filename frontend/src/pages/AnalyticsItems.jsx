@@ -1,4 +1,4 @@
-import { PackageOpen, Table2 } from "lucide-react";
+import { Layers, PackageOpen, Table2 } from "lucide-react";
 import {
   AnalyticsShell,
   Empty,
@@ -9,10 +9,10 @@ import {
 } from "../components/analytics";
 import { useAuth } from "../context/AuthContext";
 
-function ItemTable({ rows }) {
+function ItemTable({ rows, empty = "No items sold in this range." }) {
   return (
     <RawTable
-      empty="No items sold in this range."
+      empty={empty}
       columns={[
         {
           key: "rank",
@@ -31,6 +31,13 @@ function ItemTable({ rows }) {
                 {r.category ?? "Uncategorized"} · {r.unit_of_measure} ·{" "}
                 {r.receipts} receipts
               </p>
+              {r.components?.length > 0 && (
+                <p className="text-[11px] text-slate-400">
+                  {r.components
+                    .map((c) => `${c.name} × ${fmtNum(c.portions)}`)
+                    .join(" · ")}
+                </p>
+              )}
             </>
           ),
         },
@@ -73,7 +80,7 @@ function ItemsVisual({ items }) {
             key={t.title}
             icon={PackageOpen}
             title={t.title}
-            sub="Sales & credit receipts"
+            sub="Sales & credit receipts · combo components tallied"
             tone="from-indigo-600 to-violet-600"
           >
             <ItemTable rows={t.rows} />
@@ -107,10 +114,22 @@ function ItemsVisual({ items }) {
       <Panel
         icon={PackageOpen}
         title="All items sold"
-        sub={`${fmtNum(items.all?.length ?? 0)} items · ranked by revenue`}
+        sub={`${fmtNum(items.all?.length ?? 0)} items · ranked by revenue · combo components tallied`}
         tone="from-violet-500 to-purple-600"
       >
         <ItemTable rows={items.all ?? []} />
+      </Panel>
+
+      <Panel
+        icon={Layers}
+        title="Combinations"
+        sub={`${fmtNum(items.combos?.length ?? 0)} combos · excluded from the tally — components already counted`}
+        tone="from-fuchsia-500 to-violet-600"
+      >
+        <ItemTable
+          rows={items.combos ?? []}
+          empty="No combinations sold in this range."
+        />
       </Panel>
     </>
   );
@@ -145,6 +164,43 @@ const ITEM_RAW_COLUMNS = [
   },
 ];
 
+const COMBO_RAW_COLUMNS = [
+  { key: "rank", label: "#", render: (r, i) => i + 1 },
+  { key: "item_name", label: "Combination" },
+  {
+    key: "components",
+    label: "Contains",
+    render: (r) =>
+      (r.components ?? [])
+        .map((c) => `${c.name} × ${fmtNum(c.portions)}`)
+        .join(", "),
+  },
+  {
+    key: "category",
+    label: "Category",
+    render: (r) => r.category ?? "Uncategorized",
+  },
+  { key: "unit_of_measure", label: "UoM" },
+  {
+    key: "receipts",
+    label: "Receipts",
+    right: true,
+    render: (r) => fmtNum(r.receipts),
+  },
+  {
+    key: "sold_qty",
+    label: "Qty",
+    right: true,
+    render: (r) => fmtNum(r.sold_qty),
+  },
+  {
+    key: "amount",
+    label: "Amount",
+    right: true,
+    render: (r) => fmtNum(r.amount),
+  },
+];
+
 function ItemsRaw({ items }) {
   if (!items) return null;
   return (
@@ -152,7 +208,7 @@ function ItemsRaw({ items }) {
       <Panel
         icon={Table2}
         title="All items sold"
-        sub={`${fmtNum(items.all?.length ?? 0)} items · ranked by revenue`}
+        sub={`${fmtNum(items.all?.length ?? 0)} items · ranked by revenue · combo components tallied`}
         tone="from-indigo-600 to-violet-600"
       >
         <RawTable
@@ -160,6 +216,20 @@ function ItemsRaw({ items }) {
           minWidth="34rem"
           columns={ITEM_RAW_COLUMNS}
           rows={(items.all ?? []).map((r) => ({ ...r, _key: r.item }))}
+        />
+      </Panel>
+
+      <Panel
+        icon={Table2}
+        title="Combinations"
+        sub={`${fmtNum(items.combos?.length ?? 0)} combos · excluded from the tally — components already counted`}
+        tone="from-fuchsia-500 to-violet-600"
+      >
+        <RawTable
+          empty="No combinations sold in this range."
+          minWidth="40rem"
+          columns={COMBO_RAW_COLUMNS}
+          rows={(items.combos ?? []).map((r) => ({ ...r, _key: r.item }))}
         />
       </Panel>
 

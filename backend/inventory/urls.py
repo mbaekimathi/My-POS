@@ -2,6 +2,7 @@ from django.urls import path
 
 from .views import (
     ItemCategoryListCreateView,
+    ItemsReportPdfView,
     ItemTrackStockView,
     ProductionLinkDetailView,
     ProductionLinkListCreateView,
@@ -107,6 +108,11 @@ urlpatterns = [
         "reports/stock-movements/pdf/",
         StockMovementReportPdfView.as_view(),
         name="movement_report_pdf",
+    ),
+    path(
+        "reports/items/pdf/",
+        ItemsReportPdfView.as_view(),
+        name="items_report_pdf",
     ),
     path(
         "requisitions/",

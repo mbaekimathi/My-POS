@@ -2329,8 +2329,17 @@ class AnalyticsView(APIView):
         }
 
         # ---- Item analytics --------------------------------------------------
+        # Combo lines tally onto their component items — same rule as
+        # SalesSummaryView: qty x portions counts toward the component
+        # (the money stays on the combination line). The combinations
+        # themselves report separately, excluded from the item tally.
+        combo_lines = lines.exclude(components=[])
+        combo_line_rows = list(
+            combo_lines.values("sale", "qty", "components")
+        )
         item_rows = list(
-            lines.values(
+            lines.filter(components=[])
+            .values(
                 "item",
                 "item_name",
                 "unit_of_measure",
@@ -2345,12 +2354,91 @@ class AnalyticsView(APIView):
                 receipts=Count("sale", distinct=True),
             )
         )
+        tally = {r["item"]: r for r in item_rows}
+        # Component items never sold directly still need a tally row.
+        component_ids = set()
+        for r in combo_line_rows:
+            for comp in r["components"] or []:
+                try:
+                    component_ids.add(int(comp["item"]))
+                except (KeyError, TypeError, ValueError):
+                    continue
+        for it in StoreItem.objects.filter(
+            pk__in=component_ids - tally.keys()
+        ).values("pk", "name", "unit_of_measure", "category__name"):
+            tally[it["pk"]] = {
+                "item": it["pk"],
+                "item_name": it["name"],
+                "unit_of_measure": it["unit_of_measure"],
+                "category": it["category__name"],
+                "sold_qty": Decimal("0"),
+                "amount": Decimal("0"),
+                "receipts": 0,
+            }
+        # Combo receipts count toward the component's receipt total too,
+        # so union them with the direct-line receipts.
+        receipt_sets = {}
+        for r in lines.filter(
+            components=[], item__in=component_ids
+        ).values("item", "sale"):
+            receipt_sets.setdefault(r["item"], set()).add(r["sale"])
+        for r in combo_line_rows:
+            for comp in r["components"] or []:
+                try:
+                    cid = int(comp["item"])
+                    portions = Decimal(str(comp["portions"]))
+                except (
+                    KeyError,
+                    TypeError,
+                    ValueError,
+                    InvalidOperation,
+                ):
+                    continue
+                row = tally.get(cid)
+                if row is None:
+                    continue
+                row["sold_qty"] += r["qty"] * portions
+                receipt_sets.setdefault(cid, set()).add(r["sale"])
+        for cid, sales in receipt_sets.items():
+            if cid in tally:
+                tally[cid]["receipts"] = len(sales)
+        combo_rows = list(
+            combo_lines.values(
+                "item",
+                "item_name",
+                "unit_of_measure",
+                category=F("item__category__name"),
+            ).annotate(
+                sold_qty=Sum("qty"),
+                amount=Sum(
+                    F("qty") * F("unit_price"),
+                    output_field=DecimalField(),
+                ),
+                receipts=Count("sale", distinct=True),
+            )
+        )
+        # Attach each combination's current recipe for display.
+        recipes = {
+            it.pk: it
+            for it in StoreItem.objects.filter(
+                pk__in=[r["item"] for r in combo_rows]
+            ).prefetch_related("components__item")
+        }
+        for r in combo_rows:
+            it = recipes.get(r["item"])
+            r["components"] = [
+                {"name": c.item.name, "portions": c.portions}
+                for c in (it.components.all() if it else [])
+            ]
+        combos = sorted(
+            combo_rows, key=lambda r: r["amount"], reverse=True
+        )
         all_items = sorted(
-            item_rows, key=lambda r: r["amount"], reverse=True
+            tally.values(), key=lambda r: r["amount"], reverse=True
         )
         top_amount = all_items[:15]
         top_qty = sorted(
-            item_rows, key=lambda r: r["sold_qty"], reverse=True
+            tally.values(), key=lambda r: r["sold_qty"], reverse=True
         )[:15]
         by_category = sorted(
             (
@@ -2377,6 +2465,7 @@ class AnalyticsView(APIView):
             "top_amount": top_amount,
             "top_qty": top_qty,
             "by_category": by_category,
+            "combos": combos,
         }
 
         # ---- Employee performance --------------------------------------------

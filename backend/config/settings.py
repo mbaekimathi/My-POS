@@ -161,6 +161,11 @@ if os.getenv("DJANGO_SECURE_PROXY_SSL_HEADER", "") == "1":
 if os.getenv("DJANGO_SECURE_SSL_REDIRECT", "") == "1":
     SECURE_SSL_REDIRECT = True
 
+_hsts = int(os.getenv("DJANGO_SECURE_HSTS_SECONDS", "0"))
+if _hsts:
+    SECURE_HSTS_SECONDS = _hsts
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = True
+
 if not DEBUG:
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True

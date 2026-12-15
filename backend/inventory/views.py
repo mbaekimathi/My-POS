@@ -293,6 +293,48 @@ class SuppliersReportPdfView(APIView):
         return _pdf_response("suppliers-report.pdf", build)
 
 
+class ItemsReportPdfView(APIView):
+    """Printable catalogue of the registered items — grouped by category
+    like the item management pages. `?section=` scopes it, `?q=` mirrors
+    the page's search box."""
+
+    permission_classes = [SectionAccess("store", read=("production",))]
+
+    def get(self, request):
+        qs = StoreItem.objects.select_related("category").prefetch_related(
+            "components__item"
+        )
+        section = (request.query_params.get("section") or "").upper()
+        if section:
+            if section not in Section.values:
+                return Response(
+                    {"section": "Unknown section."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            qs = qs.filter(section=section)
+        q = (request.query_params.get("q") or "").strip()
+        if q:
+            qs = qs.filter(
+                Q(name__icontains=q)
+                | Q(description__icontains=q)
+                | Q(category__name__icontains=q)
+            )
+
+        def build():
+            from .pdf import build_items_report_pdf
+
+            return build_items_report_pdf(
+                list(qs), section=section or None, query=q or None
+            )
+
+        filename = (
+            f"{section.lower()}-items-report.pdf"
+            if section
+            else "items-report.pdf"
+        )
+        return _pdf_response(filename, build)
+
+
 class ItemCategoryListCreateView(generics.ListCreateAPIView):
     serializer_class = ItemCategorySerializer
     permission_classes = [SectionAccess("store")]

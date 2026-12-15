@@ -84,6 +84,10 @@ THEMES = {
         "#059669", "#065f46", "#ecfdf5", "#d1fae5", "#f6fdf9", "#a7f3d0",
         "Finance · Daily Operations", "DR",
     ),
+    "items": _mk_theme(
+        "#0d9488", "#115e59", "#f0fdfa", "#99f6e4", "#f4fdfb", "#99f6e4",
+        "Inventory · Item Catalogue", "IT",
+    ),
 }
 
 MARGIN = 16 * mm
@@ -1622,6 +1626,154 @@ def build_daily_report_pdf(report, branch_name=None):
         f"Daily Report {report['date']}",
         theme,
         "DAILY REPORT",
+    ).build([NextPageTemplate("later"), *story])
+    buf.seek(0)
+    return buf
+
+
+# ---------------------------------------------------------------------------
+# Item catalogue report (registered items, grouped by category)
+# ---------------------------------------------------------------------------
+
+
+def _item_cell(item):
+    """Name in bold + description / combo recipe as small sub-lines."""
+    label = f"<b>{_esc(item.name)}</b>"
+    parts = []
+    if item.description:
+        parts.append(
+            f'<font size="7" color="{_h(SLATE_LIGHT)}">'
+            f"{_esc(item.description)}</font>"
+        )
+    comps = [
+        f"{_fmt_num(c.portions)} x {c.item.name}"
+        for c in item.components.all()
+    ]
+    if comps:
+        parts.append(
+            f'<font size="7" color="{_h(INDIGO)}">'
+            + " + ".join(_esc(c) for c in comps)
+            + "</font>"
+        )
+    if parts:
+        label += "<br/>" + "<br/>".join(parts)
+    return Paragraph(label, BODY)
+
+
+def _tracking_para(item):
+    label = "TRACKED" if item.track_stock else "TRACKING OFF"
+    color = EMERALD if item.track_stock else SLATE_LIGHT
+    extras = []
+    if item.track_serials:
+        extras.append("SERIAL NUMBERS")
+    if item.low_stock_alert and item.low_stock_level is not None:
+        low = item.track_stock and (item.stock_qty or 0) <= (
+            item.low_stock_level
+        )
+        extras.append(
+            f'<font color="{_h(AMBER if low else SLATE_LIGHT)}">'
+            f'{"LOW — " if low else ""}ALERT AT {_fmt_num(item.low_stock_level)}'
+            "</font>"
+        )
+    sub = (
+        f'<br/><font size="6.5">' + " · ".join(extras) + "</font>"
+        if extras
+        else ""
+    )
+    return Paragraph(
+        f'<font color="{_h(color)}"><b>{label}</b></font>{sub}', BODY
+    )
+
+
+def _item_status_para(item):
+    if item.is_suspended:
+        return Paragraph(
+            f'<font color="{_h(ROSE)}"><b>SUSPENDED</b></font>', BODY
+        )
+    return Paragraph(
+        f'<font color="{_h(EMERALD)}"><b>ACTIVE</b></font>', BODY
+    )
+
+
+def build_items_report_pdf(items, section=None, query=None):
+    theme = THEMES["items"]
+    active = sum(1 for i in items if not i.is_suspended)
+    tracked = sum(1 for i in items if i.track_stock)
+
+    meta = [
+        ("GENERATED", _fmt_dtm(timezone.localtime())),
+        ("SECTION", section.title() if section else "ALL"),
+        ("ITEMS", str(len(items))),
+        ("ACTIVE", str(active)),
+        ("SUSPENDED", str(len(items) - active)),
+        ("STOCK-TRACKED", str(tracked)),
+    ]
+    if query:
+        meta.append(("FILTER", f'"{query}"'))
+    story = [_meta_strip(meta, theme), Spacer(1, 6 * mm)]
+
+    headers = ["ITEM", "UOM", "MIN PRICE", "STOCK", "TRACKING", "STATUS"]
+    widths = [0.40, 0.09, 0.11, 0.10, 0.15, 0.15]
+    aligns = ["LEFT", "CENTER", "RIGHT", "RIGHT", "CENTER", "CENTER"]
+
+    # Group by category like the management page; when both sections are
+    # included, keep same-named categories apart per section.
+    groups = {}
+    for item in sorted(
+        items,
+        key=lambda i: (
+            (i.category.name if i.category else "UNCATEGORIZED").lower(),
+            i.section,
+            i.name.lower(),
+        ),
+    ):
+        cat = item.category.name if item.category else "UNCATEGORIZED"
+        key = cat if section else (cat, item.section)
+        groups.setdefault(key, []).append(item)
+
+    for key, group in groups.items():
+        heading = key if section else f"{key[0]} · {key[1].title()}"
+        story.append(
+            _section_heading(
+                heading,
+                f"{len(group)} item{'s' if len(group) != 1 else ''}",
+                None,
+                theme,
+            )
+        )
+        story.append(
+            _report_table(
+                headers,
+                [
+                    [
+                        _item_cell(item),
+                        item.unit_of_measure or "—",
+                        _fmt_num(item.min_selling_price)
+                        if item.for_sale
+                        else "—",
+                        _fmt_num(item.stock_qty),
+                        _tracking_para(item),
+                        _item_status_para(item),
+                    ]
+                    for item in group
+                ],
+                widths,
+                aligns,
+                [],
+                theme,
+            )
+        )
+        story.append(Spacer(1, 5 * mm))
+
+    if not groups:
+        story.append(_empty_note("registered items"))
+
+    buf = io.BytesIO()
+    _themed_doc(
+        buf,
+        f"{section.title() + ' ' if section else ''}Items Report",
+        theme,
+        f"{section} ITEMS REPORT" if section else "STORE ITEMS REPORT",
     ).build([NextPageTemplate("later"), *story])
     buf.seek(0)
     return buf

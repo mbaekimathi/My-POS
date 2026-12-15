@@ -3,11 +3,14 @@ import {
   CirclePause,
   CirclePlay,
   ClipboardPlus,
+  FileDown,
   Layers,
   Package,
   PackagePlus,
   Pencil,
+  Printer,
   Search,
+  Share2,
   Tag,
   ToggleLeft,
   ToggleRight,
@@ -19,10 +22,11 @@ import DashboardLayout from "../components/DashboardLayout";
 import ItemFormModal from "../components/ItemFormModal";
 import RequisitionModal from "../components/RequisitionModal";
 import StockSettingsModal from "../components/StockSettingsModal";
-import { Badge, Card, ErrorState, Spinner } from "../components/ui";
+import { Badge, Button, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { api, roleBase } from "../lib/api";
+import { downloadPdf, printPdf, sharePdf } from "../lib/pdf";
 import { LAST_STORE_SECTION_KEY, storeNav } from "../lib/storeNav";
 
 const fmtNum = (v) =>
@@ -64,6 +68,7 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [codeAction, setCodeAction] = useState(null);
   const [search, setSearch] = useState("");
+  const [busy, setBusy] = useState(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -203,6 +208,68 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
 
   const activeCount = items.filter((i) => !i.is_suspended).length;
 
+  /* ---------- items PDF report ---------- */
+
+  const pdfName = `${section.toLowerCase()}-items-report.pdf`;
+  const pdfPath = () =>
+    `/reports/items/pdf/?section=${section}` +
+    (query ? `&q=${encodeURIComponent(search.trim())}` : "");
+
+  const run = (key, fn, messages = {}) => async () => {
+    setBusy(key);
+    try {
+      const msg = messages[await fn()];
+      if (msg) toast.success(msg);
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const reportActions = (
+    <div className="flex flex-wrap items-center gap-2">
+      <Button
+        variant="secondary"
+        size="sm"
+        loading={busy === "share"}
+        onClick={run("share", () =>
+          sharePdf(pdfPath(), pdfName, { title }), {
+          copied: "Report details copied to clipboard.",
+          downloaded:
+            "Sharing isn't available on this browser — the PDF was downloaded instead.",
+        })}
+      >
+        <Share2 className="h-3.5 w-3.5" />
+        Share
+      </Button>
+      <Button
+        variant="secondary"
+        size="sm"
+        loading={busy === "download"}
+        onClick={run("download", () => downloadPdf(pdfPath(), pdfName), {
+          downloaded: "Report downloaded.",
+        })}
+      >
+        <FileDown className="h-3.5 w-3.5" />
+        Download
+      </Button>
+      <Button
+        size="sm"
+        loading={busy === "print"}
+        onClick={run("print", () => printPdf(pdfPath(), pdfName), {
+          printed: "Report sent to the printer.",
+          shared: "Use the share sheet to print or save the report.",
+          downloaded:
+            "Printing isn't available on this browser — the PDF was downloaded instead.",
+        })}
+      >
+        <Printer className="h-3.5 w-3.5" />
+        Print
+      </Button>
+    </div>
+  );
+
   const nav = [
     ...storeNav(base, section, {
       open: settingsOpen,
@@ -341,16 +408,17 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
   return (
     <DashboardLayout nav={nav} title={title}>
       <div className="mx-auto max-w-4xl">
-        <div className="mb-6 flex items-start gap-3.5">
+        <div className="mb-6 flex flex-wrap items-start gap-3.5">
           <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/25">
             <TitleIcon className="h-5.5 w-5.5" />
           </span>
-          <div>
+          <div className="min-w-0 flex-1">
             <h2 className="font-display text-xl font-bold sm:text-2xl">{title}</h2>
             <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
               {blurb}
             </p>
           </div>
+          {reportActions}
         </div>
 
         {/* Registered items */}
