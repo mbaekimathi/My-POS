@@ -5,6 +5,7 @@ import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { analyticsNav } from "../lib/analyticsNav";
 import { api, roleBase } from "../lib/api";
+import { useBranchPick } from "../lib/branchPick";
 import DashboardLayout from "./DashboardLayout";
 import DateFilter from "./DateFilter";
 import { useDateRange } from "../lib/dateRange";
@@ -279,7 +280,7 @@ export function AnalyticsShell({
     );
 
   const { range, onRange } = useDateRange();
-  const [branch, setBranch] = useState("");
+  const [branch, setBranch] = useBranchPick(user);
   const [branches, setBranches] = useState([]);
 
   const [data, setData] = useState(null);

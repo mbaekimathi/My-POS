@@ -190,7 +190,7 @@ export default function PendingApprovalsModal({ open, onClose }) {
                             }
                             className={selectCls}
                           >
-                            <option value="" disabled>
+                            <option value="" disabled hidden>
                               Select role
                             </option>
                             {ASSIGNABLE_ROLES.map((r) => (

@@ -142,9 +142,14 @@ html.dark {
 }
 
 /* Fallback for engines whose option popup ignores color-scheme. */
-html.dark option {
+html.dark option,
+html.dark optgroup {
   background-color: #0f172a;
   color: #e2e8f0;
+}
+html.dark option:disabled,
+html.dark optgroup:disabled {
+  color: #8595ad;
 }
 
 /* Keep autofill text readable once color-scheme gives it a dark fill. */
@@ -294,6 +299,13 @@ input[type="number"] {
     width: 58mm;
     max-width: 58mm;
     padding: 3mm 2mm !important;
+  }
+
+  /* zoom (the staff copy's 0.8 shrink) is ignored by print
+     pagination — force it off so the printed layout matches the
+     heights printReceipt() measures. */
+  #pos-receipt [style*="zoom"] {
+    zoom: 1 !important;
   }
 
   /* Each receipt copy gets its own page so receipt-printer drivers

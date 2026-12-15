@@ -379,6 +379,17 @@ export async function autoConnectPrinters(printerCfg) {
   }
 }
 
+// Bound a stalled device connect/write so printing falls back to the
+// system dialog instead of hanging — callers close the receipt modal
+// once the returned promise settles.
+const withTimeout = (p, ms = 8000) =>
+  Promise.race([
+    p,
+    new Promise((_, rej) =>
+      setTimeout(() => rej(new Error("Printer timed out")), ms)
+    ),
+  ]);
+
 // Send raw ticket bytes to the configured default printer.
 // Returns true when delivered directly; false → caller should
 // window.print() (wifi printers, unsupported browsers, offline devices).
@@ -389,11 +400,11 @@ export async function printTicket(printerCfg, bytes) {
   if (!saved?.name && conn !== "wifi") return false;
   try {
     if (conn === "usb") {
-      await sendUsb(saved, bytes);
+      await withTimeout(sendUsb(saved, bytes));
       return true;
     }
     if (conn === "bluetooth") {
-      await sendBle(saved, bytes);
+      await withTimeout(sendBle(saved, bytes));
       return true;
     }
   } catch {
@@ -448,10 +459,26 @@ export function printReceipt() {
     const paper = el.classList.contains("receipt-58") ? 58 : 80;
     const w = el.style.width;
     const p = el.style.padding;
+    const h = el.style.height;
     el.style.width = `${paper}mm`;
     el.style.padding = paper === 58 ? "3mm 2mm" : "4mm 3mm";
+    // max-content defeats any flex/grid stretch so scrollHeight is the
+    // true content height — the slip ends where the writing ends.
+    el.style.height = "max-content";
+    // `zoom` isn't applied to print pagination (the staff copy's 0.8
+    // shrinks on screen only) — neutralize it while measuring so the
+    // page heights match the unzoomed print layout; print CSS forces
+    // the same so no copy can overflow onto a clipped extra slip.
+    const zoomed = [...el.querySelectorAll("*")].filter(
+      (n) => n.style.zoom && n.style.zoom !== "1"
+    );
+    const zoomVals = zoomed.map((n) => n.style.zoom);
+    zoomed.forEach((n) => (n.style.zoom = "1"));
     const copies = el.querySelectorAll(":scope > .receipt-copy");
-    const mm = (px) => ((px * 25.4) / 96 + 6).toFixed(1);
+    // +4mm safety tail; the container's vertical padding lands on the
+    // first (padding-top) and last (padding-bottom) pages only.
+    const pad = paper === 58 ? 3 : 4;
+    const mm = (px, extra = 0) => ((px * 25.4) / 96 + 4 + extra).toFixed(1);
     let tag = document.getElementById("receipt-page-style");
     if (!tag) {
       tag = document.createElement("style");
@@ -460,16 +487,20 @@ export function printReceipt() {
     }
     if (copies.length > 1) {
       tag.textContent = [...copies]
-        .map(
-          (c, i) => `@page rcp-${i} { size: ${paper}mm ${mm(c.scrollHeight)}mm; }`
-        )
+        .map((c, i) => {
+          const extra =
+            (i === 0 ? pad : 0) + (i === copies.length - 1 ? pad : 0);
+          return `@page rcp-${i} { size: ${paper}mm ${mm(c.scrollHeight, extra)}mm; }`;
+        })
         .join("\n");
       copies.forEach((c, i) => c.style.setProperty("page", `rcp-${i}`));
     } else {
       tag.textContent = `@page receipt-${paper} { size: ${paper}mm ${mm(el.scrollHeight)}mm; }`;
     }
+    zoomed.forEach((n, i) => (n.style.zoom = zoomVals[i]));
     el.style.width = w;
     el.style.padding = p;
+    el.style.height = h;
   }
   window.print();
 }

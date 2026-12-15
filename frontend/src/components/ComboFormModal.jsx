@@ -1,5 +1,5 @@
-import { Layers, Plus, Trash2, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { ChevronDown, Layers, Plus, Trash2, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../lib/api";
 import { Button, Card, Input } from "./ui";
@@ -13,6 +13,115 @@ function fieldError(err, field) {
   if (!Array.isArray(v)) return String(v);
   const first = v.find(Boolean);
   return typeof first === "string" ? first : first ? JSON.stringify(first) : null;
+}
+
+function ItemCombobox({ items, value, disabledIds, onChange, ariaLabel }) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const wrapRef = useRef(null);
+  const inputRef = useRef(null);
+  const picked = items.find((i) => i.id === Number(value));
+
+  useEffect(() => {
+    const onDoc = (e) => {
+      if (!wrapRef.current?.contains(e.target)) {
+        setOpen(false);
+        setQuery("");
+      }
+    };
+    document.addEventListener("mousedown", onDoc);
+    return () => document.removeEventListener("mousedown", onDoc);
+  }, []);
+
+  const q = query.trim();
+  const options = q ? items.filter((i) => i.name.includes(q)) : items;
+  const firstEnabled = options.find((i) => !disabledIds.has(String(i.id)));
+
+  const pick = (item) => {
+    onChange(String(item.id));
+    setOpen(false);
+    setQuery("");
+  };
+
+  return (
+    <div ref={wrapRef} className="relative min-w-0 flex-1">
+      <input
+        ref={inputRef}
+        value={open ? query : picked?.name ?? ""}
+        onFocus={() => {
+          setQuery("");
+          setOpen(true);
+        }}
+        onChange={(e) => setQuery(e.target.value.toUpperCase())}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.stopPropagation();
+            setOpen(false);
+            setQuery("");
+          } else if (e.key === "Enter") {
+            e.preventDefault();
+            if (firstEnabled) pick(firstEnabled);
+          }
+        }}
+        placeholder={picked ? picked.name : "Select an item…"}
+        aria-label={ariaLabel}
+        autoComplete="off"
+        className={`${selectCls} pr-9`}
+      />
+      <button
+        type="button"
+        tabIndex={-1}
+        onClick={() => {
+          if (open) {
+            setOpen(false);
+            setQuery("");
+          } else {
+            inputRef.current?.focus();
+          }
+        }}
+        className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 transition-colors hover:text-slate-600 dark:hover:text-slate-300"
+        aria-label={`Toggle item ${ariaLabel} list`}
+      >
+        <ChevronDown className="h-4 w-4" />
+      </button>
+      {open && (
+        <ul
+          role="listbox"
+          className="scroll-slim absolute inset-x-0 top-full z-30 mt-1.5 max-h-52 overflow-y-auto rounded-xl border border-slate-200 bg-white py-1 shadow-lg shadow-slate-900/10 dark:border-white/10 dark:bg-[#0d1526]"
+        >
+          {options.length === 0 ? (
+            <li className="px-3.5 py-3 text-xs text-slate-400">
+              No items match your search.
+            </li>
+          ) : (
+            options.map((i) => {
+              const taken = disabledIds.has(String(i.id));
+              return (
+                <li key={i.id}>
+                  <button
+                    type="button"
+                    disabled={taken}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      if (!taken) pick(i);
+                    }}
+                    className="flex w-full items-center gap-3 px-3.5 py-2 text-left transition-colors hover:bg-indigo-50 disabled:opacity-40 dark:hover:bg-indigo-500/10"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-semibold">{i.name}</p>
+                      <p className="truncate text-xs text-slate-400">
+                        {i.category?.name ?? "—"} · {i.unit_of_measure}
+                      </p>
+                    </div>
+                  </button>
+                </li>
+              );
+            })
+          )}
+        </ul>
+      )}
+    </div>
+  );
 }
 
 export default function ComboFormModal({
@@ -272,25 +381,13 @@ export default function ComboFormModal({
                       key={idx}
                       className="flex items-start gap-2 rounded-xl border border-slate-200 p-2.5 dark:border-white/10"
                     >
-                      <select
+                      <ItemCombobox
+                        items={eligible}
                         value={line.item}
-                        onChange={(e) =>
-                          setLine(idx, { item: e.target.value })
-                        }
-                        className={`${selectCls} flex-1`}
-                        aria-label={`Item ${idx + 1}`}
-                      >
-                        <option value="">Select an item…</option>
-                        {eligible.map((i) => (
-                          <option
-                            key={i.id}
-                            value={i.id}
-                            disabled={pickedElsewhere.has(String(i.id))}
-                          >
-                            {i.name}
-                          </option>
-                        ))}
-                      </select>
+                        disabledIds={pickedElsewhere}
+                        onChange={(v) => setLine(idx, { item: v })}
+                        ariaLabel={`Item ${idx + 1}`}
+                      />
                       <div className="w-28 shrink-0">
                         <input
                           type="number"

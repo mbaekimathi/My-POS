@@ -86,6 +86,15 @@ top-level sidebar links for the role — use it instead of hardcoding the
 6-item nav. `StoreRequestsContext` only polls when the user can see
 `store-management`.
 
+Branch pickers: `useBranchPick(user)` (`lib/branchPick.js`) is the
+`useState("")` replacement for every branch `<select>` — one allocated
+branch is pre-selected; with several, the last pick (persisted per user
+in `localStorage` as `ma_view_branch_<uid>`) wins and they can still
+switch. Used by the receipts/till/daily-reports/analytics filters and
+the expense/prepayment/drawing/till-open modals (which also hide
+"General (no branch)" for `BRANCH_*` roles — `assert_branch_write`
+rejects null branches for them).
+
 ## Branches
 
 `branches` Django app: `Branch` model (name, location, email, contact,
@@ -213,6 +222,13 @@ separated by a dashed rule (staff copy `zoom:0.8`, amounts stripped);
 so copies detach. The browser-print path (`printReceipt`) gives each
 `.receipt-copy` its own named `@page` sized to its real height +
 `break-before: page`, so driver printers cut between copies too.
+Measurement gotchas: `el.style.height = "max-content"` while measuring
+(flex stretch inflates `scrollHeight`), inline `zoom` (staff copy 0.8)
+is stripped for measuring AND forced `zoom: 1 !important` in print —
+browsers ignore zoom during pagination, so a zoomed measure would
+under-size the page and clip the copy onto a stray extra slip — and
+the container's vertical padding is added into the first/last copy's
+page height (that's where fragmented padding lands).
 `ReceiptModal` closes itself once printing finishes (`printAndClose` —
 auto-print and the Print button both). The website QR uses
 `qrcode.react` (`QRCodeSVG`) on screen and native ESC/POS `GS ( k`

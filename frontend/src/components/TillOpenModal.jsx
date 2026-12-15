@@ -1,7 +1,9 @@
 import { AlertTriangle, Vault, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { api } from "../lib/api";
+import { useAuth } from "../context/AuthContext";
+import { api, BRANCH_ROLES } from "../lib/api";
+import { initialBranchPick, useBranchPick } from "../lib/branchPick";
 import {
   modalBranch,
   PAYMENT_MODES,
@@ -24,8 +26,9 @@ const fmtDT = (v) =>
   });
 
 export default function TillOpenModal({ open, onClose, onSaved }) {
+  const { user } = useAuth();
   const [branches, setBranches] = useState([]);
-  const [branch, setBranch] = useState("");
+  const [branch, setBranch] = useBranchPick(user);
   const [floats, setFloats] = useState({});
   const [note, setNote] = useState("");
   const [saving, setSaving] = useState(false);
@@ -36,7 +39,7 @@ export default function TillOpenModal({ open, onClose, onSaved }) {
 
   useEffect(() => {
     if (!open) return;
-    setBranch("");
+    setBranch(initialBranchPick(user));
     setFloats({});
     setNote("");
     setError(null);
@@ -47,7 +50,7 @@ export default function TillOpenModal({ open, onClose, onSaved }) {
     api("/branches/")
       .then(setBranches)
       .catch(() => setBranches([]));
-  }, [open]);
+  }, [open, setBranch, user]);
 
   // The last closed till for the chosen branch — the reference the
   // starting variance is measured against.
@@ -258,7 +261,9 @@ export default function TillOpenModal({ open, onClose, onSaved }) {
                   }}
                   className={inputCls}
                 >
-                  <option value="">General (no branch)</option>
+                  {!BRANCH_ROLES.has(user?.role) && (
+                    <option value="">General (no branch)</option>
+                  )}
                   {branches.map((b) => (
                     <option key={b.id} value={b.id}>
                       {b.name} — {b.location}

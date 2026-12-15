@@ -23,6 +23,7 @@ import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { accountsNav } from "../lib/accountsNav";
 import { api, roleBase } from "../lib/api";
+import { useBranchPick } from "../lib/branchPick";
 
 const fmtNum = (v) =>
   Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
@@ -65,7 +66,7 @@ export default function Receipts() {
   const [receipts, setReceipts] = useState([]);
   const [selected, setSelected] = useState(null);
   const [branches, setBranches] = useState([]);
-  const [branch, setBranch] = useState("");
+  const [branch, setBranch] = useBranchPick(user);
   const [kind, setKind] = useState("SALE");
   const [status, setStatus] = useState("");
   const { range, onRange } = useDateRange();

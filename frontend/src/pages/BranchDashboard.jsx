@@ -771,6 +771,7 @@ export default function BranchDashboard() {
       setReceipt(sale);
       setCartOpen(false);
       setCart([]);
+      setSearch("");
       setClient({ id: null, name: "", phone: "" });
       pickedPhone.current = "";
       setCode("");

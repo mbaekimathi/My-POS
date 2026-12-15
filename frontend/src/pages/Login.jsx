@@ -34,6 +34,8 @@ const MODE_META = {
   },
 };
 
+const LAST_BRANCH_KEY = "ma_last_branch";
+
 const selectCls =
   "w-full appearance-none rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 pr-10 text-sm font-medium text-slate-900 shadow-sm transition-all hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-4 focus:ring-indigo-500/15 disabled:opacity-60 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:hover:border-white/20 dark:focus:border-indigo-400";
 
@@ -70,7 +72,13 @@ export default function Login() {
     if (mode !== "branch" || branches !== null) return;
     let cancelled = false;
     api("/branches/login/", { auth: false })
-      .then((list) => !cancelled && setBranches(list))
+      .then((list) => {
+        if (cancelled) return;
+        setBranches(list);
+        const last = localStorage.getItem(LAST_BRANCH_KEY);
+        if (last && list.some((b) => String(b.id) === last))
+          setBranch((f) => (f.id ? f : { ...f, id: last }));
+      })
       .catch((err) => !cancelled && setBranchesError(err.message));
     return () => {
       cancelled = true;
@@ -79,8 +87,10 @@ export default function Login() {
 
   const set = (k) => (v) => setForm((f) => ({ ...f, [k]: v }));
 
-  const setBranchField = (k) => (e) =>
+  const setBranchField = (k) => (e) => {
+    if (k === "id") localStorage.setItem(LAST_BRANCH_KEY, e.target.value);
     setBranch((f) => ({ ...f, [k]: e.target.value }));
+  };
 
   const submit = async (e) => {
     e.preventDefault();
@@ -106,6 +116,7 @@ export default function Login() {
         body: { branch: branch.id, password: branch.password },
         auth: false,
       });
+      localStorage.setItem(LAST_BRANCH_KEY, String(data.branch.id));
       sessionStorage.setItem(`ma_branch_token_${data.branch.id}`, data.token);
       sessionStorage.setItem(
         `ma_branch_info_${data.branch.id}`,
@@ -253,7 +264,7 @@ export default function Login() {
                       disabled={branches === null}
                       className={selectCls}
                     >
-                      <option value="" disabled>
+                      <option value="" disabled hidden>
                         {branches === null
                           ? branchesError ?? "Loading branches…"
                           : branches.length === 0

@@ -9,6 +9,7 @@ import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { accountsNav } from "../lib/accountsNav";
 import { api, roleBase } from "../lib/api";
+import { useBranchPick } from "../lib/branchPick";
 
 const fmtNum = (v) =>
   Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
@@ -44,7 +45,7 @@ export default function AccountsReports() {
   const { range, onRange } = useDateRange();
   const [days, setDays] = useState([]);
   const [branches, setBranches] = useState([]);
-  const [branch, setBranch] = useState("");
+  const [branch, setBranch] = useBranchPick(user);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
 

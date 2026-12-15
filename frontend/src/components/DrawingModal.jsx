@@ -1,7 +1,9 @@
 import { PiggyBank, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { api } from "../lib/api";
+import { useAuth } from "../context/AuthContext";
+import { api, BRANCH_ROLES } from "../lib/api";
+import { initialBranchPick, useBranchPick } from "../lib/branchPick";
 import { posSettingsOf } from "../lib/posSettings";
 import { Button, Card, Input } from "./ui";
 
@@ -97,6 +99,7 @@ export default function DrawingModal({
   onSaved,
   lockedBranch,
 }) {
+  const { user } = useAuth();
   const [branches, setBranches] = useState([]);
   const [kind, setKind] = useState("BANKING");
   const [mode, setMode] = useState("CASH");
@@ -105,7 +108,7 @@ export default function DrawingModal({
   const [costMode, setCostMode] = useState("");
   const [txnCost, setTxnCost] = useState("");
   const [note, setNote] = useState("");
-  const [branch, setBranch] = useState("");
+  const [branch, setBranch] = useBranchPick(user);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState(null);
 
@@ -118,13 +121,13 @@ export default function DrawingModal({
     setCostMode("");
     setTxnCost("");
     setNote("");
-    setBranch("");
+    setBranch(initialBranchPick(user));
     setFormError(null);
     setSubmitting(false);
     api("/branches/")
       .then(setBranches)
       .catch(() => setBranches([]));
-  }, [open]);
+  }, [open, setBranch, user]);
 
   useEffect(() => {
     if (!open) return;
@@ -350,7 +353,9 @@ export default function DrawingModal({
                   disabled={lockedBranch != null}
                   className={`${selectCls} disabled:cursor-not-allowed disabled:opacity-60`}
                 >
-                  <option value="">General (no branch)</option>
+                  {!BRANCH_ROLES.has(user?.role) && (
+                    <option value="">General (no branch)</option>
+                  )}
                   {branches.map((b) => (
                     <option key={b.id} value={b.id}>
                       {b.name} — {b.location}
