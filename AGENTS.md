@@ -252,10 +252,22 @@ cutting position + full cut → the slip ends right after the last
 line), then `GS V 0` as the plain full-cut fallback for printers that
 don't know function 65. The ~5–10mm blank at the top of each slip is
 the physical print-head-to-blade distance, not margin — it can't be
-removed in software. The browser-print path (`printReceipt`) renders the
-receipt to a **PDF** (`lib/receiptPdf.js`, lazy `jspdf`+`html-to-image`,
-in the `receipt-print` vite chunk — kept out of `manualChunks`' vendor
-lump): each `.receipt-copy` is rasterized at 4× and becomes a PDF page
+removed in software. The POS paths (`BranchDashboard` auto-print —
+which mounts an off-screen `#pos-receipt` inside `h-0 overflow-hidden`
+instead of opening `ReceiptModal` — and `BranchReceipts` reprints) use
+`printReceiptHtml()` (`lib/printer.js`): per-copy `@page` injection +
+`window.print()` straight on the live DOM, so the system dialog opens
+instantly. The POS sale fires on the 6th digit (the sale endpoint
+verifies the code server-side — `verify-code` still runs in parallel
+for the UI); it only waits for verification when a payment is pending
+(accountant check). The slower but fidelity-safer path (`printReceipt`)
+renders the receipt to a **PDF** (`lib/receiptPdf.js`, lazy
+`jspdf`+`html-to-image`, in the `receipt-print` vite chunk — kept out
+of `manualChunks`' vendor lump; the web-font embed CSS is computed once
+via `getFontEmbedCSS` and passed as `fontEmbedCSS` so `toPng` doesn't
+rescan stylesheets) and is used by `ReceiptDetailModal` +
+`VerifyReceipt` and as `printReceipt()`'s fallback: each `.receipt-copy`
+is rasterized at 4× and becomes a PDF page
 sized to exactly that copy's height, then printed through a hidden
 iframe (`printUrl`). A PDF page box is authoritative — Chrome drops
 `@page size` whenever the print dialog's margins aren't "Default"

@@ -487,6 +487,21 @@ export async function printReceipt() {
       // PDF path unavailable — fall back to @page sizing + window.print()
     }
   }
+  printReceiptHtml();
+}
+
+// Print the live #pos-receipt straight through the system dialog — no
+// PDF rasterize step, so the dialog opens instantly. Fit the printed
+// page to the receipt's real height so the browser doesn't force a
+// full 297mm sheet for a short sale. Injects a @page rule sized to
+// #pos-receipt right before printing; the named receipt-80/58 pages in
+// index.css stay as the fallback. The element is measured at its real
+// print width/padding since it renders wider on screen. Multi-copy
+// receipts get one named page per .receipt-copy so a receipt-printer
+// driver cuts between copies instead of printing them as a single
+// strip.
+export function printReceiptHtml() {
+  const el = document.getElementById("pos-receipt");
   if (el) {
     const paper = el.classList.contains("receipt-58") ? 58 : 80;
     const w = el.style.width;

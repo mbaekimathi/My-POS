@@ -270,6 +270,35 @@ function ReceiptCopy({ sale, branch, rc, copy, label, reprinted, payThrough }) {
   );
 }
 
+// All enabled copies of a receipt (customer/cashier/staff) — the inner
+// content of #pos-receipt, shared by the modal and the hidden
+// direct-print view on the POS.
+export function ReceiptCopies({
+  sale,
+  branch,
+  rc,
+  reprinted = false,
+  payThrough = [],
+}) {
+  const copies = receiptCopiesOf(rc);
+  return copies.map((copy, i) => (
+    <div key={copy} className="receipt-copy">
+      {i > 0 && (
+        <div className="my-3 border-t-2 border-dashed border-slate-400" />
+      )}
+      <ReceiptCopy
+        sale={sale}
+        branch={branch}
+        rc={rc}
+        copy={copy}
+        label={copies.length > 1 ? COPY_LABELS[copy] : null}
+        reprinted={reprinted}
+        payThrough={payThrough}
+      />
+    </div>
+  ));
+}
+
 export default function ReceiptModal({
   sale,
   branch,
@@ -313,7 +342,6 @@ export default function ReceiptModal({
 
   if (!sale) return null;
 
-  const copies = receiptCopiesOf(rc);
   const paid = Number(sale.amount_paid ?? 0);
 
   return createPortal(
@@ -329,22 +357,13 @@ export default function ReceiptModal({
             paper === "58" ? "receipt-58" : ""
           }`}
         >
-          {copies.map((copy, i) => (
-            <div key={copy} className="receipt-copy">
-              {i > 0 && (
-                <div className="my-3 border-t-2 border-dashed border-slate-400" />
-              )}
-              <ReceiptCopy
-                sale={sale}
-                branch={branch}
-                rc={rc}
-                copy={copy}
-                label={copies.length > 1 ? COPY_LABELS[copy] : null}
-                reprinted={reprinted}
-                payThrough={payThrough}
-              />
-            </div>
-          ))}
+          <ReceiptCopies
+            sale={sale}
+            branch={branch}
+            rc={rc}
+            reprinted={reprinted}
+            payThrough={payThrough}
+          />
         </div>
         <div className="mt-3 space-y-2.5">
           <div className="flex gap-2.5">

@@ -15,10 +15,25 @@ const PX_PER_MM = 96 / 25.4;
 const loadLibs = () =>
   Promise.all([import("html-to-image"), import("jspdf")]);
 
+// The web-font embed CSS is the slow part of rasterizing — without it,
+// toPng rescans every stylesheet and re-inlines the font files on each
+// copy. Compute it once in the background and pass it to toPng via
+// fontEmbedCSS so each receipt rasterizes without rescanning.
+let fontCssPromise = null;
+const fontCss = () => {
+  fontCssPromise ??= loadLibs()
+    .then(([{ getFontEmbedCSS }]) => getFontEmbedCSS(document.body))
+    .catch(() => "");
+  return fontCssPromise;
+};
+
 // Kick off the lazy chunk download ahead of time (when a receipt modal
-// opens) so the first print doesn't stall on ~400KB of libraries.
+// opens / the POS mounts) so the first print doesn't stall on ~400KB of
+// libraries, and start the font-embed CSS so it isn't computed inside
+// the print path.
 export function warmReceiptPdfLibs() {
   loadLibs().catch(() => {});
+  fontCss();
 }
 
 // Print a blob URL through a hidden iframe — the browser's PDF viewer
@@ -84,14 +99,22 @@ export async function buildReceiptPdf(el) {
   el.style.maxHeight = "none";
   el.style.overflow = "visible";
   try {
+    // Rasterize the copies in parallel — each toPng clones its own
+    // node, so they don't depend on each other. fontEmbedCSS is capped
+    // so a stalled font fetch can't hold the print hostage.
+    const dims = targets.map((t) => [t.offsetWidth, t.offsetHeight]);
+    const opts = { pixelRatio: 4, backgroundColor: "#ffffff" };
+    const css = await Promise.race([
+      fontCss(),
+      new Promise((r) => setTimeout(() => r(""), 1500)),
+    ]);
+    if (css) opts.fontEmbedCSS = css;
+    const pngs = await Promise.all(targets.map((t) => toPng(t, opts)));
     let doc = null;
-    for (const t of targets) {
-      const png = await toPng(t, {
-        pixelRatio: 4,
-        backgroundColor: "#ffffff",
-      });
-      const wMm = t.offsetWidth / PX_PER_MM;
-      const hMm = t.offsetHeight / PX_PER_MM;
+    for (let i = 0; i < targets.length; i++) {
+      const png = pngs[i];
+      const wMm = dims[i][0] / PX_PER_MM;
+      const hMm = dims[i][1] / PX_PER_MM;
       // Loose copies sit centred on the paper with a small margin; the
       // whole-receipt raster already carries the receipt's own padding.
       const margin = wholeReceipt ? 0 : 2;

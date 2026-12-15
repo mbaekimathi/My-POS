@@ -36,7 +36,7 @@ import DashboardLayout from "../components/DashboardLayout";
 import { MOBILE_MODES } from "../components/DrawingModal";
 import LiveSuggestInput from "../components/LiveSuggestInput";
 import PosSettingsModal from "../components/PosSettingsModal";
-import ReceiptModal from "../components/ReceiptModal";
+import ReceiptModal, { ReceiptCopies } from "../components/ReceiptModal";
 import {
   Badge,
   Button,
@@ -58,7 +58,7 @@ import {
 } from "../lib/posSettings";
 import {
   autoConnectPrinters,
-  printReceipt,
+  printReceiptHtml,
   printSaleTicket,
 } from "../lib/printer";
 
@@ -425,7 +425,8 @@ export default function BranchDashboard() {
   }, [cartOpen]);
 
   // Print through the configured printer when one is connected;
-  // otherwise fall back to the system print dialog.
+  // otherwise the system print dialog opens instantly on the live
+  // receipt DOM (window.print, no PDF rasterize step).
   const printTicket = (sale) =>
     printSaleTicket(
       cfg.printer,
@@ -434,9 +435,7 @@ export default function BranchDashboard() {
       cfg.receipt,
       payThrough
     ).then((sent) => {
-      // Return the print promise — the receipt must stay mounted until
-      // it's rasterized for the PDF.
-      if (!sent) return printReceipt();
+      if (!sent) printReceiptHtml();
     });
 
   const openSettings = async () => {
@@ -732,13 +731,8 @@ export default function BranchDashboard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kind, cfg.cart.kinds]);
 
-  const canComplete =
-    cartValid &&
-    clientReady &&
-    paymentReady &&
-    !payBlocked &&
-    codeState.status === "ok" &&
-    !completing;
+  const checkoutReady =
+    cartValid && clientReady && paymentReady && !payBlocked && !completing;
 
   const complete = async () => {
     setCheckoutError(null);
@@ -812,19 +806,39 @@ export default function BranchDashboard() {
     );
   }, [payBlocked, toast]);
 
-  // The code doubles as the signature: once it verifies and the rest of the
-  // checkout is ready, complete & print immediately — no button needed.
+  // The code doubles as the signature: the sale endpoint verifies it
+  // server-side anyway, so fire on the 6th digit without waiting for
+  // verify-code — except when a payment is pending (payments need the
+  // verified accountant flag) or the code already failed.
   const autoSubmitted = useRef(false);
   useEffect(() => {
-    if (codeState.status !== "ok") {
-      autoSubmitted.current = false;
-      return;
-    }
-    if (canComplete && !autoSubmitted.current) {
+    if (codeState.status === "checking") autoSubmitted.current = false;
+    const ready =
+      code.length === 6 &&
+      checkoutReady &&
+      codeState.status !== "bad" &&
+      (codeState.status === "ok" || !(payable && payOpen));
+    if (ready && !autoSubmitted.current) {
       autoSubmitted.current = true;
       completeRef.current();
     }
-  }, [canComplete, codeState.status]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [code, codeState.status, checkoutReady, payable, payOpen]);
+
+  // Auto-print: no receipt popup — the completed sale goes straight to
+  // the configured printer (or the instant system dialog fallback).
+  // The off-screen #pos-receipt rendered below is what window.print()
+  // prints; it's unmounted once printing settles. Only clears itself —
+  // a newer sale's receipt is left alone.
+  useEffect(() => {
+    if (!receipt || !cfg.pos.auto_print) return;
+    // The hidden receipt is already committed with this render —
+    // print immediately, no delay.
+    Promise.resolve(printTicket(receipt)).finally(() =>
+      setReceipt((cur) => (cur === receipt ? null : cur))
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [receipt]);
 
   const nav = [
     ...(user && canAccessSection(user, "my-branches") && cfg.nav.my_branches
@@ -1754,17 +1768,40 @@ export default function BranchDashboard() {
         />
       )}
 
-      {receipt && (
+      {receipt && !cfg.pos.auto_print && (
         <ReceiptModal
           sale={receipt}
           branch={branch}
           settings={cfg.receipt}
-          autoPrint={cfg.pos.auto_print}
+          autoPrint={false}
           onPrint={() => printTicket(receipt)}
           onClose={() => setReceipt(null)}
           payThrough={payThrough}
           paper={cfg.printer.paper}
         />
+      )}
+
+      {/* hidden receipt — the DOM that window.print() prints when
+          auto-print skips the modal */}
+      {receipt && cfg.pos.auto_print && (
+        <div className="h-0 overflow-hidden" aria-hidden="true">
+          <div
+            id="pos-receipt"
+            className={`bg-white px-5 py-5 font-sans text-[13px] leading-snug text-slate-900 ${
+              cfg.printer.paper === "58" ? "receipt-58" : ""
+            }`}
+            style={{
+              width: cfg.printer.paper === "58" ? "58mm" : "80mm",
+            }}
+          >
+            <ReceiptCopies
+              sale={receipt}
+              branch={branch}
+              rc={cfg.receipt}
+              payThrough={payThrough}
+            />
+          </div>
+        </div>
       )}
     </DashboardLayout>
   );

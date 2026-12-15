@@ -34,7 +34,7 @@ import {
 } from "../lib/posSettings";
 import {
   autoConnectPrinters,
-  printReceipt,
+  printReceiptHtml,
   printSaleTicket,
 } from "../lib/printer";
 import { KIND_TONES, PaymentStatusBadge } from "../components/receiptMeta";
@@ -146,7 +146,7 @@ export default function BranchReceipts() {
       payThrough
     ).then(
       (sent) => {
-        if (!sent) return printReceipt();
+        if (!sent) printReceiptHtml();
       }
     );
   };
