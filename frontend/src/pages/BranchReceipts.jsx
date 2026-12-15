@@ -163,7 +163,15 @@ export default function BranchReceipts() {
           `/branches/${branchId}/sales/${qs ? `?${qs}` : ""}`,
           { token: tok }
         );
-        setSales((prev) => (offset ? [...(prev ?? []), ...page] : page));
+        // Latest receipts first — re-sort after each page merge so the
+        // list stays descending regardless of API order.
+        setSales((prev) =>
+          (offset ? [...(prev ?? []), ...page] : page).sort(
+            (a, b) =>
+              new Date(b.created_at) - new Date(a.created_at) ||
+              b.id - a.id
+          )
+        );
         setHasMore(page.length === PAGE);
         setLoadError(null);
       } catch (err) {

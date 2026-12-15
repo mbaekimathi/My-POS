@@ -481,6 +481,54 @@ export default function ProductionManagement() {
                     );
                   })}
                 </tbody>
+                <tfoot>
+                  <tr className="border-t-2 border-slate-200 bg-slate-100/70 dark:border-white/10 dark:bg-white/[0.05]">
+                    <td className="sticky left-0 z-10 bg-slate-100 px-3 py-3 sm:px-5 dark:bg-[#0a0f1e]">
+                      <p className="font-display text-sm font-bold">
+                        TOTALS
+                      </p>
+                      <p className="text-xs font-normal text-slate-400">
+                        {rows.length} item{rows.length === 1 ? "" : "s"}
+                      </p>
+                    </td>
+                    <td
+                      className={`px-3 py-3 text-right font-display font-bold tabular-nums ${
+                        isShelf
+                          ? "text-amber-600 dark:text-amber-400"
+                          : "text-emerald-600 dark:text-emerald-400"
+                      }`}
+                    >
+                      {fmtNum(isShelf ? totals.implied : totals.sold)}
+                    </td>
+                    {colItems.map((c) => {
+                      const colTotal = rows.reduce((acc, r) => {
+                        const l = linkMap.get(
+                          isShelf
+                            ? `${r.item.id}:${c.id}`
+                            : `${c.id}:${r.item.id}`
+                        );
+                        return acc + (l ? Number(l.yield_qty) : 0);
+                      }, 0);
+                      return (
+                        <td
+                          key={c.id}
+                          className="px-1 py-3 text-center font-display text-xs font-bold tabular-nums text-amber-600 dark:text-amber-400"
+                        >
+                          {colTotal ? (
+                            fmtNum(colTotal)
+                          ) : (
+                            <span className="text-slate-200 dark:text-slate-700">
+                              ·
+                            </span>
+                          )}
+                        </td>
+                      );
+                    })}
+                    <td className="px-3 py-3 text-right font-display font-bold tabular-nums sm:px-5">
+                      {totals.linked}
+                    </td>
+                  </tr>
+                </tfoot>
               </table>
             </div>
             </>

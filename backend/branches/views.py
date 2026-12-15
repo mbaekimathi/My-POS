@@ -478,6 +478,8 @@ class BranchSalesView(BranchScopedView):
                 )
             qs = filter_date_range(qs, day, day)
         qs = filter_date_range(qs, *date_range(request))
+        # Latest receipts first; -id makes same-second rows deterministic.
+        qs = qs.order_by("-created_at", "-id")
         try:
             offset = max(0, int(request.query_params.get("offset", "0")))
         except ValueError:
@@ -876,6 +878,8 @@ class ReceiptListView(APIView):
         if kind:
             qs = qs.filter(kind=kind)
         qs = filter_date_range(qs, *date_range(request))
+        # Latest receipts first; -id makes same-second rows deterministic.
+        qs = qs.order_by("-created_at", "-id")
         try:
             offset = max(0, int(request.query_params.get("offset", "0")))
         except ValueError:
