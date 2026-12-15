@@ -1,7 +1,10 @@
 import datetime
+import random
+import time
+from bisect import bisect_left
 from decimal import Decimal
 
-from django.db import transaction
+from django.db import OperationalError, transaction
 from django.db.models import (
     Count,
     DecimalField,
@@ -17,6 +20,7 @@ from rest_framework import generics, status
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import AccessToken
@@ -64,12 +68,30 @@ from .serializers import (
     SaleCreateSerializer,
     SalePaymentCreateSerializer,
     SaleSerializer,
+    SaleSummarySerializer,
     TillDrawingCreateSerializer,
     TillDrawingSerializer,
     TillSessionCloseSerializer,
     TillSessionOpenSerializer,
     TillSessionSerializer,
 )
+
+
+def retry_on_db_lock(fn, attempts=6):
+    """Run `fn`, retrying sqlite "database is locked" write conflicts.
+
+    SQLite serialises writers and a deferred transaction that upgrades
+    mid-way can hit an unresolvable snapshot conflict — the only fix is
+    a fresh transaction. MySQL/Postgres never raise this, so on the
+    production database this is a pass-through.
+    """
+    for attempt in range(attempts):
+        try:
+            return fn()
+        except OperationalError as e:
+            if "locked" not in str(e).lower() or attempt == attempts - 1:
+                raise
+            time.sleep(0.03 * (attempt + 1) + random.uniform(0, 0.05))
 
 
 def branch_token(branch):
@@ -150,6 +172,8 @@ class BranchLoginView(APIView):
     """Verify a branch's password and return a branch-scoped access token."""
 
     permission_classes = [IsAuthenticated]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "branch_signin"
 
     def post(self, request, pk):
         try:
@@ -173,6 +197,9 @@ class BranchLoginView(APIView):
 
 class BranchSignInView(APIView):
     """Public branch sign-in: branch + password → branch token."""
+
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "branch_signin"
 
     def get(self, request):
         branches = Branch.objects.only("id", "name", "location")
@@ -320,10 +347,15 @@ class BranchClientsView(BranchScopedView):
 class BranchVerifyCodeView(BranchScopedView):
     """Verify a staff member's 6-digit code for the POS signature step."""
 
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "verify_code"
+
     def post(self, request, pk):
         self.get_branch()
         user = user_from_code(request.data.get("code"))
-        return Response({"name": user.full_name})
+        return Response(
+            {"name": user.full_name, "accountant": user.is_accountant}
+        )
 
 
 class BranchSettingsView(BranchScopedView):
@@ -387,7 +419,7 @@ class BranchSalesView(BranchScopedView):
             data=request.data, context={"branch": branch}
         )
         serializer.is_valid(raise_exception=True)
-        sale = serializer.save()
+        sale = retry_on_db_lock(serializer.save)
         sale = receipt_queryset().get(pk=sale.pk)
         return Response(
             SaleSerializer(sale).data, status=status.HTTP_201_CREATED
@@ -399,7 +431,6 @@ class BranchSaleCancelView(BranchScopedView):
     user authorising the cancellation is verified and recorded as
     ``cancelled_by`` — the receipt is kept, marked cancelled."""
 
-    @transaction.atomic
     def post(self, request, pk, sale_pk):
         branch = self.get_branch()
         user = user_from_code(request.data.get("code"))
@@ -412,7 +443,7 @@ class BranchSaleCancelView(BranchScopedView):
                 {"detail": "This receipt is already cancelled."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        _cancel_sale(sale, user)
+        retry_on_db_lock(lambda: _cancel_sale(sale, user))
         return Response(
             SaleSerializer(receipt_queryset().get(pk=sale_pk)).data
         )
@@ -668,7 +699,7 @@ class ExpenseListCreateView(APIView):
         assert_branch_write(
             request.user, serializer.validated_data.get("branch")
         )
-        expense = serializer.save()
+        expense = retry_on_db_lock(serializer.save)
         expense = Expense.objects.select_related(
             "supplier", "branch", "created_by"
         ).get(pk=expense.pk)
@@ -702,7 +733,7 @@ class CustomerPrepaymentListCreateView(APIView):
         assert_branch_write(
             request.user, serializer.validated_data.get("branch")
         )
-        prepayment = serializer.save()
+        prepayment = retry_on_db_lock(serializer.save)
         prepayment = CustomerPrepayment.objects.select_related(
             "client", "branch", "created_by"
         ).get(pk=prepayment.pk)
@@ -714,17 +745,38 @@ class CustomerPrepaymentListCreateView(APIView):
 
 def receipt_queryset():
     return Sale.objects.select_related(
-        "branch", "client", "served_by"
+        "branch", "client", "served_by", "cancelled_by", "confirmed_by"
     ).prefetch_related("lines", "payments__created_by")
 
 
 class ReceiptListView(APIView):
-    """All point-of-sale receipts with their payment status."""
+    """All point-of-sale receipts with their payment status.
+
+    `?summary=1` (the receipts page) returns slim rows — money status is
+    annotated and the nested lines/payments are skipped. The detail
+    modal loads the full receipt via ``/api/receipts/<id>/`` anyway.
+    `?offset=` pages past the 300-row cap.
+    """
 
     permission_classes = [SectionAccess("accounts")]
+    PAGE_SIZE = 300
 
     def get(self, request):
-        qs = receipt_queryset()
+        if request.query_params.get("summary") in ("1", "true"):
+            qs = Sale.objects.select_related(
+                "branch", "client", "served_by", "cancelled_by",
+                "confirmed_by",
+            ).annotate(
+                paid=Coalesce(
+                    Sum("payments__amount"),
+                    Decimal("0"),
+                    output_field=DecimalField(),
+                )
+            )
+            serializer_class = SaleSummarySerializer
+        else:
+            qs = receipt_queryset()
+            serializer_class = SaleSerializer
         ids = branch_scope_ids(request.user)
         if ids is not None:
             qs = qs.filter(branch_id__in=ids)
@@ -735,7 +787,15 @@ class ReceiptListView(APIView):
         if kind:
             qs = qs.filter(kind=kind)
         qs = filter_date_range(qs, *date_range(request))
-        return Response(SaleSerializer(qs[:300], many=True).data)
+        try:
+            offset = max(0, int(request.query_params.get("offset", "0")))
+        except ValueError:
+            offset = 0
+        return Response(
+            serializer_class(
+                qs[offset : offset + self.PAGE_SIZE], many=True
+            ).data
+        )
 
 
 class ReceiptDetailView(APIView):
@@ -762,15 +822,25 @@ class ReceiptDetailView(APIView):
             data=request.data, context={"sale": sale, "request": request}
         )
         serializer.is_valid(raise_exception=True)
-        serializer.save()
+        retry_on_db_lock(serializer.save)
         return Response(
             SaleSerializer(self.get_sale(pk)).data,
             status=status.HTTP_201_CREATED,
         )
 
 
+@transaction.atomic
 def _cancel_sale(sale, user):
-    """Restore the stock a sale moved and mark it cancelled by `user`."""
+    """Restore the stock a sale moved and mark it cancelled by `user`.
+
+    Atomic on the function (not the view) so retry_on_db_lock re-runs a
+    fresh transaction on sqlite write-lock conflicts.
+    """
+    # Re-check under a row lock — the view's is_cancelled check races
+    # with a concurrent cancel of the same receipt; make it idempotent.
+    sale = Sale.objects.select_for_update().get(pk=sale.pk)
+    if sale.is_cancelled:
+        return sale
     if sale.kind != Sale.Kind.QUOTATION:
         pos_out = f"POS {sale.kind} {sale.receipt_no}"
         for line in sale.lines.select_related("item"):
@@ -877,13 +947,39 @@ class ReceiptScanConfirmView(APIView):
         )
 
 
+class ReceiptLookupView(APIView):
+    """Resolve a scanned verification code to its receipt — view-only,
+    unlike scan-confirm it stamps nothing. The printed code is
+    encrypted so only this system can decode it, and any staff session
+    may look a receipt up (branch users stay scoped to their
+    branches)."""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        data = verify_receipt_token(request.data.get("code"))
+        if data is None:
+            return Response(
+                {"detail": "Not a valid receipt code."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        qs = receipt_queryset()
+        ids = branch_scope_ids(request.user)
+        if ids is not None:
+            qs = qs.filter(branch_id__in=ids)
+        try:
+            sale = qs.get(pk=data["sale"])
+        except Sale.DoesNotExist:
+            raise Http404
+        return Response({"sale": SaleSerializer(sale).data})
+
+
 class ReceiptCancelView(APIView):
     """Cancel a receipt: restores its stock and turns any payments
     already received into returns (money paid back out of the till)."""
 
     permission_classes = [SectionAccess("accounts")]
 
-    @transaction.atomic
     def post(self, request, pk):
         qs = receipt_queryset()
         ids = branch_scope_ids(request.user)
@@ -898,7 +994,7 @@ class ReceiptCancelView(APIView):
                 {"detail": "This receipt is already cancelled."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        _cancel_sale(sale, request.user)
+        retry_on_db_lock(lambda: _cancel_sale(sale, request.user))
         return Response(
             SaleSerializer(receipt_queryset().get(pk=pk)).data
         )
@@ -922,7 +1018,46 @@ class TillSessionListCreateView(APIView):
         if request.query_params.get("open") in ("1", "true"):
             qs = qs.filter(is_open=True)
         qs = filter_date_range(qs, *date_range(request), "opened_at")
-        return Response(TillSessionSerializer(qs[:100], many=True).data)
+        sessions = list(qs[:100])
+        data = TillSessionSerializer(sessions, many=True).data
+        # Opening variance: each session's opening float vs the previous
+        # same-branch till's closing balance — pooled so the lookup is
+        # one query, not one per row.
+        pool = {}
+        if sessions:
+            q = Q(
+                branch_id__in=[
+                    i for i in {s.branch_id for s in sessions} if i
+                ]
+            )
+            if any(s.branch_id is None for s in sessions):
+                q |= Q(branch__isnull=True)
+            for prev in (
+                TillSession.objects.filter(closed_at__isnull=False)
+                .filter(q)
+                .only(
+                    "branch_id",
+                    "closed_at",
+                    "closing_counts",
+                    "expected_amounts",
+                )
+                .order_by("closed_at")
+            ):
+                pool.setdefault(prev.branch_id, []).append(
+                    (prev.closed_at, _closing_balance(prev))
+                )
+        for session, row in zip(sessions, data):
+            cands = pool.get(session.branch_id, [])
+            i = (
+                bisect_left(cands, session.opened_at, key=lambda c: c[0])
+                - 1
+            )
+            row["opening_variance"] = (
+                str(session.opening_float - cands[i][1])
+                if i >= 0
+                else None
+            )
+        return Response(data)
 
     def post(self, request):
         serializer = TillSessionOpenSerializer(
@@ -932,7 +1067,7 @@ class TillSessionListCreateView(APIView):
         assert_branch_write(
             request.user, serializer.validated_data.get("branch")
         )
-        session = serializer.save()
+        session = retry_on_db_lock(serializer.save)
         session = TillSession.objects.select_related(
             "branch", "opened_by", "closed_by"
         ).get(pk=session.pk)
@@ -950,17 +1085,33 @@ class TillSessionListCreateView(APIView):
         return Response(data, status=status.HTTP_201_CREATED)
 
 
-def _session_window_start(session):
-    """When this till's coverage begins: the moment the previous till
-    for the same branch closed — or None (unbounded) for the very
-    first till. Receipts issued while no till is open stay floating
-    and are absorbed by the next till that opens."""
+def _previous_session(session):
+    """The till for the same branch that closed most recently before
+    this one opened — the session an opening variance is measured
+    against."""
     qs = TillSession.objects.filter(closed_at__lt=session.opened_at)
     if session.branch_id is None:
         qs = qs.filter(branch__isnull=True)
     else:
         qs = qs.filter(branch_id=session.branch_id)
-    prev = qs.order_by("-closed_at").first()
+    return qs.order_by("-closed_at").first()
+
+
+def _closing_balance(session):
+    """Money left in the till at close — the counted amounts when they
+    were recorded, else the expected amounts."""
+    src = session.closing_counts or session.expected_amounts
+    return sum(
+        (Decimal(str(v)) for v in src.values()), Decimal("0")
+    )
+
+
+def _session_window_start(session):
+    """When this till's coverage begins: the moment the previous till
+    for the same branch closed — or None (unbounded) for the very
+    first till. Receipts issued while no till is open stay floating
+    and are absorbed by the next till that opens."""
+    prev = _previous_session(session)
     return prev.closed_at if prev else None
 
 
@@ -1123,21 +1274,21 @@ def _session_flow(session, end=None, start=None):
             }
         )
     for d in drw_qs:
-        total = d.amount + d.transaction_cost
-        rows["banking"][d.mode] += total
-        transactions.append(
-            {
-                "type": "DRAWING",
-                "label": d.get_kind_display(),
-                "ref": "",
-                "detail": d.note,
-                "mode": d.mode,
-                "amount": total,
-                "sign": -1,
-                "created_at": d.created_at,
-                "carried": d.created_at < opened_at,
-            }
-        )
+        for m, total in d.channel_amounts.items():
+            rows["banking"][m] += total
+            transactions.append(
+                {
+                    "type": "DRAWING",
+                    "label": d.get_kind_display(),
+                    "ref": "",
+                    "detail": d.note,
+                    "mode": m,
+                    "amount": total,
+                    "sign": -1,
+                    "created_at": d.created_at,
+                    "carried": d.created_at < opened_at,
+                }
+            )
 
     # Receipts issued inside the coverage window — values, not money.
     sale_window = Sale.objects.filter(
@@ -1190,6 +1341,37 @@ def _session_flow(session, end=None, start=None):
         for m in modes
     }
     return {**rows, "expected": expected}, transactions, info, start
+
+
+class TillSessionLastView(APIView):
+    """The most recently closed till for a branch (`?branch=<id>`,
+    omitting it targets the general till) — the open-till modal reads
+    this to flag an opening variance before the till is created."""
+
+    permission_classes = [SectionAccess("accounts")]
+
+    def get(self, request):
+        qs = TillSession.objects.filter(closed_at__isnull=False)
+        branch = request.query_params.get("branch")
+        qs = (
+            qs.filter(branch_id=branch)
+            if branch
+            else qs.filter(branch__isnull=True)
+        )
+        ids = branch_scope_ids(request.user)
+        if ids is not None:
+            qs = qs.filter(branch_id__in=ids)
+        prev = qs.order_by("-closed_at").first()
+        if prev is None:
+            return Response({"found": False})
+        return Response(
+            {
+                "found": True,
+                "closed_at": prev.closed_at,
+                "closing_balance": _closing_balance(prev),
+                "variance": prev.variance,
+            }
+        )
 
 
 class TillSessionCloseView(APIView):
@@ -1286,9 +1468,17 @@ class TillSessionDetailView(APIView):
         modes = [
             m for m in SalePayment.Mode.values if m in enabled | used
         ]
+        prev = _previous_session(session)
         return Response(
             {
                 "session": TillSessionSerializer(session).data,
+                "opening_variance": (
+                    str(
+                        session.opening_float - _closing_balance(prev)
+                    )
+                    if prev
+                    else None
+                ),
                 "modes": modes,
                 "rows": rows,
                 "info": info,
@@ -1321,7 +1511,7 @@ class TillDrawingListCreateView(APIView):
         assert_branch_write(
             request.user, serializer.validated_data.get("branch")
         )
-        drawing = serializer.save()
+        drawing = retry_on_db_lock(serializer.save)
         drawing = TillDrawing.objects.select_related(
             "branch", "created_by"
         ).get(pk=drawing.pk)
@@ -1556,7 +1746,8 @@ def _daily_report_payload(request, day):
     if branch:
         draw_qs = draw_qs.filter(branch_id=branch)
     for d in draw_qs:
-        rows["banking"][d.mode] += d.amount + d.transaction_cost
+        for m, total in d.channel_amounts.items():
+            rows["banking"][m] += total
 
     # Expenses and prepayments paid this day.
     expenses_qs = Expense.objects.filter(
@@ -1764,10 +1955,12 @@ class AnalyticsView(APIView):
             end = timezone.localdate()
 
         def window(qs, field="created_at"):
+            # Datetime bounds — see filter_date_range: a `__date` lookup
+            # defeats the index on `field` and forces a full scan.
             if start:
-                qs = qs.filter(**{f"{field}__date__gte": start})
+                qs = qs.filter(**{f"{field}__gte": day_start(start)})
             if end:
-                qs = qs.filter(**{f"{field}__date__lte": end})
+                qs = qs.filter(**{f"{field}__lte": day_end(end)})
             return qs
 
         user = request.user

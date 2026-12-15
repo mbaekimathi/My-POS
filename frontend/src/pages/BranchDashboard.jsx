@@ -20,6 +20,7 @@ import {
   ReceiptText,
   Search,
   Settings2,
+  ShieldAlert,
   ShoppingBag,
   ShoppingBasket,
   Smartphone,
@@ -272,8 +273,10 @@ export default function BranchDashboard() {
       posSettingsOf(branch).pos.default_view
   );
   const [kind, setKind] = useState(() => {
-    const k = posSettingsOf(branch).pos.default_kind;
-    return KINDS.some((x) => x.id === k) ? k : "SALE";
+    const s = posSettingsOf(branch);
+    return s.cart.kinds.includes(s.pos.default_kind)
+      ? s.pos.default_kind
+      : s.cart.kinds[0];
   });
   const [client, setClient] = useState({ id: null, name: "", phone: "" });
   const pickedPhone = useRef("");
@@ -341,7 +344,12 @@ export default function BranchDashboard() {
   // the grid; 401/403 still signs the branch session out.
   useEffect(() => {
     if (!token) return;
+    // Skip a poll while the previous one is still in flight — under load
+    // a slow response would otherwise stack overlapping requests.
+    let inFlight = false;
     const refresh = async () => {
+      if (inFlight) return;
+      inFlight = true;
       try {
         setItems(await api(`/branches/${branchId}/items/`, { token }));
       } catch (err) {
@@ -350,6 +358,8 @@ export default function BranchDashboard() {
           setToken(null);
           setItems(null);
         }
+      } finally {
+        inFlight = false;
       }
     };
     const tick = () => {
@@ -452,7 +462,7 @@ export default function BranchDashboard() {
     }
     if (
       c.pos.default_kind !== prev.pos.default_kind &&
-      KINDS.some((x) => x.id === c.pos.default_kind)
+      c.cart.kinds.includes(c.pos.default_kind)
     ) {
       setKind(c.pos.default_kind);
     }
@@ -598,7 +608,15 @@ export default function BranchDashboard() {
       body: { code },
       token,
     })
-      .then((d) => !cancelled && setCodeState({ status: "ok", name: d.name }))
+      .then(
+        (d) =>
+          !cancelled &&
+          setCodeState({
+            status: "ok",
+            name: d.name,
+            accountant: d.accountant,
+          })
+      )
       .catch((err) => {
         if (cancelled) return;
         if (err.status === 401 || err.status === 403) {
@@ -623,8 +641,14 @@ export default function BranchDashboard() {
       l.item.track_serials ? l.serials.length > 0 : Number(l.qty) > 0
     );
 
+  // Checkout sections from POS settings — the client block still shows
+  // whenever the selected transaction type requires it.
+  const kindChoices = KINDS.filter((k) => cfg.cart.kinds.includes(k.id));
+  const showClient = cfg.cart.show_client || needsClient;
+
   /* payment — confirmed before the signature code */
-  const payable = kind === "SALE" || kind === "CREDIT";
+  const payable =
+    (kind === "SALE" || kind === "CREDIT") && cfg.cart.show_payment;
   const payModes = PAY_METHODS.filter((m) =>
     cfg.payment_methods.includes(m.id)
   );
@@ -659,6 +683,11 @@ export default function BranchDashboard() {
         }))
       : null;
   const paymentReady = !payable || !payOpen || payments !== null;
+
+  // Only an accountant's code may record a payment — a verified
+  // non-accountant must untick "Add payment" before the sale completes.
+  const payBlocked =
+    payable && payOpen && codeState.status === "ok" && !codeState.accountant;
 
   const setPayRow = (i, patch) =>
     setPayRows((rs) =>
@@ -697,10 +726,19 @@ export default function BranchDashboard() {
     setPayOpen(false);
   }, [kind]);
 
+  // Keep the selected transaction type within the enabled set.
+  useEffect(() => {
+    if (!kindChoices.some((k) => k.id === kind)) {
+      setKind(kindChoices[0].id);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [kind, cfg.cart.kinds]);
+
   const canComplete =
     cartValid &&
     clientReady &&
     paymentReady &&
+    !payBlocked &&
     codeState.status === "ok" &&
     !completing;
 
@@ -759,6 +797,22 @@ export default function BranchDashboard() {
     completeRef.current = complete;
   });
 
+  // Notify a verified non-accountant that payments are accountant-only —
+  // once each time the blocked state is entered (tick or code verify).
+  const payBlockNotified = useRef(false);
+  useEffect(() => {
+    if (!payBlocked) {
+      payBlockNotified.current = false;
+      return;
+    }
+    if (payBlockNotified.current) return;
+    payBlockNotified.current = true;
+    toast.error(
+      "Not authorised — only an accountant can record a payment. " +
+        "Untick 'Add payment' or enter an accountant's code."
+    );
+  }, [payBlocked, toast]);
+
   // The code doubles as the signature: once it verifies and the rest of the
   // checkout is ready, complete & print immediately — no button needed.
   const autoSubmitted = useRef(false);
@@ -776,9 +830,7 @@ export default function BranchDashboard() {
   const nav = [
     ...(user && canAccessSection(user, "my-branches") && cfg.nav.my_branches
       ? [{ icon: Store, label: "My Branches", to: `${base}/my-branches` }]
-      : user
-        ? []
-        : [{ icon: KeyRound, label: "Branch Login", to: "/login" }]),
+      : []),
     ...(cfg.nav.receipts
       ? [
           {
@@ -1171,7 +1223,7 @@ export default function BranchDashboard() {
             />
           )}
           <div
-            className={`max-lg:fixed max-lg:inset-y-0 max-lg:right-0 max-lg:z-50 max-lg:flex max-lg:w-full max-lg:max-w-md max-lg:flex-col max-lg:bg-slate-100 max-lg:shadow-2xl max-lg:transition-transform max-lg:duration-300 max-lg:ease-out dark:max-lg:bg-[#060a14] ${
+            className={`max-lg:fixed max-lg:inset-y-0 max-lg:right-0 max-lg:z-50 max-lg:flex max-lg:w-full max-lg:max-w-md max-lg:flex-col max-lg:bg-slate-100 max-lg:shadow-2xl max-lg:transition-transform max-lg:duration-300 max-lg:ease-out dark:max-lg:bg-[#060a14] lg:sticky lg:top-24 ${
               cartOpen
                 ? "max-lg:translate-x-0"
                 : "max-lg:pointer-events-none max-lg:invisible max-lg:translate-x-full"
@@ -1189,8 +1241,8 @@ export default function BranchDashboard() {
               </button>
             </div>
             <div className="max-lg:min-h-0 max-lg:flex-1 max-lg:overflow-y-auto max-lg:p-3">
-          <Card className="overflow-hidden lg:sticky lg:top-5">
-            <div className="flex items-center justify-between border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
+          <Card className="overflow-hidden lg:flex lg:max-h-[calc(100dvh-8rem)] lg:flex-col">
+            <div className="flex shrink-0 items-center justify-between border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
               <div className="flex items-center gap-2.5">
                 <ShoppingBag className={`h-4.5 w-4.5 ${t.text}`} />
                 <h3 className="font-display font-semibold">Cart</h3>
@@ -1314,7 +1366,7 @@ export default function BranchDashboard() {
               )}
             </div>
 
-            <div className="space-y-4 border-t border-slate-200/80 p-5 dark:border-white/5">
+            <div className="scroll-slim space-y-4 border-t border-slate-200/80 p-5 lg:min-h-0 lg:overflow-y-auto dark:border-white/5">
               {/* total */}
               <div className="flex items-baseline justify-between">
                 <span className="text-sm font-bold uppercase tracking-wide text-slate-500">
@@ -1350,6 +1402,14 @@ export default function BranchDashboard() {
                   </label>
                   {payOpen && (
                     <div className="mt-2 space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-white/10 dark:bg-white/[0.03]">
+                      {payBlocked && (
+                        <p className="flex items-start gap-1.5 rounded-lg bg-rose-50 px-2.5 py-2 text-xs font-semibold text-rose-600 dark:bg-rose-500/10 dark:text-rose-400">
+                          <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                          {codeState.name} is not an accountant — untick
+                          Add payment or use an accountant's code to
+                          record one.
+                        </p>
+                      )}
                       {payRows.map((r, i) => (
                         <div
                           key={i}
@@ -1500,8 +1560,8 @@ export default function BranchDashboard() {
                 <p className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-400">
                   1 · Transaction type
                 </p>
-                <div className="grid grid-cols-4 gap-1.5">
-                  {KINDS.map(({ id, label, icon: Icon }) => (
+                <div className="grid auto-cols-fr grid-flow-col gap-1.5">
+                  {kindChoices.map(({ id, label, icon: Icon }) => (
                     <button
                       key={id}
                       type="button"
@@ -1520,6 +1580,7 @@ export default function BranchDashboard() {
               </div>
 
               {/* client */}
+              {showClient && (
               <div>
                 <p className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-400">
                   2 · Client{" "}
@@ -1568,6 +1629,7 @@ export default function BranchDashboard() {
                   />
                 </div>
               </div>
+              )}
 
               {checkoutError && (
                 <p className="rounded-xl bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-600 dark:bg-rose-500/10 dark:text-rose-400">
@@ -1579,7 +1641,7 @@ export default function BranchDashboard() {
               {/* signature code — verifying it completes & prints */}
               <div>
                 <p className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-400">
-                  3 · Your code{" "}
+                  {showClient ? "3" : "2"} · Your code{" "}
                   <span className="font-normal normal-case text-slate-400">
                     (signature)
                   </span>
@@ -1618,6 +1680,11 @@ export default function BranchDashboard() {
                       {cfg.pos.auto_print
                         ? "Completing & printing…"
                         : "Completing…"}
+                    </span>
+                  ) : payBlocked ? (
+                    <span className="text-rose-500">
+                      Not authorised to record a payment — untick Add
+                      payment above or use an accountant's code.
                     </span>
                   ) : codeState.status === "ok" ? (
                     <span className="text-emerald-600 dark:text-emerald-400">

@@ -15,6 +15,7 @@ import { Link } from "react-router-dom";
 import DashboardLayout from "../components/DashboardLayout";
 import LiveSuggestInput from "../components/LiveSuggestInput";
 import StockModal from "../components/StockModal";
+import StockSettingsModal from "../components/StockSettingsModal";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { Badge, Card, ErrorState, Spinner } from "../components/ui";
@@ -156,6 +157,7 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
   const [search, setSearch] = useState("");
   const [adjusting, setAdjusting] = useState(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   const [qty, setQty] = useState({});
   const [price, setPrice] = useState({});
@@ -415,7 +417,8 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
     {
       icon: Settings2,
       label: `${sectionName} Stock Settings`,
-      to: `${base}/store-management/${sectionSlug}-stock-settings`,
+      active: settingsOpen,
+      onClick: () => setSettingsOpen(true),
     },
   ];
 
@@ -1079,6 +1082,12 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
         )}
       </div>
 
+      <StockSettingsModal
+        section={section}
+        open={settingsOpen}
+        readOnly={!!user?.role?.startsWith("BRANCH_")}
+        onClose={() => setSettingsOpen(false)}
+      />
       <StockModal
         item={adjusting}
         open={adjusting !== null}

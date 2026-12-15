@@ -1,6 +1,7 @@
 import datetime
 import io
 
+from types import SimpleNamespace
 from xml.sax.saxutils import escape
 
 from django.utils import timezone
@@ -10,25 +11,25 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
 from reportlab.pdfgen import canvas as canvas_module
 from reportlab.platypus import (
+    BaseDocTemplate,
+    Frame,
     HRFlowable,
     LongTable,
+    NextPageTemplate,
+    PageTemplate,
     Paragraph,
-    SimpleDocTemplate,
     Spacer,
     Table,
     TableStyle,
 )
 
 INDIGO = colors.HexColor("#4f46e5")
-INDIGO_DEEP = colors.HexColor("#3730a3")
-INDIGO_LIGHT = colors.HexColor("#eef2ff")
 SLATE = colors.HexColor("#334155")
 SLATE_LIGHT = colors.HexColor("#94a3b8")
-LINE = colors.HexColor("#e2e8f0")
-ZEBRA = colors.HexColor("#f8fafc")
 ROSE = colors.HexColor("#e11d48")
 EMERALD = colors.HexColor("#059669")
 AMBER = colors.HexColor("#d97706")
+SKY = colors.HexColor("#0284c7")
 
 STATUS_COLORS = {
     "PENDING": AMBER,
@@ -37,35 +38,95 @@ STATUS_COLORS = {
     "REJECTED": ROSE,
 }
 
+
+def _h(c):
+    """'#rrggbb' string for inline <font color="…"> markup."""
+    return "#" + c.hexval()[2:]
+
+
+def _mk_theme(primary, deep, light, line, zebra, on_band, blurb, mark):
+    return SimpleNamespace(
+        primary=colors.HexColor(primary),
+        deep=colors.HexColor(deep),
+        light=colors.HexColor(light),
+        line=colors.HexColor(line),
+        zebra=colors.HexColor(zebra),
+        on_band=colors.HexColor(on_band),
+        blurb=blurb,
+        mark=mark,
+    )
+
+
+# Each report family carries its own colour identity, so a reader can tell
+# "the procurement report" from "the finance report" at a glance.
+THEMES = {
+    "requisition": _mk_theme(
+        "#4f46e5", "#3730a3", "#eef2ff", "#c7d2fe", "#f6f7ff", "#c7d2fe",
+        "Store Requisitions", "RQ",
+    ),
+    "requisitions": _mk_theme(
+        "#7c3aed", "#5b21b6", "#f5f3ff", "#ddd6fe", "#faf8ff", "#ddd6fe",
+        "Store Requisitions", "RQ",
+    ),
+    "purchases": _mk_theme(
+        "#d97706", "#92400e", "#fffbeb", "#fde68a", "#fffdf4", "#fcd34d",
+        "Procurement & Purchases", "PU",
+    ),
+    "suppliers": _mk_theme(
+        "#2563eb", "#1e3a8a", "#eff6ff", "#bfdbfe", "#f6faff", "#bfdbfe",
+        "Supplier Accounts", "SA",
+    ),
+    "movements": _mk_theme(
+        "#0891b2", "#155e75", "#ecfeff", "#a5f3fc", "#f4fdff", "#a5f3fc",
+        "Inventory · Stock Movements", "SM",
+    ),
+    "daily": _mk_theme(
+        "#059669", "#065f46", "#ecfdf5", "#d1fae5", "#f6fdf9", "#a7f3d0",
+        "Finance · Daily Operations", "DR",
+    ),
+}
+
 MARGIN = 16 * mm
 PAGE_W, PAGE_H = A4
 CONTENT_W = PAGE_W - 2 * MARGIN
 SIG_AREA_H = 34 * mm
 FOOTER_H = 9 * mm
 
-TITLE = ParagraphStyle(
-    "title", fontName="Helvetica-Bold", fontSize=17,
-    textColor=colors.white, leading=20,
-)
-SUBTITLE = ParagraphStyle(
-    "subtitle", fontName="Helvetica", fontSize=8.5,
-    textColor=colors.HexColor("#c7d2fe"), leading=11,
-)
+# Page chrome geometry — the masthead is drawn edge-to-edge on the canvas,
+# so the story itself only holds cards + tables.
+INK = colors.HexColor("#0f172a")
+MAST_H = 30 * mm
+STRIP_H = 8 * mm
+EDGE_W = 1.8 * mm
+RUN_H = 12 * mm
+
 LABEL = ParagraphStyle(
     "label", fontName="Helvetica", fontSize=6.8, textColor=SLATE_LIGHT,
     leading=9, spaceAfter=1,
 )
-VALUE = ParagraphStyle(
-    "value", fontName="Helvetica-Bold", fontSize=9.5, textColor=SLATE,
-    leading=12,
-)
 BODY = ParagraphStyle(
     "body", fontName="Helvetica", fontSize=8.5, textColor=SLATE, leading=11.5,
+)
+KPI = ParagraphStyle(
+    "kpi", fontName="Helvetica-Bold", fontSize=11, textColor=INK,
+    leading=13,
 )
 FOOT = ParagraphStyle(
     "foot", fontName="Helvetica", fontSize=6.8, textColor=SLATE_LIGHT,
     leading=9,
 )
+
+
+def company_profile():
+    """Company letterhead details — the `company` group inside the global
+    POS defaults, edited from the dashboard Settings modal."""
+    try:
+        from branches.models import pos_defaults
+
+        data = pos_defaults().get("company")
+    except Exception:
+        data = None
+    return data if isinstance(data, dict) else {}
 
 
 def _fmt_num(v):
@@ -100,70 +161,9 @@ def _fmt_d(v):
 
 def _story(req):
     story = []
+    theme = THEMES["requisition"]
 
-    status_color = STATUS_COLORS.get(req.status, SLATE)
-
-    # ---- Header band ----
-    hdr_left = [
-        Paragraph("STORE REQUISITION", TITLE),
-        Spacer(1, 1.5 * mm),
-        Paragraph("MY-ACCOUNTANT · Store Management System", SUBTITLE),
-    ]
-    status_pill = Table(
-        [
-            [
-                Paragraph(
-                    f'<font name="Helvetica-Bold" size="8.5" '
-                    f'color="{status_color.hexval().replace("0x", "#")}">'
-                    f"{_esc(req.status)}</font>",
-                    ParagraphStyle("pill", alignment=1),
-                )
-            ]
-        ],
-        colWidths=[26 * mm],
-        style=TableStyle(
-            [
-                ("BACKGROUND", (0, 0), (-1, -1), colors.white),
-                ("ROUNDEDCORNERS", [4, 4, 4, 4]),
-                ("TOPPADDING", (0, 0), (-1, -1), 2.5),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
-                ("LEFTPADDING", (0, 0), (-1, -1), 2),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 2),
-            ]
-        ),
-    )
-    hdr_right = [
-        Paragraph(
-            f'<font name="Helvetica-Bold" size="15" color="white">'
-            f"REQ-{req.pk:04d}</font>",
-            ParagraphStyle("rq", alignment=2),
-        ),
-        Spacer(1, 1.5 * mm),
-        Table(
-            [[status_pill]],
-            colWidths=[26 * mm],
-            style=TableStyle([("ALIGN", (0, 0), (-1, -1), "RIGHT")]),
-        ),
-    ]
-    hdr = Table(
-        [[hdr_left, hdr_right]],
-        colWidths=[CONTENT_W * 0.68, CONTENT_W * 0.32],
-        style=TableStyle(
-            [
-                ("BACKGROUND", (0, 0), (-1, -1), INDIGO),
-                ("LEFTPADDING", (0, 0), (-1, -1), 13),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 13),
-                ("TOPPADDING", (0, 0), (-1, -1), 12),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 12),
-                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ("ROUNDEDCORNERS", [7, 7, 7, 7]),
-            ]
-        ),
-    )
-    story.append(hdr)
-    story.append(Spacer(1, 5 * mm))
-
-    # ---- Meta strip ----
+    # ---- Stat cards ----
     meta = [
         ("DATE GENERATED", _fmt_dt(req.created_at)),
         ("DATE TO BE SUPPLIED", _fmt_d(req.supply_date)),
@@ -175,45 +175,7 @@ def _story(req):
             else "—",
         ),
     ]
-    meta_tbl = Table(
-        [
-            [
-                Table(
-                    [[Paragraph(k, LABEL)], [Paragraph(_esc(v), VALUE)]],
-                    colWidths=["*"],
-                    style=TableStyle(
-                        [
-                            ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                            ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-                            ("TOPPADDING", (0, 0), (-1, -1), 0.5),
-                            ("BOTTOMPADDING", (0, 0), (-1, -1), 0.5),
-                        ]
-                    ),
-                )
-                for k, v in meta
-            ]
-        ],
-        colWidths=[
-            CONTENT_W * 0.26,
-            CONTENT_W * 0.24,
-            CONTENT_W * 0.20,
-            CONTENT_W * 0.30,
-        ],
-        style=TableStyle(
-            [
-                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#f8fafc")),
-                ("BOX", (0, 0), (-1, -1), 0.6, LINE),
-                ("LINEBEFORE", (1, 0), (-1, -1), 0.6, LINE),
-                ("LEFTPADDING", (0, 0), (-1, -1), 9),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 7),
-                ("TOPPADDING", (0, 0), (-1, -1), 7),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
-                ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                ("ROUNDEDCORNERS", [5, 5, 5, 5]),
-            ]
-        ),
-    )
-    story.append(meta_tbl)
+    story.append(_meta_strip(meta, theme))
     story.append(Spacer(1, 6 * mm))
 
     # ---- Items table ----
@@ -265,7 +227,7 @@ def _story(req):
         repeatRows=1,
     )
     style = [
-        ("BACKGROUND", (0, 0), (-1, 0), SLATE),
+        ("BACKGROUND", (0, 0), (-1, 0), theme.deep),
         ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
         ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
         ("FONTSIZE", (0, 0), (-1, 0), 7.5),
@@ -275,23 +237,24 @@ def _story(req):
         ("ALIGN", (2, 0), (2, -1), "CENTER"),
         ("ALIGN", (3, 0), (-1, -1), "RIGHT"),
         ("ALIGN", (0, 0), (0, -1), "CENTER"),
-        ("BACKGROUND", (0, -1), (-1, -1), INDIGO_LIGHT),
+        ("BACKGROUND", (0, -1), (-1, -1), theme.light),
         ("FONTNAME", (4, -1), (-1, -1), "Helvetica-Bold"),
-        ("TEXTCOLOR", (4, -1), (-1, -1), INDIGO_DEEP),
+        ("TEXTCOLOR", (4, -1), (-1, -1), theme.deep),
         ("FONTSIZE", (4, -1), (-1, -1), 9),
-        ("LINEABOVE", (0, -1), (-1, -1), 0.8, INDIGO),
-        ("LINEBELOW", (0, 0), (-1, 0), 0.8, SLATE),
-        ("LINEBELOW", (0, 1), (-1, -2), 0.4, LINE),
-        ("BOX", (0, 0), (-1, -1), 0.8, LINE),
+        ("LINEABOVE", (0, -1), (-1, -1), 0.9, theme.primary),
+        ("LINEBELOW", (0, 0), (-1, 0), 1.1, theme.primary),
+        ("LINEBELOW", (0, 1), (-1, -2), 0.4, theme.line),
         ("LEFTPADDING", (0, 0), (-1, -1), 7),
         ("RIGHTPADDING", (0, 0), (-1, -1), 7),
-        ("TOPPADDING", (0, 0), (-1, -1), 5),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+        ("TOPPADDING", (0, 0), (-1, 0), 6),
+        ("BOTTOMPADDING", (0, 0), (-1, 0), 6),
+        ("TOPPADDING", (0, 1), (-1, -1), 5),
+        ("BOTTOMPADDING", (0, 1), (-1, -1), 5),
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
     ]
     for r in range(1, len(rows) - 1):
         if r % 2 == 0:
-            style.append(("BACKGROUND", (0, r), (-1, r), ZEBRA))
+            style.append(("BACKGROUND", (0, r), (-1, r), theme.zebra))
     tbl.setStyle(TableStyle(style))
     story.append(tbl)
     story.append(Spacer(1, 1.5 * mm))
@@ -342,7 +305,218 @@ class _CountingCanvas(canvas_module.Canvas):
         super().showPage()
 
 
-def _signature_canvas_maker(total_pages):
+def _draw_footer(c, theme, left_text, right_text, center=None):
+    c.saveState()
+    c.setStrokeColor(theme.line)
+    c.setLineWidth(0.5)
+    c.line(MARGIN, FOOTER_H + 4 * mm, PAGE_W - MARGIN, FOOTER_H + 4 * mm)
+    c.setFillColor(theme.primary)
+    c.rect(
+        MARGIN, FOOTER_H - 0.1 * mm, 2.1 * mm, 2.1 * mm, stroke=0, fill=1
+    )
+    c.setFont("Helvetica", 6.5)
+    c.setFillColor(SLATE_LIGHT)
+    c.drawString(MARGIN + 3.6 * mm, FOOTER_H, left_text)
+    c.drawRightString(PAGE_W - MARGIN, FOOTER_H, right_text)
+    if center:
+        c.setFont("Helvetica-Bold", 6.5)
+        c.setFillColor(theme.deep)
+        c.drawCentredString(PAGE_W / 2, FOOTER_H, center)
+    c.restoreState()
+
+
+def _draw_edge(c, theme):
+    """Coloured page-edge 'spine' — the report's identity strip."""
+    c.saveState()
+    c.setFillColor(theme.primary)
+    c.rect(0, 0, EDGE_W, PAGE_H, stroke=0, fill=1)
+    c.restoreState()
+
+
+def _draw_masthead(c, theme, heading, right=None, company=None):
+    """Full-bleed dark masthead: monogram tile, big title, tinted subtitle,
+    accent strip along the base and a white tag/status pill on the right.
+    A light company letterhead strip sits directly underneath."""
+    band_y = PAGE_H - MAST_H
+    mid = band_y + MAST_H / 2
+    c.saveState()
+    c.setFillColor(INK)
+    c.rect(0, band_y, PAGE_W, MAST_H, stroke=0, fill=1)
+    c.setFillColor(theme.primary)
+    c.rect(0, band_y - 1.6 * mm, PAGE_W, 1.6 * mm, stroke=0, fill=1)
+
+    ts = 9.5 * mm
+    tx, ty = MARGIN, mid - ts / 2
+    c.roundRect(tx, ty, ts, ts, 2 * mm, stroke=0, fill=1)
+    c.setFillColor(colors.white)
+    c.setFont("Helvetica-Bold", 9)
+    c.drawCentredString(tx + ts / 2, ty + ts / 2 - 3.1, theme.mark)
+
+    x = tx + ts + 4.5 * mm
+    c.setFont("Helvetica-Bold", 16.5)
+    c.drawString(x, mid + 0.8 * mm, heading)
+    c.setFont("Helvetica", 7)
+    c.setFillColor(theme.on_band)
+    c.drawString(x, mid - 3.6 * mm, f"MY-ACCOUNTANT · {theme.blurb}")
+
+    rx = PAGE_W - MARGIN
+    if right and right.get("big"):
+        c.setFillColor(colors.white)
+        c.setFont("Helvetica-Bold", 14)
+        c.drawRightString(rx, mid + 2.4 * mm, right["big"])
+        pill_y = mid - 4.8 * mm
+    else:
+        pill_y = mid - 3.4 * mm
+    tag = (right or {}).get("pill") or (right or {}).get("tag") or "REPORT"
+    tag_color = (right or {}).get("pill_color") or theme.deep
+    pw, ph = 26 * mm, 6.8 * mm
+    c.setFillColor(colors.white)
+    c.roundRect(rx - pw, pill_y, pw, ph, 3 * mm, stroke=0, fill=1)
+    c.setFillColor(tag_color)
+    c.setFont("Helvetica-Bold", 8)
+    c.drawCentredString(rx - pw / 2, pill_y + ph / 2 - 2.8, str(tag))
+
+    # ---- Company letterhead strip ----
+    company = company or {}
+    strip_top = band_y - 1.6 * mm
+    strip_bot = strip_top - STRIP_H
+    c.setFillColor(theme.light)
+    c.rect(0, strip_bot, PAGE_W, STRIP_H, stroke=0, fill=1)
+    c.setStrokeColor(theme.line)
+    c.setLineWidth(0.5)
+    c.line(0, strip_bot, PAGE_W, strip_bot)
+
+    name = (company.get("name") or "").strip() or "MY-ACCOUNTANT"
+    sub = " · ".join(
+        (company.get(k) or "").strip()
+        for k in ("tagline", "address")
+        if (company.get(k) or "").strip()
+    )
+    c.setFillColor(theme.deep)
+    c.setFont("Helvetica-Bold", 8.5)
+    c.drawString(MARGIN, strip_bot + 4.7 * mm, name.upper())
+    if sub:
+        c.setFillColor(SLATE)
+        c.setFont("Helvetica", 6.3)
+        c.drawString(MARGIN, strip_bot + 1.5 * mm, sub)
+    bits = [
+        (company.get("phone") or "").strip(),
+        (company.get("email") or "").strip(),
+        (
+            f"PIN {(company.get('kra_pin') or '').strip()}"
+            if (company.get("kra_pin") or "").strip()
+            else ""
+        ),
+        (company.get("website") or "").strip(),
+    ]
+    bits = [b for b in bits if b]
+    if bits:
+        c.setFillColor(SLATE)
+        c.setFont("Helvetica", 6.3)
+        half = (len(bits) + 1) // 2
+        c.drawRightString(
+            PAGE_W - MARGIN, strip_bot + 4.7 * mm, " · ".join(bits[:half])
+        )
+        if bits[half:]:
+            c.drawRightString(
+                PAGE_W - MARGIN,
+                strip_bot + 1.5 * mm,
+                " · ".join(bits[half:]),
+            )
+    c.restoreState()
+
+
+def _draw_running_header(c, theme, heading):
+    c.saveState()
+    c.setFont("Helvetica-Bold", 8)
+    c.setFillColor(INK)
+    c.drawString(MARGIN, PAGE_H - 9 * mm, heading)
+    c.setFont("Helvetica", 7)
+    c.setFillColor(SLATE_LIGHT)
+    c.drawRightString(
+        PAGE_W - MARGIN,
+        PAGE_H - 9 * mm,
+        f"MY-ACCOUNTANT · {theme.blurb}",
+    )
+    c.setStrokeColor(theme.line)
+    c.setLineWidth(0.6)
+    c.line(
+        MARGIN, PAGE_H - 11.5 * mm, PAGE_W - MARGIN, PAGE_H - 11.5 * mm
+    )
+    c.restoreState()
+
+
+def _frames_and_chrome(theme, heading, right=None):
+    """First-page frame clears the masthead + letterhead strip; later
+    pages clear the slim running header. Page callbacks draw the chrome."""
+    company = company_profile()
+    company_name = (company.get("name") or "").strip().upper() or None
+    bottom = MARGIN + FOOTER_H
+    f_first = Frame(
+        MARGIN, bottom, CONTENT_W,
+        PAGE_H - (MAST_H + STRIP_H + 8 * mm) - bottom,
+        leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0,
+    )
+    f_later = Frame(
+        MARGIN, bottom, CONTENT_W,
+        PAGE_H - (RUN_H + 5 * mm) - bottom,
+        leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0,
+    )
+
+    def on_first(c, _doc):
+        _draw_masthead(c, theme, heading, right, company)
+        _draw_edge(c, theme)
+        _draw_footer(
+            c, theme, f"MY-ACCOUNTANT · {theme.blurb}",
+            f"Page {c.getPageNumber()}", center=company_name,
+        )
+
+    def on_later(c, _doc):
+        _draw_running_header(c, theme, heading)
+        _draw_edge(c, theme)
+        _draw_footer(
+            c, theme, f"MY-ACCOUNTANT · {theme.blurb}",
+            f"Page {c.getPageNumber()}", center=company_name,
+        )
+
+    return f_first, f_later, on_first, on_later
+
+
+def _themed_doc(buf, doc_title, theme, heading, right=None, chrome=True):
+    f_first, f_later, on_first, on_later = _frames_and_chrome(
+        theme, heading, right
+    )
+    doc = BaseDocTemplate(
+        buf,
+        pagesize=A4,
+        leftMargin=MARGIN,
+        rightMargin=MARGIN,
+        topMargin=MARGIN,
+        bottomMargin=MARGIN,
+        title=doc_title,
+        author="MY-ACCOUNTANT Store Management",
+        subject=doc_title,
+    )
+    noop = lambda *_a, **_k: None
+    doc.addPageTemplates(
+        [
+            PageTemplate(
+                id="first", frames=[f_first],
+                onPage=on_first if chrome else noop,
+            ),
+            PageTemplate(
+                id="later", frames=[f_later],
+                onPage=on_later if chrome else noop,
+            ),
+        ]
+    )
+    return doc
+
+
+def _signature_canvas_maker(total_pages, theme, right):
+    company = company_profile()
+    company_name = (company.get("name") or "").strip().upper() or None
+
     class SignedCanvas(canvas_module.Canvas):
         def __init__(self, *args, req=None, **kwargs):
             super().__init__(*args, **kwargs)
@@ -354,28 +528,23 @@ def _signature_canvas_maker(total_pages):
 
         def _decorate(self):
             page = self._pageNumber
-            c = self
-            # Footer on every page
-            c.saveState()
-            c.setStrokeColor(LINE)
-            c.setLineWidth(0.5)
-            c.line(
-                MARGIN, FOOTER_H + 4 * mm, PAGE_W - MARGIN, FOOTER_H + 4 * mm
-            )
-            c.setFont("Helvetica", 6.5)
-            c.setFillColor(SLATE_LIGHT)
-            c.drawString(
-                MARGIN,
-                FOOTER_H,
-                "Auto-generated by MY-ACCOUNTANT Store Management · "
+            if page == 1:
+                _draw_masthead(
+                    self, theme, "STORE REQUISITION", right, company
+                )
+            else:
+                _draw_running_header(self, theme, "STORE REQUISITION")
+            _draw_edge(self, theme)
+            _draw_footer(
+                self,
+                theme,
+                "MY-ACCOUNTANT · Store Requisitions · "
                 "signatures recorded as 6-digit staff codes",
-            )
-            c.drawRightString(
-                PAGE_W - MARGIN, FOOTER_H, f"Page {page} of {total_pages}"
+                f"Page {page} of {total_pages}",
+                center=company_name,
             )
             if page == total_pages:
                 self._draw_signatures()
-            c.restoreState()
 
         def _draw_signatures(self):
             c = self
@@ -383,18 +552,30 @@ def _signature_canvas_maker(total_pages):
             y0 = FOOTER_H + 8 * mm  # bottom of the signature area
             col_w = CONTENT_W / 3.0
 
-            c.setFont("Helvetica-Bold", 7)
-            c.setFillColor(SLATE_LIGHT)
-            c.drawString(
-                MARGIN, y0 + SIG_AREA_H - 5 * mm, "AUTHORISED SIGNATURES"
+            c.saveState()
+            c.setFillColor(theme.primary)
+            c.rect(
+                MARGIN,
+                y0 + SIG_AREA_H - 6.9 * mm,
+                2.1 * mm,
+                2.1 * mm,
+                stroke=0,
+                fill=1,
             )
-            c.setStrokeColor(LINE)
+            c.setFont("Helvetica-Bold", 7)
+            c.setFillColor(theme.deep)
+            c.drawString(
+                MARGIN + 3.6 * mm,
+                y0 + SIG_AREA_H - 6.2 * mm,
+                "AUTHORISED SIGNATURES",
+            )
+            c.setStrokeColor(theme.line)
             c.setLineWidth(0.5)
             c.line(
-                MARGIN + 34 * mm,
-                y0 + SIG_AREA_H - 6.5 * mm,
+                MARGIN + 42 * mm,
+                y0 + SIG_AREA_H - 5.6 * mm,
                 PAGE_W - MARGIN,
-                y0 + SIG_AREA_H - 6.5 * mm,
+                y0 + SIG_AREA_H - 5.6 * mm,
             )
 
             slots = [
@@ -436,92 +617,81 @@ def _signature_canvas_maker(total_pages):
                     c.setFont("Helvetica", 7)
                     c.setFillColor(SLATE_LIGHT)
                     c.drawString(x, line_y - 4.5 * mm, "Pending signature")
+            c.restoreState()
 
     return SignedCanvas
 
 
-def _report_footer(c, _doc):
-    c.saveState()
-    c.setStrokeColor(LINE)
-    c.setLineWidth(0.5)
-    c.line(MARGIN, FOOTER_H + 4 * mm, PAGE_W - MARGIN, FOOTER_H + 4 * mm)
-    c.setFont("Helvetica", 6.5)
-    c.setFillColor(SLATE_LIGHT)
-    c.drawString(
-        MARGIN,
-        FOOTER_H,
-        "Auto-generated by MY-ACCOUNTANT Store Management",
-    )
-    c.drawRightString(
-        PAGE_W - MARGIN, FOOTER_H, f"Page {c.getPageNumber()}"
-    )
-    c.restoreState()
-
-
-def _report_band(heading):
-    hdr_left = [
-        Paragraph(heading, TITLE),
-        Spacer(1, 1.5 * mm),
-        Paragraph("MY-ACCOUNTANT · Store Management System", SUBTITLE),
+def _meta_strip(pairs, theme):
+    """One rounded stat card per (label, value) pair."""
+    cards = [
+        Table(
+            [
+                [
+                    Paragraph(
+                        f'<font color="{_h(theme.deep)}">{_esc(k)}</font>',
+                        LABEL,
+                    )
+                ],
+                [Paragraph(_esc(v), KPI)],
+            ],
+            colWidths=["*"],
+            style=TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, -1), theme.light),
+                    ("ROUNDEDCORNERS", [4, 4, 4, 4]),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 9),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 7),
+                    ("TOPPADDING", (0, 0), (-1, 0), 6),
+                    ("BOTTOMPADDING", (0, 0), (-1, 0), 1),
+                    ("TOPPADDING", (0, 1), (-1, 1), 0.5),
+                    ("BOTTOMPADDING", (0, -1), (-1, -1), 6),
+                    ("LINEBEFORE", (0, 0), (0, -1), 2.4, theme.primary),
+                ]
+            ),
+        )
+        for k, v in pairs
     ]
-    hdr_right = Paragraph(
-        '<font name="Helvetica-Bold" size="13" color="white">REPORT</font>',
-        ParagraphStyle("rtag", alignment=2),
-    )
     return Table(
-        [[hdr_left, hdr_right]],
-        colWidths=[CONTENT_W * 0.7, CONTENT_W * 0.3],
+        [cards],
+        colWidths=["*"] * len(cards),
         style=TableStyle(
             [
-                ("BACKGROUND", (0, 0), (-1, -1), INDIGO),
-                ("LEFTPADDING", (0, 0), (-1, -1), 13),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 13),
-                ("TOPPADDING", (0, 0), (-1, -1), 12),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 12),
-                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ("ROUNDEDCORNERS", [7, 7, 7, 7]),
-            ]
-        ),
-    )
-
-
-def _meta_strip(pairs):
-    return Table(
-        [
-            [
-                Table(
-                    [[Paragraph(k, LABEL)], [Paragraph(_esc(v), VALUE)]],
-                    colWidths=["*"],
-                    style=TableStyle(
-                        [
-                            ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                            ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-                            ("TOPPADDING", (0, 0), (-1, -1), 0.5),
-                            ("BOTTOMPADDING", (0, 0), (-1, -1), 0.5),
-                        ]
-                    ),
-                )
-                for k, v in pairs
-            ]
-        ],
-        colWidths=["*"] * len(pairs),
-        style=TableStyle(
-            [
-                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#f8fafc")),
-                ("BOX", (0, 0), (-1, -1), 0.6, LINE),
-                ("LINEBEFORE", (1, 0), (-1, -1), 0.6, LINE),
-                ("LEFTPADDING", (0, 0), (-1, -1), 9),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 7),
-                ("TOPPADDING", (0, 0), (-1, -1), 7),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
+                ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                ("RIGHTPADDING", (0, 0), (-2, -1), 6),
+                ("RIGHTPADDING", (-1, 0), (-1, -1), 0),
+                ("TOPPADDING", (0, 0), (-1, -1), 0),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
                 ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                ("ROUNDEDCORNERS", [5, 5, 5, 5]),
             ]
         ),
     )
 
 
-def _report_table(headers, rows, widths, aligns, footers):
+_HEAD_ALIGN = {"LEFT": 0, "CENTER": 1, "RIGHT": 2}
+
+
+def _head_para(text, align):
+    return Paragraph(
+        _esc(text),
+        ParagraphStyle(
+            "hcell",
+            fontName="Helvetica-Bold",
+            fontSize=7.5,
+            textColor=colors.white,
+            leading=9,
+            alignment=_HEAD_ALIGN.get(align, 0),
+        ),
+    )
+
+
+def _report_table(headers, rows, widths, aligns, footers, theme):
+    # Paragraph headers so long labels wrap inside narrow columns instead
+    # of bleeding into the next column.
+    headers = [
+        h if isinstance(h, Paragraph) else _head_para(h, aligns[i])
+        for i, h in enumerate(headers)
+    ]
     data = [headers, *rows, *[cells for cells, _ in footers]]
     tbl = LongTable(
         data,
@@ -529,34 +699,35 @@ def _report_table(headers, rows, widths, aligns, footers):
         repeatRows=1,
     )
     style = [
-        ("BACKGROUND", (0, 0), (-1, 0), SLATE),
+        ("BACKGROUND", (0, 0), (-1, 0), theme.deep),
         ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
         ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
         ("FONTSIZE", (0, 0), (-1, 0), 7.5),
         ("FONTNAME", (0, 1), (-1, -1), "Helvetica"),
         ("FONTSIZE", (0, 1), (-1, -1), 8),
         ("TEXTCOLOR", (0, 1), (-1, -1), SLATE),
-        ("LINEBELOW", (0, 0), (-1, 0), 0.8, SLATE),
-        ("BOX", (0, 0), (-1, -1), 0.8, LINE),
+        ("LINEBELOW", (0, 0), (-1, 0), 1.1, theme.primary),
         ("LEFTPADDING", (0, 0), (-1, -1), 6),
         ("RIGHTPADDING", (0, 0), (-1, -1), 6),
-        ("TOPPADDING", (0, 0), (-1, -1), 4.5),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 4.5),
+        ("TOPPADDING", (0, 0), (-1, 0), 6),
+        ("BOTTOMPADDING", (0, 0), (-1, 0), 6),
+        ("TOPPADDING", (0, 1), (-1, -1), 4.5),
+        ("BOTTOMPADDING", (0, 1), (-1, -1), 4.5),
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
     ]
     for i, align in enumerate(aligns):
         style.append(("ALIGN", (i, 0), (i, -1), align))
     for r in range(1, len(rows) + 1):
         if r % 2 == 0:
-            style.append(("BACKGROUND", (0, r), (-1, r), ZEBRA))
-        style.append(("LINEBELOW", (0, r), (-1, r), 0.4, LINE))
+            style.append(("BACKGROUND", (0, r), (-1, r), theme.zebra))
+        style.append(("LINEBELOW", (0, r), (-1, r), 0.4, theme.line))
     for i, (_cells, span_to) in enumerate(footers):
         r = len(rows) + 1 + i
         style += [
-            ("BACKGROUND", (0, r), (-1, r), INDIGO_LIGHT),
+            ("BACKGROUND", (0, r), (-1, r), theme.light),
             ("FONTNAME", (0, r), (-1, r), "Helvetica-Bold"),
-            ("TEXTCOLOR", (0, r), (-1, r), INDIGO_DEEP),
-            ("LINEABOVE", (0, r), (-1, r), 0.8, INDIGO),
+            ("TEXTCOLOR", (0, r), (-1, r), theme.deep),
+            ("LINEABOVE", (0, r), (-1, r), 0.9, theme.primary),
         ]
         if span_to:
             style.append(("SPAN", (0, r), (span_to, r)))
@@ -566,27 +737,15 @@ def _report_table(headers, rows, widths, aligns, footers):
 
 
 def _generate_report(doc_title, heading, meta, headers, rows, widths, aligns,
-                     footers):
+                     footers, theme):
     story = [
-        _report_band(heading),
-        Spacer(1, 5 * mm),
-        _meta_strip(meta),
+        _meta_strip(meta, theme),
         Spacer(1, 6 * mm),
-        _report_table(headers, rows, widths, aligns, footers),
+        _report_table(headers, rows, widths, aligns, footers, theme),
     ]
     buf = io.BytesIO()
-    SimpleDocTemplate(
-        buf,
-        pagesize=A4,
-        leftMargin=MARGIN,
-        rightMargin=MARGIN,
-        topMargin=MARGIN,
-        bottomMargin=MARGIN + FOOTER_H,
-        title=doc_title,
-        author="MY-ACCOUNTANT Store Management",
-        subject=doc_title,
-    ).build(
-        story, onFirstPage=_report_footer, onLaterPages=_report_footer
+    _themed_doc(buf, doc_title, theme, heading).build(
+        [NextPageTemplate("later"), *story]
     )
     buf.seek(0)
     return buf
@@ -597,13 +756,26 @@ def _fmt_dtm(v):
 
 
 def _status_para(status):
-    color = STATUS_COLORS.get(status, SLATE).hexval().replace("0x", "#")
     return Paragraph(
-        f'<font color="{color}"><b>{_esc(status)}</b></font>', BODY
+        f'<font color="{_h(STATUS_COLORS.get(status, SLATE))}">'
+        f"<b>{_esc(status)}</b></font>",
+        BODY,
     )
 
 
-def build_requisitions_report_pdf(requisitions):
+def _paid_para(paid):
+    if paid is None:
+        return "—"
+    if paid:
+        return Paragraph(
+            f'<font color="{_h(EMERALD)}"><b>PAID</b></font>', BODY
+        )
+    return Paragraph(
+        f'<font color="{_h(ROSE)}"><b>UNPAID</b></font>', BODY
+    )
+
+
+def build_requisitions_report_pdf(requisitions, start=None, end=None):
     rows = []
     total = 0.0
     pending = 0
@@ -634,12 +806,13 @@ def build_requisitions_report_pdf(requisitions):
         "STORE REQUISITIONS REPORT",
         [
             ("GENERATED", _fmt_dtm(timezone.localtime())),
+            ("PERIOD", _period_label(start, end)),
             ("REQUISITIONS", str(len(requisitions))),
             ("PENDING", str(pending)),
             ("TOTAL VALUE", _fmt_num(total)),
         ],
         [
-            "REQUISITION",
+            "REQ NO",
             "DEPARTMENT",
             "STATUS",
             "ITEMS",
@@ -649,16 +822,18 @@ def build_requisitions_report_pdf(requisitions):
             "SUPPLY DATE",
         ],
         rows,
-        [0.11, 0.16, 0.10, 0.07, 0.11, 0.16, 0.15, 0.14],
+        [0.11, 0.14, 0.12, 0.07, 0.11, 0.16, 0.15, 0.14],
         ["LEFT", "LEFT", "CENTER", "CENTER", "RIGHT", "LEFT", "LEFT", "LEFT"],
         [(["GRAND TOTAL", "", "", "", _fmt_num(total), "", "", ""], 3)],
+        THEMES["requisitions"],
     )
 
 
-def build_purchase_report_pdf(movements):
+def build_purchase_report_pdf(movements, start=None, end=None):
     rows = []
     total = 0.0
     total_qty = 0.0
+    unpaid_value = 0.0
     for m in movements:
         amount = (
             float(m.qty) * float(m.buying_price)
@@ -667,6 +842,8 @@ def build_purchase_report_pdf(movements):
         )
         if amount:
             total += amount
+            if m.paid is False:
+                unpaid_value += amount
         total_qty += float(m.qty)
         rows.append(
             [
@@ -677,11 +854,7 @@ def build_purchase_report_pdf(movements):
                 _fmt_num(m.buying_price),
                 _fmt_num(amount),
                 Paragraph(_esc(m.supplier.name if m.supplier else "—"), BODY),
-                (
-                    "PAID"
-                    if m.paid
-                    else ("UNPAID" if m.paid is False else "—")
-                ),
+                _paid_para(m.paid),
                 m.created_by.full_name if m.created_by else "—",
             ]
         )
@@ -690,9 +863,11 @@ def build_purchase_report_pdf(movements):
         "STORE PURCHASE REPORT",
         [
             ("GENERATED", _fmt_dtm(timezone.localtime())),
+            ("PERIOD", _period_label(start, end)),
             ("PURCHASES", str(len(movements))),
             ("TOTAL QTY", _fmt_num(total_qty)),
             ("TOTAL SPENT", _fmt_num(total)),
+            ("UNPAID", _fmt_num(unpaid_value)),
         ],
         [
             "DATE",
@@ -706,7 +881,7 @@ def build_purchase_report_pdf(movements):
             "RECORDED BY",
         ],
         rows,
-        [0.13, 0.19, 0.07, 0.07, 0.09, 0.10, 0.15, 0.08, 0.12],
+        [0.13, 0.18, 0.07, 0.07, 0.09, 0.10, 0.14, 0.10, 0.12],
         [
             "LEFT",
             "LEFT",
@@ -719,21 +894,128 @@ def build_purchase_report_pdf(movements):
             "LEFT",
         ],
         [(["GRAND TOTAL", "", "", "", "", _fmt_num(total), "", "", ""], 4)],
+        THEMES["purchases"],
     )
 
 
-def build_movement_report_pdf(movements):
+def _paid_pct_para(deliveries, paid_count):
+    if not deliveries:
+        return "—"
+    pct = round(paid_count / deliveries * 100)
+    tone = EMERALD if pct >= 80 else (AMBER if pct >= 40 else ROSE)
+    return Paragraph(
+        f'<font color="{_h(tone)}"><b>{pct}%</b></font>', BODY
+    )
+
+
+def build_suppliers_report_pdf(suppliers, section=None, start=None, end=None):
+    rows = []
+    total_value = 0.0
+    total_balance = 0.0
+    total_deliveries = 0
+    for s in suppliers:
+        deliveries = s["deliveries"]
+        value = float(s["value"] or 0)
+        balance = float(s["balance"] or 0)
+        total_deliveries += deliveries
+        total_value += value
+        total_balance += balance
+        rows.append(
+            [
+                Paragraph(_esc(s["supplier__name"]), BODY),
+                Paragraph(_esc(s["supplier__contact"] or "—"), BODY),
+                str(deliveries),
+                str(s["items"]),
+                _fmt_num(value),
+                _paid_pct_para(deliveries, s["paid_count"]),
+                _fmt_num(balance),
+                _fmt_d(s["last"]),
+            ]
+        )
+    heading = "SUPPLIER ACCOUNTS REPORT"
+    if section:
+        heading += f" — {section.upper()} ITEMS"
+    return _generate_report(
+        "Suppliers Report",
+        heading,
+        [
+            ("GENERATED", _fmt_dtm(timezone.localtime())),
+            ("PERIOD", _period_label(start, end)),
+            ("SUPPLIERS", str(len(suppliers))),
+            ("DELIVERIES", str(total_deliveries)),
+            ("TOTAL VALUE", _fmt_num(total_value)),
+            ("OUTSTANDING", _fmt_num(total_balance)),
+        ],
+        [
+            "SUPPLIER",
+            "CONTACT",
+            "DELIVERIES",
+            "ITEMS",
+            "TOTAL VALUE",
+            "PAID",
+            "BALANCE",
+            "LAST SUPPLY",
+        ],
+        rows,
+        [0.19, 0.16, 0.08, 0.07, 0.12, 0.08, 0.12, 0.18],
+        [
+            "LEFT",
+            "LEFT",
+            "RIGHT",
+            "RIGHT",
+            "RIGHT",
+            "CENTER",
+            "RIGHT",
+            "LEFT",
+        ],
+        [
+            (
+                [
+                    "GRAND TOTAL",
+                    "",
+                    "",
+                    "",
+                    _fmt_num(total_value),
+                    "",
+                    _fmt_num(total_balance),
+                    "",
+                ],
+                3,
+            )
+        ],
+        THEMES["suppliers"],
+    )
+
+
+def _period_label(start, end):
+    if start and end:
+        return (
+            _fmt_d(start)
+            if start == end
+            else f"{_fmt_d(start)} – {_fmt_d(end)}"
+        )
+    if start:
+        return f"FROM {_fmt_d(start)}"
+    if end:
+        return f"UNTIL {_fmt_d(end)}"
+    return "ALL TIME"
+
+
+def build_movement_report_pdf(movements, mv_type=None, start=None, end=None):
     kind_meta = {
         "STOCK_IN": ("STOCK IN", EMERALD),
         "STOCK_OUT": ("STOCK OUT", ROSE),
+        "SALE": ("SALE", SKY),
+        "RETURN": ("RETURN", SLATE),
         "TRADE_OUT": ("TRADE OUT", AMBER),
         "TRANSFER": ("TRANSFER", INDIGO),
+        "PRODUCED": ("PRODUCED", INDIGO),
     }
     rows = []
     total_in = 0.0
     total_out = 0.0
     for m in movements:
-        label, color = kind_meta.get(m.kind, (m.kind, SLATE))
+        label, color = kind_meta.get(m.type, (m.type, SLATE))
         is_in = m.kind == "STOCK_IN"
         if is_in:
             total_in += float(m.qty)
@@ -757,7 +1039,7 @@ def build_movement_report_pdf(movements):
             [
                 _fmt_dtm(m.created_at),
                 Paragraph(
-                    f'<font color="{color.hexval().replace("0x", "#")}">'
+                    f'<font color="{_h(color)}">'
                     f"<b>{_esc(label)}</b></font>",
                     BODY,
                 ),
@@ -769,18 +1051,30 @@ def build_movement_report_pdf(movements):
                 m.created_by.full_name if m.created_by else "—",
             ]
         )
+    meta = [
+        ("GENERATED", _fmt_dtm(timezone.localtime())),
+        ("PERIOD", _period_label(start, end)),
+    ]
+    if mv_type:
+        meta.append(
+            (
+                "TYPE",
+                kind_meta.get(mv_type.upper(), (mv_type.upper(), SLATE))[0],
+            )
+        )
+    meta += [
+        ("ENTRIES", str(len(movements))),
+        ("TOTAL IN", _fmt_num(total_in)),
+        ("TOTAL OUT", _fmt_num(total_out)),
+        ("NET FLOW", _fmt_num(total_in - total_out)),
+    ]
     return _generate_report(
         "Stock Movement Report",
         "STOCK MOVEMENT REPORT",
-        [
-            ("GENERATED", _fmt_dtm(timezone.localtime())),
-            ("ENTRIES", str(len(movements))),
-            ("TOTAL IN", _fmt_num(total_in)),
-            ("TOTAL OUT", _fmt_num(total_out)),
-        ],
+        meta,
         ["DATE", "TYPE", "ITEM", "UOM", "IN", "OUT", "DETAILS", "BY"],
         rows,
-        [0.13, 0.11, 0.20, 0.08, 0.08, 0.08, 0.20, 0.12],
+        [0.13, 0.13, 0.19, 0.08, 0.08, 0.08, 0.19, 0.12],
         [
             "LEFT",
             "LEFT",
@@ -806,42 +1100,48 @@ def build_movement_report_pdf(movements):
                 3,
             )
         ],
+        THEMES["movements"],
     )
 
 
 def build_requisition_pdf(req):
-    # Pass 1 — count pages
+    theme = THEMES["requisition"]
+    right = {
+        "big": f"REQ-{req.pk:04d}",
+        "pill": req.status,
+        "pill_color": STATUS_COLORS.get(req.status, SLATE),
+    }
+    # Pass 1 — count pages (build() consumes the story, so each pass gets
+    # a freshly generated one)
     _CountingCanvas.pages = 0
     probe = io.BytesIO()
-    SimpleDocTemplate(
-        probe,
-        pagesize=A4,
-        leftMargin=MARGIN,
-        rightMargin=MARGIN,
-        topMargin=MARGIN,
-        bottomMargin=MARGIN + FOOTER_H,
-    ).build(_story(req), canvasmaker=_CountingCanvas)
+    _themed_doc(
+        probe, "requisition", theme, "STORE REQUISITION", right,
+        chrome=False,
+    ).build(
+        [NextPageTemplate("later"), *_story(req)],
+        canvasmaker=_CountingCanvas,
+    )
     total_pages = max(_CountingCanvas.pages, 1)
 
-    # Pass 2 — real build, signatures + footer drawn onto the last page
+    # Pass 2 — real build, signatures + chrome drawn by the canvas
     buf = io.BytesIO()
-    SignedCanvas = _signature_canvas_maker(total_pages)
+    SignedCanvas = _signature_canvas_maker(total_pages, theme, right)
 
     def maker(*args, **kwargs):
         return SignedCanvas(*args, req=req, **kwargs)
 
-    doc = SimpleDocTemplate(
+    doc = _themed_doc(
         buf,
-        pagesize=A4,
-        leftMargin=MARGIN,
-        rightMargin=MARGIN,
-        topMargin=MARGIN,
-        bottomMargin=MARGIN + FOOTER_H,
-        title=f"Store Requisition REQ-{req.pk:04d}",
-        author="MY-ACCOUNTANT Store Management",
-        subject="Signed store requisition",
+        f"Store Requisition REQ-{req.pk:04d}",
+        theme,
+        "STORE REQUISITION",
+        right,
+        chrome=False,
     )
-    doc.build(_story(req), canvasmaker=maker)
+    doc.build(
+        [NextPageTemplate("later"), *_story(req)], canvasmaker=maker
+    )
     buf.seek(0)
     return buf
 
@@ -860,10 +1160,6 @@ _DAILY_FLOW_ROWS = [
     ("banking", "Banking (Owner drawing)", -1),
 ]
 
-_SECTION_TITLE = ParagraphStyle(
-    "sec_title", fontName="Helvetica-Bold", fontSize=10.5,
-    textColor=INDIGO_DEEP, leading=13,
-)
 _SECTION_TOTAL = ParagraphStyle(
     "sec_total", fontName="Helvetica-Bold", fontSize=10.5,
     textColor=SLATE, leading=13, alignment=2,
@@ -912,21 +1208,38 @@ def _num(v):
     return float(v or 0)
 
 
-def _section_heading(title, count, total):
+def _section_heading(title, count, total, theme):
     label = _esc(title)
     if count is not None:
         label += f'  <font size="8" color="#94a3b8">· {count}</font>'
     right = _fmt_num(total) if total is not None else ""
     tbl = Table(
-        [[Paragraph(label, _SECTION_TITLE),
-          Paragraph(right, _SECTION_TOTAL)]],
-        colWidths=[CONTENT_W * 0.7, CONTENT_W * 0.3],
+        [
+            [
+                "",
+                Paragraph(
+                    label,
+                    ParagraphStyle(
+                        "sec_title",
+                        fontName="Helvetica-Bold",
+                        fontSize=10.5,
+                        textColor=theme.deep,
+                        leading=13,
+                    ),
+                ),
+                Paragraph(right, _SECTION_TOTAL),
+            ]
+        ],
+        colWidths=[2.2 * mm, CONTENT_W * 0.7 - 2.2 * mm, CONTENT_W * 0.3],
         style=TableStyle(
             [
+                ("BACKGROUND", (0, 0), (0, 0), theme.primary),
                 ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                ("LEFTPADDING", (1, 0), (1, 0), 7),
                 ("RIGHTPADDING", (0, 0), (-1, -1), 0),
                 ("TOPPADDING", (0, 0), (-1, -1), 0),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                ("LINEBELOW", (0, 0), (-1, -1), 0.5, theme.line),
                 ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
             ]
         ),
@@ -973,30 +1286,43 @@ _PAYMENT_TABLE = (
 def build_daily_report_pdf(report, branch_name=None):
     from branches.models import SalePayment
 
+    theme = THEMES["daily"]
     modes = report["modes"]
     mode_labels = {m.value: m.label for m in SalePayment.Mode}
     rows = report["rows"]
 
+    money_in = sum(
+        _num(rows.get(k, {}).get(m))
+        for k in ("sales", "credits", "prepayments")
+        for m in modes
+    )
+    money_out = sum(
+        _num(rows.get(k, {}).get(m))
+        for k in ("returns", "expenses", "banking")
+        for m in modes
+    )
+
     story = [
-        _report_band("DAILY REPORT"),
-        Spacer(1, 5 * mm),
         _meta_strip(
             [
                 ("DATE", _fmt_d(report["date"])),
                 ("BRANCH", branch_name or "All branches"),
                 ("GENERATED", _fmt_dtm(timezone.localtime())),
+                ("MONEY IN", _fmt_num(money_in)),
+                ("MONEY OUT", _fmt_num(money_out)),
                 (
                     "EXPECTED IN TILL",
                     _fmt_num(sum(_num(v) for v in rows["expected"].values())),
                 ),
-            ]
+            ],
+            theme,
         ),
         Spacer(1, 6 * mm),
     ]
 
     # ---- Money flow matrix (flows x payment channels) ----
     n = len(modes)
-    flow_widths = [0.16] + [0.60 / n] * n + [0.13, 0.11]
+    flow_widths = [0.13] + [0.66 / n] * n + [0.12, 0.09]
     flow_headers = (
         ["FLOW"]
         + [mode_labels.get(m, m).upper() for m in modes]
@@ -1015,7 +1341,7 @@ def build_daily_report_pdf(report, branch_name=None):
             _fmt_num(report["credit_balance"]) if key == "credits" else "—"
         )
         flow_rows.append(row)
-    story.append(_section_heading("Money flow", None, None))
+    story.append(_section_heading("Money flow", None, None, theme))
     story.append(
         _report_table(
             flow_headers,
@@ -1030,16 +1356,19 @@ def build_daily_report_pdf(report, branch_name=None):
                     0,
                 )
             ],
+            theme,
         )
     )
     story.append(Spacer(1, 5 * mm))
 
     def section(title, count, total, headers, data_rows, widths, aligns,
                 footers=()):
-        story.append(_section_heading(title, count, total))
+        story.append(_section_heading(title, count, total, theme))
         if data_rows:
             story.append(
-                _report_table(headers, data_rows, widths, aligns, footers)
+                _report_table(
+                    headers, data_rows, widths, aligns, footers, theme
+                )
             )
         else:
             story.append(_empty_note(title))
@@ -1110,10 +1439,20 @@ def build_daily_report_pdf(report, branch_name=None):
     )
 
     status_labels = {
-        "PENDING": "Pending",
-        "PARTIAL": "Partial",
-        "CONFIRMED": "Cleared",
+        "PENDING": ("Pending", AMBER),
+        "PARTIAL": ("Partial", SKY),
+        "CONFIRMED": ("Cleared", EMERALD),
     }
+
+    def credit_status(value):
+        lbl_color = status_labels.get(value)
+        if not lbl_color:
+            return "—"
+        return Paragraph(
+            f'<font color="{_h(lbl_color[1])}"><b>{lbl_color[0]}</b></font>',
+            BODY,
+        )
+
     section(
         "Credits issued this day",
         len(report["credit_receipts"]),
@@ -1124,8 +1463,7 @@ def build_daily_report_pdf(report, branch_name=None):
             [
                 Paragraph(_esc(s["receipt_no"]), BODY),
                 Paragraph(_esc(s.get("client_name") or "—"), BODY),
-                status_labels.get(s.get("payment_status"),
-                                  s.get("payment_status") or "—"),
+                credit_status(s.get("payment_status")),
                 _fmt_time(s.get("created_at")),
                 _fmt_num(s.get("total")),
                 _fmt_num(s.get("amount_paid")),
@@ -1211,7 +1549,10 @@ def build_daily_report_pdf(report, branch_name=None):
                 "Owner drawing" if d.get("kind") == "OWNER_DRAWING"
                 else "Banking",
                 d.get("branch_name") or "—",
-                mode_labels.get(d["mode"], d["mode"]),
+                " · ".join(
+                    mode_labels.get(m, m)
+                    for m in (d.get("splits") or {d["mode"]: None})
+                ),
                 Paragraph(_esc(d.get("note") or "—"), FOOT),
                 _fmt_time(d.get("created_at")),
                 _fmt_num(d.get("amount")),
@@ -1235,7 +1576,12 @@ def build_daily_report_pdf(report, branch_name=None):
         [
             [
                 s.get("branch_name") or "GENERAL",
-                "OPEN" if s.get("is_open") else "CLOSED",
+                Paragraph(
+                    f'<font color="{_h(EMERALD if s.get("is_open") else SLATE_LIGHT)}">'
+                    f'<b>{"OPEN" if s.get("is_open") else "CLOSED"}</b>'
+                    "</font>",
+                    BODY,
+                ),
                 Paragraph(
                     _esc(_fmt_floats(s.get("floats"), mode_labels)), FOOT
                 ),
@@ -1271,16 +1617,11 @@ def build_daily_report_pdf(report, branch_name=None):
     )
 
     buf = io.BytesIO()
-    SimpleDocTemplate(
+    _themed_doc(
         buf,
-        pagesize=A4,
-        leftMargin=MARGIN,
-        rightMargin=MARGIN,
-        topMargin=MARGIN,
-        bottomMargin=MARGIN + FOOTER_H,
-        title=f"Daily Report {report['date']}",
-        author="MY-ACCOUNTANT Store Management",
-        subject=f"Daily Report {report['date']}",
-    ).build(story, onFirstPage=_report_footer, onLaterPages=_report_footer)
+        f"Daily Report {report['date']}",
+        theme,
+        "DAILY REPORT",
+    ).build([NextPageTemplate("later"), *story])
     buf.seek(0)
     return buf

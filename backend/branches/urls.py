@@ -23,6 +23,7 @@ from .views import (
     ReceiptCancelView,
     ReceiptDetailView,
     ReceiptListView,
+    ReceiptLookupView,
     ReceiptScanConfirmView,
     SalesSummaryView,
     SupplierAccountDetailView,
@@ -30,6 +31,7 @@ from .views import (
     TillDrawingListCreateView,
     TillSessionCloseView,
     TillSessionDetailView,
+    TillSessionLastView,
     TillSessionListCreateView,
 )
 
@@ -75,6 +77,11 @@ urlpatterns = [
     ),
     path("receipts/", ReceiptListView.as_view(), name="receipts"),
     path(
+        "receipts/lookup/",
+        ReceiptLookupView.as_view(),
+        name="receipt_lookup",
+    ),
+    path(
         "receipts/scan-confirm/",
         ReceiptScanConfirmView.as_view(),
         name="receipt_scan_confirm",
@@ -93,6 +100,11 @@ urlpatterns = [
         "till/sessions/",
         TillSessionListCreateView.as_view(),
         name="till_sessions",
+    ),
+    path(
+        "till/last/",
+        TillSessionLastView.as_view(),
+        name="till_last",
     ),
     path(
         "till/sessions/<int:pk>/close/",

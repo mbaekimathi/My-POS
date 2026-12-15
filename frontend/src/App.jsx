@@ -1,59 +1,66 @@
+import { lazy, Suspense } from "react";
 import { Boxes, ShoppingBasket, Truck } from "lucide-react";
 import { Navigate, Route, Routes } from "react-router-dom";
 import { GuestOnly, RequireAuth, RoleSection } from "./components/guards";
+import { FullPageLoader } from "./components/ui";
 import { useAuth } from "./context/AuthContext";
 import { roleBase } from "./lib/api";
 import { LAST_STORE_SECTION_KEY } from "./lib/storeNav";
 import DashboardRedirect from "./pages/dashboard";
 import RoleDashboard from "./pages/dashboard/RoleDashboard";
-import Accounts from "./pages/Accounts";
-import AccountsClientDetail from "./pages/AccountsClientDetail";
-import AccountsClients from "./pages/AccountsClients";
-import AccountsCredits from "./pages/AccountsCredits";
-import AccountsReportDetail from "./pages/AccountsReportDetail";
-import AccountsReports from "./pages/AccountsReports";
-import AccountsSupplierDetail from "./pages/AccountsSupplierDetail";
-import AccountsSuppliers from "./pages/AccountsSuppliers";
-import AccountsTill from "./pages/AccountsTill";
-import AccountsTillSession from "./pages/AccountsTillSession";
-import Analytics from "./pages/Analytics";
-import AnalyticsEmployees from "./pages/AnalyticsEmployees";
-import AnalyticsItems from "./pages/AnalyticsItems";
-import AnalyticsRevenue from "./pages/AnalyticsRevenue";
-import AnalyticsSales from "./pages/AnalyticsSales";
-import AnalyticsTime from "./pages/AnalyticsTime";
-import BranchDashboard from "./pages/BranchDashboard";
-import BranchReceipts from "./pages/BranchReceipts";
-import HrManagement from "./pages/HrManagement";
-import ItemManagement from "./pages/ItemManagement";
-import Kra from "./pages/Kra";
-import KraSettings from "./pages/KraSettings";
-import Landing from "./pages/Landing";
 import Login from "./pages/Login";
-import MyBranches from "./pages/MyBranches";
-import NotFound from "./pages/NotFound";
-import PurchaseReport from "./pages/PurchaseReport";
-import Pending from "./pages/Pending";
-import ReceiptDetail from "./pages/ReceiptDetail";
-import Receipts from "./pages/Receipts";
-import ProductionDetail from "./pages/ProductionDetail";
-import ProductionManagement from "./pages/ProductionManagement";
-import ProductionReport from "./pages/ProductionReport";
-import ProductionRequests from "./pages/ProductionRequests";
-import ProductionStockIn from "./pages/ProductionStockIn";
-import ProductionSettings from "./pages/ProductionSettings";
-import Profile from "./pages/Profile";
-import Requisitions from "./pages/Requisitions";
-import RequisitionsReport from "./pages/RequisitionsReport";
-import Signup from "./pages/Signup";
-import Stock from "./pages/Stock";
-import StockMovementReport from "./pages/StockMovementReport";
-import StockReport from "./pages/StockReport";
-import StockSettings from "./pages/StockSettings";
-import StockTake from "./pages/StockTake";
-import StoreManagement from "./pages/StoreManagement";
-import StoreRequests from "./pages/StoreRequests";
-import Suppliers from "./pages/Suppliers";
+
+// Route-level code splitting — every page loads its own chunk on demand
+// instead of shipping a single ~1 MB bundle on first paint. Login,
+// the dashboard redirect and the role dashboard stay eager: they are
+// every session's entry path.
+const Accounts = lazy(() => import("./pages/Accounts"));
+const AccountsClientDetail = lazy(() => import("./pages/AccountsClientDetail"));
+const AccountsClients = lazy(() => import("./pages/AccountsClients"));
+const AccountsCredits = lazy(() => import("./pages/AccountsCredits"));
+const AccountsReportDetail = lazy(() => import("./pages/AccountsReportDetail"));
+const AccountsReports = lazy(() => import("./pages/AccountsReports"));
+const AccountsSupplierDetail = lazy(() => import("./pages/AccountsSupplierDetail"));
+const AccountsSuppliers = lazy(() => import("./pages/AccountsSuppliers"));
+const AccountsTill = lazy(() => import("./pages/AccountsTill"));
+const AccountsTillSession = lazy(() => import("./pages/AccountsTillSession"));
+const Analytics = lazy(() => import("./pages/Analytics"));
+const AnalyticsEmployees = lazy(() => import("./pages/AnalyticsEmployees"));
+const AnalyticsItems = lazy(() => import("./pages/AnalyticsItems"));
+const AnalyticsRevenue = lazy(() => import("./pages/AnalyticsRevenue"));
+const AnalyticsSales = lazy(() => import("./pages/AnalyticsSales"));
+const AnalyticsTime = lazy(() => import("./pages/AnalyticsTime"));
+const BranchDashboard = lazy(() => import("./pages/BranchDashboard"));
+const BranchReceipts = lazy(() => import("./pages/BranchReceipts"));
+const HrManagement = lazy(() => import("./pages/HrManagement"));
+const ItemManagement = lazy(() => import("./pages/ItemManagement"));
+const Kra = lazy(() => import("./pages/Kra"));
+const KraSettings = lazy(() => import("./pages/KraSettings"));
+const MyBranches = lazy(() => import("./pages/MyBranches"));
+const NotFound = lazy(() => import("./pages/NotFound"));
+const PurchaseReport = lazy(() => import("./pages/PurchaseReport"));
+const Pending = lazy(() => import("./pages/Pending"));
+const ReceiptDetail = lazy(() => import("./pages/ReceiptDetail"));
+const Receipts = lazy(() => import("./pages/Receipts"));
+const ProductionDetail = lazy(() => import("./pages/ProductionDetail"));
+const ProductionManagement = lazy(() => import("./pages/ProductionManagement"));
+const ProductionReport = lazy(() => import("./pages/ProductionReport"));
+const ProductionRequests = lazy(() => import("./pages/ProductionRequests"));
+const ProductionStockIn = lazy(() => import("./pages/ProductionStockIn"));
+const ProductionSettings = lazy(() => import("./pages/ProductionSettings"));
+const Profile = lazy(() => import("./pages/Profile"));
+const Requisitions = lazy(() => import("./pages/Requisitions"));
+const RequisitionsReport = lazy(() => import("./pages/RequisitionsReport"));
+const Signup = lazy(() => import("./pages/Signup"));
+const Stock = lazy(() => import("./pages/Stock"));
+const StockMovementReport = lazy(() => import("./pages/StockMovementReport"));
+const StockReport = lazy(() => import("./pages/StockReport"));
+const StockSettings = lazy(() => import("./pages/StockSettings"));
+const StockTake = lazy(() => import("./pages/StockTake"));
+const StoreManagement = lazy(() => import("./pages/StoreManagement"));
+const StoreRequests = lazy(() => import("./pages/StoreRequests"));
+const Suppliers = lazy(() => import("./pages/Suppliers"));
+const VerifyReceipt = lazy(() => import("./pages/VerifyReceipt"));
 
 function DashboardByRole() {
   const { user } = useAuth();
@@ -88,11 +95,16 @@ function StockReportRedirect() {
 
 export default function App() {
   return (
+    <Suspense fallback={<FullPageLoader />}>
     <Routes>
-      <Route path="/" element={<Landing />} />
+      <Route path="/" element={<Navigate to="/login" replace />} />
       <Route path="/login" element={<GuestOnly><Login /></GuestOnly>} />
       <Route path="/signup" element={<Signup />} />
       <Route path="/pending" element={<RequireAuth><Pending /></RequireAuth>} />
+      <Route
+        path="/verify/:code"
+        element={<RequireAuth><VerifyReceipt /></RequireAuth>}
+      />
       <Route path="/dashboard" element={<RequireAuth><DashboardRedirect /></RequireAuth>} />
       <Route path="/branch/:branchId" element={<BranchDashboard />} />
       <Route
@@ -320,5 +332,6 @@ export default function App() {
       </Route>
       <Route path="*" element={<NotFound />} />
     </Routes>
+    </Suspense>
   );
 }

@@ -437,6 +437,74 @@ class SaleSerializer(serializers.ModelSerializer):
         ]
 
 
+class SaleSummarySerializer(serializers.ModelSerializer):
+    """Receipt list rows — money status and display names without the
+    nested lines/payments/verification payload, which makes the full
+    SaleSerializer ~10x heavier per row. Requires the queryset to
+    annotate `paid` (Sum of payments__amount)."""
+
+    branch_name = serializers.CharField(
+        source="branch.name", read_only=True
+    )
+    client_name = serializers.CharField(
+        source="client.name", read_only=True, default=None
+    )
+    client_phone = serializers.CharField(
+        source="client.phone", read_only=True, default=None
+    )
+    served_by_name = serializers.CharField(
+        source="served_by.full_name", read_only=True, default=None
+    )
+    receipt_no = serializers.CharField(read_only=True)
+    amount_paid = serializers.DecimalField(
+        source="paid", max_digits=14, decimal_places=2, read_only=True
+    )
+    balance = serializers.SerializerMethodField()
+    payment_status = serializers.SerializerMethodField()
+    cancelled_by_name = serializers.CharField(
+        source="cancelled_by.full_name", read_only=True, default=None
+    )
+    confirmed_by_name = serializers.CharField(
+        source="confirmed_by.full_name", read_only=True, default=None
+    )
+
+    def get_balance(self, sale):
+        return max(sale.total - sale.paid, Decimal("0"))
+
+    def get_payment_status(self, sale):
+        if sale.paid >= sale.total and sale.total > 0:
+            return Sale.PaymentStatus.CONFIRMED
+        if sale.paid > 0:
+            return Sale.PaymentStatus.PARTIAL
+        return Sale.PaymentStatus.PENDING
+
+    class Meta:
+        model = Sale
+        fields = [
+            "id",
+            "receipt_no",
+            "branch",
+            "branch_name",
+            "kind",
+            "client",
+            "client_name",
+            "client_phone",
+            "served_by",
+            "served_by_name",
+            "total",
+            "amount_paid",
+            "balance",
+            "payment_status",
+            "is_cancelled",
+            "cancelled_at",
+            "cancelled_by_name",
+            "is_confirmed",
+            "confirmed_at",
+            "confirmed_by_name",
+            "created_at",
+        ]
+
+
 class SalePaymentLineSerializer(serializers.Serializer):
     mode = serializers.ChoiceField(choices=SalePayment.Mode.choices)
     amount = serializers.DecimalField(
@@ -521,6 +589,18 @@ class SaleCreateSerializer(serializers.Serializer):
                     )
                 }
             )
+        served_by = user_from_code(attrs["code"])
+        if payments and not served_by.is_accountant:
+            raise serializers.ValidationError(
+                {
+                    "payments": (
+                        "Only an accountant can record a payment — "
+                        "untick 'Add payment' or use an accountant's "
+                        "code."
+                    )
+                }
+            )
+        attrs["served_by"] = served_by
 
         errors = []
         moves_stock = kind != Sale.Kind.QUOTATION
@@ -630,15 +710,55 @@ class SaleCreateSerializer(serializers.Serializer):
         branch = self.context["branch"]
         kind = validated_data["kind"]
         client = self._resolve_client(validated_data.get("client"))
-        served_by = user_from_code(validated_data["code"])
+        served_by = validated_data["served_by"]
         moves_stock = kind != Sale.Kind.QUOTATION
+
+        # Lock the line items before moving stock — the instances checked
+        # in validate() were fetched unlocked, so a concurrent sale at
+        # another till could have drained stock/serials in between and
+        # oversold. `order_by("pk")` keeps lock acquisition consistent
+        # between transactions, avoiding deadlocks on multi-line sales.
+        locked = {}
+        if moves_stock:
+            locked = {
+                i.pk: i
+                for i in StoreItem.objects.select_for_update()
+                .filter(pk__in={l["item"].pk for l in validated_data["lines"]})
+                .order_by("pk")
+            }
+            shortage = []
+            for line in validated_data["lines"]:
+                item = locked.get(line["item"].pk)
+                if item is None:
+                    continue
+                if item.track_serials:
+                    available = set(
+                        item.serials.values_list("serial_number", flat=True)
+                    )
+                    missing = [
+                        s
+                        for s in (line.get("serials") or [])
+                        if s not in available
+                    ]
+                    if missing:
+                        shortage.append(
+                            f'"{item.name}" serial(s) no longer available: '
+                            + ", ".join(missing)
+                        )
+                elif item.track_stock and line["qty"] > (item.stock_qty or 0):
+                    shortage.append(
+                        f'Not enough stock for "{item.name}" '
+                        f"(available {item.stock_qty or 0})."
+                    )
+            if shortage:
+                raise serializers.ValidationError({"lines": shortage})
 
         sale = Sale.objects.create(
             branch=branch, kind=kind, client=client, served_by=served_by
         )
         total = Decimal("0")
         for line in validated_data["lines"]:
-            item = line["item"]
+            item = locked.get(line["item"].pk, line["item"])
             serials = line.get("serials") or []
             qty = line["qty"]
             price = item.min_selling_price or Decimal("0")
@@ -732,6 +852,7 @@ class TillSessionSerializer(serializers.ModelSerializer):
             "variance",
             "is_open",
             "note",
+            "variance_reason",
             "opened_by_name",
             "opened_at",
             "closed_by_name",
@@ -752,8 +873,14 @@ class TillSessionOpenSerializer(serializers.Serializer):
     note = serializers.CharField(
         required=False, allow_blank=True, max_length=255
     )
+    variance_reason = serializers.CharField(
+        required=False, allow_blank=True, max_length=255
+    )
 
     def validate_note(self, value):
+        return value.strip().upper()
+
+    def validate_variance_reason(self, value):
         return value.strip().upper()
 
     def validate_floats(self, value):
@@ -824,8 +951,10 @@ class TillDrawingSerializer(serializers.ModelSerializer):
             "branch_name",
             "kind",
             "mode",
+            "splits",
             "amount",
             "transaction_cost",
+            "cost_mode",
             "total_deducted",
             "note",
             "created_by_name",
@@ -844,6 +973,14 @@ class TillDrawingCreateSerializer(serializers.Serializer):
     mode = serializers.ChoiceField(
         choices=SalePayment.Mode.choices, default=SalePayment.Mode.CASH
     )
+    # Optional {MODE: amount} spread of the drawing across channels.
+    splits = serializers.DictField(
+        child=serializers.DecimalField(
+            max_digits=14, decimal_places=2, min_value=Decimal("0")
+        ),
+        required=False,
+        default=dict,
+    )
     amount = serializers.DecimalField(
         max_digits=14, decimal_places=2, min_value=Decimal("0.01")
     )
@@ -853,9 +990,47 @@ class TillDrawingCreateSerializer(serializers.Serializer):
         min_value=Decimal("0"),
         default=Decimal("0"),
     )
+    # Channel the transaction cost came out of ("" → `mode`).
+    cost_mode = serializers.ChoiceField(
+        choices=SalePayment.Mode.choices,
+        required=False,
+        allow_blank=True,
+        default="",
+    )
     note = serializers.CharField(
         required=False, allow_blank=True, max_length=255
     )
+
+    def validate_splits(self, value):
+        bad = [k for k in value if k not in SalePayment.Mode.values]
+        if bad:
+            raise serializers.ValidationError(
+                f"Unknown payment channel: {', '.join(bad)}."
+            )
+        return {k: v for k, v in value.items() if v > 0}
+
+    def validate(self, attrs):
+        splits = attrs.get("splits") or {}
+        if splits:
+            if sum(splits.values()) != attrs["amount"]:
+                raise serializers.ValidationError(
+                    {
+                        "splits": (
+                            "Channel amounts must add up to the "
+                            "drawing amount."
+                        )
+                    }
+                )
+            attrs["mode"] = next(iter(splits))
+            attrs["splits"] = {
+                k: str(v) for k, v in splits.items()
+            }
+        if attrs["transaction_cost"] > 0:
+            if not attrs.get("cost_mode"):
+                attrs["cost_mode"] = attrs["mode"]
+        else:
+            attrs["cost_mode"] = ""
+        return attrs
 
     def validate_note(self, value):
         return value.strip().upper()

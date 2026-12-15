@@ -2,18 +2,27 @@ import {
   ArrowLeft,
   ArrowUpLeft,
   Download,
+  KeyRound,
   LayoutDashboard,
   Lock,
   LogOut,
   Menu,
   MousePointerClick,
+  RefreshCw,
+  Store,
   X,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, NavLink, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { useStoreRequests } from "../context/StoreRequestsContext";
-import { destinationFor, roleBase, ROLE_LABELS, ROLE_TONES } from "../lib/api";
+import {
+  canAccessSection,
+  destinationFor,
+  roleBase,
+  ROLE_LABELS,
+  ROLE_TONES,
+} from "../lib/api";
 import {
   isInstalled,
   onInstallStateChange,
@@ -165,6 +174,20 @@ export default function DashboardLayout({ nav, footerNav, title, header, headerA
             onClick: requestInstallBanner,
           },
         ]),
+    // The opposite login for the current context: staff get a shortcut to
+    // unlock a branch POS; a signed-in branch device gets a shortcut to the
+    // employee login.
+    ...(user
+      ? canAccessSection(user, "my-branches")
+        ? [
+            {
+              icon: Store,
+              label: "Branch Login",
+              to: `${roleBase(user)}/my-branches`,
+            },
+          ]
+        : []
+      : [{ icon: KeyRound, label: "Employee Login", to: "/login" }]),
     { icon: LogOut, label: "Sign Out", danger: true, onClick: handleLogout },
   ];
 
@@ -247,10 +270,10 @@ export default function DashboardLayout({ nav, footerNav, title, header, headerA
             <button
               onClick={() => navigate(-1)}
               aria-label="Back"
-              className="flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-2 text-sm font-medium text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 sm:px-2.5 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-slate-200"
+              className="flex shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-sm font-semibold text-slate-600 shadow-sm transition-colors hover:border-indigo-300 hover:text-indigo-600 sm:px-3 dark:border-white/10 dark:bg-white/5 dark:text-slate-300 dark:hover:border-indigo-500/40 dark:hover:text-indigo-300"
             >
               <ArrowLeft className="h-4.5 w-4.5" />
-              <span className="hidden sm:inline">Back</span>
+              Back
             </button>
             <div className="min-w-0 flex-1">
               {header ?? (
@@ -280,6 +303,14 @@ export default function DashboardLayout({ nav, footerNav, title, header, headerA
               )}
             </div>
             <div className="ml-auto flex shrink-0 items-center gap-2 sm:gap-3">
+              <button
+                onClick={() => window.location.reload()}
+                aria-label="Refresh"
+                title="Refresh"
+                className="rounded-lg p-2 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-slate-200"
+              >
+                <RefreshCw className="h-4.5 w-4.5" />
+              </button>
               {headerActions}
               {title && !header && (
                 <Badge tone="indigo" className="hidden lg:inline-flex">

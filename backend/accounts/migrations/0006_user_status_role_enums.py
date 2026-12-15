@@ -13,22 +13,39 @@ ROLE_ENUM = (
 )
 
 
+def to_enum(apps, schema_editor):
+    # Native ENUMs are a MySQL-only nicety — other engines keep the
+    # CharField columns the state already declares.
+    if schema_editor.connection.vendor != "mysql":
+        return
+    schema_editor.execute(
+        f"ALTER TABLE accounts_user "
+        f"MODIFY status {STATUS_ENUM}, "
+        f"MODIFY role {ROLE_ENUM}"
+    )
+
+
+def to_varchar(apps, schema_editor):
+    if schema_editor.connection.vendor != "mysql":
+        return
+    schema_editor.execute(
+        "ALTER TABLE accounts_user "
+        "MODIFY status VARCHAR(20) NOT NULL, "
+        "MODIFY role VARCHAR(30) NOT NULL"
+    )
+
+
 class Migration(migrations.Migration):
     """Store status/role as native MySQL ENUMs so database tools
     (phpMyAdmin etc.) offer a dropdown of the valid values. The model
-    stays a CharField — the ORM writes plain strings either way."""
+    stays a CharField — the ORM writes plain strings either way. On
+    non-MySQL databases this is a no-op (the CharField columns are
+    already correct)."""
 
     dependencies = [
         ("accounts", "0005_alter_user_role"),
     ]
 
     operations = [
-        migrations.RunSQL(
-            sql=f"ALTER TABLE accounts_user "
-            f"MODIFY status {STATUS_ENUM}, "
-            f"MODIFY role {ROLE_ENUM}",
-            reverse_sql="ALTER TABLE accounts_user "
-            "MODIFY status VARCHAR(20) NOT NULL, "
-            "MODIFY role VARCHAR(30) NOT NULL",
-        ),
+        migrations.RunPython(to_enum, to_varchar),
     ]

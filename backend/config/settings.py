@@ -28,6 +28,9 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    # Compress JSON responses — receipt/analytics lists are large and
+    # highly repetitive, so gzip cuts transfer ~10x on slow links.
+    "django.middleware.gzip.GZipMiddleware",
     "corsheaders.middleware.CorsMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
@@ -62,7 +65,12 @@ if os.getenv("DB_ENGINE", "mysql") == "sqlite":
     DATABASES = {
         "default": {
             "ENGINE": "django.db.backends.sqlite3",
-            "NAME": BASE_DIR / "db.sqlite3",
+            "NAME": os.getenv("SQLITE_PATH", BASE_DIR / "db.sqlite3"),
+            # WAL lets readers proceed while a writer holds the lock —
+            # the default journal mode serialises every request that
+            # touches the DB, which breaks down under concurrent POS
+            # sessions.
+            "OPTIONS": {"timeout": 20},
         }
     }
 else:
@@ -120,6 +128,16 @@ REST_FRAMEWORK = {
     "DEFAULT_PERMISSION_CLASSES": [
         "rest_framework.permissions.AllowAny",
     ],
+    # Per-scope rates applied via `throttle_scope` on credential/code
+    # endpoints — brute-forcing passwords and 6-digit codes stays cheap
+    # without it. Uses the default locmem cache: per-process counters,
+    # which still caps each worker under a multi-process deployment.
+    "DEFAULT_THROTTLE_RATES": {
+        "login": "20/min",
+        "signup": "10/min",
+        "branch_signin": "20/min",
+        "verify_code": "60/min",
+    },
 }
 
 SIMPLE_JWT = {

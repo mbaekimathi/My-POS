@@ -9,6 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import DashboardLayout from "../components/DashboardLayout";
 import DateFilter from "../components/DateFilter";
 import { useDateRange, withRange } from "../lib/dateRange";
+import StockSettingsModal from "../components/StockSettingsModal";
 import StoreRequestItemsModal from "../components/StoreRequestItemsModal";
 import { Badge, Button, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
@@ -50,7 +51,15 @@ export default function StoreRequests() {
   const base = roleBase(user);
   const section =
     sessionStorage.getItem(LAST_STORE_SECTION_KEY) ?? "COUNTER";
-  const nav = useMemo(() => storeNav(base, section), [base, section]);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const nav = useMemo(
+    () =>
+      storeNav(base, section, {
+        open: settingsOpen,
+        onOpen: () => setSettingsOpen(true),
+      }),
+    [base, section, settingsOpen]
+  );
 
   const { range, onRange } = useDateRange();
   const [requests, setRequests] = useState([]);
@@ -399,6 +408,12 @@ export default function StoreRequests() {
       <StoreRequestItemsModal
         request={viewing}
         onClose={() => setViewing(null)}
+      />
+      <StockSettingsModal
+        section={section === "SHELF" ? "SHELF" : "COUNTER"}
+        open={settingsOpen}
+        readOnly={!!user?.role?.startsWith("BRANCH_")}
+        onClose={() => setSettingsOpen(false)}
       />
     </DashboardLayout>
   );

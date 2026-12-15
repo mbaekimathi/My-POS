@@ -27,28 +27,33 @@ const COLUMNS = [
     label: "Date",
     tdCls: "whitespace-nowrap tabular-nums text-slate-500 dark:text-slate-400",
     render: (m) => fmtDT(m.created_at),
+    card: { meta: true },
   },
   {
     label: "Item",
     render: (m) => <span className="font-semibold">{m.item_name}</span>,
+    card: { title: true },
   },
   {
     label: "UOM",
     align: "center",
     tdCls: "text-slate-500 dark:text-slate-400",
     render: (m) => m.unit_of_measure,
+    card: { order: 1 },
   },
   {
     label: "Qty",
     align: "right",
     tdCls: "tabular-nums",
     render: (m) => fmtNum(m.qty),
+    card: { order: 0 },
   },
   {
     label: "Unit price",
     align: "right",
     tdCls: "tabular-nums",
     render: (m) => (m.buying_price == null ? "—" : fmtMoney(m.buying_price)),
+    card: { order: 2 },
   },
   {
     label: "Amount",
@@ -58,10 +63,12 @@ const COLUMNS = [
       const amount = lineAmount(m);
       return amount == null ? "—" : fmtMoney(amount);
     },
+    card: { order: 3 },
   },
   {
     label: "Supplier",
     render: (m) => m.supplier_name || "—",
+    card: { span: 2, order: 4 },
   },
   {
     label: "Status",
@@ -74,11 +81,13 @@ const COLUMNS = [
           {m.paid ? "PAID" : "UNPAID"}
         </Badge>
       ),
+    card: { badge: true },
   },
   {
     label: "Recorded by",
     tdCls: "text-slate-500 dark:text-slate-400",
     render: (m) => m.created_by_name || "—",
+    card: { meta: true },
   },
 ];
 

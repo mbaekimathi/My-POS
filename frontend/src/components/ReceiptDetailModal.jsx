@@ -316,7 +316,7 @@ export default function ReceiptDetailModal({ saleId, onClose, onChanged }) {
                           className={`flex items-center justify-center gap-1.5 rounded-xl border px-2 py-2 text-xs font-semibold transition-all ${
                             activeMode === key
                               ? "border-indigo-500 bg-indigo-50 text-indigo-700 ring-2 ring-indigo-500/20 dark:border-indigo-400 dark:bg-indigo-500/10 dark:text-indigo-300"
-                              : "border-slate-200 text-slate-500 hover:border-slate-300 hover:text-slate-700 dark:border-white/10 dark:text-slate-400 dark:hover:border-white/20 dark:hover:text-slate-200"
+                              : "border-slate-200 text-slate-500 hover:border-slate-300 hover:text-slate-700 dark:border-white/15 dark:bg-white/5 dark:text-slate-300 dark:hover:border-white/25 dark:hover:bg-white/10 dark:hover:text-slate-100"
                           }`}
                         >
                           <Icon className="h-3.5 w-3.5" />
@@ -514,20 +514,26 @@ export default function ReceiptDetailModal({ saleId, onClose, onChanged }) {
                   {KIND_TITLES[sale.kind] ?? "RECEIPT"}
                 </p>
                 <div className="mt-2 space-y-px text-[11px]">
-                  <div className="flex items-baseline justify-between gap-2">
-                    <span className="shrink-0 font-bold uppercase text-slate-500">
-                      No
-                    </span>
-                    <span className="font-extrabold">{sale.receipt_no}</span>
-                  </div>
-                  <div className="flex items-baseline justify-between gap-2">
-                    <span className="shrink-0 font-bold uppercase text-slate-500">
-                      Date
-                    </span>
-                    <span className="font-semibold">
-                      {fmtDT(sale.created_at)}
-                    </span>
-                  </div>
+                  {!sale.verification_code && (
+                    <>
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span className="shrink-0 font-bold uppercase text-slate-500">
+                          No
+                        </span>
+                        <span className="font-extrabold">
+                          {sale.receipt_no}
+                        </span>
+                      </div>
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span className="shrink-0 font-bold uppercase text-slate-500">
+                          Date
+                        </span>
+                        <span className="font-semibold">
+                          {fmtDT(sale.created_at)}
+                        </span>
+                      </div>
+                    </>
+                  )}
                   {sale.client_name && (
                     <div className="flex items-baseline justify-between gap-2">
                       <span className="shrink-0 font-bold uppercase text-slate-500">
@@ -701,13 +707,15 @@ export default function ReceiptDetailModal({ saleId, onClose, onChanged }) {
                   </div>
                 )}
                 <div className="mt-2 border-t-2 border-slate-900 pt-1.5">
-                  <Barcode
-                    value={sale.verification_code || sale.receipt_no}
-                    height={34}
-                  />
-                  <p className="mt-1 text-center text-[11px] font-extrabold tracking-[0.4em]">
-                    {sale.receipt_no}
-                  </p>
+                  {sale.verification_code ? (
+                    <QRCodeSVG
+                      value={`${window.location.origin}/verify/${sale.verification_code}`}
+                      size={80}
+                      className="mx-auto block"
+                    />
+                  ) : (
+                    <Barcode value={sale.receipt_no} height={34} />
+                  )}
                 </div>
                 <div className="mt-1.5 space-y-0.5 text-center text-[11px]">
                   {sale.kind === "QUOTATION" && (

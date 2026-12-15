@@ -54,11 +54,15 @@ export function StoreRequestsProvider({ children }) {
   const popupShownIds = useRef(new Set());
   const wasInStore = useRef(false);
   const ringTimer = useRef(null);
+  const loadingNow = useRef(false);
 
   const canSeeStore = user && canAccessSection(user, "store-management");
 
   const load = useCallback(async () => {
     if (!user || !canAccessSection(user, "store-management")) return;
+    // Skip overlapping polls — a slow response must not stack requests.
+    if (loadingNow.current) return;
+    loadingNow.current = true;
     try {
       const list = await api("/store-requests/?status=PENDING");
       const known = knownIds.current;
@@ -83,6 +87,8 @@ export function StoreRequestsProvider({ children }) {
       }
     } catch {
       // keep last known state if a poll fails
+    } finally {
+      loadingNow.current = false;
     }
   }, [user, toast]);
 
@@ -96,7 +102,11 @@ export function StoreRequestsProvider({ children }) {
       return;
     }
     load();
-    const interval = setInterval(load, POLL_MS);
+    // Hidden tabs don't poll — the visibilitychange handler refreshes
+    // as soon as the user comes back.
+    const interval = setInterval(() => {
+      if (!document.hidden) load();
+    }, POLL_MS);
     const onVisible = () => {
       if (document.visibilityState === "visible") load();
     };

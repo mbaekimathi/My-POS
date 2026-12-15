@@ -17,6 +17,7 @@ from .views import (
     RequisitionsReportPdfView,
     StockMovementDetailView,
     StockMovementListCreateView,
+    StockMovementPayView,
     StockMovementReportPdfView,
     StockReportView,
     StockSettingsView,
@@ -27,6 +28,7 @@ from .views import (
     StoreRequestListCreateView,
     StoreRequestRejectView,
     SupplierListCreateView,
+    SuppliersReportPdfView,
     TradePartyListCreateView,
 )
 
@@ -50,6 +52,11 @@ urlpatterns = [
         "stock-movements/",
         StockMovementListCreateView.as_view(),
         name="stock_movements",
+    ),
+    path(
+        "stock-movements/pay/",
+        StockMovementPayView.as_view(),
+        name="stock_movement_pay",
     ),
     path(
         "stock-movements/<int:pk>/",
@@ -90,6 +97,11 @@ urlpatterns = [
         "reports/purchases/pdf/",
         PurchaseReportPdfView.as_view(),
         name="purchase_report_pdf",
+    ),
+    path(
+        "reports/suppliers/pdf/",
+        SuppliersReportPdfView.as_view(),
+        name="suppliers_report_pdf",
     ),
     path(
         "reports/stock-movements/pdf/",

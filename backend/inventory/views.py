@@ -3,8 +3,17 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
-from django.db.models import Count, Max, Q, Sum
-from django.http import FileResponse, Http404
+from django.db.models import (
+    Count,
+    DecimalField,
+    F,
+    Max,
+    Q,
+    Sum,
+    Value,
+)
+from django.db.models.functions import Coalesce
+from django.http import Http404, HttpResponse
 from django.utils import timezone
 from rest_framework import generics, status
 from rest_framework.response import Response
@@ -50,11 +59,15 @@ logger = logging.getLogger(__name__)
 
 
 def _pdf_response(filename, build):
-    """Run a reportlab builder and stream the result.
+    """Run a reportlab builder and return the PDF bytes.
 
     reportlab is imported lazily inside `build` so a missing/broken install
     — or a bad row — is logged and answered with a regular JSON 500 (which
-    still carries CORS headers) instead of an opaque failure."""
+    still carries CORS headers) instead of an opaque failure. A plain
+    HttpResponse is used rather than FileResponse: WSGI servers that
+    implement wsgi.file_wrapper via sendfile (LiteSpeed, uwsgi) call
+    fileno() on the stream, which BytesIO lacks, and the connection dies
+    mid-response — the browser reports it as a network failure."""
     try:
         buf = build()
     except Exception:
@@ -63,11 +76,10 @@ def _pdf_response(filename, build):
             {"detail": "The report could not be generated."},
             status=status.HTTP_500_INTERNAL_SERVER_ERROR,
         )
-    return FileResponse(
-        buf,
-        as_attachment=False,
-        filename=filename,
+    return HttpResponse(
+        buf.getvalue(),
         content_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename="{filename}"'},
     )
 
 
@@ -154,12 +166,15 @@ class RequisitionsReportPdfView(APIView):
         reqs = Requisition.objects.select_related(
             "requested_by"
         ).prefetch_related("lines")
-        reqs = filter_date_range(reqs, *date_range(request))
+        start, end = date_range(request)
+        reqs = filter_date_range(reqs, start, end)
 
         def build():
             from .pdf import build_requisitions_report_pdf
 
-            return build_requisitions_report_pdf(list(reqs))
+            return build_requisitions_report_pdf(
+                list(reqs), start=start, end=end
+            )
 
         return _pdf_response("requisitions-report.pdf", build)
 
@@ -174,14 +189,31 @@ class PurchaseReportPdfView(APIView):
         section = request.query_params.get("section")
         if section:
             qs = qs.filter(item__section=section.upper())
-        qs = filter_date_range(qs, *date_range(request))
+        start, end = date_range(request)
+        qs = filter_date_range(qs, start, end)
 
         def build():
             from .pdf import build_purchase_report_pdf
 
-            return build_purchase_report_pdf(list(qs))
+            return build_purchase_report_pdf(list(qs), start=start, end=end)
 
         return _pdf_response("purchase-report.pdf", build)
+
+
+def filter_movement_type(qs, request):
+    """Apply the report's `?type=` filter: SALE covers every POS-generated
+    row (reason "POS …"), RETURN covers receipt-cancellation reversals
+    ("CANCELLED …"); a plain kind keeps only manually recorded rows."""
+    t = (request.query_params.get("type") or "").upper()
+    if t == "SALE":
+        return qs.filter(reason__startswith="POS ")
+    if t == "RETURN":
+        return qs.filter(reason__startswith="CANCELLED ")
+    if t in StockMovement.Kind.values:
+        return qs.filter(kind=t).exclude(
+            Q(reason__startswith="POS ") | Q(reason__startswith="CANCELLED ")
+        )
+    return qs
 
 
 class StockMovementReportPdfView(APIView):
@@ -191,17 +223,74 @@ class StockMovementReportPdfView(APIView):
         qs = StockMovement.objects.select_related(
             "item", "supplier", "trade_party", "created_by"
         )
+        qs = filter_movement_type(qs, request)
         section = request.query_params.get("section")
         if section:
             qs = qs.filter(item__section=section.upper())
-        qs = filter_date_range(qs, *date_range(request))
+        start, end = date_range(request)
+        qs = filter_date_range(qs, start, end)
 
         def build():
             from .pdf import build_movement_report_pdf
 
-            return build_movement_report_pdf(list(qs))
+            return build_movement_report_pdf(
+                list(qs),
+                mv_type=request.query_params.get("type"),
+                start=start,
+                end=end,
+            )
 
         return _pdf_response("stock-movement-report.pdf", build)
+
+
+class SuppliersReportPdfView(APIView):
+    """Supplier accounts summary: deliveries, value, paid share and the
+    outstanding balance per supplier."""
+
+    permission_classes = [SectionAccess("store")]
+
+    def get(self, request):
+        qs = StockMovement.objects.filter(
+            kind=StockMovement.Kind.STOCK_IN, supplier__isnull=False
+        )
+        section = request.query_params.get("section")
+        if section:
+            qs = qs.filter(item__section=section.upper())
+        start, end = date_range(request)
+        qs = filter_date_range(qs, start, end)
+        amount = F("qty") * Coalesce(
+            F("buying_price"),
+            Value(
+                0,
+                output_field=DecimalField(max_digits=12, decimal_places=2),
+            ),
+        )
+        rows = (
+            qs.values("supplier_id", "supplier__name", "supplier__contact")
+            .annotate(
+                deliveries=Count("id"),
+                items=Count("item", distinct=True),
+                value=Sum(amount, output_field=DecimalField()),
+                paid_count=Count("id", filter=Q(paid=True)),
+                credit=Count("id", filter=Q(paid=False)),
+                balance=Sum(
+                    amount,
+                    filter=Q(paid=False),
+                    output_field=DecimalField(),
+                ),
+                last=Max("created_at"),
+            )
+            .order_by("supplier__name")
+        )
+
+        def build():
+            from .pdf import build_suppliers_report_pdf
+
+            return build_suppliers_report_pdf(
+                list(rows), section=section, start=start, end=end
+            )
+
+        return _pdf_response("suppliers-report.pdf", build)
 
 
 class ItemCategoryListCreateView(generics.ListCreateAPIView):
@@ -760,6 +849,7 @@ class StockMovementListCreateView(APIView):
         kind = request.query_params.get("kind")
         if kind:
             qs = qs.filter(kind=kind.upper())
+        qs = filter_movement_type(qs, request)
         trade_reason = request.query_params.get("trade_reason")
         if trade_reason:
             qs = qs.filter(trade_reason=trade_reason.upper())
@@ -822,6 +912,56 @@ class StockMovementDetailView(APIView):
         serializer.is_valid(raise_exception=True)
         serializer.save()
         return Response(StockMovementSerializer(mv).data)
+
+
+class StockMovementPayView(APIView):
+    """Mark one or more supplier deliveries (STOCK_IN movements) as
+    paid. Requires the 6-digit code of an approved user — recorded on
+    each movement's `edited_by`/`edited_at`."""
+
+    permission_classes = [SectionAccess("store", "accounts")]
+
+    def post(self, request):
+        actor = user_from_code(request.data.get("code"))
+        ids = request.data.get("ids")
+        if not isinstance(ids, list) or not ids:
+            return Response(
+                {"ids": "Select at least one delivery to pay."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            ids = list(dict.fromkeys(int(i) for i in ids))
+        except (TypeError, ValueError):
+            return Response(
+                {"ids": "Invalid delivery selection."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        moves = list(
+            StockMovement.objects.select_related(
+                "item", "supplier", "trade_party", "created_by", "edited_by"
+            ).filter(pk__in=ids)
+        )
+        if len(moves) != len(ids):
+            return Response(
+                {"detail": "Some deliveries no longer exist — refresh."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if any(
+            m.kind != StockMovement.Kind.STOCK_IN or m.supplier_id is None
+            for m in moves
+        ):
+            return Response(
+                {"detail": "Only supplier deliveries can be marked paid."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        unpaid = [m for m in moves if m.paid is not True]
+        with transaction.atomic():
+            for m in unpaid:
+                m.paid = True
+                m.edited_by = actor
+                m.edited_at = timezone.now()
+                m.save(update_fields=["paid", "edited_by", "edited_at"])
+        return Response(StockMovementSerializer(moves, many=True).data)
 
 
 class StockReportView(APIView):

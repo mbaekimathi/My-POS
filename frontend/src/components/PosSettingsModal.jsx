@@ -1,6 +1,7 @@
 import {
   Banknote,
   Bluetooth,
+  Building2,
   Clock,
   CreditCard,
   Palette,
@@ -60,6 +61,14 @@ const SECTIONS = [
     group: "Branch",
     description:
       "Identity shown on the point of sale and printed on receipts.",
+  },
+  {
+    id: "company",
+    label: "Company details",
+    icon: Building2,
+    group: "Branch",
+    description:
+      "Company letterhead printed on reports and documents.",
   },
   {
     id: "theme",
@@ -148,9 +157,12 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved, defa
   // dashboard-level defaults every branch inherits until it saves
   // custom settings (no branch identity tab, staff JWT).
   const isDefaults = defaults != null;
+  // `details` is per-branch (hidden in defaults mode); `company` is the
+  // global letterhead (hidden in branch mode so a branch save can't pin
+  // a stale copy over the shared one).
   const sections = isDefaults
     ? SECTIONS.filter((s) => s.id !== "details")
-    : SECTIONS;
+    : SECTIONS.filter((s) => s.id !== "company");
   const [tab, setTab] = useState(isDefaults ? "theme" : "details");
   const [details, setDetails] = useState({
     name: branch?.name ?? "",
@@ -158,9 +170,11 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved, defa
     email: branch?.email ?? "",
     contact: branch?.contact ?? "",
   });
-  const [cfg, setCfg] = useState(() =>
-    posSettingsOf(isDefaults ? { settings: defaults } : branch)
-  );
+  const [cfg, setCfg] = useState(() => {
+    const c = posSettingsOf(isDefaults ? { settings: defaults } : branch);
+    if (!isDefaults) delete c.company;
+    return c;
+  });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
   const [pickMsg, setPickMsg] = useState(null);
@@ -176,6 +190,18 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved, defa
         ? c.payment_methods.filter((x) => x !== m)
         : [...c.payment_methods, m],
     }));
+
+  const toggleKind = (k) =>
+    setCfg((c) => {
+      const kinds = c.cart.kinds.includes(k)
+        ? c.cart.kinds.filter((x) => x !== k)
+        : [...c.cart.kinds, k];
+      // A disabled type can't stay the checkout default.
+      const pos = kinds.includes(c.pos.default_kind)
+        ? c.pos
+        : { ...c.pos, default_kind: kinds[0] ?? "SALE" };
+      return { ...c, cart: { ...c.cart, kinds }, pos };
+    });
 
   const setPayDetail = (mode, key, value) =>
     setCfg((c) => ({
@@ -250,6 +276,11 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved, defa
     if (cfg.payment_methods.length === 0) {
       setError("Keep at least one payment method enabled.");
       setTab("payments");
+      return;
+    }
+    if (cfg.cart.kinds.length === 0) {
+      setError("Keep at least one transaction type enabled.");
+      setTab("sidebar");
       return;
     }
     setSaving(true);
@@ -473,6 +504,42 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved, defa
                   </div>
               )}
 
+              {tab === "company" && (
+                <>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    {[
+                      ["name", "Company name"],
+                      ["tagline", "Tagline"],
+                      ["address", "Address / location"],
+                      ["phone", "Phone"],
+                      ["email", "Email"],
+                      ["kra_pin", "KRA PIN"],
+                      ["website", "Website"],
+                    ].map(([key, label]) => (
+                      <Input
+                        key={key}
+                        label={label}
+                        value={cfg.company?.[key] ?? ""}
+                        onChange={(e) =>
+                          setCfg((c) => ({
+                            ...c,
+                            company: {
+                              ...c.company,
+                              [key]: e.target.value,
+                            },
+                          }))
+                        }
+                        autoComplete="off"
+                      />
+                    ))}
+                  </div>
+                  <p className="text-xs leading-relaxed text-slate-400">
+                    Shown on the letterhead strip of every generated PDF
+                    report — leave a field empty to hide it there.
+                  </p>
+                </>
+              )}
+
               {tab === "theme" && (
                   <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
                     {Object.entries(POS_THEMES).map(([key, t]) => (
@@ -665,7 +732,9 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved, defa
                         }
                         className={inputCls}
                       >
-                        {KIND_OPTIONS.map(([v, label]) => (
+                        {KIND_OPTIONS.filter(([v]) =>
+                          cfg.cart.kinds.includes(v)
+                        ).map(([v, label]) => (
                           <option key={v} value={v}>
                             {label}
                           </option>
@@ -970,6 +1039,68 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved, defa
                         )
                       }
                     />
+                  </div>
+                  <p className="pt-2 text-xs font-bold uppercase tracking-wide text-slate-400">
+                    Checkout steps
+                  </p>
+                  <div className="space-y-2.5">
+                    <ToggleRow
+                      label="“Add payment” option"
+                      hint="Let the cashier record how the client paid — an accountant's code is still required."
+                      checked={cfg.cart.show_payment}
+                      onChange={() =>
+                        setGroup(
+                          "cart",
+                          "show_payment",
+                          !cfg.cart.show_payment
+                        )
+                      }
+                    />
+                    <ToggleRow
+                      label="Client details"
+                      hint="Ask for the client's name & phone — always shown for Credit, Quotation and Gift."
+                      checked={cfg.cart.show_client}
+                      onChange={() =>
+                        setGroup("cart", "show_client", !cfg.cart.show_client)
+                      }
+                    />
+                  </div>
+                  <p className="pt-2 text-xs font-bold uppercase tracking-wide text-slate-400">
+                    Transaction types
+                  </p>
+                  <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                    {KIND_OPTIONS.map(([v, label]) => {
+                      const on = cfg.cart.kinds.includes(v);
+                      return (
+                        <button
+                          key={v}
+                          type="button"
+                          onClick={() => toggleKind(v)}
+                          className={`flex flex-col items-center gap-0.5 rounded-xl border p-3 text-center transition-all ${
+                            on
+                              ? "border-indigo-500 bg-indigo-50 ring-2 ring-indigo-500/20 dark:border-indigo-400 dark:bg-indigo-500/10"
+                              : "border-slate-200 text-slate-500 hover:border-slate-300 dark:border-white/10 dark:hover:border-white/20"
+                          }`}
+                        >
+                          <span
+                            className={`text-sm font-semibold ${
+                              on ? "" : "text-slate-500 dark:text-slate-400"
+                            }`}
+                          >
+                            {label}
+                          </span>
+                          <span
+                            className={`text-[10px] font-bold uppercase ${
+                              on
+                                ? "text-indigo-600 dark:text-indigo-400"
+                                : "text-slate-400"
+                            }`}
+                          >
+                            {on ? "On" : "Off"}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </>
               )}

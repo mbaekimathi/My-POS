@@ -3,7 +3,12 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  ExternalLink,
+  FileDown,
+  HandCoins,
   Package,
+  Printer,
+  Share2,
   Truck,
   Users,
 } from "lucide-react";
@@ -14,11 +19,14 @@ import {
   useMemo,
   useState,
 } from "react";
+import CodePromptModal from "../components/CodePromptModal";
 import DashboardLayout from "../components/DashboardLayout";
+import StockSettingsModal from "../components/StockSettingsModal";
 import { Badge, Button, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { api, roleBase } from "../lib/api";
+import { downloadPdf, openPdf, printPdf, sharePdf } from "../lib/pdf";
 import { storeNav } from "../lib/storeNav";
 
 const fmtNum = (v) =>
@@ -60,11 +68,95 @@ const PaidBadge = ({ paid }) =>
     <span className="text-slate-300 dark:text-slate-600">—</span>
   );
 
-function DeliveryLines({ moves }) {
+const PAID_TONES = {
+  good: {
+    bar: "bg-emerald-500",
+    text: "text-emerald-600 dark:text-emerald-400",
+    label: "Good",
+  },
+  mid: {
+    bar: "bg-amber-500",
+    text: "text-amber-600 dark:text-amber-400",
+    label: "Medium",
+  },
+  bad: {
+    bar: "bg-rose-500",
+    text: "text-rose-600 dark:text-rose-400",
+    label: "Bad",
+  },
+};
+
+function SupplierAvatar({ name }) {
+  const initials = (name || "?")
+    .trim()
+    .split(/\s+/)
+    .map((w) => w[0])
+    .slice(0, 2)
+    .join("")
+    .toUpperCase();
+  return (
+    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 text-[11px] font-bold text-white shadow-sm shadow-indigo-600/20">
+      {initials}
+    </span>
+  );
+}
+
+/** Share of deliveries already paid, as a colored % meter. */
+function PaidMeter({ stats }) {
+  if (!stats?.deliveries) {
+    return <span className="text-slate-300 dark:text-slate-600">—</span>;
+  }
+  const pct = Math.round((stats.paid / stats.deliveries) * 100);
+  const tone =
+    pct >= 80 ? PAID_TONES.good : pct >= 40 ? PAID_TONES.mid : PAID_TONES.bad;
+  return (
+    <div className="w-20 sm:w-24">
+      <p className={`text-xs font-bold tabular-nums ${tone.text}`}>
+        {pct}%{" "}
+        <span className="hidden font-medium sm:inline">{tone.label}</span>
+      </p>
+      <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-slate-200/70 dark:bg-white/10">
+        <div
+          className={`h-full rounded-full ${tone.bar}`}
+          style={{ width: `${pct}%` }}
+        />
+      </div>
+    </div>
+  );
+}
+
+const isPayable = (m) => m.paid !== true && m.supplier != null;
+
+function DeliveryLines({
+  moves,
+  selected = new Set(),
+  onToggle,
+  onToggleAll,
+  onPay,
+}) {
+  const payable = moves.filter(isPayable);
+  const allSelected =
+    payable.length > 0 && payable.every((m) => selected.has(m.id));
   return (
     <table className="w-full text-left text-xs">
       <thead>
         <tr className="border-b border-slate-200/60 text-[10px] uppercase tracking-wide text-slate-400 dark:border-white/10">
+          <th className="w-7 py-1.5 pr-1 font-semibold">
+            {payable.length > 0 && (
+              <input
+                type="checkbox"
+                checked={allSelected}
+                onChange={() =>
+                  onToggleAll(
+                    payable.map((m) => m.id),
+                    !allSelected
+                  )
+                }
+                aria-label="Select all unpaid deliveries"
+                className="h-3.5 w-3.5 accent-indigo-600"
+              />
+            )}
+          </th>
           <th className="py-1.5 pr-3 font-semibold">Date</th>
           <th className="px-3 py-1.5 text-right font-semibold">Qty</th>
           <th className="px-3 py-1.5 text-right font-semibold">Price</th>
@@ -76,6 +168,17 @@ function DeliveryLines({ moves }) {
       <tbody className="divide-y divide-slate-100 dark:divide-white/5">
         {moves.map((m) => (
           <tr key={m.id}>
+            <td className="py-1.5 pr-1">
+              {isPayable(m) && (
+                <input
+                  type="checkbox"
+                  checked={selected.has(m.id)}
+                  onChange={() => onToggle(m.id)}
+                  aria-label={`Select delivery ${fmtDT(m.created_at)}`}
+                  className="h-3.5 w-3.5 accent-indigo-600"
+                />
+              )}
+            </td>
             <td className="whitespace-nowrap py-1.5 pr-3 tabular-nums text-slate-500 dark:text-slate-400">
               {fmtDT(m.created_at)}
             </td>
@@ -88,8 +191,17 @@ function DeliveryLines({ moves }) {
             <td className="whitespace-nowrap px-3 py-1.5 text-right font-semibold tabular-nums">
               {fmtMoney(Number(m.qty) * Number(m.buying_price ?? 0))}
             </td>
-            <td className="px-3 py-1.5 text-center">
+            <td className="whitespace-nowrap px-3 py-1.5 text-center">
               <PaidBadge paid={m.paid} />
+              {isPayable(m) && (
+                <button
+                  type="button"
+                  onClick={() => onPay([m.id])}
+                  className="ml-1.5 rounded-md bg-emerald-600/10 px-1.5 py-0.5 align-middle text-[10px] font-bold text-emerald-700 transition-colors hover:bg-emerald-600/20 dark:text-emerald-400"
+                >
+                  PAY
+                </button>
+              )}
             </td>
             <td className="max-w-40 truncate py-1.5 pl-3 text-slate-500 dark:text-slate-400">
               {m.created_by_name ?? "—"}
@@ -118,11 +230,15 @@ export default function Suppliers({
   const [loadError, setLoadError] = useState(null);
   const [view, setView] = useState("SUPPLIERS");
 
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [account, setAccount] = useState(null); // {kind: "supplier"|"item", id, name, contact}
   const [accountMoves, setAccountMoves] = useState([]);
   const [accountLoading, setAccountLoading] = useState(false);
   const [accountError, setAccountError] = useState(null);
   const [expanded, setExpanded] = useState({});
+  const [selected, setSelected] = useState(() => new Set()); // movement ids
+  const [payIds, setPayIds] = useState(null); // ids being paid via modal
+  const [busy, setBusy] = useState(null); // pdf action in flight
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -155,15 +271,22 @@ export default function Suppliers({
           deliveries: 0,
           qty: 0,
           value: 0,
+          creditValue: 0,
           last: null,
           items: new Set(),
+          paid: 0,
           credit: 0,
         };
       g.deliveries += 1;
       g.qty += Number(m.qty);
-      g.value += Number(m.qty) * Number(m.buying_price ?? 0);
+      const lineValue = Number(m.qty) * Number(m.buying_price ?? 0);
+      g.value += lineValue;
       g.items.add(m.item);
-      if (m.paid === false) g.credit += 1;
+      if (m.paid === true) g.paid += 1;
+      if (m.paid === false) {
+        g.credit += 1;
+        g.creditValue += lineValue;
+      }
       if (!g.last || m.created_at > g.last) g.last = m.created_at;
       map.set(m.supplier, g);
     }
@@ -191,39 +314,146 @@ export default function Suppliers({
           value: 0,
           last: null,
           suppliers: new Map(),
+          paid: 0,
+          credit: 0,
+          creditValue: 0,
         };
       g.deliveries += 1;
       g.qty += Number(m.qty);
-      g.value += Number(m.qty) * Number(m.buying_price ?? 0);
+      const lineValue = Number(m.qty) * Number(m.buying_price ?? 0);
+      g.value += lineValue;
       if (m.supplier != null) g.suppliers.set(m.supplier, m.supplier_name);
+      if (m.paid === true) g.paid += 1;
+      if (m.paid === false) {
+        g.credit += 1;
+        g.creditValue += lineValue;
+      }
       if (!g.last || m.created_at > g.last) g.last = m.created_at;
       map.set(m.item, g);
     }
     return [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
   }, [movements]);
 
-  const openAccount = useCallback(
-    async (kind, id, name, contact) => {
-      setAccount({ kind, id, name, contact });
-      setAccountMoves([]);
-      setExpanded({});
-      setAccountLoading(true);
-      setAccountError(null);
-      try {
-        const key = kind === "supplier" ? "supplier" : "item";
-        setAccountMoves(
-          await api(
-            `/stock-movements/?kind=STOCK_IN&${key}=${id}${sectionQ}`
-          )
-        );
-      } catch (err) {
-        setAccountError(err.message);
-      } finally {
-        setAccountLoading(false);
+  const openAccount = async (kind, id, name, contact) => {
+    setAccount({ kind, id, name, contact });
+    setAccountMoves([]);
+    setExpanded({});
+    setSelected(new Set());
+    setPayIds(null);
+    setAccountLoading(true);
+    setAccountError(null);
+    try {
+      const key = kind === "supplier" ? "supplier" : "item";
+      setAccountMoves(
+        await api(
+          `/stock-movements/?kind=STOCK_IN&${key}=${id}${sectionQ}`
+        )
+      );
+    } catch (err) {
+      setAccountError(err.message);
+    } finally {
+      setAccountLoading(false);
+    }
+  };
+
+  /* ---------- payment ---------- */
+
+  const toggleMove = (id) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleMoves = (ids, on) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) {
+        if (on) next.add(id);
+        else next.delete(id);
       }
-    },
-    [sectionQ]
+      return next;
+    });
+  };
+
+  const onPaid = (updated) => {
+    const list = Array.isArray(updated) ? updated : [];
+    const byId = new Map(list.map((m) => [m.id, m]));
+    setMovements((prev) => prev.map((m) => byId.get(m.id) ?? m));
+    setAccountMoves((prev) => prev.map((m) => byId.get(m.id) ?? m));
+    setSelected(new Set());
+    setPayIds(null);
+    toast.success(
+      `${list.length} deliver${list.length === 1 ? "y" : "ies"} marked as paid.`
+    );
+  };
+
+  const payableMoves = accountMoves.filter(isPayable);
+  const selMoves = accountMoves.filter((m) => selected.has(m.id));
+  const selTotal = selMoves.reduce(
+    (s, m) => s + Number(m.qty) * Number(m.buying_price ?? 0),
+    0
   );
+
+  const deliveryProps = {
+    selected,
+    onToggle: toggleMove,
+    onToggleAll: toggleMoves,
+    onPay: setPayIds,
+  };
+
+  const renderPayBar = () =>
+    payableMoves.length > 0 && (
+      <Card className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
+        <div className="flex items-center gap-2 text-sm">
+          <HandCoins className="h-4 w-4 text-amber-500" />
+          {selMoves.length > 0 ? (
+            <span className="text-slate-600 dark:text-slate-300">
+              <b>{selMoves.length}</b> selected ·{" "}
+              <b className="tabular-nums">{fmtMoney(selTotal)}</b>
+            </span>
+          ) : (
+            <span className="text-slate-500 dark:text-slate-400">
+              {payableMoves.length} unpaid deliver
+              {payableMoves.length === 1 ? "y" : "ies"} — tick to select
+            </span>
+          )}
+        </div>
+        <div className="flex gap-2">
+          {selMoves.length > 0 && (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setSelected(new Set())}
+            >
+              Clear
+            </Button>
+          )}
+          <Button
+            size="sm"
+            onClick={() =>
+              setPayIds(
+                (selMoves.length > 0 ? selMoves : payableMoves).map(
+                  (m) => m.id
+                )
+              )
+            }
+          >
+            {selMoves.length > 0 ? "Pay selected" : "Pay all unpaid"}
+          </Button>
+        </div>
+      </Card>
+    );
+
+  const unpaidBadge = (moves) => {
+    const unpaid = moves.filter((m) => m.paid === false).length;
+    if (unpaid > 0) return <Badge tone="amber">{unpaid} unpaid</Badge>;
+    if (moves.length > 0 && moves.every((m) => m.paid === true))
+      return <Badge tone="emerald">PAID</Badge>;
+    return null;
+  };
 
   /* ---------- supplier account detail ---------- */
 
@@ -300,13 +530,25 @@ export default function Suppliers({
             ))}
           </div>
           {credits > 0 && (
-            <div className="border-t border-slate-200/80 px-6 py-2.5 dark:border-white/5">
+            <div className="flex items-center justify-between gap-3 border-t border-slate-200/80 px-6 py-2.5 dark:border-white/5">
               <p className="text-xs font-semibold text-amber-600 dark:text-amber-400">
                 {credits} deliver{credits === 1 ? "y" : "ies"} on credit
               </p>
+              <button
+                type="button"
+                onClick={() =>
+                  setPayIds(payableMoves.map((m) => m.id))
+                }
+                className="flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-emerald-600 transition-colors hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-500/10"
+              >
+                <HandCoins className="h-3.5 w-3.5" />
+                Pay all
+              </button>
             </div>
           )}
         </Card>
+
+        {renderPayBar()}
 
         <Card className="overflow-hidden">
           <div className="flex items-center justify-between border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
@@ -363,6 +605,9 @@ export default function Suppliers({
                             <span className="ml-1.5 text-xs font-normal text-slate-400">
                               {r.uom}
                             </span>
+                            <span className="ml-1.5 align-middle">
+                              {unpaidBadge(r.moves)}
+                            </span>
                           </td>
                           <td className="px-4 py-3 text-right tabular-nums">
                             {r.deliveries}
@@ -387,7 +632,10 @@ export default function Suppliers({
                         {open && (
                           <tr className="bg-slate-50/60 dark:bg-white/[0.02]">
                             <td colSpan={6} className="px-5 pb-3 pt-1">
-                              <DeliveryLines moves={r.moves} />
+                              <DeliveryLines
+                                moves={r.moves}
+                                {...deliveryProps}
+                              />
                             </td>
                           </tr>
                         )}
@@ -503,6 +751,8 @@ export default function Suppliers({
           </div>
         </Card>
 
+        {renderPayBar()}
+
         <Card className="overflow-hidden">
           <div className="flex items-center justify-between border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
             <h3 className="font-display font-semibold">Supplier accounts</h3>
@@ -560,6 +810,9 @@ export default function Suppliers({
                                 {r.contact}
                               </span>
                             )}
+                            <span className="ml-1.5 align-middle">
+                              {unpaidBadge(r.moves)}
+                            </span>
                           </td>
                           <td className="px-4 py-3 text-right tabular-nums">
                             {r.deliveries}
@@ -584,7 +837,10 @@ export default function Suppliers({
                         {open && (
                           <tr className="bg-slate-50/60 dark:bg-white/[0.02]">
                             <td colSpan={6} className="px-5 pb-3 pt-1">
-                              <DeliveryLines moves={r.moves} />
+                              <DeliveryLines
+                                moves={r.moves}
+                                {...deliveryProps}
+                              />
                               {r.id !== "__none__" && (
                                 <div className="mt-2 flex justify-end">
                                   <button
@@ -619,6 +875,82 @@ export default function Suppliers({
     );
   };
 
+  /* ---------- report ---------- */
+
+  const pdfPath = `/reports/suppliers/pdf/${
+    section === "ALL" ? "" : `?section=${section}`
+  }`;
+  const pdfName = `${
+    section === "ALL" ? "suppliers" : `${section.toLowerCase()}-suppliers`
+  }-report.pdf`;
+
+  const run = (key, fn, messages = {}) => async () => {
+    setBusy(key);
+    try {
+      const msg = messages[await fn()];
+      if (msg) toast.success(msg);
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const reportActions = (
+    <div className="flex flex-wrap items-center gap-2">
+      <Button
+        size="sm"
+        loading={busy === "open"}
+        onClick={run("open", () => openPdf(pdfPath, pdfName), {
+          downloaded:
+            "Couldn't open a preview tab — the report was downloaded instead.",
+        })}
+      >
+        <ExternalLink className="h-3.5 w-3.5" />
+        Open Report
+      </Button>
+      <Button
+        variant="secondary"
+        size="sm"
+        loading={busy === "share"}
+        onClick={run("share", () =>
+          sharePdf(pdfPath, pdfName, { title }), {
+          copied: "Report details copied to clipboard.",
+          downloaded:
+            "Sharing isn't available on this browser — the PDF was downloaded instead.",
+        })}
+      >
+        <Share2 className="h-3.5 w-3.5" />
+        Share
+      </Button>
+      <Button
+        variant="secondary"
+        size="sm"
+        loading={busy === "download"}
+        onClick={run("download", () => downloadPdf(pdfPath, pdfName), {
+          downloaded: "Report downloaded.",
+        })}
+      >
+        <FileDown className="h-3.5 w-3.5" />
+        Download
+      </Button>
+      <Button
+        variant="secondary"
+        size="sm"
+        loading={busy === "print"}
+        onClick={run("print", () => printPdf(pdfPath, pdfName), {
+          printed: "Report sent to the printer.",
+          shared: "Use the share sheet to print or save the report.",
+          downloaded:
+            "Printing isn't available on this browser — the PDF was downloaded instead.",
+        })}
+      >
+        <Printer className="h-3.5 w-3.5" />
+        Print
+      </Button>
+    </div>
+  );
+
   /* ---------- list views ---------- */
 
   const listEmpty =
@@ -626,16 +958,17 @@ export default function Suppliers({
 
   const renderList = () => (
     <div className="mx-auto max-w-4xl">
-      <div className="mb-6 flex items-start gap-3.5">
+      <div className="mb-6 flex flex-wrap items-start gap-3.5">
         <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/25">
           <TitleIcon className="h-5.5 w-5.5" />
         </span>
-        <div>
+        <div className="min-w-0 flex-1">
           <h2 className="font-display text-xl font-bold sm:text-2xl">{title}</h2>
           <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
             {blurb}
           </p>
         </div>
+        {reportActions}
       </div>
 
       <Card className="overflow-hidden">
@@ -684,136 +1017,289 @@ export default function Suppliers({
             </p>
           </div>
         ) : view === "SUPPLIERS" ? (
-          <div className="overflow-x-auto scroll-slim">
-            <table className="w-full min-w-[40rem] text-left text-sm">
-              <thead>
-                <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
-                  <th className="px-5 py-3.5 font-semibold">Supplier</th>
-                  <th className="px-4 py-3.5 font-semibold">Contact</th>
-                  <th className="px-4 py-3.5 text-right font-semibold">
-                    Deliveries
-                  </th>
-                  <th className="px-4 py-3.5 text-right font-semibold">
-                    Items
-                  </th>
-                  <th className="px-4 py-3.5 text-right font-semibold">
-                    Total value
-                  </th>
-                  <th className="px-5 py-3.5 text-right font-semibold">
-                    Last supply
-                  </th>
-                  <th className="w-8 px-3 py-3.5" />
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-white/5">
-                {supplierRows.map((s) => (
-                  <tr
-                    key={s.id}
-                    onClick={() =>
-                      openAccount("supplier", s.id, s.name, s.contact)
-                    }
-                    className="cursor-pointer transition-colors hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
-                  >
-                    <td className="px-5 py-3.5">
-                      <div className="flex items-center gap-2">
-                        <p className="max-w-56 truncate font-semibold">
-                          {s.name}
+          <>
+            {/* Mobile: compact cards */}
+            <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
+              {supplierRows.map((s) => {
+                const bal = s.stats?.creditValue ?? null;
+                return (
+                  <li key={s.id}>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openAccount("supplier", s.id, s.name, s.contact)
+                      }
+                      className="flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors active:bg-indigo-50/60 dark:active:bg-indigo-500/5"
+                    >
+                      <SupplierAvatar name={s.name} />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <p className="truncate text-sm font-semibold">
+                            {s.name}
+                          </p>
+                          {s.stats?.credit > 0 && (
+                            <Badge tone="amber">CREDIT</Badge>
+                          )}
+                        </div>
+                        <p className="truncate text-xs text-slate-400">
+                          {s.contact || "No contact"}
+                          {s.stats
+                            ? ` · ${s.stats.deliveries} deliver${s.stats.deliveries === 1 ? "y" : "ies"}`
+                            : ""}
                         </p>
-                        {s.stats?.credit > 0 && (
-                          <Badge tone="amber">CREDIT</Badge>
+                      </div>
+                      <div className="shrink-0 text-right">
+                        <p className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
+                          Balance
+                        </p>
+                        <p
+                          className={`text-sm font-semibold tabular-nums ${
+                            bal > 0
+                              ? "text-rose-600 dark:text-rose-400"
+                              : "text-slate-500 dark:text-slate-400"
+                          }`}
+                        >
+                          {bal != null ? fmtMoney(bal) : "—"}
+                        </p>
+                      </div>
+                      <PaidMeter stats={s.stats} />
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+
+            {/* Tablet / desktop: table */}
+            <div className="hidden overflow-x-auto scroll-slim sm:block">
+              <table className="w-full min-w-[44rem] text-left text-sm">
+                <thead>
+                  <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
+                    <th className="px-5 py-3.5 font-semibold">Supplier</th>
+                    <th className="px-4 py-3.5 text-right font-semibold">
+                      Deliveries
+                    </th>
+                    <th className="px-4 py-3.5 text-right font-semibold">
+                      Items
+                    </th>
+                    <th className="px-4 py-3.5 text-right font-semibold">
+                      Balance
+                    </th>
+                    <th className="px-4 py-3.5 font-semibold">Paid</th>
+                    <th className="px-5 py-3.5 text-right font-semibold">
+                      Last supply
+                    </th>
+                    <th className="w-8 px-3 py-3.5" />
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+                  {supplierRows.map((s) => {
+                    const bal = s.stats?.creditValue ?? null;
+                    return (
+                      <tr
+                        key={s.id}
+                        onClick={() =>
+                          openAccount("supplier", s.id, s.name, s.contact)
+                        }
+                        className="cursor-pointer transition-colors hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
+                      >
+                        <td className="px-5 py-3.5">
+                          <div className="flex items-center gap-3">
+                            <SupplierAvatar name={s.name} />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <p className="max-w-44 truncate font-semibold">
+                                  {s.name}
+                                </p>
+                                {s.stats?.credit > 0 && (
+                                  <Badge tone="amber">CREDIT</Badge>
+                                )}
+                              </div>
+                              <p className="max-w-44 truncate text-xs text-slate-400">
+                                {s.contact || "No contact on record"}
+                              </p>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-4 py-3.5 text-right tabular-nums">
+                          {s.stats ? s.stats.deliveries : "—"}
+                        </td>
+                        <td className="px-4 py-3.5 text-right tabular-nums">
+                          {s.stats ? s.stats.items.size : "—"}
+                        </td>
+                        <td
+                          className={`px-4 py-3.5 text-right font-semibold tabular-nums ${
+                            bal > 0
+                              ? "text-rose-600 dark:text-rose-400"
+                              : ""
+                          }`}
+                        >
+                          {bal != null ? fmtMoney(bal) : "—"}
+                        </td>
+                        <td className="px-4 py-3.5">
+                          <PaidMeter stats={s.stats} />
+                        </td>
+                        <td className="whitespace-nowrap px-5 py-3.5 text-right tabular-nums text-slate-500 dark:text-slate-400">
+                          {s.stats?.last ? fmtD(s.stats.last) : "—"}
+                        </td>
+                        <td className="px-3 py-3.5 text-slate-300 dark:text-slate-600">
+                          <ChevronRight className="h-4 w-4" />
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
+        ) : (
+          <>
+            {/* Mobile: compact cards */}
+            <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
+              {itemRows.map((r) => (
+                <li key={r.id}>
+                  <button
+                    type="button"
+                    onClick={() => openAccount("item", r.id, r.name)}
+                    className="flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors active:bg-indigo-50/60 dark:active:bg-indigo-500/5"
+                  >
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-violet-500 to-fuchsia-600 text-white shadow-sm shadow-violet-600/20">
+                      <Package className="h-4 w-4" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <p className="truncate text-sm font-semibold">
+                          {r.name}
+                        </p>
+                        {r.credit > 0 && (
+                          <Badge tone="amber">{r.credit} unpaid</Badge>
                         )}
                       </div>
-                    </td>
-                    <td className="max-w-40 truncate px-4 py-3.5 text-slate-500 dark:text-slate-400">
-                      {s.contact || "—"}
-                    </td>
-                    <td className="px-4 py-3.5 text-right tabular-nums">
-                      {s.stats ? s.stats.deliveries : "—"}
-                    </td>
-                    <td className="px-4 py-3.5 text-right tabular-nums">
-                      {s.stats ? s.stats.items.size : "—"}
-                    </td>
-                    <td className="px-4 py-3.5 text-right font-semibold tabular-nums">
-                      {s.stats ? fmtMoney(s.stats.value) : "—"}
-                    </td>
-                    <td className="whitespace-nowrap px-5 py-3.5 text-right tabular-nums text-slate-500 dark:text-slate-400">
-                      {s.stats?.last ? fmtD(s.stats.last) : "—"}
-                    </td>
-                    <td className="px-3 py-3.5 text-slate-300 dark:text-slate-600">
-                      <ChevronRight className="h-4 w-4" />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <div className="overflow-x-auto scroll-slim">
-            <table className="w-full min-w-[40rem] text-left text-sm">
-              <thead>
-                <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
-                  <th className="px-5 py-3.5 font-semibold">Item</th>
-                  <th className="px-4 py-3.5 text-right font-semibold">
-                    Suppliers
-                  </th>
-                  <th className="px-4 py-3.5 text-right font-semibold">
-                    Deliveries
-                  </th>
-                  <th className="px-4 py-3.5 text-right font-semibold">
-                    Total qty
-                  </th>
-                  <th className="px-4 py-3.5 text-right font-semibold">
-                    Total value
-                  </th>
-                  <th className="px-5 py-3.5 text-right font-semibold">
-                    Last supplied
-                  </th>
-                  <th className="w-8 px-3 py-3.5" />
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-white/5">
-                {itemRows.map((r) => (
-                  <tr
-                    key={r.id}
-                    onClick={() => openAccount("item", r.id, r.name)}
-                    className="cursor-pointer transition-colors hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
-                  >
-                    <td className="px-5 py-3.5">
-                      <p className="max-w-56 truncate font-semibold">{r.name}</p>
                       <p className="truncate text-xs text-slate-400">
-                        {[...r.suppliers.values()].join(" · ") || "—"}
+                        {[...r.suppliers.values()].join(" · ") || "—"} ·{" "}
+                        {fmtNum(r.qty)} {r.uom}
                       </p>
-                    </td>
-                    <td className="px-4 py-3.5 text-right tabular-nums">
-                      {r.suppliers.size}
-                    </td>
-                    <td className="px-4 py-3.5 text-right tabular-nums">
-                      {r.deliveries}
-                    </td>
-                    <td className="px-4 py-3.5 text-right tabular-nums">
-                      {fmtNum(r.qty)} {r.uom}
-                    </td>
-                    <td className="px-4 py-3.5 text-right font-semibold tabular-nums">
-                      {fmtMoney(r.value)}
-                    </td>
-                    <td className="whitespace-nowrap px-5 py-3.5 text-right tabular-nums text-slate-500 dark:text-slate-400">
-                      {fmtD(r.last)}
-                    </td>
-                    <td className="px-3 py-3.5 text-slate-300 dark:text-slate-600">
-                      <ChevronRight className="h-4 w-4" />
-                    </td>
+                    </div>
+                    <div className="shrink-0 text-right">
+                      <p className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
+                        Balance
+                      </p>
+                      <p
+                        className={`text-sm font-semibold tabular-nums ${
+                          r.creditValue > 0
+                            ? "text-rose-600 dark:text-rose-400"
+                            : "text-slate-500 dark:text-slate-400"
+                        }`}
+                      >
+                        {fmtMoney(r.creditValue)}
+                      </p>
+                    </div>
+                    <PaidMeter stats={r} />
+                    <ChevronRight className="h-4 w-4 shrink-0 text-slate-300 dark:text-slate-600" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+
+            {/* Tablet / desktop: table */}
+            <div className="hidden overflow-x-auto scroll-slim sm:block">
+              <table className="w-full min-w-[46rem] text-left text-sm">
+                <thead>
+                  <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
+                    <th className="px-5 py-3.5 font-semibold">Item</th>
+                    <th className="px-4 py-3.5 text-right font-semibold">
+                      Suppliers
+                    </th>
+                    <th className="px-4 py-3.5 text-right font-semibold">
+                      Deliveries
+                    </th>
+                    <th className="px-4 py-3.5 text-right font-semibold">
+                      Total qty
+                    </th>
+                    <th className="px-4 py-3.5 text-right font-semibold">
+                      Balance
+                    </th>
+                    <th className="px-4 py-3.5 font-semibold">Paid</th>
+                    <th className="px-5 py-3.5 text-right font-semibold">
+                      Last supplied
+                    </th>
+                    <th className="w-8 px-3 py-3.5" />
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+                  {itemRows.map((r) => (
+                    <tr
+                      key={r.id}
+                      onClick={() => openAccount("item", r.id, r.name)}
+                      className="cursor-pointer transition-colors hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
+                    >
+                      <td className="px-5 py-3.5">
+                        <div className="flex items-center gap-3">
+                          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-violet-500 to-fuchsia-600 text-white shadow-sm shadow-violet-600/20">
+                            <Package className="h-4 w-4" />
+                          </span>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <p className="max-w-44 truncate font-semibold">
+                                {r.name}
+                              </p>
+                              {r.credit > 0 && (
+                                <Badge tone="amber">
+                                  {r.credit} unpaid
+                                </Badge>
+                              )}
+                            </div>
+                            <p className="max-w-44 truncate text-xs text-slate-400">
+                              {[...r.suppliers.values()].join(" · ") || "—"}
+                            </p>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="px-4 py-3.5 text-right tabular-nums">
+                        {r.suppliers.size}
+                      </td>
+                      <td className="px-4 py-3.5 text-right tabular-nums">
+                        {r.deliveries}
+                      </td>
+                      <td className="px-4 py-3.5 text-right tabular-nums">
+                        {fmtNum(r.qty)} {r.uom}
+                      </td>
+                      <td
+                        className={`px-4 py-3.5 text-right font-semibold tabular-nums ${
+                          r.creditValue > 0
+                            ? "text-rose-600 dark:text-rose-400"
+                            : ""
+                        }`}
+                      >
+                        {fmtMoney(r.creditValue)}
+                      </td>
+                      <td className="px-4 py-3.5">
+                        <PaidMeter stats={r} />
+                      </td>
+                      <td className="whitespace-nowrap px-5 py-3.5 text-right tabular-nums text-slate-500 dark:text-slate-400">
+                        {fmtD(r.last)}
+                      </td>
+                      <td className="px-3 py-3.5 text-slate-300 dark:text-slate-600">
+                        <ChevronRight className="h-4 w-4" />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </Card>
     </div>
   );
 
   return (
-    <DashboardLayout nav={storeNav(base, section)} title={title}>
+    <DashboardLayout
+      nav={storeNav(base, section, {
+        open: settingsOpen,
+        onOpen: () => setSettingsOpen(true),
+      })}
+      title={title}
+    >
       {account ? (
         accountLoading ? (
           <div className="flex justify-center py-16">
@@ -843,6 +1329,26 @@ export default function Suppliers({
       ) : (
         renderList()
       )}
+      <CodePromptModal
+        open={payIds !== null}
+        title={
+          payIds && payIds.length > 1
+            ? `Pay ${payIds.length} deliveries`
+            : "Pay delivery"
+        }
+        hint="Enter your 6-digit code to record payment to the supplier."
+        endpoint="/stock-movements/pay/"
+        extraBody={{ ids: payIds ?? [] }}
+        submitLabel="Mark as paid"
+        onClose={() => setPayIds(null)}
+        onDone={onPaid}
+      />
+      <StockSettingsModal
+        section={section === "SHELF" ? "SHELF" : "COUNTER"}
+        open={settingsOpen}
+        readOnly={!!user?.role?.startsWith("BRANCH_")}
+        onClose={() => setSettingsOpen(false)}
+      />
     </DashboardLayout>
   );
 }

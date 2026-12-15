@@ -18,7 +18,7 @@ import ComboFormModal from "../components/ComboFormModal";
 import DashboardLayout from "../components/DashboardLayout";
 import ItemFormModal from "../components/ItemFormModal";
 import RequisitionModal from "../components/RequisitionModal";
-import StockSettingsCard from "../components/StockSettingsCard";
+import StockSettingsModal from "../components/StockSettingsModal";
 import { Badge, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
@@ -61,6 +61,7 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
   const [comboOpen, setComboOpen] = useState(false);
   const [editingCombo, setEditingCombo] = useState(null);
   const [reqOpen, setReqOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [codeAction, setCodeAction] = useState(null);
   const [search, setSearch] = useState("");
 
@@ -203,7 +204,10 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
   const activeCount = items.filter((i) => !i.is_suspended).length;
 
   const nav = [
-    ...storeNav(base, section),
+    ...storeNav(base, section, {
+      open: settingsOpen,
+      onOpen: () => setSettingsOpen(true),
+    }),
     ...(section === "COUNTER"
       ? [
           {
@@ -613,12 +617,6 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
             </>
           )}
         </Card>
-
-        {!user?.role?.startsWith("BRANCH_") && (
-          <div className="mt-5">
-            <StockSettingsCard section={section} />
-          </div>
-        )}
       </div>
 
       <ItemFormModal
@@ -651,6 +649,12 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
           setComboOpen(false);
           await load();
         }}
+      />
+      <StockSettingsModal
+        section={section}
+        open={settingsOpen}
+        readOnly={!!user?.role?.startsWith("BRANCH_")}
+        onClose={() => setSettingsOpen(false)}
       />
       <RequisitionModal
         section={section}

@@ -48,7 +48,7 @@ export function productionNav(base) {
   ];
 }
 
-export function storeNav(base, section = "COUNTER") {
+export function storeNav(base, section = "COUNTER", stockSettings = null) {
   const itemLink =
     section === "SHELF"
       ? {
@@ -62,18 +62,22 @@ export function storeNav(base, section = "COUNTER") {
           to: `${base}/store-management/counter-items`,
         };
 
-  const settingsLink =
-    section === "SHELF"
-      ? {
-          icon: Settings2,
-          label: "Shelf Stock Settings",
-          to: `${base}/store-management/shelf-stock-settings`,
-        }
-      : {
-          icon: Settings2,
-          label: "Counter Stock Settings",
-          to: `${base}/store-management/counter-stock-settings`,
-        };
+  const settingsLabel =
+    section === "SHELF" ? "Shelf Stock Settings" : "Counter Stock Settings";
+  const settingsLink = stockSettings
+    ? {
+        icon: Settings2,
+        label: settingsLabel,
+        active: !!stockSettings.open,
+        onClick: stockSettings.onOpen,
+      }
+    : {
+        icon: Settings2,
+        label: settingsLabel,
+        to: `${base}/store-management/${
+          section === "SHELF" ? "shelf" : "counter"
+        }-stock-settings`,
+      };
 
   const supplierLink =
     section === "SHELF"

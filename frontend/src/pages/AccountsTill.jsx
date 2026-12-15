@@ -29,6 +29,29 @@ const selectCls =
 const thCls = "px-4 py-3 text-left";
 const thRight = "px-4 py-3 text-right";
 
+function VarianceCell({ value }) {
+  if (value == null) {
+    return (
+      <span className="text-slate-300 dark:text-slate-600">—</span>
+    );
+  }
+  const n = Number(value);
+  return n === 0 ? (
+    <span className="text-slate-500 dark:text-slate-400">0.00</span>
+  ) : (
+    <span
+      className={
+        n > 0
+          ? "text-emerald-600 dark:text-emerald-400"
+          : "text-rose-600 dark:text-rose-400"
+      }
+    >
+      {n > 0 ? "+" : ""}
+      {fmtNum(n)}
+    </span>
+  );
+}
+
 export default function AccountsTill() {
   const { user } = useAuth();
   const toast = useToast();
@@ -163,6 +186,23 @@ export default function AccountsTill() {
                           closed {s.closed_at ? fmtDT(s.closed_at) : "—"}
                         </span>
                         <span>by {s.opened_by_name ?? "—"}</span>
+                        {s.opening_variance != null && (
+                          <span>
+                            open var{" "}
+                            <span
+                              className={`font-semibold ${
+                                Number(s.opening_variance) > 0
+                                  ? "text-emerald-600 dark:text-emerald-400"
+                                  : Number(s.opening_variance) < 0
+                                    ? "text-rose-600 dark:text-rose-400"
+                                    : ""
+                              }`}
+                            >
+                              {Number(s.opening_variance) > 0 ? "+" : ""}
+                              {fmtNum(s.opening_variance)}
+                            </span>
+                          </span>
+                        )}
                       </div>
                     </li>
                   ))}
@@ -177,6 +217,7 @@ export default function AccountsTill() {
                         <th className={thCls}>Opened</th>
                         <th className={thCls}>Closed</th>
                         <th className={thCls}>Employee</th>
+                        <th className={thRight}>Opening var.</th>
                         <th className={thRight}>Variance</th>
                         <th className={`${thCls} pr-5`}>Status</th>
                       </tr>
@@ -203,26 +244,10 @@ export default function AccountsTill() {
                             {s.opened_by_name ?? "—"}
                           </td>
                           <td className="px-4 py-3 text-right font-semibold tabular-nums">
-                            {s.variance == null ? (
-                              <span className="text-slate-300 dark:text-slate-600">
-                                —
-                              </span>
-                            ) : Number(s.variance) === 0 ? (
-                              <span className="text-slate-500 dark:text-slate-400">
-                                0.00
-                              </span>
-                            ) : (
-                              <span
-                                className={
-                                  Number(s.variance) > 0
-                                    ? "text-emerald-600 dark:text-emerald-400"
-                                    : "text-rose-600 dark:text-rose-400"
-                                }
-                              >
-                                {Number(s.variance) > 0 ? "+" : ""}
-                                {fmtNum(s.variance)}
-                              </span>
-                            )}
+                            <VarianceCell value={s.opening_variance} />
+                          </td>
+                          <td className="px-4 py-3 text-right font-semibold tabular-nums">
+                            <VarianceCell value={s.variance} />
                           </td>
                           <td className="px-4 py-3 pr-5">
                             <Badge tone={s.is_open ? "emerald" : "slate"}>

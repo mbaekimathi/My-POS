@@ -29,11 +29,19 @@ def date_range(request):
 
 
 def filter_date_range(qs, start, end, field="created_at"):
-    """Restrict a queryset to rows whose `field` date is in [start, end]."""
+    """Restrict a queryset to rows whose `field` date is in [start, end].
+
+    Bounds are applied as datetimes (`day_start`/`day_end`) rather than
+    `field__date` lookups — a `__date` filter wraps the column in a
+    DATE() cast so the database can never use an index on `field`,
+    forcing a full scan on every date-ranged report and list. Datetime
+    bounds keep the same local-day semantics while staying
+    index-friendly.
+    """
     if start:
-        qs = qs.filter(**{f"{field}__date__gte": start})
+        qs = qs.filter(**{f"{field}__gte": day_start(start)})
     if end:
-        qs = qs.filter(**{f"{field}__date__lte": end})
+        qs = qs.filter(**{f"{field}__lte": day_end(end)})
     return qs
 
 

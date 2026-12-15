@@ -2,6 +2,10 @@
 // JSON field (Branch.pos_settings in the backend). Read/written through
 // GET|PATCH /api/branches/<id>/settings/ with the branch token.
 
+// Transaction kinds the point of sale can offer — `cart.kinds` narrows
+// which of them a branch shows at checkout.
+export const SALE_KINDS = ["SALE", "CREDIT", "QUOTATION", "GIFT"];
+
 export const DEFAULT_POS_SETTINGS = {
   theme: "indigo",
   time: { show_clock: true, format: "12h", utc_offset: "" },
@@ -27,8 +31,25 @@ export const DEFAULT_POS_SETTINGS = {
     barcode_enabled: false,
   },
   nav: { my_branches: true, receipts: true },
-  cart: { show_stock: true, confirm_clear: false },
+  cart: {
+    show_stock: true,
+    confirm_clear: false,
+    show_payment: true,
+    show_client: true,
+    kinds: SALE_KINDS,
+  },
   payment_details: {},
+  // Company letterhead — printed on PDF reports and documents. Edited
+  // from the dashboard-level defaults modal (global, not per-branch).
+  company: {
+    name: "",
+    tagline: "",
+    address: "",
+    phone: "",
+    email: "",
+    kra_pin: "",
+    website: "",
+  },
   printer: {
     enabled: false,
     connection: "usb",
@@ -111,6 +132,10 @@ export function posSettingsOf(branch) {
     ...DEFAULT_POS_SETTINGS.receipt.copies,
     ...(stored.receipt?.copies ?? {}),
   };
+  merged.company = {
+    ...DEFAULT_POS_SETTINGS.company,
+    ...(stored.company ?? {}),
+  };
   if (!PRINTER_CONNECTIONS.includes(merged.printer.connection)) {
     merged.printer.connection = "usb";
   }
@@ -122,6 +147,12 @@ export function posSettingsOf(branch) {
     merged.payment_methods.length === 0
   ) {
     merged.payment_methods = [...DEFAULT_POS_SETTINGS.payment_methods];
+  }
+  merged.cart.kinds = (
+    Array.isArray(merged.cart.kinds) ? merged.cart.kinds : []
+  ).filter((k) => SALE_KINDS.includes(k));
+  if (merged.cart.kinds.length === 0) {
+    merged.cart.kinds = [...SALE_KINDS];
   }
   const pd = stored.payment_details;
   merged.payment_details =

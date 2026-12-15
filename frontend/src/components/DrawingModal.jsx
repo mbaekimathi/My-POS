@@ -10,6 +10,9 @@ const inputCls =
 
 const selectCls = inputCls;
 
+const fmtNum = (v) =>
+  Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
+
 export const PAYMENT_MODES = [
   ["CASH", "Cash"],
   ["MPESA", "M-Pesa"],
@@ -50,7 +53,14 @@ export function modalBranch(branches, lockedBranch, branch) {
   );
 }
 
-export function ModeSelect({ id, value, onChange, label = "Channel", methods }) {
+export function ModeSelect({
+  id,
+  value,
+  onChange,
+  label = "Channel",
+  methods,
+  allowMultiple = false,
+}) {
   const options = methods?.length
     ? PAYMENT_MODES.filter(([m]) => methods.includes(m))
     : PAYMENT_MODES;
@@ -73,6 +83,9 @@ export function ModeSelect({ id, value, onChange, label = "Channel", methods }) 
             {label}
           </option>
         ))}
+        {allowMultiple && options.length > 1 && (
+          <option value="MULTIPLE">Multiple channels</option>
+        )}
       </select>
     </div>
   );
@@ -88,6 +101,8 @@ export default function DrawingModal({
   const [kind, setKind] = useState("BANKING");
   const [mode, setMode] = useState("CASH");
   const [amount, setAmount] = useState("");
+  const [splits, setSplits] = useState({});
+  const [costMode, setCostMode] = useState("");
   const [txnCost, setTxnCost] = useState("");
   const [note, setNote] = useState("");
   const [branch, setBranch] = useState("");
@@ -99,6 +114,8 @@ export default function DrawingModal({
     setKind("BANKING");
     setMode("CASH");
     setAmount("");
+    setSplits({});
+    setCostMode("");
     setTxnCost("");
     setNote("");
     setBranch("");
@@ -121,11 +138,36 @@ export default function DrawingModal({
   const methods = paymentMethodsOf(
     modalBranch(branches, lockedBranch, branch)
   );
-  const activeMode = methods.includes(mode) ? mode : methods[0];
+  const multi = mode === "MULTIPLE" && methods.length > 1;
+  const activeMode = multi
+    ? "MULTIPLE"
+    : methods.includes(mode)
+      ? mode
+      : methods[0];
+  const channels = PAYMENT_MODES.filter(([m]) => methods.includes(m));
+  const filled = Object.fromEntries(
+    Object.entries(splits).filter(
+      ([m, v]) => methods.includes(m) && Number(v) > 0
+    )
+  );
+  const usedModes = Object.keys(filled);
+  const splitCents = usedModes.reduce(
+    (s, m) => s + Math.round(Number(filled[m]) * 100),
+    0
+  );
+  const feeChannel = methods.includes(costMode)
+    ? costMode
+    : (usedModes[0] ?? methods[0]);
 
   const submit = async (e) => {
     e.preventDefault();
     setFormError(null);
+    if (multi && usedModes.length === 0) {
+      setFormError({
+        message: "Enter an amount for at least one channel.",
+      });
+      return;
+    }
     setSubmitting(true);
     try {
       const saved = await api("/till/drawings/", {
@@ -133,10 +175,17 @@ export default function DrawingModal({
         body: {
           branch: (lockedBranch ?? branch) || null,
           kind,
-          mode: activeMode,
-          amount,
+          mode: multi ? usedModes[0] : activeMode,
+          amount: multi ? (splitCents / 100).toFixed(2) : amount,
           transaction_cost: txnCost || "0",
           note,
+          splits: multi ? filled : { [activeMode]: amount || "0" },
+          cost_mode:
+            Number(txnCost) > 0
+              ? multi
+                ? feeChannel
+                : activeMode
+              : "",
         },
       });
       onSaved?.(saved);
@@ -198,20 +247,64 @@ export default function DrawingModal({
               value={activeMode}
               onChange={setMode}
               methods={methods}
+              allowMultiple
             />
-            <Input
-              label="Amount"
-              name="amount"
-              type="number"
-              min="0.01"
-              step="0.01"
-              inputMode="decimal"
-              value={amount}
-              onChange={(e) => setAmount(e.target.value)}
-              placeholder="0.00"
-              error={fieldError(formError, "amount")}
-              required
-            />
+            {multi ? (
+              <div>
+                <p className="mb-1.5 text-sm font-semibold text-slate-700 dark:text-slate-300">
+                  Channels{" "}
+                  <span className="font-normal text-slate-400">
+                    — leave blank where 0
+                  </span>
+                </p>
+                <div className="grid grid-cols-2 gap-3">
+                  {channels.map(([m, label]) => (
+                    <Input
+                      key={m}
+                      label={label}
+                      name={`split-${m}`}
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      inputMode="decimal"
+                      value={splits[m] ?? ""}
+                      onChange={(e) =>
+                        setSplits((s) => ({
+                          ...s,
+                          [m]: e.target.value,
+                        }))
+                      }
+                      placeholder="0.00"
+                    />
+                  ))}
+                </div>
+                <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
+                  Total{" "}
+                  <span className="font-display font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                    {fmtNum(splitCents / 100)}
+                  </span>
+                </p>
+                {fieldError(formError, "splits") && (
+                  <p className="mt-1 text-sm text-rose-500">
+                    {fieldError(formError, "splits")}
+                  </p>
+                )}
+              </div>
+            ) : (
+              <Input
+                label="Amount"
+                name="amount"
+                type="number"
+                min="0.01"
+                step="0.01"
+                inputMode="decimal"
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+                placeholder="0.00"
+                error={fieldError(formError, "amount")}
+                required
+              />
+            )}
             <Input
               label="Transaction cost"
               name="transaction_cost"
@@ -225,6 +318,15 @@ export default function DrawingModal({
               hint="Charges on the withdrawal/transfer, if any."
               error={fieldError(formError, "transaction_cost")}
             />
+            {multi && Number(txnCost) > 0 && (
+              <ModeSelect
+                id="drawing-cost-mode"
+                label="Charge fee to"
+                value={feeChannel}
+                onChange={setCostMode}
+                methods={methods}
+              />
+            )}
             <Input
               label="Note"
               name="note"

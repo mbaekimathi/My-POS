@@ -55,6 +55,13 @@ class User(AbstractUser):
         return self.role.startswith("BRANCH_")
 
     @property
+    def is_accountant(self):
+        return self.role in (
+            self.Role.COMPANY_ACCOUNTANT,
+            self.Role.BRANCH_ACCOUNTANT,
+        )
+
+    @property
     def full_name(self):
         return f"{self.first_name} {self.last_name}".strip()
 

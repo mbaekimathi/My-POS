@@ -1,8 +1,15 @@
 // My Accountant service worker — makes the app installable and keeps the
 // app shell working offline. API calls always go to the network.
-const VERSION = "v1";
+const VERSION = "v2";
 const SHELL_CACHE = `ma-shell-${VERSION}`;
 const RUNTIME_CACHE = `ma-runtime-${VERSION}`;
+
+// Dev hosts: the SW stays registered (installability checks need it) but must
+// never cache — Vite module URLs aren't hashed, so cache-first would serve
+// stale code forever.
+const DEV =
+  self.location.hostname === "localhost" ||
+  self.location.hostname === "127.0.0.1";
 
 const SHELL = [
   "/",
@@ -54,6 +61,7 @@ self.addEventListener("fetch", (event) => {
   // Only handle same-origin GETs; API traffic always hits the network.
   if (request.method !== "GET" || url.origin !== self.location.origin) return;
   if (url.pathname.startsWith("/api/")) return;
+  if (DEV) return;
 
   // SPA navigations: network-first, offline fallback to the cached shell.
   if (request.mode === "navigate") {

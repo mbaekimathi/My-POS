@@ -1,4 +1,4 @@
-import { ArrowLeftRight, Pencil } from "lucide-react";
+import { ArrowLeftRight, Lock, Pencil } from "lucide-react";
 import { useState } from "react";
 import MovementEditModal from "../components/MovementEditModal";
 import { Badge } from "../components/ui";
@@ -16,13 +16,31 @@ const fmtDT = (v) =>
     minute: "2-digit",
   });
 
-const KIND_META = {
+const TYPE_META = {
   STOCK_IN: { label: "STOCK IN", tone: "emerald", dir: "in" },
   STOCK_OUT: { label: "STOCK OUT", tone: "rose", dir: "out" },
+  SALE: { label: "SALE", tone: "sky", dir: "out" },
+  RETURN: { label: "RETURN", tone: "slate", dir: "in" },
   TRADE_OUT: { label: "TRADE OUT", tone: "amber", dir: "out" },
   TRANSFER: { label: "TRANSFER", tone: "indigo", dir: "out" },
   PRODUCED: { label: "PRODUCED", tone: "violet", dir: "out" },
 };
+
+const movementType = (m) => TYPE_META[m.type ?? m.kind] ?? {
+  label: m.type ?? m.kind,
+  tone: "slate",
+};
+
+const TYPE_OPTIONS = [
+  { key: "", label: "All types" },
+  { key: "SALE", label: "Sale (POS)" },
+  { key: "STOCK_IN", label: "Stock in" },
+  { key: "STOCK_OUT", label: "Stock out" },
+  { key: "RETURN", label: "Return" },
+  { key: "TRADE_OUT", label: "Trade out" },
+  { key: "TRANSFER", label: "Transfer" },
+  { key: "PRODUCED", label: "Produced" },
+];
 
 const TRADE_REASONS = { PRODUCTION: "Production", OTHER: "Other" };
 
@@ -53,46 +71,54 @@ const COLUMNS = [
     label: "Date",
     tdCls: "whitespace-nowrap tabular-nums text-slate-500 dark:text-slate-400",
     render: (m) => fmtDT(m.created_at),
+    card: { meta: true },
   },
   {
     label: "Type",
     render: (m) => {
-      const meta = KIND_META[m.kind] ?? { label: m.kind, tone: "slate" };
+      const meta = movementType(m);
       return <Badge tone={meta.tone}>{meta.label}</Badge>;
     },
+    card: { badge: true },
   },
   {
     label: "Item",
     render: (m) => <span className="font-semibold">{m.item_name}</span>,
+    card: { title: true },
   },
   {
     label: "UOM",
     align: "center",
     tdCls: "text-slate-500 dark:text-slate-400",
     render: (m) => m.unit_of_measure,
+    card: { order: 1 },
   },
   {
     label: "In",
     align: "right",
     tdCls: "tabular-nums text-emerald-600 dark:text-emerald-400",
     render: (m) =>
-      KIND_META[m.kind]?.dir === "in" ? fmtNum(m.qty) : "",
+      movementType(m).dir === "in" ? fmtNum(m.qty) : "",
+    card: { order: 0 },
   },
   {
     label: "Out",
     align: "right",
     tdCls: "tabular-nums text-rose-600 dark:text-rose-400",
     render: (m) =>
-      KIND_META[m.kind]?.dir === "in" ? "" : fmtNum(m.qty),
+      movementType(m).dir === "in" ? "" : fmtNum(m.qty),
+    card: { order: 0 },
   },
   {
     label: "Details",
     tdCls: "text-slate-500 dark:text-slate-400",
     render: (m) => details(m),
+    card: { span: 2, order: 2 },
   },
   {
     label: "By",
     tdCls: "text-slate-500 dark:text-slate-400",
+    card: { meta: true },
     render: (m) => (
       <div>
         <span>{m.created_by_name || "—"}</span>
@@ -107,9 +133,12 @@ const COLUMNS = [
   {
     label: "",
     align: "center",
-    render: () => (
-      <Pencil className="h-3.5 w-3.5 text-slate-300 dark:text-slate-600" />
-    ),
+    render: (m) =>
+      m.is_system ? (
+        <Lock className="h-3.5 w-3.5 text-slate-200 dark:text-slate-700" />
+      ) : (
+        <Pencil className="h-3.5 w-3.5 text-slate-300 dark:text-slate-600" />
+      ),
   },
 ];
 
@@ -117,7 +146,7 @@ const totals = (rows) => {
   let totalIn = 0;
   let totalOut = 0;
   for (const m of rows) {
-    if (KIND_META[m.kind]?.dir === "in") totalIn += Number(m.qty);
+    if (movementType(m).dir === "in") totalIn += Number(m.qty);
     else totalOut += Number(m.qty);
   }
   return [
@@ -138,15 +167,18 @@ export default function StockMovementReport() {
       <PdfReport
         title="Stock Movement Report"
         icon={ArrowLeftRight}
-        blurb="Every recorded stock movement — stock ins, stock outs, trades and transfers. Click a row to correct its details."
+        blurb="Every recorded stock movement — stock ins, sales, stock outs, trades and transfers. Click a row to correct it — sale and return rows are locked to their receipt."
         endpoint="/reports/stock-movements/pdf/"
         filename="stock-movement-report.pdf"
         listEndpoint="/stock-movements/"
         columns={COLUMNS}
         totals={totals}
+        typeOptions={TYPE_OPTIONS}
+        defaultDateMode="day"
         onRowClick={setEditing}
+        rowClickable={(m) => !m.is_system}
         refreshKey={refreshKey}
-        emptyLabel="No stock movements recorded yet."
+        emptyLabel="No stock movements match these filters."
       />
       <MovementEditModal
         open={editing !== null}

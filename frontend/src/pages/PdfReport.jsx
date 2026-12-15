@@ -1,4 +1,5 @@
 import {
+  ChevronDown,
   ChevronRight,
   ExternalLink,
   FileDown,
@@ -6,10 +7,10 @@ import {
   Printer,
   Share2,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import DashboardLayout from "../components/DashboardLayout";
 import DateFilter from "../components/DateFilter";
-import { useDateRange } from "../lib/dateRange";
+import { EMPTY_RANGE, iso, useDateRange } from "../lib/dateRange";
 import { Button, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
@@ -30,6 +31,25 @@ const withParam = (path, key, value) =>
     ? `${path}${path.includes("?") ? "&" : "?"}${key}=${value}`
     : path;
 
+const TabStrip = ({ tabs, value, onChange }) => (
+  <div className="flex w-fit flex-wrap gap-1 rounded-xl border border-slate-200 p-1 dark:border-white/10">
+    {tabs.map((t) => (
+      <button
+        key={t.key}
+        type="button"
+        onClick={() => onChange(t.key)}
+        className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+          value === t.key
+            ? "bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/30"
+            : "text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/10"
+        }`}
+      >
+        {t.label}
+      </button>
+    ))}
+  </div>
+);
+
 export default function PdfReport({
   title,
   blurb,
@@ -44,6 +64,9 @@ export default function PdfReport({
   refreshKey = 0,
   emptyLabel = "No entries yet.",
   listLimit = 2000,
+  typeOptions = null,
+  rowClickable = null,
+  defaultDateMode = "all",
 }) {
   const { user } = useAuth();
   const toast = useToast();
@@ -51,7 +74,13 @@ export default function PdfReport({
   const nav = reportNav(base);
   const [busy, setBusy] = useState(null);
   const [section, setSection] = useState("");
-  const { range, onRange } = useDateRange();
+  const [type, setType] = useState("");
+  const [initialRange] = useState(() =>
+    defaultDateMode === "day"
+      ? { from: iso(new Date()), to: iso(new Date()) }
+      : EMPTY_RANGE
+  );
+  const { range, onRange } = useDateRange(initialRange);
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(Boolean(listEndpoint));
   const [loadError, setLoadError] = useState(null);
@@ -65,6 +94,7 @@ export default function PdfReport({
         "limit",
         listLimit
       );
+      path = withParam(path, "type", type);
       path = withParam(withParam(path, "from", range.from), "to", range.to);
       setRows(await api(path));
       setLoadError(null);
@@ -75,7 +105,7 @@ export default function PdfReport({
       setLoading(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [listEndpoint, section, listLimit, range, toast, refreshKey]);
+  }, [listEndpoint, section, type, listLimit, range, toast, refreshKey]);
 
   useEffect(() => {
     load();
@@ -83,7 +113,11 @@ export default function PdfReport({
 
   const pdfPath = () =>
     withParam(
-      withParam(withParam(endpoint, "section", section), "from", range.from),
+      withParam(
+        withParam(withParam(endpoint, "type", type), "section", section),
+        "from",
+        range.from
+      ),
       "to",
       range.to
     );
@@ -204,23 +238,29 @@ export default function PdfReport({
         {heading}
 
         <div className="mb-4 flex flex-wrap items-center gap-4">
-          <div className="flex w-fit gap-1 rounded-xl border border-slate-200 p-1 dark:border-white/10">
-            {SECTION_TABS.map((t) => (
-              <button
-                key={t.key}
-                type="button"
-                onClick={() => setSection(t.key)}
-                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
-                  section === t.key
-                    ? "bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/30"
-                    : "text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/10"
-                }`}
+          <TabStrip
+            tabs={SECTION_TABS}
+            value={section}
+            onChange={setSection}
+          />
+          {typeOptions?.length > 0 && (
+            <div className="relative w-full sm:w-auto">
+              <select
+                value={type}
+                onChange={(e) => setType(e.target.value)}
+                className="w-full appearance-none rounded-xl border border-slate-200 bg-white py-1.5 pl-3 pr-8 text-xs font-semibold text-slate-600 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-4 focus:ring-indigo-500/15 sm:w-auto dark:border-white/10 dark:bg-white/5 dark:text-slate-300"
+                aria-label="Filter by movement type"
               >
-                {t.label}
-              </button>
-            ))}
-          </div>
-          <DateFilter onChange={onRange} />
+                {typeOptions.map((t) => (
+                  <option key={t.key} value={t.key}>
+                    {t.label}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            </div>
+          )}
+          <DateFilter onChange={onRange} defaultMode={defaultDateMode} />
         </div>
 
         {loading ? (
@@ -240,50 +280,103 @@ export default function PdfReport({
           </Card>
         ) : (
           <Card className="overflow-hidden p-0">
-            {/* Mobile: stacked cards — fits the screen, no sideways scroll */}
+            {/* Mobile: stacked cards — fits the screen, no sideways scroll.
+                Column `card` hints: title = bold headline, badge = top-right,
+                meta = dot-joined footer line, span/order = body grid. */}
             <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
-              {rows.map((row, i) => (
-                <li
-                  key={rowKey(row, i)}
-                  onClick={
-                    onRowClick ? () => onRowClick(row) : undefined
-                  }
-                  className={`px-4 py-3 ${
-                    onRowClick
-                      ? "cursor-pointer transition-colors active:bg-slate-50 dark:active:bg-white/[0.04]"
-                      : ""
-                  }`}
-                >
-                  <div className="flex items-start gap-2">
-                    <div className="grid min-w-0 flex-1 grid-cols-2 gap-x-3 gap-y-2">
-                      {columns
-                        .filter((c) => c.label)
-                        .map((c) => ({ c, v: c.render(row) }))
-                        .filter(({ v }) => v !== "" && v != null)
-                        .map(({ c, v }) => (
-                          <div
-                            key={c.label}
-                            className={`min-w-0 ${
-                              CELL_ALIGN[c.align] ?? ""
-                            }`}
-                          >
-                            <p className="text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:text-slate-500">
-                              {c.label}
+              {rows.map((row, i) => {
+                const titleCol = columns.find((c) => c.card?.title);
+                const badgeCol = columns.find((c) => c.card?.badge);
+                const bodyCells = columns
+                  .map((c, ci) => ({ c, ci }))
+                  .filter(
+                    ({ c }) =>
+                      c.label &&
+                      !c.card?.title &&
+                      !c.card?.badge &&
+                      !c.card?.meta
+                  )
+                  .sort(
+                    (a, b) =>
+                      (a.c.card?.order ?? a.ci) - (b.c.card?.order ?? b.ci)
+                  )
+                  .map(({ c }) => ({ c, v: c.render(row) }))
+                  .filter(({ v }) => v !== "" && v != null);
+                const metaVals = columns
+                  .filter((c) => c.card?.meta)
+                  .map((c) => c.render(row))
+                  .filter((v) => v !== "" && v != null);
+                const clickable =
+                  Boolean(onRowClick) && (!rowClickable || rowClickable(row));
+                return (
+                  <li
+                    key={rowKey(row, i)}
+                    onClick={
+                      clickable ? () => onRowClick(row) : undefined
+                    }
+                    className={`px-4 py-3 ${
+                      clickable
+                        ? "cursor-pointer transition-colors active:bg-slate-50 dark:active:bg-white/[0.04]"
+                        : ""
+                    }`}
+                  >
+                    <div className="flex items-center gap-2">
+                      <div className="min-w-0 flex-1">
+                        {(titleCol || badgeCol) && (
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="min-w-0 truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+                              {titleCol?.render(row)}
                             </p>
-                            <div
-                              className={`mt-0.5 text-xs leading-snug ${c.tdCls ?? ""}`}
-                            >
-                              {v}
-                            </div>
+                            {badgeCol && (
+                              <div className="shrink-0">
+                                {badgeCol.render(row)}
+                              </div>
+                            )}
                           </div>
-                        ))}
+                        )}
+                        {bodyCells.length > 0 && (
+                          <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-2.5">
+                            {bodyCells.map(({ c, v }) => (
+                              <div
+                                key={c.label}
+                                className={`min-w-0 ${
+                                  (c.card?.span ?? 1) > 1 ? "col-span-2" : ""
+                                } ${CELL_ALIGN[c.align] ?? ""}`}
+                              >
+                                <p className="text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:text-slate-500">
+                                  {c.label}
+                                </p>
+                                <div
+                                  className={`mt-0.5 text-xs leading-snug ${c.tdCls ?? ""}`}
+                                >
+                                  {v}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        {metaVals.length > 0 && (
+                          <div className="mt-2.5 flex flex-wrap items-center gap-x-1.5 border-t border-slate-100 pt-2 text-[11px] text-slate-400 dark:border-white/5 dark:text-slate-500">
+                            {metaVals.map((v, mi) => (
+                              <Fragment key={mi}>
+                                {mi > 0 && (
+                                  <span className="text-slate-300 dark:text-slate-600">
+                                    ·
+                                  </span>
+                                )}
+                                {v}
+                              </Fragment>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                      {clickable && (
+                        <ChevronRight className="h-4 w-4 shrink-0 text-slate-300 dark:text-slate-600" />
+                      )}
                     </div>
-                    {onRowClick && (
-                      <ChevronRight className="mt-0.5 h-4 w-4 shrink-0 text-slate-300 dark:text-slate-600" />
-                    )}
-                  </div>
-                </li>
-              ))}
+                  </li>
+                );
+              })}
             </ul>
 
             {/* Tablet / desktop: table */}
@@ -304,14 +397,18 @@ export default function PdfReport({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-white/5">
-                  {rows.map((row, i) => (
+                  {rows.map((row, i) => {
+                    const clickable =
+                      Boolean(onRowClick) &&
+                      (!rowClickable || rowClickable(row));
+                    return (
                     <tr
                       key={rowKey(row, i)}
                       onClick={
-                        onRowClick ? () => onRowClick(row) : undefined
+                        clickable ? () => onRowClick(row) : undefined
                       }
                       className={`transition-colors hover:bg-slate-50/70 dark:hover:bg-white/[0.03] ${
-                        onRowClick ? "cursor-pointer" : ""
+                        clickable ? "cursor-pointer" : ""
                       }`}
                     >
                       {columns.map((c, ci) => (
@@ -325,7 +422,8 @@ export default function PdfReport({
                         </td>
                       ))}
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
                 {footerCells && (
                   <tfoot>

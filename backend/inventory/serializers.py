@@ -560,6 +560,8 @@ class StockMovementSerializer(serializers.ModelSerializer):
         source="edited_by.full_name", read_only=True
     )
     is_edited = serializers.SerializerMethodField()
+    type = serializers.ReadOnlyField()
+    is_system = serializers.ReadOnlyField()
 
     def get_is_edited(self, obj):
         return obj.edited_at is not None
@@ -569,6 +571,8 @@ class StockMovementSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "kind",
+            "type",
+            "is_system",
             "item",
             "item_name",
             "section",
@@ -901,6 +905,16 @@ class StockMovementUpdateSerializer(serializers.Serializer):
 
     def validate(self, attrs):
         mv = self.instance
+        if mv.is_system:
+            raise serializers.ValidationError(
+                {
+                    "detail": (
+                        "This movement was recorded automatically by a "
+                        "sale or a receipt cancellation and cannot be "
+                        "edited."
+                    )
+                }
+            )
         kind = mv.kind
         self._actor = user_from_code(attrs.pop("code", None))
 

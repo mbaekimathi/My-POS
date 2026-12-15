@@ -1092,7 +1092,11 @@ export default function AccountsReportDetail() {
                       <p className={mmeta}>
                         <span>{d.branch_name ?? "—"}</span>
                         {msep}
-                        <span>{MODE_LABELS[d.mode] ?? d.mode}</span>
+                        <span>
+                          {Object.keys(d.splits ?? {}).length > 1
+                            ? fmtFloats(d.splits)
+                            : (MODE_LABELS[d.mode] ?? d.mode)}
+                        </span>
                         {d.note && (
                           <>
                             {msep}
@@ -1134,7 +1138,9 @@ export default function AccountsReportDetail() {
                     </td>
                     <td className={cellCls}>{d.branch_name ?? "—"}</td>
                     <td className={cellCls}>
-                      {MODE_LABELS[d.mode] ?? d.mode}
+                      {Object.keys(d.splits ?? {}).length > 1
+                        ? fmtFloats(d.splits)
+                        : (MODE_LABELS[d.mode] ?? d.mode)}
                     </td>
                     <td className={`${cellCls} max-w-44 text-xs`}>
                       {d.note || "—"}

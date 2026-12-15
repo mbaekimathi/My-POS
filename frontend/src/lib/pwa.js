@@ -36,19 +36,51 @@ export function isIos() {
   );
 }
 
+/** Firefox has no install prompt API (desktop) — needs manual instructions. */
+export function isFirefox() {
+  return /firefox|fxios/i.test(window.navigator.userAgent);
+}
+
+/** macOS Safari installs via File → Add to Dock (Safari 17+). */
+export function isMacSafari() {
+  const ua = window.navigator.userAgent;
+  return (
+    /safari/i.test(ua) &&
+    !/chrome|chromium|crios|edg|opr|opera|android/i.test(ua) &&
+    !isIos()
+  );
+}
+
 /** True when the browser can show its native install dialog. */
 export function canPromptInstall() {
-  return deferredPrompt != null;
+  // navigator.install (Web Install API) can prompt even before/without
+  // beforeinstallprompt — e.g. Edge, where it's shipping first.
+  return deferredPrompt != null || typeof navigator.install === "function";
 }
 
 /** Trigger the native install dialog. Resolves true when accepted. */
 export async function promptInstall() {
-  if (!deferredPrompt) return false;
-  deferredPrompt.prompt();
-  const { outcome } = await deferredPrompt.userChoice;
-  if (outcome === "accepted") deferredPrompt = null;
-  emit();
-  return outcome === "accepted";
+  if (deferredPrompt) {
+    // The event is single-use: once prompt() runs it can't be shown again, so
+    // clear it either way — Chrome refires beforeinstallprompt when eligible.
+    const event = deferredPrompt;
+    deferredPrompt = null;
+    event.prompt();
+    const { outcome } = await event.userChoice;
+    emit();
+    return outcome === "accepted";
+  }
+  if (typeof navigator.install === "function") {
+    try {
+      await navigator.install();
+      emit();
+      return true;
+    } catch {
+      emit();
+      return false;
+    }
+  }
+  return false;
 }
 
 export function isInstallSnoozed() {

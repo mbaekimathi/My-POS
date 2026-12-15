@@ -21,6 +21,13 @@
   --animate-bell-ring: bell-ring 1s ease-in-out 3;
   --animate-hint-arrow: hint-arrow 1.7s ease-in-out infinite;
   --animate-tap-click: tap-click 1.7s ease-in-out infinite;
+  --animate-digit-pop: digit-pop 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+  --animate-icon-swap: icon-swap 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+  --animate-icon-sway: icon-sway 3.4s ease-in-out infinite;
+  --animate-sheen: sheen 2.8s ease-in-out infinite;
+  --animate-equalize: equalize 1s ease-in-out infinite alternate;
+  --animate-shake: shake 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+  --animate-caret-blink: caret-blink 1.1s steps(2, start) infinite;
 
   @keyframes float {
     0%, 100% { transform: translateY(0); }
@@ -78,6 +85,37 @@
     72% { transform: rotate(-3deg); }
     84% { transform: rotate(1.5deg); }
   }
+  @keyframes digit-pop {
+    0% { transform: scale(0.3); opacity: 0; }
+    60% { transform: scale(1.3); opacity: 1; }
+    100% { transform: scale(1); opacity: 1; }
+  }
+  @keyframes icon-swap {
+    from { transform: scale(0.35) rotate(-28deg); opacity: 0; }
+    to { transform: scale(1) rotate(0deg); opacity: 1; }
+  }
+  @keyframes icon-sway {
+    0%, 100% { transform: rotate(-8deg); }
+    50% { transform: rotate(8deg); }
+  }
+  @keyframes sheen {
+    0% { transform: translateX(-140%) skewX(-18deg); }
+    55%, 100% { transform: translateX(260%) skewX(-18deg); }
+  }
+  @keyframes equalize {
+    from { transform: scaleY(0.22); }
+    to { transform: scaleY(1); }
+  }
+  @keyframes shake {
+    0%, 100% { transform: translateX(0); }
+    20% { transform: translateX(-9px); }
+    40% { transform: translateX(8px); }
+    60% { transform: translateX(-5px); }
+    80% { transform: translateX(3px); }
+  }
+  @keyframes caret-blink {
+    50% { opacity: 0; }
+  }
 }
 
 @keyframes toast-progress {
@@ -93,6 +131,26 @@ body {
 html {
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
+  color-scheme: light;
+}
+
+/* Native chrome (select popups, scrollbars, pickers, autofill) follows
+   the theme — without it dark selects open a white popup whose options
+   inherit the near-white dark-mode text. */
+html.dark {
+  color-scheme: dark;
+}
+
+/* Fallback for engines whose option popup ignores color-scheme. */
+html.dark option {
+  background-color: #0f172a;
+  color: #e2e8f0;
+}
+
+/* Keep autofill text readable once color-scheme gives it a dark fill. */
+html.dark input:-webkit-autofill {
+  -webkit-text-fill-color: #e2e8f0;
+  caret-color: #e2e8f0;
 }
 
 body {
@@ -116,6 +174,18 @@ body {
 
 ::selection {
   @apply bg-indigo-600 text-white;
+}
+
+/* Hide the native number spinners — in compact cells (w-20 qty inputs,
+   table columns) they overlap the right-aligned text and clip digits. */
+input[type="number"]::-webkit-outer-spin-button,
+input[type="number"]::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+input[type="number"] {
+  -moz-appearance: textfield;
+  appearance: textfield;
 }
 
 /* Slim scrollbars inside app panels */
@@ -224,5 +294,12 @@ body {
     width: 58mm;
     max-width: 58mm;
     padding: 3mm 2mm !important;
+  }
+
+  /* Each receipt copy gets its own page so receipt-printer drivers
+     cut between copies; printReceipt() sizes each named page to its
+     copy's real height. */
+  #pos-receipt > .receipt-copy ~ .receipt-copy {
+    break-before: page;
   }
 }

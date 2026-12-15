@@ -1,9 +1,10 @@
-import { ArrowLeft, Vault } from "lucide-react";
+import { ArrowLeft, Printer, Vault } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import DashboardLayout from "../components/DashboardLayout";
 import DateFilter from "../components/DateFilter";
-import { useDateRange, withRange } from "../lib/dateRange";
+import { iso, useDateRange, withRange } from "../lib/dateRange";
+import { printPdf } from "../lib/pdf";
 import DrawingModal, { PAYMENT_MODES } from "../components/DrawingModal";
 import ExpenseModal from "../components/ExpenseModal";
 import PrepaymentModal from "../components/PrepaymentModal";
@@ -119,6 +120,19 @@ export default function AccountsTillSession() {
   const [loading, setLoading] = useState(true);
   const [closeOpen, setCloseOpen] = useState(false);
   const [flowView, setFlowView] = useState("expected");
+  const [busy, setBusy] = useState(null);
+
+  const run = (key, fn, messages = {}) => async () => {
+    setBusy(key);
+    try {
+      const msg = messages[await fn()];
+      if (msg) toast.success(msg);
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -139,6 +153,18 @@ export default function AccountsTillSession() {
   }, [load]);
 
   const session = data?.session;
+  // Daily report for the day the till was closed.
+  const reportDate = session?.closed_at
+    ? iso(new Date(session.closed_at))
+    : null;
+  const report = reportDate
+    ? {
+        path: `/reports/daily/${reportDate}/pdf/${
+          session.branch ? `?branch=${session.branch}` : ""
+        }`,
+        file: `daily-report-${reportDate}.pdf`,
+      }
+    : null;
   const hasCounts =
     session?.closing_counts &&
     Object.keys(session.closing_counts).length > 0;
@@ -317,10 +343,28 @@ export default function AccountsTillSession() {
                 {data.window_start
                   ? `activity since ${fmtDT(data.window_start)}`
                   : "all earlier activity"}
+                {data.opening_variance != null && (
+                  <>
+                    {" · "}Opening variance{" "}
+                    <span
+                      className={`font-semibold tabular-nums ${
+                        Number(data.opening_variance) > 0
+                          ? "text-emerald-600 dark:text-emerald-400"
+                          : Number(data.opening_variance) < 0
+                            ? "text-rose-600 dark:text-rose-400"
+                            : ""
+                      }`}
+                    >
+                      {Number(data.opening_variance) > 0 ? "+" : ""}
+                      {fmtNum(data.opening_variance)}
+                    </span>
+                  </>
+                )}
+                {session.variance_reason && ` (${session.variance_reason})`}
               </p>
             )}
           </div>
-          {session?.is_open && (
+          {session?.is_open ? (
             <Button
               variant="danger"
               size="sm"
@@ -328,6 +372,29 @@ export default function AccountsTillSession() {
             >
               Close till
             </Button>
+          ) : (
+            session &&
+            report && (
+              <Button
+                variant="secondary"
+                size="sm"
+                loading={busy === "print"}
+                onClick={run(
+                  "print",
+                  () => printPdf(report.path, report.file),
+                  {
+                    printed: "Report sent to the printer.",
+                    shared:
+                      "Use the share sheet to print or save the report.",
+                    downloaded:
+                      "Printing isn't available on this browser — the PDF was downloaded instead.",
+                  }
+                )}
+              >
+                <Printer className="h-4 w-4" />
+                Print report
+              </Button>
+            )
           )}
           <Link to={`${base}/accounts/till`}>
             <Button variant="secondary" size="sm">
@@ -854,6 +921,7 @@ export default function AccountsTillSession() {
         sessionId={closeOpen ? id : null}
         expected={rows.expected}
         modes={modes}
+        branch={session?.branch}
         onClose={() => setCloseOpen(false)}
         onSaved={() => {
           toast.success("Till closed.");

@@ -10,8 +10,14 @@ the Vite/React static frontend (`frontend/`).
 | Root directory | `backend`                                                    |
 | Runtime        | Python 3.12 (`.python-version` / `PYTHON_VERSION=3.12`)       |
 | Build command  | `pip install -r requirements.txt && python manage.py collectstatic --noinput` |
-| Start command  | `gunicorn config.wsgi:application --bind 0.0.0.0:$PORT`       |
-|                | Windows: `waitress-serve --listen=0.0.0.0:$PORT config.wsgi:application` |
+| Start command  | `gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --workers 4` |
+|                | Windows: `waitress-serve --listen=0.0.0.0:$PORT --threads=12 config.wsgi:application` |
+
+**Concurrency**: the API is CPU-bound per request, so a single worker
+process caps at roughly ~10 req/s regardless of hardware. Run multiple
+gunicorn workers (`--workers 4`, roughly 2×CPU+1) for real concurrency;
+SQLite deployments (`DB_ENGINE=sqlite`) additionally serialise writers —
+use MySQL when several tills sell at once.
 
 A `Procfile` is included for Heroku-style platforms (`release` runs
 migrations, `web` starts gunicorn).
@@ -24,6 +30,7 @@ migrations, `web` starts gunicorn).
 | `DJANGO_DEBUG`                 | `0`                                          |
 | `DJANGO_ALLOWED_HOSTS`         | `api.example.com` (comma-separated)          |
 | `DB_ENGINE`                    | `mysql` (or `sqlite`)                        |
+| `SQLITE_PATH`                  | optional; overrides the sqlite file path   |
 | `DB_NAME` / `DB_USER` / `DB_PASSWORD` / `DB_HOST` / `DB_PORT` | your MySQL/MariaDB credentials |
 | `CORS_ALLOWED_ORIGINS`         | `https://app.example.com` (frontend origin)  |
 | `CSRF_TRUSTED_ORIGINS`         | `https://api.example.com` (Django admin)     |

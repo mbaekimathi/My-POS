@@ -1,16 +1,19 @@
 import {
-  CheckCircle2,
+  ArrowRight,
+  ChevronDown,
   KeyRound,
-  LockKeyhole,
   ShieldCheck,
   Store,
-  TrendingUp,
+  UserRoundPlus,
 } from "lucide-react";
 import { useEffect, useState } from "react";
+import authBrand from "../assets/auth-brand.webp";
 import { Link, useLocation, useNavigate } from "react-router-dom";
+import AuthBrandPanel from "../components/AuthBrandPanel";
+import CodeInput from "../components/CodeInput";
 import Logo from "../components/Logo";
 import ThemeToggle from "../components/ThemeToggle";
-import { Button, Input } from "../components/ui";
+import { Button, Card, Input } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { api, destinationFor } from "../lib/api";
@@ -20,8 +23,35 @@ const MODES = [
   { id: "branch", label: "Branch", icon: Store },
 ];
 
+const MODE_META = {
+  employee: {
+    title: "Welcome back",
+    sub: "Sign in with your 6-digit code and password.",
+  },
+  branch: {
+    title: "Branch sign in",
+    sub: "Sign in to a branch point of sale.",
+  },
+};
+
 const selectCls =
-  "w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-900 shadow-sm transition-all hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-4 focus:ring-indigo-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:hover:border-white/20 dark:focus:border-indigo-400";
+  "w-full appearance-none rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 pr-10 text-sm font-medium text-slate-900 shadow-sm transition-all hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-4 focus:ring-indigo-500/15 disabled:opacity-60 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:hover:border-white/20 dark:focus:border-indigo-400";
+
+function SheenButton({ loading, children, ...props }) {
+  return (
+    <Button
+      type="submit"
+      size="lg"
+      loading={loading}
+      className="group relative w-full overflow-hidden"
+      {...props}
+    >
+      <span className="pointer-events-none absolute inset-y-0 left-0 w-1/3 animate-sheen bg-gradient-to-r from-transparent via-white/30 to-transparent" />
+      {children}
+      <ArrowRight className="h-4 w-4 transition-transform duration-300 group-hover:translate-x-1" />
+    </Button>
+  );
+}
 
 export default function Login() {
   const { login } = useAuth();
@@ -34,6 +64,7 @@ export default function Login() {
   const [branches, setBranches] = useState(null);
   const [branchesError, setBranchesError] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [shake, setShake] = useState(0);
 
   useEffect(() => {
     if (mode !== "branch" || branches !== null) return;
@@ -46,8 +77,7 @@ export default function Login() {
     };
   }, [mode, branches]);
 
-  const set = (k) => (e) =>
-    setForm((f) => ({ ...f, [k]: e.target.value.replace(/\D/g, "").slice(0, 6) }));
+  const set = (k) => (v) => setForm((f) => ({ ...f, [k]: v }));
 
   const setBranchField = (k) => (e) =>
     setBranch((f) => ({ ...f, [k]: e.target.value }));
@@ -61,6 +91,7 @@ export default function Login() {
       navigate(dest, { replace: true });
     } catch (err) {
       toast.error(err.message);
+      setShake((n) => n + 1);
     } finally {
       setLoading(false);
     }
@@ -83,73 +114,46 @@ export default function Login() {
       navigate(`/branch/${data.branch.id}`, { replace: true });
     } catch (err) {
       toast.error(err.message);
+      setShake((n) => n + 1);
     } finally {
       setLoading(false);
     }
   };
 
+  const meta = MODE_META[mode];
+
   return (
     <div className="flex min-h-screen">
       {/* Brand panel — desktop */}
-      <div className="relative hidden w-1/2 flex-col justify-between overflow-hidden bg-slate-950 p-12 text-white lg:flex">
-        <div className="pointer-events-none absolute inset-0">
-          <div className="absolute inset-0 bg-gradient-to-br from-indigo-950/80 via-slate-950 to-violet-950/80" />
-          <div className="absolute inset-0 bg-dots opacity-25" />
-          <div className="absolute -right-24 -top-24 h-96 w-96 animate-drift rounded-full bg-indigo-500/25 blur-3xl" />
-          <div className="absolute -bottom-32 -left-16 h-96 w-96 animate-drift-slow rounded-full bg-fuchsia-500/20 blur-3xl" />
-        </div>
-
-        <Logo dark />
-
-        <div className="relative">
-          <h2 className="max-w-md font-display text-3xl font-bold leading-tight xl:text-4xl">
-            Your books, balanced and{" "}
-            <span className="text-gradient">always within reach</span>.
-          </h2>
-          <ul className="mt-8 space-y-4 text-slate-300">
-            {[
-              "Secure 6-digit code sign-in",
-              "Role-based dashboards for your team",
-              "Real-time ledger & reports",
-            ].map((t) => (
-              <li key={t} className="flex items-center gap-3 text-sm">
-                <ShieldCheck className="h-5 w-5 shrink-0 text-emerald-400" />
-                {t}
-              </li>
-            ))}
-          </ul>
-
-          {/* Floating glass stat chips */}
-          <div className="mt-12 flex flex-wrap gap-3">
-            <div className="flex animate-float items-center gap-2.5 rounded-2xl border border-white/10 bg-white/5 px-4 py-3 backdrop-blur-md">
-              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-emerald-500 to-teal-600">
-                <TrendingUp className="h-4 w-4" />
-              </span>
-              <div>
-                <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">This month</p>
-                <p className="font-display text-sm font-bold text-emerald-400">+18.2% net</p>
-              </div>
-            </div>
-            <div className="flex animate-float-slow items-center gap-2.5 rounded-2xl border border-white/10 bg-white/5 px-4 py-3 backdrop-blur-md">
-              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-500 to-violet-600">
-                <CheckCircle2 className="h-4 w-4" />
-              </span>
-              <div>
-                <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Ledger</p>
-                <p className="font-display text-sm font-bold">Fully synced</p>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <p className="relative text-sm text-slate-500">
-          © {new Date().getFullYear()} My Accountant
-        </p>
-      </div>
+      <AuthBrandPanel image={authBrand}>
+        <h2 className="max-w-md animate-fade-up font-display text-3xl font-bold leading-tight [animation-delay:80ms] xl:text-4xl">
+          Your books, balanced and{" "}
+          <span className="text-gradient">always within reach</span>.
+        </h2>
+        <ul className="mt-8 space-y-4 text-slate-300">
+          {[
+            "Secure 6-digit code sign-in",
+            "Role-based dashboards for your team",
+            "Real-time ledger & reports",
+          ].map((t, i) => (
+            <li
+              key={t}
+              className="flex animate-fade-up items-center gap-3 text-sm"
+              style={{ animationDelay: `${160 + i * 90}ms` }}
+            >
+              <ShieldCheck className="h-5 w-5 shrink-0 text-emerald-400" />
+              {t}
+            </li>
+          ))}
+        </ul>
+      </AuthBrandPanel>
 
       {/* Form */}
       <div className="relative flex flex-1 flex-col px-4 py-6 sm:px-10">
-        <div className="pointer-events-none absolute inset-0 -z-10 bg-grid opacity-60 [mask-image:radial-gradient(ellipse_70%_60%_at_50%_0%,black,transparent)] lg:hidden" />
+        <div className="pointer-events-none absolute inset-0 -z-10">
+          <div className="absolute inset-0 bg-grid opacity-60 [mask-image:radial-gradient(ellipse_70%_60%_at_50%_0%,black,transparent)] lg:hidden" />
+          <div className="absolute -top-20 right-[15%] h-64 w-64 animate-drift rounded-full bg-indigo-400/15 blur-3xl lg:hidden dark:bg-indigo-500/10" />
+        </div>
         <div className="flex items-center justify-between">
           <span className="lg:hidden"><Logo /></span>
           <span className="hidden lg:block" />
@@ -157,135 +161,154 @@ export default function Login() {
         </div>
 
         <div className="mx-auto flex w-full max-w-md flex-1 animate-fade-up flex-col justify-center py-10">
+          <Card className="p-6 shadow-xl shadow-slate-900/[0.06] sm:p-8 dark:shadow-none">
           <div className="mb-8">
-            <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-lg shadow-indigo-600/30">
-              {mode === "employee" ? (
-                <LockKeyhole className="h-6 w-6" />
-              ) : (
-                <Store className="h-6 w-6" />
-              )}
+            <div className="relative mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-lg shadow-indigo-600/30">
+              <span className="absolute inset-0 animate-pulse-ring rounded-2xl bg-violet-500/40" />
+              <span key={mode} className="relative animate-icon-swap">
+                {mode === "employee" ? (
+                  <KeyRound className="h-6 w-6 animate-icon-sway" />
+                ) : (
+                  <Store className="h-6 w-6" />
+                )}
+              </span>
             </div>
             <h1 className="font-display text-2xl font-bold tracking-tight sm:text-3xl">
-              Welcome back
+              {meta.title}
             </h1>
             <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">
-              {mode === "employee"
-                ? "Sign in with your 6-digit code and password."
-                : "Sign in to a branch point of sale."}
+              {meta.sub}
             </p>
           </div>
 
-          {/* Mode tabs */}
-          <div className="mb-6 flex rounded-xl bg-slate-100 p-1 dark:bg-white/5">
+          {/* Mode tabs — sliding pill */}
+          <div className="relative mb-6 flex rounded-xl bg-slate-100 p-1 dark:bg-white/5">
+            <span
+              className="absolute inset-y-1 left-1 w-[calc(50%-0.25rem)] rounded-lg bg-white shadow-sm transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] dark:bg-white/10"
+              style={{
+                transform:
+                  mode === "employee" ? "translateX(0)" : "translateX(100%)",
+              }}
+            />
             {MODES.map(({ id, label, icon: Icon }) => (
               <button
                 key={id}
                 type="button"
                 onClick={() => setMode(id)}
-                className={`flex flex-1 items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold transition-all ${
+                className={`relative z-10 flex flex-1 items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold transition-colors duration-300 ${
                   mode === id
-                    ? "bg-white text-slate-900 shadow-sm dark:bg-white/10 dark:text-white"
+                    ? "text-slate-900 dark:text-white"
                     : "text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
                 }`}
               >
-                <Icon className="h-4 w-4" />
+                <Icon
+                  className={`h-4 w-4 transition-transform duration-300 ${
+                    mode === id ? "scale-110" : ""
+                  }`}
+                />
                 {label}
               </button>
             ))}
           </div>
 
-          {mode === "employee" ? (
-            <form onSubmit={submit} className="space-y-5">
-              <Input
-                label="6-digit login code"
-                name="login_code"
-                placeholder="e.g. 123456"
-                inputMode="numeric"
-                autoComplete="username"
-                maxLength={6}
-                required
-                value={form.login_code}
-                onChange={set("login_code")}
-                className="tracking-[0.3em] font-mono"
-              />
-              <Input
-                label="6-digit password"
-                name="password"
-                type="password"
-                placeholder="••••••"
-                inputMode="numeric"
-                autoComplete="current-password"
-                maxLength={6}
-                required
-                value={form.password}
-                onChange={set("password")}
-                className="tracking-[0.3em] font-mono"
-              />
-              <Button type="submit" size="lg" loading={loading} className="w-full">
-                Sign in
-              </Button>
-            </form>
-          ) : (
-            <form onSubmit={submitBranch} className="space-y-5">
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="branch_id"
-                  className="block text-sm font-semibold text-slate-700 dark:text-slate-300"
-                >
-                  Branch
-                </label>
-                <select
-                  id="branch_id"
-                  name="branch_id"
+          <div key={`${mode}-${shake}`} className={shake ? "animate-shake" : ""}>
+            {mode === "employee" ? (
+              <form onSubmit={submit} className="space-y-5">
+                <CodeInput
+                  label="6-digit login code"
+                  name="login_code"
+                  autoComplete="username"
+                  autoFocus
                   required
-                  value={branch.id}
-                  onChange={setBranchField("id")}
-                  disabled={branches === null}
-                  className={selectCls}
-                >
-                  <option value="" disabled>
-                    {branches === null
-                      ? branchesError ?? "Loading branches…"
-                      : branches.length === 0
-                        ? "No branches registered"
-                        : "Select a branch"}
-                  </option>
-                  {(branches ?? []).map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.name} — {b.location}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <Input
-                label="Branch password"
-                name="branch_password"
-                type="password"
-                placeholder="••••••"
-                autoComplete="current-password"
-                required
-                value={branch.password}
-                onChange={setBranchField("password")}
-              />
-              <Button type="submit" size="lg" loading={loading} className="w-full">
-                <Store className="h-4 w-4" />
-                Open branch POS
-              </Button>
-            </form>
-          )}
+                  value={form.login_code}
+                  onChange={set("login_code")}
+                />
+                <CodeInput
+                  label="6-digit password"
+                  name="password"
+                  masked
+                  autoComplete="current-password"
+                  required
+                  value={form.password}
+                  onChange={set("password")}
+                />
+                <SheenButton loading={loading}>Sign in</SheenButton>
+              </form>
+            ) : (
+              <form onSubmit={submitBranch} className="space-y-5">
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="branch_id"
+                    className="block text-sm font-semibold text-slate-700 dark:text-slate-300"
+                  >
+                    Branch
+                  </label>
+                  <div className="relative">
+                    <select
+                      id="branch_id"
+                      name="branch_id"
+                      required
+                      value={branch.id}
+                      onChange={setBranchField("id")}
+                      disabled={branches === null}
+                      className={selectCls}
+                    >
+                      <option value="" disabled>
+                        {branches === null
+                          ? branchesError ?? "Loading branches…"
+                          : branches.length === 0
+                            ? "No branches registered"
+                            : "Select a branch"}
+                      </option>
+                      {(branches ?? []).map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name} — {b.location}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown className="pointer-events-none absolute right-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  </div>
+                </div>
+                <Input
+                  label="Branch password"
+                  name="branch_password"
+                  type="password"
+                  placeholder="••••••"
+                  autoComplete="current-password"
+                  required
+                  value={branch.password}
+                  onChange={setBranchField("password")}
+                />
+                <SheenButton loading={loading}>
+                  <Store className="h-4 w-4" />
+                  Open branch POS
+                </SheenButton>
+              </form>
+            )}
+          </div>
 
-          {mode === "employee" && (
-            <p className="mt-8 text-center text-sm text-slate-500 dark:text-slate-400">
-              Don&apos;t have an account?{" "}
-              <Link to="/signup" className="font-semibold text-indigo-600 hover:underline dark:text-indigo-400">
-                Sign up
-              </Link>
-            </p>
-          )}
-          <p className="mt-3 text-center text-sm">
-            <Link to="/" className="text-slate-400 transition-colors hover:text-slate-600 dark:hover:text-slate-300">
-              ← Back to home
+          {/* Employee signup CTA */}
+          <div className="mt-8 animate-fade-up [animation-delay:200ms]">
+            <div className="flex items-center gap-3">
+              <span className="h-px flex-1 bg-slate-200 dark:bg-white/10" />
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                New to the team?
+              </span>
+              <span className="h-px flex-1 bg-slate-200 dark:bg-white/10" />
+            </div>
+            <Link
+              to="/signup"
+              className="group mt-4 flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-indigo-300 bg-indigo-50/50 px-4 py-3 text-sm font-semibold text-indigo-600 transition-all hover:border-indigo-400 hover:bg-indigo-50 hover:shadow-md hover:shadow-indigo-600/10 dark:border-indigo-400/40 dark:bg-indigo-500/10 dark:text-indigo-300 dark:hover:border-indigo-400/70 dark:hover:bg-indigo-500/15"
+            >
+              <UserRoundPlus className="h-4 w-4 transition-transform duration-300 group-hover:scale-110" />
+              Employee sign up
+              <ArrowRight className="h-4 w-4 transition-transform duration-300 group-hover:translate-x-1" />
             </Link>
+          </div>
+          </Card>
+          <p className="mt-6 flex items-center justify-center gap-1.5 text-xs text-slate-400 dark:text-slate-500">
+            <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
+            Secured sign-in for employees and branch tills
           </p>
         </div>
       </div>

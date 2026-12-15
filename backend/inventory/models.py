@@ -69,6 +69,10 @@ class StoreItem(models.Model):
 
     class Meta:
         ordering = ["category__name", "name"]
+        indexes = [
+            # The POS item grid filter (polled by every open till).
+            models.Index(fields=["section", "for_sale", "is_suspended"]),
+        ]
 
     def __str__(self):
         return f"{self.name} ({self.get_section_display()})"
@@ -210,8 +214,37 @@ class StockMovement(models.Model):
     edited_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
+    # Reason prefixes stamped automatically by the POS lifecycle — sale
+    # stock-outs ("POS <kind> <receipt>") and receipt-cancellation
+    # reversals ("CANCELLED <receipt>"). These are receipt records.
+    SYSTEM_REASON_PREFIXES = ("POS ", "CANCELLED ")
+
+    @property
+    def is_system(self):
+        """Auto-recorded by a sale or receipt cancellation — the row
+        belongs to its receipt and must not be edited by hand."""
+        return self.reason.startswith(self.SYSTEM_REASON_PREFIXES)
+
+    @property
+    def type(self):
+        """Report category: sale-generated stock-outs report as SALE,
+        cancellation reversals as RETURN, manual rows as their kind."""
+        if self.reason.startswith("POS "):
+            return "SALE"
+        if self.reason.startswith("CANCELLED "):
+            return "RETURN"
+        return self.kind
+
     class Meta:
         ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["-created_at"]),
+            # Per-item/kind lookups — sale-cancel stock restores +
+            # movement history.
+            models.Index(fields=["item", "kind"]),
+            # Supplier account deliveries.
+            models.Index(fields=["supplier", "-created_at"]),
+        ]
 
     def __str__(self):
         return f"{self.get_kind_display()} · {self.item.name} x {self.qty}"
@@ -284,6 +317,9 @@ class Requisition(models.Model):
 
     class Meta:
         ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["-created_at"]),
+        ]
 
     def __str__(self):
         return f"REQ-{self.pk:04d}"
@@ -347,6 +383,11 @@ class StoreRequest(models.Model):
 
     class Meta:
         ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["-created_at"]),
+            # The pending-requests poll on every store-management session.
+            models.Index(fields=["status", "-created_at"]),
+        ]
 
     def __str__(self):
         return f"STR-{self.pk:04d}"
@@ -446,6 +487,9 @@ class StockTake(models.Model):
 
     class Meta:
         ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["-created_at"]),
+        ]
 
     def __str__(self):
         return f"{self.item.name} · counted {self.physical_qty}"

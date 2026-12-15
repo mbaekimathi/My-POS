@@ -83,6 +83,7 @@ export default function Receipts() {
     setLoading(true);
     try {
       const params = withRange(range);
+      params.set("summary", "1");
       if (branch) params.set("branch", branch);
       if (kind) params.set("kind", kind);
       const qs = params.toString();

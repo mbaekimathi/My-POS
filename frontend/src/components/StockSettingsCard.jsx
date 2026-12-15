@@ -1,4 +1,4 @@
-import { Loader2, Settings2 } from "lucide-react";
+import { Loader2, Settings2, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useToast } from "../context/ToastContext";
 import { api } from "../lib/api";
@@ -18,7 +18,11 @@ const MODE_STYLES = {
   OFF: "bg-gradient-to-r from-slate-500 to-slate-600 text-white shadow-md shadow-slate-600/30",
 };
 
-export default function StockSettingsCard({ section, readOnly = false }) {
+export default function StockSettingsCard({
+  section,
+  readOnly = false,
+  onClose,
+}) {
   const toast = useToast();
   const sectionName = section === "SHELF" ? "Shelf" : "Counter";
   const [settings, setSettings] = useState(null);
@@ -67,14 +71,26 @@ export default function StockSettingsCard({ section, readOnly = false }) {
 
   return (
     <Card className="overflow-hidden">
-      <div className="flex flex-wrap items-center gap-3 border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
-        <div className="flex items-center gap-2.5">
-          <Settings2 className="h-4.5 w-4.5 text-indigo-600 dark:text-indigo-400" />
-          <h3 className="font-display font-semibold">
-            {sectionName} Stock Settings
-          </h3>
+      <div className="border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <Settings2 className="h-4.5 w-4.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
+            <h3 className="truncate font-display font-semibold">
+              {sectionName} Stock Settings
+            </h3>
+          </div>
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="shrink-0 rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-white/10"
+              aria-label="Close"
+            >
+              <X className="h-4.5 w-4.5" />
+            </button>
+          )}
         </div>
-        <p className="w-full text-xs text-slate-400 sm:w-auto sm:flex-1 sm:text-right">
+        <p className="mt-1 text-xs text-slate-400">
           {readOnly
             ? "Read-only — only company staff can edit."
             : "Required collects the detail, Optional shows it without forcing it, Off hides it."}

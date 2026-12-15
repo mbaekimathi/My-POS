@@ -126,11 +126,17 @@ Branch-token endpoints (all under
 `/api/branches/<id>/`, same `IsBranchToken` auth as items):
 
 - `GET clients/?q=` — live client suggestions (name/phone icontains).
-- `POST verify-code/` — `{code}` → `{name}` for the live signature check.
+- `POST verify-code/` — `{code}` → `{name, accountant}` for the live
+  signature check.
 - `GET|POST sales/` — paged sale list (filters: `?kind=`, `?date=YYYY-MM-DD`,
   `?q=` client name/phone or receipt number digits, `?offset=`; page size 100)
   / complete a sale.
   Body: `{kind, code, client:{id?|name,phone}|null, lines:[{item,qty,serials[]}]}`.
+  `payments[]` may only be recorded when the signature code belongs to an
+  accountant (`User.is_accountant` — COMPANY_ACCOUNTANT/BRANCH_ACCOUNTANT);
+  `SaleCreateSerializer.validate` rejects them otherwise, and the POS
+  blocks completion + tells a verified non-accountant to untick
+  "Add payment" or use an accountant's code.
 - `POST sales/<sale_id>/cancel/` — `{code}` verifies an approved user's
   6-digit code (`user_from_code`) then cancels (never deletes) the receipt
   via the shared `_cancel_sale()` helper — same stock restore as the
@@ -168,9 +174,16 @@ show_location/contact/email/served_by + `copies` {customer/cashier/
 staff — staff copy is smaller, items-only, no amounts} + `qr_enabled` +
 `website` (QR on the receipt opens the company website) +
 `barcode_enabled`), `nav` (`my_branches`/`receipts`),
-`cart` (`show_stock`/`confirm_clear`), `printer` (`enabled`,
+`cart` (`show_stock`/`confirm_clear`/`show_payment`/`show_client`/
+`kinds` — which SALE/CREDIT/QUOTATION/GIFT buttons the checkout
+offers; the client block still shows whenever the selected kind
+requires it, and `pos.default_kind` snaps to an enabled kind), `printer` (`enabled`,
 `connection` usb/wifi/bluetooth — usb is the default, `printers`
-per-connection saved default, `auto_connect`, `paper` 58/80). The
+per-connection saved default, `auto_connect`, `paper` 58/80), `company` (name/tagline/address/
+phone/email/kra_pin/website — the letterhead printed on every PDF
+report; edited from the defaults modal's "Company details" section —
+branch mode strips `company` from `cfg` so a branch save can't pin a
+stale copy over the shared one). The
 sidebar "POS Settings" entry
 (`footerNav` on `DashboardLayout`, above Sign Out) opens
 `components/PosSettingsModal.jsx` — an 8-section grouped modal (Branch:
@@ -193,28 +206,40 @@ fails returns false so callers fall back to `window.print()`.
 
 **Receipt copies + codes**: `receiptCopiesOf(rc)` (`lib/posSettings.js`)
 returns the enabled copies (`RECEIPT_COPIES` order) — `ReceiptModal`
-renders each inside `#pos-receipt` separated by a dashed rule (staff
-copy `zoom:0.8`, amounts stripped); `printSaleTicket` sends one ticket
-per copy (`buildTicket` `opts.label`/`opts.minimal`). The website QR
-uses `qrcode.react` (`QRCodeSVG`) on screen and native ESC/POS `GS ( k`
+renders each inside `#pos-receipt` in `.receipt-copy` wrappers
+separated by a dashed rule (staff copy `zoom:0.8`, amounts stripped);
+`printSaleTicket` sends one ticket per copy (`buildTicket`
+`opts.label`/`opts.minimal`), each ending in a **full cut** (`GS V 0`)
+so copies detach. The browser-print path (`printReceipt`) gives each
+`.receipt-copy` its own named `@page` sized to its real height +
+`break-before: page`, so driver printers cut between copies too.
+`ReceiptModal` closes itself once printing finishes (`printAndClose` —
+auto-print and the Print button both). The website QR uses
+`qrcode.react` (`QRCodeSVG`) on screen and native ESC/POS `GS ( k`
 on thermal (`qrChunks` in `printer.js`).
 
 **Verification barcode**: `SaleSerializer.verification_code` is a
 ~39-char base32 encrypted token (`branches/receipt_security.py` —
 payload sale id + created epoch + served_by id, XOR keystream + HMAC
-tag keyed off `SECRET_KEY`; only this system can decrypt it).
-`ReceiptModal` draws it as a real Code 128-B (`lib/barcode.js` +
-`components/Barcode.jsx`, flex-cell module widths) with a "SCAN TO
-CONFIRM" caption when `receipt.barcode_enabled`; thermal tickets print
-it as a QR instead (a 39-char linear code won't fit 80 mm).
+tag keyed off `SECRET_KEY`; only this system can decrypt it). When
+`receipt.barcode_enabled`, the receipt shows **no** No/Date rows and
+prints the code as a **QR of `{origin}/verify/<code>`** (`QRCodeSVG`
+on screen, `qrChunks` on thermal — a URL can't fit a linear barcode);
+`ReceiptDetailModal` does the same (Code 128 `Barcode` fallback when
+no verification_code). `/verify/:code` (`pages/VerifyReceipt.jsx`,
+inside `RequireAuth` → /login and back) posts the code to
+`POST /api/receipts/lookup/` (`ReceiptLookupView`, `IsAuthenticated` —
+any staff session, branch-scoped, **view-only**: no confirm stamp) and
+renders the receipt via `ReceiptModal`. `verify_receipt_token`
+normalizes scanned input — last URL path segment, query/hash stripped
+— so wedge scanners typing the printed URL still hit scan-confirm:
 `POST /api/receipts/scan-confirm/` (`ReceiptScanConfirmView`,
 `SectionAccess("accounts")`) decrypts a scanned `{code}` and stamps
 `Sale.confirmed_at`/`confirmed_by` (`is_confirmed` on the serializer,
 migration `0012`); the "Scan to confirm" button on
 `/{role}/accounts/receipts` opens `components/ScanConfirmModal.jsx` —
 a scanner acts as a keyboard (Enter submits); success opens the receipt
-detail. `ReceiptDetailModal`'s barcode is now the same real Code 128 of
-`verification_code`. `payment_methods` scopes every payment-channel picker: the
+detail. `payment_methods` scopes every payment-channel picker: the
 POS checkout select (`BranchDashboard`), the payment tiles + split rows in
 `ReceiptDetailModal` (branch fetched staff-side there), the `ModeSelect`
 in `ExpenseModal`/`PrepaymentModal`/`DrawingModal` and the float channels
@@ -427,6 +452,33 @@ with the items and gates each field (`show*`/`required`);
 
 ### PDF reports — share / download / print / open
 
+Every PDF is built by reportlab in `inventory/pdf.py`. Reports share a
+theme engine (`THEMES` + `_mk_theme`) — each report family has its own
+colour identity + monogram mark (requisition doc = indigo "RQ",
+requisitions list = violet, purchases = amber/procurement "PU",
+suppliers = blue "SA", stock movements = cyan "SM", daily = emerald/
+finance "DR"). Page chrome is drawn on the canvas, not in the story:
+`_draw_masthead` paints a full-bleed dark-ink band (monogram tile, big
+title, tinted subtitle, theme accent strip, white REPORT/status pill —
+`right={"big", "pill", "pill_color"}` for the REQ number + status),
+`_draw_running_header` paints the slim page-2+ header, and `_draw_edge`
+the left page-edge spine; `_draw_footer` adds the chip + page numbers.
+Under the page-1 masthead, `_draw_letterhead` prints the company
+letterhead strip (name + tagline/address left, phone · email · PIN ·
+website right) from `pos_defaults().company` — the global `company`
+group in `PosDefaultSettings.data` (edited in `PosSettingsModal`
+defaults mode); `_frames_and_chrome` fetches it once, lowers the
+first-page frame past the strip, and `_draw_footer` centres the company
+name.
+`_themed_doc` (BaseDocTemplate + two PageTemplates, `chrome=` off for
+the signed requisition whose canvas draws it all) wires this up; stories
+start with `NextPageTemplate("later")`. `_meta_strip` renders rounded
+KPI stat cards, `_report_table` the themed data table (deep header,
+Paragraph headers so long labels wrap), `_section_heading` the accent-
+bar section titles. To add a report: pick a theme key (or add one to
+`THEMES`) and call `_generate_report(..., theme)`; the daily report
+passes its theme through `section()`/`_report_table` calls.
+
 `lib/pdf.js` (`openPdf`/`downloadPdf`/`printPdf`/`sharePdf`, all on
 `apiBlob`) backs the Open/Share/Download/Print buttons on `PdfReport`
 (Stock Movement + Purchase reports), `RequisitionsReport` and
@@ -442,7 +494,10 @@ file-share → text-share → clipboard (with an `execCommand` fallback) →
 download; `printPdf` prints through a hidden iframe (`afterprint` or a
 120 s timeout cleans it up) and uses the native share sheet on
 iOS/Android. Pass a `filename` to `openPdf`/`printPdf` so the download
-fallback has a name.
+fallback has a name. Backend `_pdf_response` must stay a plain
+`HttpResponse` — NOT `FileResponse`: LiteSpeed's `wsgi.file_wrapper`
+calls `fileno()` on the stream, `BytesIO` has none, and the connection
+dies mid-response → the browser reports "Cannot reach the server".
 
 ### Accounts — expenses, prepayments, till, daily reports
 
@@ -459,9 +514,24 @@ Till: `TillSession` (branch FK nullable, `floats` JSON `{MODE: amount}`,
 JSON captured at close, `variance` property = counted − expected,
 `is_open`, opened/closed by+at — one open session per branch incl.
 NULL/general) and
-`TillDrawing` (kind BANKING/OWNER_DRAWING, `mode`, `amount`,
-`transaction_cost`; `total_deducted` = amount + cost). Endpoints:
-`GET|POST /api/till/sessions/` (`?branch=`, `?open=1`),
+`TillDrawing` (kind BANKING/OWNER_DRAWING, `mode`, `splits` JSON
+`{MODE: amount}` spreading the drawing across channels — empty on
+unsplit rows, `amount`, `transaction_cost`, `cost_mode` = channel the
+fee left; `total_deducted` = amount + cost, `channel_amounts` =
+per-channel totals incl. the fee — the banking row in till/report
+money flow iterates it, so a split drawing shows one transaction per
+channel). The `DrawingModal` Channel select offers "Multiple
+channels" → per-channel amount grid (must total the amount; when a
+transaction cost is set a "Charge fee to" select picks its channel). Endpoints:
+`GET|POST /api/till/sessions/` (`?branch=`, `?open=1`; list rows carry
+`opening_variance` = the session's opening float minus the previous
+same-branch till's closing balance — counted amounts when recorded,
+else expected — via `_previous_session()`/`_closing_balance()`),
+`POST` accepts optional `variance_reason` (audit note stored on the
+session when the open float doesn't match the last close),
+`GET /api/till/last/` (`?branch=`, omit for the general till) returns
+`{found, closed_at, closing_balance, variance}` for the most recent
+closed till — the open modal's starting-variance check,
 `POST /api/till/sessions/<id>/close/` (optional `{counts:{MODE: amt}}`),
 `GET|POST /api/till/drawings/`,
 `GET /api/till/sessions/<id>/` — session detail: its money-flow `rows`
@@ -470,7 +540,8 @@ issued in-window] / pending_collected [payments on older pending
 receipts] / credits / prepayments / returns / expenses / banking /
 expected), `info` (no-money issued values: sales_all [SALE+CREDIT+GIFT],
 credits_sold, pending_receipts [outstanding], gifts), plus a
-chronological `transactions` list (type/ref/detail/mode/signed amount).
+chronological `transactions` list (type/ref/detail/mode/signed amount),
+plus `opening_variance` vs the previous same-branch close.
 
 **Floating receipts**: a session's coverage window starts where the
 previous till for the same branch closed (`_session_window_start()`) —
@@ -519,9 +590,19 @@ matrix + itemized sections). "Till" → `/{role}/accounts/till`
 (`AccountsTill` — sessions table: branch/opened/closed/employee/
 variance/status; clicking a row goes to `/{role}/accounts/till/<id>`
 (`AccountsTillSession`: session's money flow + counted/variance rows +
-transactions). "Open new till" → `TillOpenModal` (per-channel floats);
+transactions). "Open new till" → `TillOpenModal` (per-channel floats; when a previous
+close exists for the branch it live-shows the starting variance and
+blocks submit behind a confirm step — proceed/go-back + optional
+variance reason saved on the session). The sessions table shows the
+per-row `opening_variance` column, and `AccountsTillSession` shows the
+opening variance + reason in its header meta.
 "Close till" → `TillCloseModal` (per-channel counted amounts prefilled
-with expected → variance). The entry modals (`ExpenseModal` /
+with expected → variance). On a successful close the modal stays open on
+a success step (recorded variance + a "Print daily report" button that
+`printPdf`s `/api/reports/daily/<closed-day>/pdf/` scoped to the till's
+branch); closed sessions also get a persistent "Print report" header
+button on `AccountsTillSession` targeting the same endpoint for the
+`closed_at` day. The entry modals (`ExpenseModal` /
 `PrepaymentModal` / `DrawingModal`) are reachable ONLY from the till
 session page sidebar — `tillActionsNav({onExpense, onPrepayment,
 onDrawing, locked})` (`locked` greys + disables them with a lock icon on
@@ -576,8 +657,11 @@ the SW and captures `beforeinstallprompt`. `lib/pwa.js` exposes
 3-day snooze and re-shows the banner via `INSTALL_BANNER_EVENT`).
 `components/InstallAppPrompt.jsx` is the global "Install My
 Accountant" bottom banner (mounted in `main.jsx`): native
-`beforeinstallprompt` on Chromium, Share → Add to Home Screen
-instructions on iOS; dismissing snoozes for 3 days
+`beforeinstallprompt`/`navigator.install()` on Chromium ("Install
+now"), Share → Add to Home Screen instructions on iOS, File → Add to
+Dock on macOS Safari, a "use Chrome/Edge" note on Firefox (no install
+support), generic menu instructions elsewhere; dismissing snoozes for
+3 days
 (`ma_install_snooze_until`). `DashboardLayout` adds an "Install App"
 sidebar entry (above Sign Out) while the app isn't installed.
 Bump the `VERSION` const in `sw.js` when changing precached assets.
@@ -594,3 +678,54 @@ Bump the `VERSION` const in `sw.js` when changing precached assets.
   single worker's connection alive; `DB_CONN_MAX_AGE` env overrides it.)
 - Frontend: `npm run dev -- --host 127.0.0.1` in `frontend/`
 - Verify: `npx vite build` in `frontend/`
+
+## Performance / concurrency notes (Dec 2025 pass)
+
+- **Date filters**: `filter_date_range()` (`accounts/utils.py`) and the
+  analytics `window()` apply `field__gte day_start`/`__lte day_end`
+  datetime bounds — NEVER revert to `field__date` lookups: they wrap the
+  column in DATE() and defeat the `created_at` indexes.
+- **Indexes**: `created_at`/`opened_at`/`closed_at` + a few composites
+  (`Sale(branch,-created_at)`, `StockMovement(item,kind)`,
+  `StoreItem(section,for_sale,is_suspended)`,
+  `StoreRequest(status,-created_at)`) — migrations
+  `branches/0016` + `inventory/0020`.
+- **Receipts list**: `GET /api/receipts/?summary=1` returns slim rows
+  (`SaleSummarySerializer`, `paid` annotated — no nested
+  lines/payments/verification code). `?offset=` pages past the 300 cap.
+  `ReceiptDetailModal` refetches `/receipts/<id>/` on open, so rows
+  don't need the full payload.
+- **Concurrent POS sales**: `SaleCreateSerializer.create()` locks the
+  line items with `select_for_update().order_by("pk")` and re-validates
+  stock/serials under the lock (validate() reads are unlocked).
+  `_cancel_sale()` is `@transaction.atomic` itself and re-checks
+  `is_cancelled` under a row lock — retries need a fresh txn, so don't
+  move atomicity back to the views. `retry_on_db_lock()` wraps
+  save/cancel calls: sqlite deployments serialise writers and can raise
+  "database is locked" on txn upgrades — retried with backoff; a no-op
+  on MySQL. Verified: 15 concurrent sales on stock=10 → 10×201 + 5×400,
+  stock ends exactly 0.
+- **Throttling**: `ScopedRateThrottle` via `throttle_scope` on
+  `LoginView`/`SignupView` (`login`/`signup` 10/min),
+  `BranchSignInView`/`BranchLoginView` (`branch_signin` 20/min),
+  `BranchVerifyCodeView` (`verify_code` 60/min). Rates in
+  `REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]`; locmem cache = per-process.
+- **Gzip**: `GZipMiddleware` is first in MIDDLEWARE — big JSON lists
+  (receipts, analytics) compress ~10x.
+- **Migrations must stay portable**: `accounts/0006` converts to MySQL
+  ENUM via `RunPython` that no-ops off MySQL — don't use raw `RunSQL`
+  with MySQL-only syntax or sqlite test/dev DBs break.
+- **Stress harness**: `backend/stress_seed.py` + `backend/stress_test.py`
+  — seed a scratch DB (`SQLITE_PATH=...db_stress.sqlite3 migrate`,
+  `stress_seed.py`), serve with waitress on :8010, then
+  `stress_test.py --sessions N --duration S`.
+- **Frontend**: `App.jsx` lazy-loads every page except Login /
+  DashboardRedirect / RoleDashboard (entry path) — keep new pages lazy
+  the same way (`React.lazy` + the `<Suspense>` wrapper around Routes).
+  `vite.config.js` manualChunks splits `node_modules` into `vendor.js`.
+  First paint ≈130KB gz (was ~1MB eager bundle). Polls: POS items every
+  10s and store-requests every 15s both skip while `document.hidden` and
+  never overlap (in-flight guard) — keep that pattern for new pollers.
+  `api()`/`apiBlob()` share a single in-flight token refresh.
+- **Prod ceiling**: one Python worker ≈10 req/s (GIL + serializer CPU
+  cost) — deploy with `--workers 4`+ on MySQL; see DEPLOYMENT.md.

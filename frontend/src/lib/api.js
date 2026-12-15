@@ -56,22 +56,39 @@ function firstError(data, status) {
   return `${key.replaceAll("_", " ")}: ${Array.isArray(v) ? v[0] : v}`;
 }
 
+// Shared token-refresh — when a page fires several requests at once and
+// the access token is expired, every request would otherwise POST its
+// own refresh. One in-flight refresh serves them all.
+let refreshPromise = null;
+function refreshAccess() {
+  if (!refreshPromise) {
+    refreshPromise = raw("/auth/token/refresh/", {
+      method: "POST",
+      body: { refresh: tokens.refresh },
+      auth: false,
+    })
+      .then((r) => {
+        if (!r.res.ok) {
+          tokens.clear();
+          return false;
+        }
+        tokens.set({ access: r.data.access });
+        return true;
+      })
+      .finally(() => {
+        refreshPromise = null;
+      });
+  }
+  return refreshPromise;
+}
+
 export async function apiBlob(path) {
   const fetchWithAuth = async () => {
     const res = await doFetch(path, {
       headers: tokens.access ? { Authorization: `Bearer ${tokens.access}` } : {},
     });
     if (res.status === 401 && tokens.refresh) {
-      const r = await raw("/auth/token/refresh/", {
-        method: "POST",
-        body: { refresh: tokens.refresh },
-        auth: false,
-      });
-      if (r.res.ok) {
-        tokens.set({ access: r.data.access });
-        return fetchWithAuth();
-      }
-      tokens.clear();
+      if (await refreshAccess()) return fetchWithAuth();
     }
     return res;
   };
@@ -83,16 +100,8 @@ export async function apiBlob(path) {
 export async function api(path, opts = {}) {
   let { res, data } = await raw(path, opts);
   if (res.status === 401 && opts.auth !== false && tokens.refresh) {
-    const r = await raw("/auth/token/refresh/", {
-      method: "POST",
-      body: { refresh: tokens.refresh },
-      auth: false,
-    });
-    if (r.res.ok) {
-      tokens.set({ access: r.data.access });
+    if (await refreshAccess()) {
       ({ res, data } = await raw(path, opts));
-    } else {
-      tokens.clear();
     }
   }
   if (!res.ok) {

@@ -113,6 +113,9 @@ class Client(models.Model):
 
     class Meta:
         ordering = ["name"]
+        indexes = [
+            models.Index(fields=["name"]),
+        ]
 
     def __str__(self):
         return f"{self.name} ({self.phone})"
@@ -171,6 +174,12 @@ class Sale(models.Model):
 
     class Meta:
         ordering = ["-created_at"]
+        indexes = [
+            # Per-branch receipt lists (POS + receipts page) and the
+            # global newest-first ordering.
+            models.Index(fields=["branch", "-created_at"]),
+            models.Index(fields=["-created_at"]),
+        ]
 
     @property
     def receipt_no(self):
@@ -247,6 +256,10 @@ class SalePayment(models.Model):
 
     class Meta:
         ordering = ["id"]
+        indexes = [
+            # Date-windowed payment aggregates (reports, analytics).
+            models.Index(fields=["-created_at"]),
+        ]
 
     def __str__(self):
         return f"{self.sale.receipt_no} · {self.mode} {self.amount}"
@@ -283,6 +296,10 @@ class Expense(models.Model):
 
     class Meta:
         ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["-created_at"]),
+            models.Index(fields=["branch", "-created_at"]),
+        ]
 
     def __str__(self):
         return f"{self.supplier.name} · {self.amount}"
@@ -319,6 +336,9 @@ class CustomerPrepayment(models.Model):
 
     class Meta:
         ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["-created_at"]),
+        ]
 
     def __str__(self):
         return f"{self.client.name} · {self.amount}"
@@ -339,6 +359,9 @@ class TillSession(models.Model):
     closing_counts = models.JSONField(default=dict, blank=True)
     is_open = models.BooleanField(default=True)
     note = models.CharField(max_length=255, blank=True, default="")
+    variance_reason = models.CharField(
+        max_length=255, blank=True, default=""
+    )
     opened_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -358,6 +381,11 @@ class TillSession(models.Model):
 
     class Meta:
         ordering = ["-opened_at"]
+        indexes = [
+            # Session lists + closed-session windows in reports.
+            models.Index(fields=["-opened_at"]),
+            models.Index(fields=["closed_at"]),
+        ]
 
     @property
     def opening_float(self):
@@ -406,9 +434,19 @@ class TillDrawing(models.Model):
         choices=SalePayment.Mode.choices,
         default=SalePayment.Mode.CASH,
     )
+    # {MODE: "amount"} — the drawing spread across channels; empty on
+    # older/single-channel rows where everything left through `mode`.
+    splits = models.JSONField(default=dict, blank=True)
     amount = models.DecimalField(max_digits=14, decimal_places=2)
     transaction_cost = models.DecimalField(
         max_digits=14, decimal_places=2, default=0
+    )
+    # Channel the transaction cost came out of ("" → the drawing's mode).
+    cost_mode = models.CharField(
+        max_length=16,
+        choices=SalePayment.Mode.choices,
+        blank=True,
+        default="",
     )
     note = models.CharField(max_length=255, blank=True, default="")
     created_by = models.ForeignKey(
@@ -422,10 +460,31 @@ class TillDrawing(models.Model):
 
     class Meta:
         ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["-created_at"]),
+        ]
 
     @property
     def total_deducted(self):
         return self.amount + self.transaction_cost
+
+    @property
+    def channel_amounts(self):
+        """{MODE: amount} actually taken out of each channel — the
+        splits (or `mode` for unsplit rows) plus the transaction cost
+        on its own channel."""
+        if self.splits:
+            out = {
+                m: Decimal(str(v)) for m, v in self.splits.items()
+            }
+            fallback = next(iter(out))
+        else:
+            out = {self.mode: self.amount}
+            fallback = self.mode
+        if self.transaction_cost:
+            m = self.cost_mode or fallback
+            out[m] = out.get(m, Decimal("0")) + self.transaction_cost
+        return out
 
     def __str__(self):
         return f"{self.get_kind_display()} · {self.amount}"

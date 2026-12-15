@@ -82,9 +82,7 @@ export default function BranchReceipts() {
   const nav = [
     ...(user && canAccessSection(user, "my-branches")
       ? [{ icon: Store, label: "My Branches", to: `${base}/my-branches` }]
-      : user
-        ? []
-        : [{ icon: KeyRound, label: "Branch Login", to: "/login" }]),
+      : []),
     { icon: ShoppingBag, label: "Point of Sale", to: posTo },
     { icon: ReceiptText, label: "Receipts", to: `${posTo}/receipts` },
   ];

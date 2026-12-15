@@ -239,8 +239,10 @@ export function buildTicket(
   if (label) line(`-- ${label} --`);
   divider();
   left();
-  line(row("No:", ascii(sale.receipt_no), cols));
-  line(row("Date:", new Date(sale.created_at).toLocaleString(), cols));
+  if (!(rc.barcode_enabled && sale.verification_code)) {
+    line(row("No:", ascii(sale.receipt_no), cols));
+    line(row("Date:", new Date(sale.created_at).toLocaleString(), cols));
+  }
   if (sale.client_name) line(row("Client:", ascii(sale.client_name), cols));
   if (sale.client_phone) line(row("Phone:", ascii(sale.client_phone), cols));
   if (sale.is_cancelled) {
@@ -306,15 +308,18 @@ export function buildTicket(
     if (rc.qr_enabled && rc.website) chunks.push(...qrChunks(rc.website, 6));
   }
   if (rc.barcode_enabled && sale.verification_code) {
-    // A linear CODE128 of the 39-char token is too wide for receipt
-    // paper — the printer renders it as a QR instead; same code,
-    // scanned the same way.
-    line("SCAN TO CONFIRM");
-    chunks.push(...qrChunks(sale.verification_code, 5));
+    // The verification code goes out as a QR carrying the in-app
+    // verify URL — scanning opens the receipt for signed-in staff.
+    chunks.push(
+      ...qrChunks(
+        `${window.location.origin}/verify/${sale.verification_code}`,
+        6
+      )
+    );
   }
   if (rc.footer) line(ascii(rc.footer));
   line("\n\n");
-  cmd(GS, 0x56, 1); // partial cut
+  cmd(GS, 0x56, 0); // full cut — separates each copy
 
   const total = chunks.reduce((n, c) => n + c.length, 0);
   const out = new Uint8Array(total);
@@ -434,7 +439,9 @@ export async function testPrint(printerCfg, details) {
 // rule sized to #pos-receipt right before printing; the named
 // receipt-80/58 pages in index.css stay as the fallback. The element
 // is measured at its real print width/padding since it renders wider
-// on screen.
+// on screen. Multi-copy receipts get one named page per .receipt-copy
+// so a receipt-printer driver cuts between copies instead of printing
+// them as a single strip.
 export function printReceipt() {
   const el = document.getElementById("pos-receipt");
   if (el) {
@@ -443,16 +450,26 @@ export function printReceipt() {
     const p = el.style.padding;
     el.style.width = `${paper}mm`;
     el.style.padding = paper === 58 ? "3mm 2mm" : "4mm 3mm";
-    const height = (el.scrollHeight * 25.4) / 96 + 6;
-    el.style.width = w;
-    el.style.padding = p;
+    const copies = el.querySelectorAll(":scope > .receipt-copy");
+    const mm = (px) => ((px * 25.4) / 96 + 6).toFixed(1);
     let tag = document.getElementById("receipt-page-style");
     if (!tag) {
       tag = document.createElement("style");
       tag.id = "receipt-page-style";
       document.head.appendChild(tag);
     }
-    tag.textContent = `@page receipt-${paper} { size: ${paper}mm ${height.toFixed(1)}mm; }`;
+    if (copies.length > 1) {
+      tag.textContent = [...copies]
+        .map(
+          (c, i) => `@page rcp-${i} { size: ${paper}mm ${mm(c.scrollHeight)}mm; }`
+        )
+        .join("\n");
+      copies.forEach((c, i) => c.style.setProperty("page", `rcp-${i}`));
+    } else {
+      tag.textContent = `@page receipt-${paper} { size: ${paper}mm ${mm(el.scrollHeight)}mm; }`;
+    }
+    el.style.width = w;
+    el.style.padding = p;
   }
   window.print();
 }

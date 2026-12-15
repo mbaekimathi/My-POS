@@ -8,7 +8,6 @@ import {
   receiptCopiesOf,
 } from "../lib/posSettings";
 import { printReceipt } from "../lib/printer";
-import Barcode from "./Barcode";
 import CodePromptModal from "./CodePromptModal";
 import { Button } from "./ui";
 
@@ -35,6 +34,7 @@ function ReceiptCopy({ sale, branch, rc, copy, label, reprinted, payThrough }) {
   const minimal = copy === "staff";
   const paid = Number(sale.amount_paid ?? 0);
   const balance = Number(sale.balance ?? sale.total);
+  const hideMeta = Boolean(rc.barcode_enabled && sale.verification_code);
   const contact = [
     branch?.location && rc.show_location ? branch.location : null,
     branch?.contact && rc.show_contact ? branch.contact : null,
@@ -73,16 +73,20 @@ function ReceiptCopy({ sale, branch, rc, copy, label, reprinted, payThrough }) {
         {KIND_TITLES[sale.kind] ?? "RECEIPT"}
       </p>
       <div className="mt-2 space-y-px text-[11px]">
-        <div className={metaRow}>
-          <span className={metaLabel}>No</span>
-          <span className="font-extrabold">{sale.receipt_no}</span>
-        </div>
-        <div className={metaRow}>
-          <span className={metaLabel}>Date</span>
-          <span className="font-semibold">
-            {new Date(sale.created_at).toLocaleString()}
-          </span>
-        </div>
+        {!hideMeta && (
+          <>
+            <div className={metaRow}>
+              <span className={metaLabel}>No</span>
+              <span className="font-extrabold">{sale.receipt_no}</span>
+            </div>
+            <div className={metaRow}>
+              <span className={metaLabel}>Date</span>
+              <span className="font-semibold">
+                {new Date(sale.created_at).toLocaleString()}
+              </span>
+            </div>
+          </>
+        )}
         {sale.client_name && (
           <div className={metaRow}>
             <span className={metaLabel}>Client</span>
@@ -249,10 +253,11 @@ function ReceiptCopy({ sale, branch, rc, copy, label, reprinted, payThrough }) {
         )}
         {rc.barcode_enabled && sale.verification_code && (
           <div className="pt-1.5">
-            <Barcode value={sale.verification_code} height={34} />
-            <p className="mt-1 text-[10px] font-extrabold tracking-[0.2em]">
-              SCAN TO CONFIRM · {sale.receipt_no}
-            </p>
+            <QRCodeSVG
+              value={`${window.location.origin}/verify/${sale.verification_code}`}
+              size={80}
+              className="mx-auto block"
+            />
           </div>
         )}
         {rc.footer && <p className="pt-0.5 font-bold">{rc.footer}</p>}
@@ -279,10 +284,14 @@ export default function ReceiptModal({
   const [confirmCancel, setConfirmCancel] = useState(false);
   const rc = { ...DEFAULT_POS_SETTINGS.receipt, ...(settings ?? {}) };
   const doPrint = onPrint ?? printReceipt;
+  const printAndClose = () =>
+    Promise.resolve()
+      .then(() => doPrint())
+      .finally(() => onClose?.());
 
   useEffect(() => {
     if (!sale || !autoPrint) return;
-    const t = setTimeout(() => doPrint(), 400);
+    const t = setTimeout(printAndClose, 400);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sale, autoPrint]);
@@ -310,7 +319,7 @@ export default function ReceiptModal({
           }`}
         >
           {copies.map((copy, i) => (
-            <div key={copy}>
+            <div key={copy} className="receipt-copy">
               {i > 0 && (
                 <div className="my-3 border-t-2 border-dashed border-slate-400" />
               )}
@@ -328,7 +337,7 @@ export default function ReceiptModal({
         </div>
         <div className="mt-3 space-y-2.5">
           <div className="flex gap-2.5">
-            <Button className="flex-1" onClick={doPrint}>
+            <Button className="flex-1" onClick={printAndClose}>
               <Printer className="h-4 w-4" />
               {printLabel}
             </Button>

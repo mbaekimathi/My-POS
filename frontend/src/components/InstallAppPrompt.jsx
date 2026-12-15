@@ -3,22 +3,39 @@ import { useEffect, useState } from "react";
 import {
   canPromptInstall,
   INSTALL_BANNER_EVENT,
+  isFirefox,
   isInstalled,
   isInstallSnoozed,
   isIos,
+  isMacSafari,
   onInstallStateChange,
   promptInstall,
   snoozeInstallPrompt,
 } from "../lib/pwa";
 
+function instructionText() {
+  if (isIos())
+    return "To install: tap the Share button in Safari, then choose “Add to Home Screen”.";
+  if (isMacSafari()) return "To install: in Safari, choose File → Add to Dock.";
+  if (isFirefox())
+    return "Firefox can't install apps — open My Accountant in Chrome or Edge to install it, or keep using it here.";
+  return "To install: open your browser menu and choose “Install app” or “Add to Home screen”.";
+}
+
 export default function InstallAppPrompt() {
   const [visible, setVisible] = useState(false);
+  const [native, setNative] = useState(canPromptInstall());
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    const evaluate = () =>
+    const evaluate = () => {
+      setNative(canPromptInstall());
       setVisible(!isInstalled() && !isInstallSnoozed());
-    const force = () => setVisible(!isInstalled());
+    };
+    const force = () => {
+      setNative(canPromptInstall());
+      setVisible(!isInstalled());
+    };
     evaluate();
     const off = onInstallStateChange(evaluate);
     window.addEventListener(INSTALL_BANNER_EVENT, force);
@@ -30,20 +47,22 @@ export default function InstallAppPrompt() {
 
   if (!visible) return null;
 
-  const native = canPromptInstall();
+  const dismiss = () => {
+    snoozeInstallPrompt();
+    setVisible(false);
+  };
 
   const install = async () => {
     setBusy(true);
     try {
-      if (await promptInstall()) setVisible(false);
+      if (await promptInstall()) {
+        setVisible(false);
+      } else {
+        dismiss();
+      }
     } finally {
       setBusy(false);
     }
-  };
-
-  const dismiss = () => {
-    snoozeInstallPrompt();
-    setVisible(false);
   };
 
   return (
@@ -71,9 +90,7 @@ export default function InstallAppPrompt() {
             <p className="mt-0.5 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
               {native
                 ? "Get the app on this device for faster, one-tap access — works offline too."
-                : isIos()
-                  ? "To install: tap the Share button in Safari, then choose “Add to Home Screen”."
-                  : "To install: open your browser menu and choose “Install app” or “Add to Home screen”."}
+                : instructionText()}
             </p>
             {isIos() && !native && (
               <p className="mt-1.5 flex items-center gap-2 text-[11px] font-medium text-indigo-600 dark:text-indigo-400">
@@ -95,7 +112,7 @@ export default function InstallAppPrompt() {
               className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-4 py-2.5 text-sm font-semibold text-white shadow-md shadow-indigo-600/25 transition-all hover:brightness-110 disabled:opacity-60"
             >
               <Download className="h-4 w-4" />
-              {busy ? "Installing…" : "Install app"}
+              {busy ? "Installing…" : "Install now"}
             </button>
           ) : (
             <button

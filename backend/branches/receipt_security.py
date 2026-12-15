@@ -70,7 +70,13 @@ def receipt_token(sale) -> str:
 
 def verify_receipt_token(token):
     """Decrypt a scanned code -> {"sale", "created", "served_by"} or None."""
-    token = (token or "").strip().upper()
+    token = (token or "").strip()
+    # A scanner may send the printed verify URL rather than the bare
+    # code — take the last path segment before validating.
+    token = (
+        token.split("?")[0].split("#")[0].rstrip("/").rsplit("/", 1)[-1]
+    )
+    token = token.strip().upper()
     if not token:
         return None
     try:

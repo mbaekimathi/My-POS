@@ -1,7 +1,9 @@
-import { Vault, X } from "lucide-react";
+import { CheckCircle2, Printer, Vault, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../lib/api";
+import { iso } from "../lib/dateRange";
+import { printPdf } from "../lib/pdf";
 import { PAYMENT_MODES } from "./DrawingModal";
 import { Button, Card, Input } from "./ui";
 
@@ -15,12 +17,18 @@ export default function TillCloseModal({
   sessionId,
   expected,
   modes,
+  branch,
   onClose,
   onSaved,
 }) {
   const [counts, setCounts] = useState({});
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
+  const [done, setDone] = useState(false);
+  const [printing, setPrinting] = useState(false);
+  const [note, setNote] = useState(null);
+  const [reportDay, setReportDay] = useState(null);
+  const [closedVariance, setClosedVariance] = useState(null);
 
   const channels = modes?.length
     ? PAYMENT_MODES.filter(([m]) => modes.includes(m))
@@ -36,6 +44,17 @@ export default function TillCloseModal({
     setError(null);
     setSaving(false);
   }, [sessionId, expected]);
+
+  // Fresh state each time the modal opens — keyed on sessionId alone so
+  // the detail refetch after closing (new `expected` object) doesn't
+  // reset the success step back to the form.
+  useEffect(() => {
+    setDone(false);
+    setPrinting(false);
+    setNote(null);
+    setReportDay(null);
+    setClosedVariance(null);
+  }, [sessionId]);
 
   useEffect(() => {
     if (!sessionId) return;
@@ -63,7 +82,7 @@ export default function TillCloseModal({
     setError(null);
     setSaving(true);
     try {
-      await api(`/till/sessions/${sessionId}/close/`, {
+      const closed = await api(`/till/sessions/${sessionId}/close/`, {
         method: "POST",
         body: {
           counts: Object.fromEntries(
@@ -71,11 +90,43 @@ export default function TillCloseModal({
           ),
         },
       });
+      setReportDay(iso(new Date(closed.closed_at)));
+      setClosedVariance(
+        closed.variance != null ? Number(closed.variance) : null
+      );
       onSaved();
-      onClose();
+      setSaving(false);
+      setDone(true);
     } catch (err) {
       setError(err);
       setSaving(false);
+    }
+  };
+
+  // The daily report covers the day the till was closed — today.
+  const printReport = async () => {
+    setError(null);
+    setNote(null);
+    setPrinting(true);
+    try {
+      const day = reportDay ?? iso(new Date());
+      const result = await printPdf(
+        `/reports/daily/${day}/pdf/${branch ? `?branch=${branch}` : ""}`,
+        `daily-report-${day}.pdf`
+      );
+      setNote(
+        result === "printed"
+          ? "Report sent to the printer."
+          : result === "shared"
+            ? "Use the share sheet to print or save the report."
+            : result === "downloaded"
+              ? "Printing isn't available on this browser — the PDF was downloaded instead."
+              : null
+      );
+    } catch (err) {
+      setError(err);
+    } finally {
+      setPrinting(false);
     }
   };
 
@@ -102,58 +153,103 @@ export default function TillCloseModal({
             </button>
           </div>
 
-          <form onSubmit={submit} className="space-y-4 p-5">
-            <div>
-              <p className="mb-1.5 text-sm font-semibold text-slate-700 dark:text-slate-300">
-                Counted amounts{" "}
-                <span className="font-normal text-slate-400">
-                  — actual money in the till
+          {done ? (
+            <div className="space-y-4 p-5">
+              <div className="flex flex-col items-center gap-2 py-2 text-center">
+                <span className="flex h-11 w-11 items-center justify-center rounded-full bg-emerald-100 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400">
+                  <CheckCircle2 className="h-5.5 w-5.5" />
                 </span>
-              </p>
-              <div className="grid grid-cols-2 gap-3">
-                {channels.map(([m, label]) => (
-                  <Input
-                    key={m}
-                    label={label}
-                    name={`count-${m}`}
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    inputMode="decimal"
-                    value={counts[m] ?? ""}
-                    onChange={(e) =>
-                      setCounts((c) => ({ ...c, [m]: e.target.value }))
-                    }
-                    placeholder="0.00"
-                    hint={`Expected ${fmtNum(expected?.[m] ?? 0)}`}
-                  />
-                ))}
+                <p className="font-display font-bold">Till closed</p>
+                {closedVariance != null && (
+                  <p className="text-sm text-slate-500 dark:text-slate-400">
+                    Variance{" "}
+                    <span
+                      className={`font-display font-bold tabular-nums ${
+                        closedVariance > 0
+                          ? "text-emerald-600 dark:text-emerald-400"
+                          : closedVariance < 0
+                            ? "text-rose-600 dark:text-rose-400"
+                            : "text-slate-900 dark:text-slate-100"
+                      }`}
+                    >
+                      {closedVariance > 0 ? "+" : ""}
+                      {fmtNum(closedVariance)}
+                    </span>
+                  </p>
+                )}
+              </div>
+              {error?.message && (
+                <p className="text-center text-sm text-rose-500">
+                  {error.message}
+                </p>
+              )}
+              {note && (
+                <p className="text-center text-xs text-slate-400">{note}</p>
+              )}
+              <div className="flex items-center justify-end gap-2.5 pt-1">
+                <Button variant="secondary" onClick={onClose}>
+                  Done
+                </Button>
+                <Button onClick={printReport} loading={printing}>
+                  <Printer className="h-4 w-4" />
+                  Print daily report
+                </Button>
               </div>
             </div>
-            {error?.message && (
-              <p className="text-sm text-rose-500">{error.message}</p>
-            )}
-            <div className="flex items-center justify-between gap-3 pt-1">
-              <p className="text-sm text-slate-500 dark:text-slate-400">
-                Variance{" "}
-                <span
-                  className={`font-display font-bold tabular-nums ${
-                    variance > 0
-                      ? "text-emerald-600 dark:text-emerald-400"
-                      : variance < 0
-                        ? "text-rose-600 dark:text-rose-400"
-                        : "text-slate-900 dark:text-slate-100"
-                  }`}
-                >
-                  {variance > 0 ? "+" : ""}
-                  {fmtNum(variance)}
-                </span>
-              </p>
-              <Button type="submit" variant="danger" loading={saving}>
-                Close till
-              </Button>
-            </div>
-          </form>
+          ) : (
+            <form onSubmit={submit} className="space-y-4 p-5">
+              <div>
+                <p className="mb-1.5 text-sm font-semibold text-slate-700 dark:text-slate-300">
+                  Counted amounts{" "}
+                  <span className="font-normal text-slate-400">
+                    — actual money in the till
+                  </span>
+                </p>
+                <div className="grid grid-cols-2 gap-3">
+                  {channels.map(([m, label]) => (
+                    <Input
+                      key={m}
+                      label={label}
+                      name={`count-${m}`}
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      inputMode="decimal"
+                      value={counts[m] ?? ""}
+                      onChange={(e) =>
+                        setCounts((c) => ({ ...c, [m]: e.target.value }))
+                      }
+                      placeholder="0.00"
+                      hint={`Expected ${fmtNum(expected?.[m] ?? 0)}`}
+                    />
+                  ))}
+                </div>
+              </div>
+              {error?.message && (
+                <p className="text-sm text-rose-500">{error.message}</p>
+              )}
+              <div className="flex items-center justify-between gap-3 pt-1">
+                <p className="text-sm text-slate-500 dark:text-slate-400">
+                  Variance{" "}
+                  <span
+                    className={`font-display font-bold tabular-nums ${
+                      variance > 0
+                        ? "text-emerald-600 dark:text-emerald-400"
+                        : variance < 0
+                          ? "text-rose-600 dark:text-rose-400"
+                          : "text-slate-900 dark:text-slate-100"
+                    }`}
+                  >
+                    {variance > 0 ? "+" : ""}
+                    {fmtNum(variance)}
+                  </span>
+                </p>
+                <Button type="submit" variant="danger" loading={saving}>
+                  Close till
+                </Button>
+              </div>
+            </form>
+          )}
         </Card>
       </div>
     </div>,
