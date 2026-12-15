@@ -25,7 +25,7 @@ else
 fi
 
 echo "==> Updating frontend docroot..."
-unzip -o frontend/dist.zip -d "$HOME/raya-hotel.gngrestaurant.com"
+unzip -o frontend/dist.zip -d "$HOME/raya-hotel.baunilawgroup.com"
 
 echo "==> Restarting backend (Passenger)..."
 mkdir -p tmp
