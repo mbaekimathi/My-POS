@@ -467,6 +467,12 @@ class SaleSummarySerializer(serializers.ModelSerializer):
     confirmed_by_name = serializers.CharField(
         source="confirmed_by.full_name", read_only=True, default=None
     )
+    line_count = serializers.SerializerMethodField()
+
+    def get_line_count(self, sale):
+        # Annotated on list endpoints that show an items column; null
+        # elsewhere — cheaper than serialising lines just to count them.
+        return getattr(sale, "line_count", None)
 
     def get_balance(self, sale):
         return max(sale.total - sale.paid, Decimal("0"))
@@ -501,6 +507,7 @@ class SaleSummarySerializer(serializers.ModelSerializer):
             "is_confirmed",
             "confirmed_at",
             "confirmed_by_name",
+            "line_count",
             "created_at",
         ]
 

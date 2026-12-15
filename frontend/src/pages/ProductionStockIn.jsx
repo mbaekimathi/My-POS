@@ -2,6 +2,8 @@ import { PackagePlus, Search, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import CodePromptModal from "../components/CodePromptModal";
 import DashboardLayout from "../components/DashboardLayout";
+import DateFilter from "../components/DateFilter";
+import { iso, useDateRange, withRange } from "../lib/dateRange";
 import { Badge, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
@@ -55,13 +57,18 @@ export default function ProductionStockIn() {
   const [formError, setFormError] = useState(null);
   const [promptOpen, setPromptOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const today = iso(new Date());
+  const { range, onRange } = useDateRange({ from: today, to: today });
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
+      const qs = withRange(range).toString();
       const [itemData, moveData] = await Promise.all([
         api("/items/"),
-        api("/stock-movements/?kind=PRODUCED&limit=200"),
+        api(
+          `/stock-movements/?kind=PRODUCED&limit=200${qs ? `&${qs}` : ""}`
+        ),
       ]);
       setItems(itemData);
       setHistory(
@@ -74,7 +81,7 @@ export default function ProductionStockIn() {
     } finally {
       setLoading(false);
     }
-  }, [toast]);
+  }, [range, toast]);
 
   useEffect(() => {
     load();
@@ -399,9 +406,12 @@ export default function ProductionStockIn() {
 
         {/* Stock-in history */}
         <Card className="mt-6 overflow-hidden">
-          <div className="flex items-center justify-between border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
-            <h3 className="font-display font-semibold">Product stock-ins</h3>
-            <Badge tone="emerald">{history.length}</Badge>
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
+            <div className="flex items-center gap-2">
+              <h3 className="font-display font-semibold">Product stock-ins</h3>
+              <Badge tone="emerald">{history.length}</Badge>
+            </div>
+            <DateFilter onChange={onRange} defaultMode="day" />
           </div>
 
           {history.length === 0 ? (

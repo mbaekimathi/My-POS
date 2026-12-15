@@ -9,7 +9,7 @@ import {
 } from "../components/analytics";
 import { useAuth } from "../context/AuthContext";
 
-function TopItemsTable({ rows }) {
+function ItemTable({ rows }) {
   return (
     <RawTable
       empty="No items sold in this range."
@@ -76,7 +76,7 @@ function ItemsVisual({ items }) {
             sub="Sales & credit receipts"
             tone="from-indigo-600 to-violet-600"
           >
-            <TopItemsTable rows={t.rows} />
+            <ItemTable rows={t.rows} />
           </Panel>
         ))}
       </div>
@@ -102,6 +102,15 @@ function ItemsVisual({ items }) {
             ))}
           </div>
         )}
+      </Panel>
+
+      <Panel
+        icon={PackageOpen}
+        title="All items sold"
+        sub={`${fmtNum(items.all?.length ?? 0)} items · ranked by revenue`}
+        tone="from-violet-500 to-purple-600"
+      >
+        <ItemTable rows={items.all ?? []} />
       </Panel>
     </>
   );
@@ -140,27 +149,19 @@ function ItemsRaw({ items }) {
   if (!items) return null;
   return (
     <>
-      <div className="grid gap-4 lg:grid-cols-2">
-        {[
-          { title: "Top items by revenue", rows: items.top_amount },
-          { title: "Top items by quantity", rows: items.top_qty },
-        ].map((t) => (
-          <Panel
-            key={t.title}
-            icon={Table2}
-            title={t.title}
-            sub="Sales & credit receipts"
-            tone="from-indigo-600 to-violet-600"
-          >
-            <RawTable
-              empty="No items sold in this range."
-              minWidth="34rem"
-              columns={ITEM_RAW_COLUMNS}
-              rows={t.rows.map((r) => ({ ...r, _key: r.item }))}
-            />
-          </Panel>
-        ))}
-      </div>
+      <Panel
+        icon={Table2}
+        title="All items sold"
+        sub={`${fmtNum(items.all?.length ?? 0)} items · ranked by revenue`}
+        tone="from-indigo-600 to-violet-600"
+      >
+        <RawTable
+          empty="No items sold in this range."
+          minWidth="34rem"
+          columns={ITEM_RAW_COLUMNS}
+          rows={(items.all ?? []).map((r) => ({ ...r, _key: r.item }))}
+        />
+      </Panel>
 
       <Panel
         icon={Table2}
@@ -202,7 +203,7 @@ export default function AnalyticsItems() {
       blurb={
         selfOnly
           ? "Items sold on receipts you've served."
-          : "Top-selling items and category performance."
+          : "Every item sold in the period, plus category performance."
       }
       tone="from-violet-600 to-purple-600 shadow-violet-600/25"
       visual={(d) => <ItemsVisual items={d.items} />}

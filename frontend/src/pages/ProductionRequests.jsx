@@ -8,6 +8,8 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import DashboardLayout from "../components/DashboardLayout";
+import DateFilter from "../components/DateFilter";
+import { iso, useDateRange, withRange } from "../lib/dateRange";
 import { Badge, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
@@ -79,13 +81,16 @@ export default function ProductionRequests() {
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState(null);
   const [expanded, setExpanded] = useState({});
+  const today = iso(new Date());
+  const { range, onRange } = useDateRange({ from: today, to: today });
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
+      const qs = withRange(range).toString();
       const [itemData, requestData] = await Promise.all([
         api("/items/"),
-        api("/store-requests/"),
+        api(`/store-requests/${qs ? `?${qs}` : ""}`),
       ]);
       setItems(itemData);
       setRequests(requestData);
@@ -96,7 +101,7 @@ export default function ProductionRequests() {
     } finally {
       setLoading(false);
     }
-  }, [toast]);
+  }, [range, toast]);
 
   useEffect(() => {
     load();
@@ -426,9 +431,12 @@ export default function ProductionRequests() {
 
         {/* Request history */}
         <Card className="mt-6 overflow-hidden">
-          <div className="flex items-center justify-between border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
-            <h3 className="font-display font-semibold">Store requests</h3>
-            <Badge tone="amber">{requests.length}</Badge>
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
+            <div className="flex items-center gap-2">
+              <h3 className="font-display font-semibold">Store requests</h3>
+              <Badge tone="amber">{requests.length}</Badge>
+            </div>
+            <DateFilter onChange={onRange} defaultMode="day" />
           </div>
 
           {requests.length === 0 ? (

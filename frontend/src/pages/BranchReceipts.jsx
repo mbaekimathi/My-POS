@@ -3,6 +3,7 @@ import {
   FileText,
   Gift,
   KeyRound,
+  Loader2,
   Lock,
   Printer,
   ReceiptText,
@@ -111,6 +112,7 @@ export default function BranchReceipts() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadError, setLoadError] = useState(null);
   const [viewing, setViewing] = useState(null);
+  const [openingId, setOpeningId] = useState(null);
 
   const [search, setSearch] = useState("");
   const [debounced, setDebounced] = useState("");
@@ -192,6 +194,28 @@ export default function BranchReceipts() {
     setLoadingMore(true);
     await loadSales(token, sales?.length ?? 0);
     setLoadingMore(false);
+  };
+
+  // Rows are slim summaries — the full receipt (lines, payments,
+  // verification code) is fetched when a row is opened.
+  const openSale = async (s) => {
+    setOpeningId(s.id);
+    try {
+      const full = await api(`/branches/${branchId}/sales/${s.id}/`, {
+        token,
+      });
+      setViewing(full);
+    } catch (err) {
+      if (err.status === 401 || err.status === 403) {
+        sessionStorage.removeItem(tokenKey);
+        setToken(null);
+        setSales(null);
+      } else {
+        toast.error(err.message);
+      }
+    } finally {
+      setOpeningId(null);
+    }
   };
 
   const applyCancelled = useCallback(
@@ -353,7 +377,7 @@ export default function BranchReceipts() {
                     return (
                       <tr
                         key={s.id}
-                        onClick={() => setViewing(s)}
+                        onClick={() => openSale(s)}
                         className="cursor-pointer transition-colors hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
                       >
                         <td className="px-5 py-3.5">
@@ -393,7 +417,7 @@ export default function BranchReceipts() {
                           )}
                         </td>
                         <td className="px-4 py-3.5 tabular-nums text-slate-500 dark:text-slate-400">
-                          {s.lines?.length ?? 0}
+                          {s.lines?.length ?? s.line_count ?? 0}
                         </td>
                         <td className="px-4 py-3.5 text-slate-500 dark:text-slate-400">
                           {s.served_by_name ?? (
@@ -420,7 +444,11 @@ export default function BranchReceipts() {
                           />
                         </td>
                         <td className="px-3 py-3.5 text-slate-300 dark:text-slate-600">
-                          <Printer className="h-4 w-4" />
+                          {openingId === s.id ? (
+                            <Loader2 className="h-4 w-4 animate-spin text-indigo-400" />
+                          ) : (
+                            <Printer className="h-4 w-4" />
+                          )}
                         </td>
                       </tr>
                     );

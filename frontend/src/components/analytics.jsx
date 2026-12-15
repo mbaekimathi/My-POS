@@ -281,6 +281,7 @@ export function AnalyticsShell({
 
   const { range, onRange } = useDateRange();
   const [branch, setBranch] = useBranchPick(user);
+  const [status, setStatus] = useState("");
   const [branches, setBranches] = useState([]);
 
   const [data, setData] = useState(null);
@@ -294,6 +295,7 @@ export function AnalyticsShell({
       if (range.from) params.set("from", range.from);
       if (range.to) params.set("to", range.to);
       if (branch) params.set("branch", branch);
+      if (status) params.set("status", status);
       const d = await api(`/analytics/?${params}`);
       setData(d);
       setBranches(d.branches ?? []);
@@ -304,7 +306,7 @@ export function AnalyticsShell({
     } finally {
       setLoading(false);
     }
-  }, [range, branch, toast]);
+  }, [range, branch, status, toast]);
 
   useEffect(() => {
     load();
@@ -351,6 +353,17 @@ export function AnalyticsShell({
                 </button>
               ))}
             </div>
+            <select
+              value={status}
+              onChange={(e) => setStatus(e.target.value)}
+              className={dateCls}
+              aria-label="Filter by receipt status"
+            >
+              <option value="">All statuses</option>
+              <option value="CONFIRMED">Confirmed</option>
+              <option value="PARTIAL">Partial</option>
+              <option value="PENDING">Pending</option>
+            </select>
             <select
               value={branch}
               onChange={(e) => setBranch(e.target.value)}

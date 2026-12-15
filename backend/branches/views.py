@@ -4,12 +4,15 @@ import time
 from bisect import bisect_left
 from decimal import Decimal
 
+from django.core.cache import cache
 from django.db import OperationalError, transaction
 from django.db.models import (
     Count,
     DecimalField,
     F,
+    OuterRef,
     Q,
+    Subquery,
     Sum,
     Value,
 )
@@ -266,15 +269,24 @@ class BranchItemsView(APIView):
             .select_related("category")
             .prefetch_related("serials", "components__item")
         )
-        sold = {
-            r["item"]: r["sold"]
-            for r in SaleLine.objects.filter(
-                sale__branch_id=pk, sale__cancelled_at__isnull=True
-            )
-            .exclude(sale__kind=Sale.Kind.QUOTATION)
-            .values("item")
-            .annotate(sold=Sum("qty"))
-        }
+        cache_key = f"pos-sold:{pk}"
+        sold = cache.get(cache_key)
+        if sold is None:
+            # All-time per-item totals — this GROUP BY scans the whole
+            # sale-line history of the branch and every open till polls
+            # here every 10 s. sold_qty only orders the POS category
+            # sections, so a minute of staleness is fine and cuts the
+            # repeated scan ~6x per worker.
+            sold = {
+                r["item"]: r["sold"]
+                for r in SaleLine.objects.filter(
+                    sale__branch_id=pk, sale__cancelled_at__isnull=True
+                )
+                .exclude(sale__kind=Sale.Kind.QUOTATION)
+                .values("item")
+                .annotate(sold=Sum("qty"))
+            }
+            cache.set(cache_key, sold, 60)
         data = StoreItemSerializer(
             items, many=True, context={"request": request}
         ).data
@@ -376,13 +388,42 @@ class BranchSettingsView(BranchScopedView):
 
 
 class BranchSalesView(BranchScopedView):
-    """List recent sales or complete a point-of-sale transaction."""
+    """List recent sales or complete a point-of-sale transaction.
+
+    The list returns slim ``SaleSummarySerializer`` rows (money status
+    annotated, no nested lines/payments/verification code — the full
+    serializer is ~10x heavier per row); opening a receipt fetches the
+    full payload from ``sales/<id>/``."""
 
     PAGE_SIZE = 100
 
     def get(self, request, pk):
         branch = self.get_branch()
-        qs = receipt_queryset().filter(branch=branch)
+        qs = (
+            Sale.objects.filter(branch=branch)
+            .select_related(
+                "branch",
+                "client",
+                "served_by",
+                "cancelled_by",
+                "confirmed_by",
+            )
+            .annotate(
+                paid=Coalesce(
+                    Sum("payments__amount"),
+                    Decimal("0"),
+                    output_field=DecimalField(),
+                ),
+                # Correlated subquery — a Count("lines") join would fan
+                # out against payments__amount and inflate `paid`.
+                line_count=Subquery(
+                    SaleLine.objects.filter(sale=OuterRef("pk"))
+                    .values("sale")
+                    .annotate(c=Count("pk"))
+                    .values("c")
+                ),
+            )
+        )
         kind = request.query_params.get("kind")
         if kind in Sale.Kind.values:
             qs = qs.filter(kind=kind)
@@ -404,14 +445,14 @@ class BranchSalesView(BranchScopedView):
                     {"detail": "Invalid date. Use YYYY-MM-DD."},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-            qs = qs.filter(created_at__date=day)
+            qs = filter_date_range(qs, day, day)
         qs = filter_date_range(qs, *date_range(request))
         try:
             offset = max(0, int(request.query_params.get("offset", "0")))
         except ValueError:
             offset = 0
         sales = qs[offset : offset + self.PAGE_SIZE]
-        return Response(SaleSerializer(sales, many=True).data)
+        return Response(SaleSummarySerializer(sales, many=True).data)
 
     def post(self, request, pk):
         branch = self.get_branch()
@@ -424,6 +465,19 @@ class BranchSalesView(BranchScopedView):
         return Response(
             SaleSerializer(sale).data, status=status.HTTP_201_CREATED
         )
+
+
+class BranchSaleDetailView(BranchScopedView):
+    """Full receipt payload for one of the branch's sales — fetched on
+    demand when a receipt row is opened (the list returns slim rows)."""
+
+    def get(self, request, pk, sale_pk):
+        branch = self.get_branch()
+        try:
+            sale = receipt_queryset().get(pk=sale_pk, branch=branch)
+        except Sale.DoesNotExist:
+            raise Http404
+        return Response(SaleSerializer(sale).data)
 
 
 class BranchSaleCancelView(BranchScopedView):
@@ -1673,9 +1727,13 @@ def _daily_report_payload(request, day):
     }
 
     # Payments received this day, split by receipt kind.
-    pay_qs = SalePayment.objects.filter(
-        created_at__date=day
-    ).select_related("sale", "sale__client", "created_by")
+    pay_qs = filter_date_range(
+        SalePayment.objects.select_related(
+            "sale", "sale__client", "created_by"
+        ),
+        day,
+        day,
+    )
     if ids is not None:
         pay_qs = pay_qs.filter(sale__branch_id__in=ids)
     if branch:
@@ -1704,9 +1762,12 @@ def _daily_report_payload(request, day):
             credit_payments.append(row)
 
     # Returns: payments on receipts cancelled this day.
-    ret_qs = SalePayment.objects.filter(
-        sale__cancelled_at__date=day
-    ).select_related("sale")
+    ret_qs = filter_date_range(
+        SalePayment.objects.select_related("sale"),
+        day,
+        day,
+        "sale__cancelled_at",
+    )
     if ids is not None:
         ret_qs = ret_qs.filter(sale__branch_id__in=ids)
     if branch:
@@ -1714,20 +1775,28 @@ def _daily_report_payload(request, day):
     for p in ret_qs:
         rows["returns"][p.mode] += p.amount
 
-    cancelled_qs = Sale.objects.filter(
-        cancelled_at__date=day
-    ).select_related(
-        "branch", "client", "served_by", "cancelled_by"
-    ).prefetch_related("lines", "payments")
+    cancelled_qs = filter_date_range(
+        Sale.objects.select_related(
+            "branch", "client", "served_by", "cancelled_by"
+        ).prefetch_related("lines", "payments"),
+        day,
+        day,
+        "cancelled_at",
+    )
     if ids is not None:
         cancelled_qs = cancelled_qs.filter(branch_id__in=ids)
     if branch:
         cancelled_qs = cancelled_qs.filter(branch_id=branch)
 
     # Till sessions opened this day.
-    sess_qs = TillSession.objects.filter(
-        opened_at__date=day
-    ).select_related("branch", "opened_by", "closed_by")
+    sess_qs = filter_date_range(
+        TillSession.objects.select_related(
+            "branch", "opened_by", "closed_by"
+        ),
+        day,
+        day,
+        "opened_at",
+    )
     if ids is not None:
         sess_qs = sess_qs.filter(branch_id__in=ids)
     if branch:
@@ -1738,9 +1807,11 @@ def _daily_report_payload(request, day):
                 rows["opening_float"][m] += Decimal(str(amount))
 
     # Banking / owner drawings this day (amount + transaction cost).
-    draw_qs = TillDrawing.objects.filter(
-        created_at__date=day
-    ).select_related("branch", "created_by")
+    draw_qs = filter_date_range(
+        TillDrawing.objects.select_related("branch", "created_by"),
+        day,
+        day,
+    )
     if ids is not None:
         draw_qs = draw_qs.filter(branch_id__in=ids)
     if branch:
@@ -1750,12 +1821,18 @@ def _daily_report_payload(request, day):
             rows["banking"][m] += total
 
     # Expenses and prepayments paid this day.
-    expenses_qs = Expense.objects.filter(
-        created_at__date=day
-    ).select_related("supplier", "branch", "created_by")
-    prepay_qs = CustomerPrepayment.objects.filter(
-        created_at__date=day
-    ).select_related("client", "branch", "created_by")
+    expenses_qs = filter_date_range(
+        Expense.objects.select_related("supplier", "branch", "created_by"),
+        day,
+        day,
+    )
+    prepay_qs = filter_date_range(
+        CustomerPrepayment.objects.select_related(
+            "client", "branch", "created_by"
+        ),
+        day,
+        day,
+    )
     if ids is not None:
         expenses_qs = expenses_qs.filter(branch_id__in=ids)
         prepay_qs = prepay_qs.filter(branch_id__in=ids)
@@ -1768,12 +1845,12 @@ def _daily_report_payload(request, day):
         rows["prepayments"][p.mode] += p.amount
 
     # Receipts issued this day that are not cancelled.
-    day_sales = (
-        Sale.objects.filter(
-            created_at__date=day, cancelled_at__isnull=True
-        )
+    day_sales = filter_date_range(
+        Sale.objects.filter(cancelled_at__isnull=True)
         .select_related("branch", "client", "served_by")
-        .prefetch_related("lines", "payments")
+        .prefetch_related("lines", "payments"),
+        day,
+        day,
     )
     if ids is not None:
         day_sales = day_sales.filter(branch_id__in=ids)
@@ -1793,10 +1870,14 @@ def _daily_report_payload(request, day):
     credit_total = sum(s.balance for s in credit_receipts)
 
     # Items sold this day (non-cancelled sales and credits).
-    items_qs = SaleLine.objects.filter(
-        sale__created_at__date=day,
-        sale__cancelled_at__isnull=True,
-        sale__kind__in=[Sale.Kind.SALE, Sale.Kind.CREDIT],
+    items_qs = filter_date_range(
+        SaleLine.objects.filter(
+            sale__cancelled_at__isnull=True,
+            sale__kind__in=[Sale.Kind.SALE, Sale.Kind.CREDIT],
+        ),
+        day,
+        day,
+        "sale__created_at",
     )
     if ids is not None:
         items_qs = items_qs.filter(sale__branch_id__in=ids)
@@ -1966,6 +2047,7 @@ class AnalyticsView(APIView):
         user = request.user
         branches = visible_branches(user)
         branch_id = params.get("branch") or None
+        pay_status = params.get("status") or ""
         # Branch employees only ever see their own activity.
         self_only = user.role == "BRANCH_EMPLOYEE"
 
@@ -1976,6 +2058,37 @@ class AnalyticsView(APIView):
             sales = sales.filter(branch_id=branch_id)
         if self_only:
             sales = sales.filter(served_by=user)
+
+        # Receipt payment-status filter (?status=PENDING|PARTIAL|CONFIRMED)
+        # — same rule as Sale.payment_status. Status only exists on live
+        # receipts, so cancelled ones drop out of a filtered view (same
+        # as the receipts list). Matching goes through a pk subquery:
+        # annotating `sales` itself would leak the annotation into the
+        # GROUP BY of the values().annotate() aggregations below.
+        matching = None
+        if pay_status in Sale.PaymentStatus.values:
+            paid_sq = (
+                SalePayment.objects.filter(sale=OuterRef("pk"))
+                .values("sale")
+                .annotate(t=Sum("amount"))
+                .values("t")
+            )
+            matching = Sale.objects.filter(
+                cancelled_at__isnull=True
+            ).annotate(
+                paid=Coalesce(
+                    Subquery(paid_sq, output_field=DecimalField()),
+                    Decimal("0"),
+                    output_field=DecimalField(),
+                )
+            )
+            if pay_status == Sale.PaymentStatus.CONFIRMED:
+                matching = matching.filter(total__gt=0, paid__gte=F("total"))
+            elif pay_status == Sale.PaymentStatus.PARTIAL:
+                matching = matching.filter(paid__gt=0, paid__lt=F("total"))
+            else:  # PENDING — nothing paid yet.
+                matching = matching.filter(paid__lte=0)
+            sales = sales.filter(pk__in=matching.values("pk"))
 
         live = sales.filter(cancelled_at__isnull=True)
         # Real POS transactions: everything except quotations.
@@ -2096,6 +2209,8 @@ class AnalyticsView(APIView):
             pay_qs = pay_qs.filter(sale__branch_id=branch_id)
         if self_only:
             pay_qs = pay_qs.filter(sale__served_by=user)
+        if matching is not None:
+            pay_qs = pay_qs.filter(sale_id__in=matching.values("pk"))
 
         by_mode = {
             r["mode"]: r["total"]
@@ -2138,6 +2253,9 @@ class AnalyticsView(APIView):
             exp_qs = exp_qs.filter(branch_id=branch_id)
             pre_qs = pre_qs.filter(branch_id=branch_id)
             ret_qs = ret_qs.filter(sale__branch_id=branch_id)
+        if matching is not None:
+            # Live-only matches ⇒ returns on cancelled receipts fall to 0.
+            ret_qs = ret_qs.filter(sale_id__in=matching.values("pk"))
 
         expenses = exp_qs.aggregate(
             t=Coalesce(
@@ -2184,9 +2302,10 @@ class AnalyticsView(APIView):
                 receipts=Count("sale", distinct=True),
             )
         )
-        top_amount = sorted(
+        all_items = sorted(
             item_rows, key=lambda r: r["amount"], reverse=True
-        )[:15]
+        )
+        top_amount = all_items[:15]
         top_qty = sorted(
             item_rows, key=lambda r: r["sold_qty"], reverse=True
         )[:15]
@@ -2211,6 +2330,7 @@ class AnalyticsView(APIView):
             reverse=True,
         )
         items_block = {
+            "all": all_items,
             "top_amount": top_amount,
             "top_qty": top_qty,
             "by_category": by_category,

@@ -8,6 +8,7 @@ import {
   Store,
   Table2,
   Timer,
+  UsersRound,
 } from "lucide-react";
 import {
   AnalyticsShell,
@@ -185,7 +186,11 @@ function SalesVisual({ sales }) {
   );
 }
 
-function SalesRaw({ sales }) {
+function SalesRaw({ sales, employees }) {
+  const totalValue = (employees ?? []).reduce(
+    (sum, e) => sum + Number(e.total),
+    0
+  );
   if (!sales) return null;
   return (
     <>
@@ -326,6 +331,67 @@ function SalesRaw({ sales }) {
           }))}
         />
       </Panel>
+
+      <Panel
+        icon={UsersRound}
+        title="Employee sales"
+        sub="Receipts served per employee in this range"
+        tone="from-indigo-600 to-violet-600"
+      >
+        <RawTable
+          minWidth="50rem"
+          empty="No employee activity in this range."
+          columns={[
+            { key: "rank", label: "#", render: (r, i) => i + 1 },
+            { key: "name", label: "Employee", className: "font-semibold" },
+            {
+              key: "receipts",
+              label: "Receipts",
+              right: true,
+              render: (r) => fmtNum(r.receipts),
+            },
+            {
+              key: "items_qty",
+              label: "Items",
+              right: true,
+              render: (r) => fmtNum(r.items_qty),
+            },
+            {
+              key: "total",
+              label: "Sales value",
+              right: true,
+              render: (r) => fmtNum(r.total),
+            },
+            {
+              key: "collected",
+              label: "Collected",
+              right: true,
+              render: (r) => fmtNum(r.collected),
+            },
+            {
+              key: "avg_basket",
+              label: "Avg. basket",
+              right: true,
+              render: (r) => fmtNum(r.avg_basket),
+            },
+            {
+              key: "share",
+              label: "Share",
+              right: true,
+              render: (r) =>
+                `${
+                  totalValue > 0
+                    ? ((Number(r.total) / totalValue) * 100).toFixed(1)
+                    : "0.0"
+                }%`,
+            },
+          ]}
+          rows={(employees ?? []).map((e) => ({
+            ...e,
+            _key: e.id ?? "none",
+          }))}
+        />
+      </Panel>
     </>
   );
 }
@@ -343,7 +409,7 @@ export default function AnalyticsSales() {
           : "Receipt volume, value, transaction mix and branch split."
       }
       visual={(d) => <SalesVisual sales={d.sales} />}
-      raw={(d) => <SalesRaw sales={d.sales} />}
+      raw={(d) => <SalesRaw sales={d.sales} employees={d.employees} />}
     />
   );
 }

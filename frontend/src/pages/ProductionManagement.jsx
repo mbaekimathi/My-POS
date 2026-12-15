@@ -9,6 +9,8 @@ import {
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import DashboardLayout from "../components/DashboardLayout";
+import DateFilter from "../components/DateFilter";
+import { iso, useDateRange, withRange } from "../lib/dateRange";
 import { Badge, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
@@ -42,17 +44,24 @@ export default function ProductionManagement() {
   const [tab, setTab] = useState("COUNTER");
   const [search, setSearch] = useState("");
   const [expanded, setExpanded] = useState({});
+  const today = iso(new Date());
+  const { range, onRange } = useDateRange({ from: today, to: today });
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
+      const qs = withRange(range).toString();
       const [itemData, linkData, traded, produced, sales] =
         await Promise.all([
           api("/items/"),
           api("/production-links/"),
-          api("/stock-movements/?kind=TRADE_OUT&trade_reason=PRODUCTION"),
-          api("/stock-movements/?kind=PRODUCED"),
-          api("/branches/sales-summary/"),
+          api(
+            `/stock-movements/?kind=TRADE_OUT&trade_reason=PRODUCTION${
+              qs ? `&${qs}` : ""
+            }`
+          ),
+          api(`/stock-movements/?kind=PRODUCED${qs ? `&${qs}` : ""}`),
+          api(`/branches/sales-summary/${qs ? `?${qs}` : ""}`),
         ]);
       setItems(itemData);
       setLinks(linkData);
@@ -71,7 +80,7 @@ export default function ProductionManagement() {
     } finally {
       setLoading(false);
     }
-  }, [toast]);
+  }, [range, toast]);
 
   useEffect(() => {
     load();
@@ -181,6 +190,11 @@ export default function ProductionManagement() {
               className={`${fieldCls} py-2 pl-9 uppercase`}
             />
           </div>
+          <DateFilter
+            onChange={onRange}
+            defaultMode="day"
+            className="w-full"
+          />
         </div>
 
         <Card className="overflow-hidden">

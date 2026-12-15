@@ -131,6 +131,10 @@ hidden, refreshed on focus/visibility return) and merges the fresh items
 into the cart lines + open serial picker, so stock-ins/production/sales
 at other tills appear without a page refresh; non-auth errors are
 swallowed (grid keeps last good data), 401/403 signs the branch out.
+The `sold_qty` aggregate it returns (all-time `Sum(qty)` per item, used
+to sort POS category sections) is cached 60 s per branch
+(`pos-sold:<id>`) — it scanned the branch's whole sale history on every
+10 s poll otherwise.
 Branch-token endpoints (all under
 `/api/branches/<id>/`, same `IsBranchToken` auth as items):
 
@@ -139,7 +143,12 @@ Branch-token endpoints (all under
   signature check.
 - `GET|POST sales/` — paged sale list (filters: `?kind=`, `?date=YYYY-MM-DD`,
   `?q=` client name/phone or receipt number digits, `?offset=`; page size 100)
-  / complete a sale.
+  / complete a sale. The list returns slim `SaleSummarySerializer` rows
+  (`paid` annotated, `line_count` via correlated subquery — a
+  `Count("lines")` join would inflate `paid`) — no nested
+  lines/payments/verification code; `BranchReceipts` fetches the full
+  receipt per row-click from `GET sales/<sale_id>/`
+  (`BranchSaleDetailView`, same `IsBranchToken` auth, branch-scoped).
   Body: `{kind, code, client:{id?|name,phone}|null, lines:[{item,qty,serials[]}]}`.
   `payments[]` may only be recorded when the signature code belongs to an
   accountant (`User.is_accountant` — COMPANY_ACCOUNTANT/BRANCH_ACCOUNTANT);
