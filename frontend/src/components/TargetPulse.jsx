@@ -316,7 +316,7 @@ export default function TargetPulse({ branchId, token }) {
 
                   <div>
                     <p className="mb-2 text-[10px] font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500">
-                      Employee shares — target ÷ sellers
+                      Employee shares — weighted by sales
                     </p>
                     {data.employees?.length ? (
                       <ul className="space-y-2.5">

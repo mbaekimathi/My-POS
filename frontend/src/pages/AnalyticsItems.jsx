@@ -114,7 +114,7 @@ function ItemsVisual({ items }) {
       <Panel
         icon={PackageOpen}
         title="All items sold"
-        sub={`${fmtNum(items.all?.length ?? 0)} items · ranked by revenue · combo components tallied`}
+        sub={`${fmtNum(items.all?.length ?? 0)} items · A–Z · combo components tallied`}
         tone="from-violet-500 to-purple-600"
       >
         <ItemTable rows={items.all ?? []} />
@@ -208,7 +208,7 @@ function ItemsRaw({ items }) {
       <Panel
         icon={Table2}
         title="All items sold"
-        sub={`${fmtNum(items.all?.length ?? 0)} items · ranked by revenue · combo components tallied`}
+        sub={`${fmtNum(items.all?.length ?? 0)} items · A–Z · combo components tallied`}
         tone="from-indigo-600 to-violet-600"
       >
         <RawTable

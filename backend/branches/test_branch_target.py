@@ -99,10 +99,13 @@ class BranchTargetTest(TestCase):
         assert data["issued"] == 6000.0
         assert data["pct"] == 60.0
         emps = {e["name"]: e for e in data["employees"]}
-        assert emps["User 111111"]["share"] == 5000.0
-        assert emps["User 111111"]["pct"] == 80.0
-        assert emps["User 222222"]["share"] == 5000.0
-        assert emps["User 222222"]["pct"] == 40.0
+        # Shares are weighted by sales (6000 issued): 4000 → 2/3 of
+        # the 10000 target, 2000 → 1/3; pct is each seller's
+        # contribution to the whole target.
+        assert round(emps["User 111111"]["share"], 2) == 6666.67
+        assert emps["User 111111"]["pct"] == 40.0
+        assert round(emps["User 222222"]["share"], 2) == 3333.33
+        assert emps["User 222222"]["pct"] == 20.0
 
     def test_cancelled_and_gift_sales_do_not_count(self):
         self.open_till(target=Decimal("10000"))

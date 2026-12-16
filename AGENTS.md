@@ -236,8 +236,13 @@ Branch-token endpoints (all under
   the elapsed fraction of the trading day (branch's average of its last
   5 closed till durations, 12 h fallback, 4 h floor); `prev_same_time_pct`
   is the average attainment at the same clock time on the last ≤7 days
-  that had a target; `employees[]` carries each seller's equal share of
-  the target (`name/receipts/sales_total/share/pct`); `mood` rolls the
+  that had a target; `employees[]` carries each seller's share of the
+  target weighted by their sales — `share` = `target × sales_total ÷
+  issued` so an accidental print earns a sliver instead of diluting an
+  equal split, and `pct` is the seller's contribution to the whole
+  target (`sales_total ÷ target`) — (`name/receipts/sales_total/
+  share/pct`; the till-session detail and daily report still split the
+  target equally across sellers); `mood` rolls the
   two pace checks into `smashed`/`on_track`/`steady`/`behind`. The
   floating `TargetPulse` widget on `BranchDashboard` polls it every
   30 s (skipped while the tab is hidden, refreshed on focus — same

@@ -458,7 +458,7 @@ class BranchTargetView(BranchScopedView):
     """Live progress toward today's till target for the POS widget.
 
     Returns the day's target and issued sales, the per-employee split
-    (each seller carries an equal share of the target), a pace check —
+    (each seller's share is weighted by their sales), a pace check —
     attainment vs the fraction of the trading day elapsed — and the
     average same-time attainment on recent target days. `mood` rolls
     those into one of: ``smashed`` / ``on_track`` / ``steady`` /
@@ -499,7 +499,10 @@ class BranchTargetView(BranchScopedView):
             round(float(issued / target * 100), 1) if target else None
         )
 
-        # Each seller carries an equal share of the day's target.
+        # Each seller's slice of the target is weighted by what they
+        # sold — an accidental print earns a sliver instead of
+        # diluting an equal split. `pct` is each seller's contribution
+        # to the whole target (the slices sum back to `issued`).
         emp_rows = (
             sales.values(
                 "served_by",
@@ -509,7 +512,6 @@ class BranchTargetView(BranchScopedView):
             .annotate(receipts=Count("id"), sales_total=Sum("total"))
             .order_by("-sales_total")
         )
-        share = target / len(emp_rows) if target and emp_rows else None
         employees = [
             {
                 "name": (
@@ -519,17 +521,21 @@ class BranchTargetView(BranchScopedView):
                 or "Unknown",
                 "receipts": r["receipts"],
                 "sales_total": r["sales_total"] or Decimal("0"),
-                "share": share,
+                "share": (
+                    target * (r["sales_total"] or Decimal("0")) / issued
+                    if target and issued
+                    else None
+                ),
                 "pct": (
                     round(
                         float(
                             (r["sales_total"] or Decimal("0"))
-                            / share
+                            / target
                             * 100
                         ),
                         1,
                     )
-                    if share
+                    if target
                     else None
                 ),
             }
@@ -2108,14 +2114,15 @@ def _session_flow(session, end=None, start=None, rows_only=False):
             "closing": closing_stock[r["item"]],
         }
         for r in sorted(
-            tally.values(), key=lambda r: r["sold_total"], reverse=True
+            tally.values(), key=lambda r: r["item_name"].lower()
         )
     ]
     lists["combos"] = sorted(
-        combo_tally.values(), key=lambda r: r["total"], reverse=True
+        combo_tally.values(), key=lambda r: r["item"].lower()
     )
     # Employee performance — each seller carries an equal share of the
-    # till's target, same rule as the daily report and the POS widget.
+    # till's target, same rule as the daily report (the POS widget
+    # weights its shares by sales instead).
     share = (
         (session.target / len(sellers)).quantize(Decimal("0.01"))
         if session.target is not None and sellers
@@ -3076,8 +3083,12 @@ def _daily_report_payload(request, day):
             row["sold_qty"] += r["qty"]
             row["amount"] += r["qty"] * r["unit_price"]
             qty_by_user[uid] = qty_by_user.get(uid, Decimal("0")) + r["qty"]
-    items_sold = sorted(tally.values(), key=lambda r: r["item_name"])
-    combos = sorted(combo_tally.values(), key=lambda r: r["item_name"])
+    items_sold = sorted(
+        tally.values(), key=lambda r: r["item_name"].lower()
+    )
+    combos = sorted(
+        combo_tally.values(), key=lambda r: r["item_name"].lower()
+    )
 
     # Daily target — the targets of the till sessions opened this day,
     # summed per branch (the general till sits under the None key).
@@ -3645,12 +3656,14 @@ class AnalyticsView(APIView):
                 for c in (it.components.all() if it else [])
             ]
         combos = sorted(
-            combo_rows, key=lambda r: r["amount"], reverse=True
+            combo_rows, key=lambda r: r["item_name"].lower()
         )
         all_items = sorted(
-            tally.values(), key=lambda r: r["amount"], reverse=True
+            tally.values(), key=lambda r: r["item_name"].lower()
         )
-        top_amount = all_items[:15]
+        top_amount = sorted(
+            tally.values(), key=lambda r: r["amount"], reverse=True
+        )[:15]
         top_qty = sorted(
             tally.values(), key=lambda r: r["sold_qty"], reverse=True
         )[:15]
