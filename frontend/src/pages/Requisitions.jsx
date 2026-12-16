@@ -244,7 +244,7 @@ export default function Requisitions() {
 
         <Card className="overflow-hidden">
           {/* Header band */}
-          <div className="flex items-center justify-between bg-gradient-to-r from-indigo-600 to-violet-600 px-6 py-5 text-white">
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 bg-gradient-to-r from-indigo-600 to-violet-600 px-4 py-4 text-white sm:px-6 sm:py-5">
             <div>
               <p className="font-display text-lg font-bold tracking-wide">
                 STORE REQUISITION
@@ -262,7 +262,7 @@ export default function Requisitions() {
           </div>
 
           {/* Meta */}
-          <div className="grid grid-cols-2 gap-x-6 gap-y-3 border-b border-slate-200/80 px-6 py-4 sm:grid-cols-4 dark:border-white/5">
+          <div className="grid grid-cols-2 gap-x-6 gap-y-3 border-b border-slate-200/80 px-4 py-4 sm:grid-cols-4 sm:px-6 dark:border-white/5">
             {[
               ["Date generated", fmtDT(req.created_at)],
               ["Date to be used", fmtD(req.supply_date)],
@@ -279,9 +279,9 @@ export default function Requisitions() {
           </div>
 
           {/* Lines */}
-          <div className="px-6 py-4">
+          <div className="px-4 py-4 sm:px-6">
             <div className="overflow-hidden rounded-xl border border-slate-200 dark:border-white/10">
-              <div className="grid grid-cols-[2rem_1fr_5rem_5.5rem_6rem_6.5rem] gap-2 bg-gradient-to-r from-indigo-600 to-violet-600 px-3 py-2 text-[10px] font-bold uppercase tracking-wide text-white">
+              <div className="hidden grid-cols-[2rem_minmax(0,1fr)_4.5rem_5rem_5.5rem_6rem] gap-2 bg-gradient-to-r from-indigo-600 to-violet-600 px-3 py-2 text-[10px] font-bold uppercase tracking-wide text-white sm:grid">
                 <span>#</span>
                 <span>Item</span>
                 <span className="text-center">UOM</span>
@@ -291,31 +291,54 @@ export default function Requisitions() {
               </div>
               <ul className="divide-y divide-slate-100 dark:divide-white/5">
                 {req.lines.map((line, i) => (
-                  <li
-                    key={line.id}
-                    className="grid grid-cols-[2rem_1fr_5rem_5.5rem_6rem_6.5rem] items-center gap-2 px-3 py-2.5 text-sm"
-                  >
-                    <span className="text-xs text-slate-400">{i + 1}</span>
-                    <span className="min-w-0 truncate font-semibold">
-                      {line.item_name}
-                      {!line.item && (
-                        <Badge tone="amber" className="ml-1.5">
-                          CUSTOM
-                        </Badge>
-                      )}
-                    </span>
-                    <span className="text-center text-xs text-slate-500 dark:text-slate-400">
-                      {line.unit_of_measure || "—"}
-                    </span>
-                    <span className="text-right tabular-nums">
-                      {fmtNum(line.qty)}
-                    </span>
-                    <span className="text-right tabular-nums">
-                      {fmtNum(line.buying_price ?? 0)}
-                    </span>
-                    <span className="text-right font-semibold tabular-nums">
-                      {fmtNum(line.line_total ?? 0)}
-                    </span>
+                  <li key={line.id} className="px-3 py-2.5">
+                    {/* Mobile: stacked line */}
+                    <div className="sm:hidden">
+                      <div className="flex items-baseline justify-between gap-3">
+                        <p className="min-w-0 break-words text-sm font-semibold">
+                          <span className="mr-1.5 text-xs font-normal text-slate-400">
+                            {i + 1}.
+                          </span>
+                          {line.item_name}
+                          {!line.item && (
+                            <Badge tone="amber" className="ml-1.5">
+                              CUSTOM
+                            </Badge>
+                          )}
+                        </p>
+                        <p className="shrink-0 text-sm font-semibold tabular-nums">
+                          {fmtNum(line.line_total ?? 0)}
+                        </p>
+                      </div>
+                      <p className="mt-0.5 text-xs tabular-nums text-slate-400">
+                        {fmtNum(line.qty)} {line.unit_of_measure || "—"} ×{" "}
+                        {fmtNum(line.buying_price ?? 0)}
+                      </p>
+                    </div>
+                    {/* sm+: table row */}
+                    <div className="hidden grid-cols-[2rem_minmax(0,1fr)_4.5rem_5rem_5.5rem_6rem] items-center gap-2 text-sm sm:grid">
+                      <span className="text-xs text-slate-400">{i + 1}</span>
+                      <span className="min-w-0 truncate font-semibold">
+                        {line.item_name}
+                        {!line.item && (
+                          <Badge tone="amber" className="ml-1.5">
+                            CUSTOM
+                          </Badge>
+                        )}
+                      </span>
+                      <span className="text-center text-xs text-slate-500 dark:text-slate-400">
+                        {line.unit_of_measure || "—"}
+                      </span>
+                      <span className="text-right tabular-nums">
+                        {fmtNum(line.qty)}
+                      </span>
+                      <span className="text-right tabular-nums">
+                        {fmtNum(line.buying_price ?? 0)}
+                      </span>
+                      <span className="text-right font-semibold tabular-nums">
+                        {fmtNum(line.line_total ?? 0)}
+                      </span>
+                    </div>
                   </li>
                 ))}
               </ul>
@@ -341,7 +364,7 @@ export default function Requisitions() {
             )}
 
             {/* Signatures */}
-            <div className="mt-6 flex gap-6 border-t border-slate-200/80 pt-5 dark:border-white/5">
+            <div className="mt-6 flex flex-col gap-4 border-t border-slate-200/80 pt-5 sm:flex-row sm:gap-6 dark:border-white/5">
               <SigBlock
                 label="Requested / Generated by"
                 name={req.requested_by_name}
@@ -389,7 +412,37 @@ export default function Requisitions() {
         </Card>
       ) : (
         <Card className="overflow-hidden p-0">
-          <div className="overflow-x-auto">
+          {/* Mobile: cards */}
+          <ul className="divide-y divide-slate-100 md:hidden dark:divide-white/5">
+            {requisitions.map((req) => (
+              <li key={req.id}>
+                <button
+                  type="button"
+                  onClick={() => setSelected(req)}
+                  className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <p className="font-display font-bold">{reqNo(req.id)}</p>
+                      <Badge tone={STATUS_TONES[req.status] ?? "slate"}>
+                        {req.status}
+                      </Badge>
+                    </div>
+                    <p className="mt-1 text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                      {fmtDT(req.created_at)} · To be used{" "}
+                      {fmtD(req.supply_date)}
+                    </p>
+                  </div>
+                  <p className="shrink-0 text-sm font-semibold tabular-nums">
+                    {fmtNum(reqTotal(req))}
+                  </p>
+                  <ChevronRight className="h-4 w-4 shrink-0 text-slate-300 dark:text-slate-600" />
+                </button>
+              </li>
+            ))}
+          </ul>
+          {/* md+: table */}
+          <div className="hidden overflow-x-auto md:block">
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-slate-200/80 bg-slate-50/60 text-left text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">

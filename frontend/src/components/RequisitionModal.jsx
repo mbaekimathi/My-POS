@@ -19,6 +19,12 @@ const fmtNum = (v) =>
 const selectCls =
   "w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 shadow-sm transition-all hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-4 focus:ring-indigo-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:hover:border-white/20 dark:focus:border-indigo-400";
 
+const lineFieldLabel =
+  "mb-0.5 block text-[10px] font-bold uppercase tracking-wide text-slate-400 sm:hidden";
+
+const lineGridCols =
+  "sm:grid-cols-[minmax(0,1fr)_4.5rem_5rem_6.5rem_5.5rem_2rem]";
+
 const DEPARTMENT_SUGGESTIONS = [
   "KITCHEN",
   "RESTAURANT",
@@ -65,6 +71,7 @@ export default function RequisitionModal({
   const [formError, setFormError] = useState(null);
   const [registerOpen, setRegisterOpen] = useState(false);
   const [registerName, setRegisterName] = useState("");
+  const [selectedKeys, setSelectedKeys] = useState(new Set());
 
   useEffect(() => {
     if (!open) return;
@@ -89,6 +96,7 @@ export default function RequisitionModal({
     setFormError(null);
     setSubmitting(false);
     setRegisterOpen(false);
+    setSelectedKeys(new Set());
     setItemsLoading(true);
     api(`/items/?section=${section}`)
       .then((list) => {
@@ -194,8 +202,36 @@ export default function RequisitionModal({
       prev.map((l, i) => (i === idx ? { ...l, ...patch } : l))
     );
 
-  const removeLine = (idx) =>
+  const lineKey = (line) => line.item ?? `custom-${line.name}`;
+
+  const removeLine = (idx) => {
+    const key = lineKey(lines[idx]);
+    setSelectedKeys((prev) => {
+      if (!prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.delete(key);
+      return next;
+    });
     setLines((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const allSelected = lines.length > 0 && selectedKeys.size === lines.length;
+
+  const toggleSelectAll = () =>
+    setSelectedKeys(allSelected ? new Set() : new Set(lines.map(lineKey)));
+
+  const toggleSelected = (key) =>
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+
+  const removeSelected = () => {
+    setLines((prev) => prev.filter((l) => !selectedKeys.has(lineKey(l))));
+    setSelectedKeys(new Set());
+  };
 
   const grandTotal = lines.reduce(
     (sum, l) => sum + (Number(l.qty) || 0) * (Number(l.buying_price) || 0),
@@ -259,14 +295,14 @@ export default function RequisitionModal({
   if (!open) return null;
 
   return createPortal(
-    <div className="fixed inset-x-0 top-0 z-50 flex h-dvh items-center justify-center p-4">
+    <div className="fixed inset-x-0 top-0 z-50 flex h-dvh items-center justify-center p-2 sm:p-4">
       <div
         className="absolute inset-0 bg-slate-950/50 backdrop-blur-sm"
         onClick={registerOpen ? undefined : onClose}
       />
-      <div className="scroll-slim relative max-h-[90dvh] w-full max-w-2xl animate-menu-pop overflow-y-auto">
+      <div className="scroll-slim relative max-h-[94dvh] w-full max-w-3xl animate-menu-pop overflow-y-auto sm:max-h-[90dvh]">
         <Card>
-          <div className="flex items-center justify-between border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
+          <div className="flex items-center justify-between border-b border-slate-200/80 px-4 py-4 sm:px-5 dark:border-white/5">
             <div className="flex items-center gap-2.5">
               <ClipboardPlus className="h-4.5 w-4.5 text-indigo-600 dark:text-indigo-400" />
               <h3 className="font-display font-semibold">
@@ -288,7 +324,50 @@ export default function RequisitionModal({
             </button>
           </div>
 
-          <form onSubmit={submit} className="space-y-4 p-5">
+          <form onSubmit={submit} className="space-y-4 p-4 sm:p-5">
+            {/* Request details */}
+            <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 p-4 sm:grid-cols-2 dark:border-white/10">
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="req-department"
+                  className="block text-sm font-semibold text-slate-700 dark:text-slate-300"
+                >
+                  Requesting department
+                </label>
+                <input
+                  id="req-department"
+                  list="department-suggestions"
+                  value={department}
+                  onChange={(e) => setDepartment(e.target.value.toUpperCase())}
+                  placeholder="E.G. KITCHEN"
+                  required
+                  autoComplete="off"
+                  className={`${selectCls} uppercase`}
+                />
+                <datalist id="department-suggestions">
+                  {DEPARTMENT_SUGGESTIONS.map((d) => (
+                    <option key={d} value={d} />
+                  ))}
+                </datalist>
+              </div>
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="req-supply-date"
+                  className="block text-sm font-semibold text-slate-700 dark:text-slate-300"
+                >
+                  Date to be supplied
+                </label>
+                <input
+                  id="req-supply-date"
+                  type="date"
+                  value={supplyDate}
+                  onChange={(e) => setSupplyDate(e.target.value)}
+                  required
+                  className={selectCls}
+                />
+              </div>
+            </div>
+
             {/* Live item search */}
             <div className="space-y-1.5">
               <label
@@ -391,8 +470,8 @@ export default function RequisitionModal({
                 </p>
                 {!editing && lines.some((l) => l.lowStock) && (
                   <p className="text-[11px] font-medium text-amber-600 dark:text-amber-400">
-                    Low-stock items added automatically — remove any you don't
-                    need.
+                    Low-stock items added automatically — tick any you don't
+                    need and remove them.
                   </p>
                 )}
               </div>
@@ -402,7 +481,30 @@ export default function RequisitionModal({
                 </p>
               ) : (
                 <div className="overflow-hidden rounded-xl border border-slate-200 dark:border-white/10">
-                  <div className="hidden grid-cols-[1fr_5rem_5.5rem_7rem_6rem_2.5rem] gap-2 border-b border-slate-200/80 bg-slate-50/60 px-3 py-2 text-[10px] font-bold uppercase tracking-wide text-slate-400 sm:grid dark:border-white/5 dark:bg-white/[0.02]">
+                  <div className="flex items-center justify-between gap-2 border-b border-slate-200/80 bg-slate-50/60 px-3 py-1.5 dark:border-white/5 dark:bg-white/[0.02]">
+                    <label className="flex cursor-pointer items-center gap-2 text-[10px] font-bold uppercase tracking-wide text-slate-400">
+                      <input
+                        type="checkbox"
+                        checked={allSelected}
+                        onChange={toggleSelectAll}
+                        className="h-3.5 w-3.5 cursor-pointer accent-indigo-600"
+                        aria-label="Select all requisition items"
+                      />
+                      Select all
+                    </label>
+                    {selectedKeys.size > 0 && (
+                      <button
+                        type="button"
+                        onClick={removeSelected}
+                        className="text-[10px] font-bold uppercase tracking-wide text-rose-500 transition-colors hover:text-rose-600"
+                      >
+                        Remove selected ({selectedKeys.size})
+                      </button>
+                    )}
+                  </div>
+                  <div
+                    className={`hidden gap-2 border-b border-slate-200/80 bg-slate-50/60 px-3 py-2 text-[10px] font-bold uppercase tracking-wide text-slate-400 sm:grid dark:border-white/5 dark:bg-white/[0.02] ${lineGridCols}`}
+                  >
                     <span>Item</span>
                     <span>Unit</span>
                     <span className="text-right">Qty</span>
@@ -411,14 +513,28 @@ export default function RequisitionModal({
                     <span />
                   </div>
                   <ul className="divide-y divide-slate-100 dark:divide-white/5">
-                    {lines.map((line, idx) => (
+                    {lines.map((line, idx) => {
+                      const key = lineKey(line);
+                      const checked = selectedKeys.has(key);
+                      return (
                       <li
-                        key={line.item ?? `custom-${line.name}`}
-                        className="grid grid-cols-2 items-center gap-2 px-3 py-2.5 sm:grid-cols-[1fr_5rem_5.5rem_7rem_6rem_2.5rem]"
+                        key={key}
+                        className={`grid grid-cols-2 gap-x-2 gap-y-2.5 px-3 py-3 sm:items-center sm:gap-2 sm:py-2.5 ${lineGridCols} ${
+                          checked
+                            ? "bg-indigo-50/60 dark:bg-indigo-500/10"
+                            : ""
+                        }`}
                       >
-                        <div className="col-span-2 min-w-0 sm:col-span-1">
-                          <div className="flex items-center gap-1.5">
-                            <p className="truncate text-sm font-semibold">
+                        <div className="col-span-2 flex min-w-0 items-start gap-2 sm:col-span-1 sm:items-center">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleSelected(key)}
+                            className="mt-1 h-3.5 w-3.5 shrink-0 cursor-pointer accent-indigo-600 sm:mt-0"
+                            aria-label={`Select ${line.name}`}
+                          />
+                          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                            <p className="break-words text-sm font-semibold">
                               {line.name}
                             </p>
                             {line.custom && (
@@ -434,60 +550,83 @@ export default function RequisitionModal({
                               </Badge>
                             )}
                           </div>
+                          <button
+                            type="button"
+                            onClick={() => removeLine(idx)}
+                            className="shrink-0 rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-500 sm:hidden dark:hover:bg-rose-500/10"
+                            aria-label={`Remove ${line.name}`}
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
                         </div>
-                        <input
-                          type="text"
-                          list="req-unit-suggestions"
-                          value={line.unit}
-                          onChange={(e) =>
-                            setLine(idx, {
-                              unit: e.target.value.toUpperCase(),
-                            })
-                          }
-                          placeholder="UNIT"
-                          autoComplete="off"
-                          className={`${selectCls} px-2 py-1.5 uppercase`}
-                          aria-label={`Unit of measure for ${line.name}`}
-                        />
-                        <input
-                          type="number"
-                          min="0.01"
-                          step="0.01"
-                          value={line.qty}
-                          onChange={(e) =>
-                            setLine(idx, { qty: e.target.value })
-                          }
-                          required
-                          className={`${selectCls} px-2 py-1.5 text-right`}
-                        />
-                        <input
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          value={line.buying_price}
-                          onChange={(e) =>
-                            setLine(idx, { buying_price: e.target.value })
-                          }
-                          placeholder="0.00"
-                          required
-                          className={`${selectCls} px-2 py-1.5 text-right`}
-                        />
-                        <p className="text-right text-sm font-semibold tabular-nums">
-                          {fmtNum(
-                            (Number(line.qty) || 0) *
-                              (Number(line.buying_price) || 0)
-                          )}
-                        </p>
+                        <div className="min-w-0">
+                          <span className={lineFieldLabel}>Unit</span>
+                          <input
+                            type="text"
+                            list="req-unit-suggestions"
+                            value={line.unit}
+                            onChange={(e) =>
+                              setLine(idx, {
+                                unit: e.target.value.toUpperCase(),
+                              })
+                            }
+                            placeholder="UNIT"
+                            autoComplete="off"
+                            className={`${selectCls} px-2 py-1.5 uppercase`}
+                            aria-label={`Unit of measure for ${line.name}`}
+                          />
+                        </div>
+                        <div className="min-w-0">
+                          <span className={lineFieldLabel}>Qty</span>
+                          <input
+                            type="number"
+                            min="0.01"
+                            step="0.01"
+                            value={line.qty}
+                            onChange={(e) =>
+                              setLine(idx, { qty: e.target.value })
+                            }
+                            required
+                            className={`${selectCls} px-2 py-1.5 text-right`}
+                            aria-label={`Quantity for ${line.name}`}
+                          />
+                        </div>
+                        <div className="min-w-0">
+                          <span className={lineFieldLabel}>Buying price</span>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={line.buying_price}
+                            onChange={(e) =>
+                              setLine(idx, { buying_price: e.target.value })
+                            }
+                            placeholder="0.00"
+                            required
+                            className={`${selectCls} px-2 py-1.5 text-right`}
+                            aria-label={`Buying price for ${line.name}`}
+                          />
+                        </div>
+                        <div className="min-w-0 sm:text-right">
+                          <span className={lineFieldLabel}>Total</span>
+                          <p className="py-1 text-sm font-semibold tabular-nums sm:py-0">
+                            {fmtNum(
+                              (Number(line.qty) || 0) *
+                                (Number(line.buying_price) || 0)
+                            )}
+                          </p>
+                        </div>
                         <button
                           type="button"
                           onClick={() => removeLine(idx)}
-                          className="justify-self-end rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-500 dark:hover:bg-rose-500/10"
+                          className="hidden justify-self-end rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-500 sm:block dark:hover:bg-rose-500/10"
                           aria-label={`Remove ${line.name}`}
                         >
                           <Trash2 className="h-4 w-4" />
                         </button>
                       </li>
-                    ))}
+                      );
+                    })}
                   </ul>
                   <div className="flex items-center justify-between border-t border-slate-200/80 bg-slate-50/60 px-3 py-2.5 dark:border-white/5 dark:bg-white/[0.02]">
                     <span className="text-xs font-bold uppercase tracking-wide text-slate-400">
@@ -507,7 +646,7 @@ export default function RequisitionModal({
               ))}
             </datalist>
 
-            {/* Dates / department / signature */}
+            {/* Generated date / signature */}
             <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 p-4 sm:grid-cols-2 dark:border-white/10">
               <div className="space-y-1.5">
                 <span className="block text-sm font-semibold text-slate-700 dark:text-slate-300">
@@ -516,45 +655,6 @@ export default function RequisitionModal({
                 <p className="rounded-xl bg-slate-50 px-3.5 py-2.5 text-sm font-semibold tabular-nums text-slate-500 dark:bg-white/5 dark:text-slate-400">
                   {generatedDate}
                 </p>
-              </div>
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="req-supply-date"
-                  className="block text-sm font-semibold text-slate-700 dark:text-slate-300"
-                >
-                  Date to be supplied
-                </label>
-                <input
-                  id="req-supply-date"
-                  type="date"
-                  value={supplyDate}
-                  onChange={(e) => setSupplyDate(e.target.value)}
-                  required
-                  className={selectCls}
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="req-department"
-                  className="block text-sm font-semibold text-slate-700 dark:text-slate-300"
-                >
-                  Department
-                </label>
-                <input
-                  id="req-department"
-                  list="department-suggestions"
-                  value={department}
-                  onChange={(e) => setDepartment(e.target.value.toUpperCase())}
-                  placeholder="E.G. KITCHEN"
-                  required
-                  autoComplete="off"
-                  className={`${selectCls} uppercase`}
-                />
-                <datalist id="department-suggestions">
-                  {DEPARTMENT_SUGGESTIONS.map((d) => (
-                    <option key={d} value={d} />
-                  ))}
-                </datalist>
               </div>
               <div className="space-y-1.5">
                 <label
