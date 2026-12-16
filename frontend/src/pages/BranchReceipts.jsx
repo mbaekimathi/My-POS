@@ -165,9 +165,9 @@ export default function BranchReceipts() {
       c.receipt,
       payThrough
     ).then(
-      (sent) => {
-        if (!sent) printReceipt();
-      }
+      // Await the fallback print — callers keep #pos-receipt mounted
+      // until this resolves (rasterizing a detached node fails).
+      (sent) => sent || printReceipt()
     );
   };
 

@@ -527,9 +527,10 @@ export default function BranchDashboard() {
       branch,
       cfg.receipt,
       payThrough
-    ).then((sent) => {
-      if (!sent) printReceipt();
-    });
+    // Return the fallback print promise — the auto-print effect clears
+    // `receipt` (unmounting the hidden #pos-receipt) once this settles,
+    // so the element must stay mounted until printing finishes.
+    ).then((sent) => sent || printReceipt());
 
   const openSettings = async () => {
     if (session === "offline") {

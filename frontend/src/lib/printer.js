@@ -558,6 +558,8 @@ export function printReceiptHtml() {
     el.style.width = w;
     el.style.padding = p;
     el.style.height = h;
+    window.print();
   }
-  window.print();
+  // window.print() lives inside the guard: with no #pos-receipt it
+  // would print the whole app page (the print CSS hides nothing).
 }
