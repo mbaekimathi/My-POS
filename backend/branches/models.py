@@ -103,6 +103,22 @@ def merged_pos_settings(branch, defaults=None):
         **(defaults.get("receipt", {}).get("copies") or {}),
         **(stored.get("receipt", {}).get("copies") or {}),
     }
+    # Per-mode pay-through details merge too — a branch that only saved
+    # one mode's numbers (or saved settings before any existed) still
+    # inherits the defaults' other modes; a saved "" blanks a field.
+    d_pd = defaults.get("payment_details")
+    s_pd = stored.get("payment_details")
+    if not isinstance(d_pd, dict):
+        d_pd = {}
+    if not isinstance(s_pd, dict):
+        s_pd = {}
+    merged["payment_details"] = {
+        mode: {
+            **(d_pd.get(mode) if isinstance(d_pd.get(mode), dict) else {}),
+            **(s_pd.get(mode) if isinstance(s_pd.get(mode), dict) else {}),
+        }
+        for mode in set(d_pd) | set(s_pd)
+    }
     return merged
 
 
@@ -169,6 +185,23 @@ class Sale(models.Model):
         null=True,
         blank=True,
         related_name="confirmed_sales",
+    )
+    # Offline POS sync: the till generates a client_ref before queueing a
+    # sale; replayed uploads carry it so retries never duplicate the sale.
+    client_ref = models.UUIDField(
+        null=True,
+        blank=True,
+        unique=True,
+        help_text="Idempotency key assigned by the till for offline-synced sales.",
+    )
+    synced_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="When an offline-queued sale reached the server.",
+    )
+    stock_conflict = models.BooleanField(
+        default=False,
+        help_text="Synced sale exceeded stock or used serials already gone — needs review.",
     )
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -362,6 +395,12 @@ class TillSession(models.Model):
     variance_reason = models.CharField(
         max_length=255, blank=True, default=""
     )
+    # Daily sales target for this till — set at open, later changes go
+    # through the edit endpoint with a second authorised employee's
+    # 6-digit code (recorded on TillSessionEdit like every edit).
+    target = models.DecimalField(
+        max_digits=14, decimal_places=2, null=True, blank=True
+    )
     opened_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -378,6 +417,13 @@ class TillSession(models.Model):
         related_name="closed_tills",
     )
     closed_at = models.DateTimeField(null=True, blank=True)
+    # `branch_id or 0` while open, else NULL — the unique index turns
+    # "one open till per branch (incl. the general till)" into a DB
+    # invariant on MySQL and SQLite alike; a partial unique index
+    # can't (MariaDB 10.4 lacks them). Maintained in save() below.
+    open_branch_key = models.PositiveIntegerField(
+        null=True, blank=True, unique=True, editable=False
+    )
 
     class Meta:
         ordering = ["-opened_at"]
@@ -386,6 +432,21 @@ class TillSession(models.Model):
             models.Index(fields=["-opened_at"]),
             models.Index(fields=["closed_at"]),
         ]
+
+    def save(self, *args, **kwargs):
+        self.open_branch_key = (
+            (self.branch_id or 0) if self.is_open else None
+        )
+        update_fields = kwargs.get("update_fields")
+        if (
+            update_fields is not None
+            and "open_branch_key" not in update_fields
+        ):
+            kwargs["update_fields"] = [
+                *update_fields,
+                "open_branch_key",
+            ]
+        super().save(*args, **kwargs)
 
     @property
     def opening_float(self):
@@ -410,6 +471,41 @@ class TillSession(models.Model):
     def __str__(self):
         branch = self.branch.name if self.branch else "GENERAL"
         return f"{branch} till · {self.opening_float}"
+
+
+class TillSessionEdit(models.Model):
+    """Audit record of one edit saved on a till session — who edited,
+    who verified (post-close edits need a second employee's 6-digit
+    code) and the per-field from/to diff shown by the EDITED popup."""
+
+    session = models.ForeignKey(
+        TillSession,
+        on_delete=models.CASCADE,
+        related_name="edits",
+    )
+    edited_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="till_edits",
+    )
+    verified_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="verified_till_edits",
+    )
+    # [{field, channel?, from, to}] — channel set for per-mode amounts.
+    changes = models.JSONField(default=list, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"Edit on till #{self.session_id} · {self.created_at:%d %b %H:%M}"
 
 
 class TillDrawing(models.Model):
@@ -449,6 +545,9 @@ class TillDrawing(models.Model):
         default="",
     )
     note = models.CharField(max_length=255, blank=True, default="")
+    # Free-text name of who physically received the withdrawal —
+    # required on new drawings; blank only on pre-0020 rows.
+    received_by = models.CharField(max_length=120, blank=True, default="")
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,

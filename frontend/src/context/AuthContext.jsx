@@ -14,9 +14,22 @@ export function AuthProvider({ children }) {
         return;
       }
       try {
-        setUser(await api("/auth/me/"));
-      } catch {
-        tokens.clear();
+        const me = await api("/auth/me/");
+        localStorage.setItem("ma_user", JSON.stringify(me));
+        setUser(me);
+      } catch (err) {
+        if (err?.network || err?.status === 0) {
+          // Offline — keep the session alive on the last known profile
+          // so the app still opens (POS keeps working via its caches).
+          try {
+            const cached = localStorage.getItem("ma_user");
+            if (cached) setUser(JSON.parse(cached));
+          } catch {
+            /* corrupt cache — stay logged out */
+          }
+        } else {
+          tokens.clear();
+        }
       } finally {
         setLoading(false);
       }
@@ -34,6 +47,7 @@ export function AuthProvider({ children }) {
           auth: false,
         });
         tokens.set(data.tokens);
+        localStorage.setItem("ma_user", JSON.stringify(data.user));
         setUser(data.user);
         return data.user;
       },
@@ -41,7 +55,9 @@ export function AuthProvider({ children }) {
         return api("/auth/signup/", { method: "POST", body: formData, auth: false });
       },
       async refreshUser() {
-        setUser(await api("/auth/me/"));
+        const me = await api("/auth/me/");
+        localStorage.setItem("ma_user", JSON.stringify(me));
+        setUser(me);
       },
       logout() {
         tokens.clear();

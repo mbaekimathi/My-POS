@@ -30,26 +30,34 @@ export default function TillOpenModal({ open, onClose, onSaved }) {
   const [branches, setBranches] = useState([]);
   const [branch, setBranch] = useBranchPick(user);
   const [floats, setFloats] = useState({});
+  const [target, setTarget] = useState("");
   const [note, setNote] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
   const [prev, setPrev] = useState(null);
   const [confirming, setConfirming] = useState(false);
   const [reason, setReason] = useState("");
+  const [openTills, setOpenTills] = useState([]);
 
   useEffect(() => {
     if (!open) return;
     setBranch(initialBranchPick(user));
     setFloats({});
+    setTarget("");
     setNote("");
     setError(null);
     setSaving(false);
     setPrev(null);
     setConfirming(false);
     setReason("");
+    setOpenTills([]);
     api("/branches/")
       .then(setBranches)
       .catch(() => setBranches([]));
+    // Tills already open — a branch with one can't be re-opened.
+    api("/till/sessions/?open=1")
+      .then(setOpenTills)
+      .catch(() => setOpenTills([]));
   }, [open, setBranch, user]);
 
   // The last closed till for the chosen branch — the reference the
@@ -81,6 +89,12 @@ export default function TillOpenModal({ open, onClose, onSaved }) {
   const methods = paymentMethodsOf(modalBranch(branches, null, branch));
   const channels = PAYMENT_MODES.filter(([m]) => methods.includes(m));
 
+  // A till is already open for the picked branch (null branch = the
+  // general till) — opening a second one is blocked.
+  const branchTill = openTills.find(
+    (s) => (s.branch ?? null) === (branch ? Number(branch) : null)
+  );
+
   const filledFloats = () =>
     Object.fromEntries(
       Object.entries(floats).filter(
@@ -106,6 +120,7 @@ export default function TillOpenModal({ open, onClose, onSaved }) {
           floats: filledFloats(),
           note,
           variance_reason: reason,
+          ...(Number(target) > 0 ? { target: Number(target) } : {}),
         },
       });
       onSaved(res);
@@ -271,64 +286,106 @@ export default function TillOpenModal({ open, onClose, onSaved }) {
                   ))}
                 </select>
               </div>
-              <Input
-                label="Note"
-                name="till_note"
-                value={note}
-                onChange={(e) => setNote(e.target.value.toUpperCase())}
-                placeholder="OPTIONAL NOTE"
-              />
-              <div>
-                <p className="mb-1.5 text-sm font-semibold text-slate-700 dark:text-slate-300">
-                  Starting float{" "}
-                  <span className="font-normal text-slate-400">
-                    — leave blank where 0
-                  </span>
-                </p>
-                <div className="grid grid-cols-2 gap-3">
-                  {channels.map(([m, label]) => (
-                    <Input
-                      key={m}
-                      label={label}
-                      name={`float-${m}`}
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      inputMode="decimal"
-                      value={floats[m] ?? ""}
-                      onChange={(e) =>
-                        setFloats((f) => ({ ...f, [m]: e.target.value }))
-                      }
-                      placeholder="0.00"
-                    />
-                  ))}
+              {branchTill ? (
+                <div className="rounded-xl border border-amber-200 bg-amber-50/60 px-4 py-3 dark:border-amber-500/20 dark:bg-amber-500/5">
+                  <div className="flex items-center gap-2">
+                    <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                    <p className="text-sm font-semibold text-amber-700 dark:text-amber-300">
+                      A till is already open for{" "}
+                      {branchTill.branch_name ?? "the general till"}
+                    </p>
+                  </div>
+                  <p className="mt-1.5 text-xs text-amber-700/80 dark:text-amber-300/70">
+                    Opened {fmtDT(branchTill.opened_at)}
+                    {branchTill.opened_by_name
+                      ? ` by ${branchTill.opened_by_name}`
+                      : ""}{" "}
+                    — close it before opening a new one.
+                  </p>
                 </div>
-              </div>
-              {lastClose != null && (
-                <p className="text-xs text-slate-400">
-                  Last close {fmtNum(lastClose)}
-                  {prev.closed_at ? ` · ${fmtDT(prev.closed_at)}` : ""}
-                  {" · "}start variance{" "}
-                  <span className={`font-semibold ${varTone}`}>
-                    {startVariance > 0 ? "+" : ""}
-                    {fmtNum(startVariance)}
-                  </span>
-                </p>
+              ) : (
+                <>
+                  <Input
+                    label="Note"
+                    name="till_note"
+                    value={note}
+                    onChange={(e) =>
+                      setNote(e.target.value.toUpperCase())
+                    }
+                    placeholder="OPTIONAL NOTE"
+                  />
+                  <Input
+                    label="Daily sales target — optional"
+                    name="till_target"
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    inputMode="decimal"
+                    value={target}
+                    onChange={(e) => setTarget(e.target.value)}
+                    placeholder="0.00"
+                    hint="Changing it later needs an authorised employee's code."
+                  />
+                  <div>
+                    <p className="mb-1.5 text-sm font-semibold text-slate-700 dark:text-slate-300">
+                      Starting float{" "}
+                      <span className="font-normal text-slate-400">
+                        — leave blank where 0
+                      </span>
+                    </p>
+                    <div className="grid grid-cols-2 gap-3">
+                      {channels.map(([m, label]) => (
+                        <Input
+                          key={m}
+                          label={label}
+                          name={`float-${m}`}
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          inputMode="decimal"
+                          value={floats[m] ?? ""}
+                          onChange={(e) =>
+                            setFloats((f) => ({
+                              ...f,
+                              [m]: e.target.value,
+                            }))
+                          }
+                          placeholder="0.00"
+                        />
+                      ))}
+                    </div>
+                  </div>
+                  {lastClose != null && (
+                    <p className="text-xs text-slate-400">
+                      Last close {fmtNum(lastClose)}
+                      {prev.closed_at
+                        ? ` · ${fmtDT(prev.closed_at)}`
+                        : ""}
+                      {" · "}start variance{" "}
+                      <span className={`font-semibold ${varTone}`}>
+                        {startVariance > 0 ? "+" : ""}
+                        {fmtNum(startVariance)}
+                      </span>
+                    </p>
+                  )}
+                  {error?.message && (
+                    <p className="text-sm text-rose-500">
+                      {error.message}
+                    </p>
+                  )}
+                  <div className="flex items-center justify-between gap-3 pt-1">
+                    <p className="text-sm text-slate-500 dark:text-slate-400">
+                      Total{" "}
+                      <span className="font-display font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                        {fmtNum(total)}
+                      </span>
+                    </p>
+                    <Button type="submit" loading={saving}>
+                      Open till
+                    </Button>
+                  </div>
+                </>
               )}
-              {error?.message && (
-                <p className="text-sm text-rose-500">{error.message}</p>
-              )}
-              <div className="flex items-center justify-between gap-3 pt-1">
-                <p className="text-sm text-slate-500 dark:text-slate-400">
-                  Total{" "}
-                  <span className="font-display font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                    {fmtNum(total)}
-                  </span>
-                </p>
-                <Button type="submit" loading={saving}>
-                  Open till
-                </Button>
-              </div>
             </form>
           )}
         </Card>

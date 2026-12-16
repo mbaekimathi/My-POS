@@ -60,6 +60,11 @@ function ReceiptCopy({ sale, branch, rc, copy, label, reprinted, payThrough }) {
           *** CANCELLED ***
         </p>
       )}
+      {sale.pending_sync && (
+        <p className="pb-1.5 text-center text-xs font-extrabold tracking-[0.3em] text-amber-600">
+          *** PENDING SYNC ***
+        </p>
+      )}
       <div className="text-center">
         <p className="text-lg font-extrabold uppercase leading-tight tracking-wide">
           {branch?.name ?? "Branch"}

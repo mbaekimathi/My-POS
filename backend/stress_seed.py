@@ -20,14 +20,14 @@ with connection.cursor() as cur:
     cur.execute("PRAGMA journal_mode=WAL")
 
 admin = User.objects.filter(is_superuser=True).first() or User.objects.create_superuser(
-    login_code="000001", email="admin@stress.test", password="pass1234",
+    login_code="000001", email="admin@stress.test", password="pass12",
     first_name="Stress", last_name="Admin",
 )
 if admin.status != "APPROVED":
     admin.status = "APPROVED"; admin.role = "ADMIN"; admin.save()
 
 acct = User.objects.filter(login_code="000002").first() or User.objects.create_user(
-    login_code="000002", email="acct@stress.test", password="pass1234",
+    login_code="000002", email="acct@stress.test", password="pass12",
     first_name="Stress", last_name="Accountant", role="COMPANY_ACCOUNTANT",
     status="APPROVED",
 )
@@ -36,7 +36,7 @@ branch, _ = Branch.objects.get_or_create(
     name="HQ", location="NAIROBI",
     defaults=dict(email="hq@stress.test", contact="0700", created_by=admin),
 )
-branch.set_password("branch123"); branch.save()
+branch.set_password("123123"); branch.save()
 
 cat, _ = ItemCategory.objects.get_or_create(section="COUNTER", name="GENERAL")
 cat2, _ = ItemCategory.objects.get_or_create(section="SHELF", name="RAW")

@@ -290,6 +290,7 @@ export function buildTicket(
   if (sale.served_by_name && rc.show_served_by !== false)
     line(`Served by: ${ascii(sale.served_by_name)}`);
   if (!minimal) {
+    if (sale.pending_sync) line("* PENDING SYNC - uploads later *");
     if (sale.kind === "QUOTATION") line("* Quotation, not an invoice *");
     if (sale.kind === "CREDIT" && !sale.is_cancelled)
       line(

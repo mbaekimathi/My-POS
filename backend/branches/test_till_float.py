@@ -1,6 +1,7 @@
 from datetime import timedelta
 from decimal import Decimal
 
+from django.db import IntegrityError, transaction
 from django.test import TestCase
 from django.utils import timezone
 
@@ -16,6 +17,51 @@ def t(offset_minutes):
 def set_dt(obj, field, value):
     type(obj).objects.filter(pk=obj.pk).update(**{field: value})
     setattr(obj, field, value)
+
+
+class OpenTillUniquenessTest(TestCase):
+    """`open_branch_key` (branch_id or 0 while open, else NULL) is
+    unique — one open till per branch incl. the general till is a DB
+    invariant, not just the serializer's pre-insert check."""
+
+    def setUp(self):
+        self.branch = Branch.objects.create(
+            name="Main", location="Town", email="m@x.com", password="x"
+        )
+        self.branch2 = Branch.objects.create(
+            name="Side", location="Town", email="s@x.com", password="x"
+        )
+
+    def open_again(self, **kwargs):
+        with transaction.atomic():
+            TillSession.objects.create(**kwargs)
+
+    def test_key_mirrors_branch_while_open(self):
+        s = TillSession.objects.create(branch=self.branch)
+        self.assertEqual(s.open_branch_key, self.branch.pk)
+        g = TillSession.objects.create(branch=None)
+        self.assertEqual(g.open_branch_key, 0)
+
+    def test_second_open_till_same_branch_rejected(self):
+        TillSession.objects.create(branch=self.branch)
+        with self.assertRaises(IntegrityError):
+            self.open_again(branch=self.branch)
+
+    def test_second_open_general_till_rejected(self):
+        TillSession.objects.create(branch=None)
+        with self.assertRaises(IntegrityError):
+            self.open_again(branch=None)
+
+    def test_open_till_per_branch_allowed(self):
+        TillSession.objects.create(branch=self.branch)
+        TillSession.objects.create(branch=self.branch2)
+
+    def test_closing_frees_the_branch(self):
+        s = TillSession.objects.create(branch=self.branch)
+        s.is_open = False
+        s.save(update_fields=["is_open"])
+        self.assertIsNone(s.open_branch_key)
+        TillSession.objects.create(branch=self.branch)
 
 
 class FloatingReceiptsTest(TestCase):
@@ -56,7 +102,7 @@ class FloatingReceiptsTest(TestCase):
         # Next till opens at t 40.
         s2 = self.till(40)
         self.assertEqual(_session_window_start(s2), s1.closed_at)
-        rows, tx, info, start = _session_flow(s2)
+        rows, tx, info, start, _ = _session_flow(s2)
         self.assertEqual(start, s1.closed_at)
         self.assertEqual(rows["sales"]["CASH"], Decimal("100"))
         self.assertEqual(rows["sales"]["MPESA"], Decimal("100"))
@@ -65,7 +111,7 @@ class FloatingReceiptsTest(TestCase):
         self.assertEqual(len(tx), 2)
         self.assertTrue(all(x["carried"] for x in tx))
         # Session 1's flow is unchanged (does NOT include gap receipts).
-        rows1, tx1, info1, _ = _session_flow(s1)
+        rows1, tx1, info1, *_ = _session_flow(s1)
         self.assertEqual(rows1["sales"]["CASH"], Decimal("0"))
         self.assertEqual(info1["sales_all"], Decimal("0"))
 
@@ -74,7 +120,7 @@ class FloatingReceiptsTest(TestCase):
         self.pay(sale, 5)
         s = self.till(10)
         self.assertIsNone(_session_window_start(s))
-        rows, tx, info, start = _session_flow(s)
+        rows, tx, info, start, _ = _session_flow(s)
         self.assertIsNone(start)
         self.assertEqual(rows["sales"]["CASH"], Decimal("100"))
 
@@ -88,7 +134,7 @@ class FloatingReceiptsTest(TestCase):
         gap = self.sale(25)
         self.pay(gap, 25)
         s2 = self.till(30)
-        rows, tx, info, _ = _session_flow(s2)
+        rows, tx, info, *_ = _session_flow(s2)
         # Old receipt's payment lands in pending_collected, gap
         # receipt's payment counts as this till's own sale collection.
         self.assertEqual(rows["pending_collected"]["CASH"], Decimal("100"))
@@ -103,10 +149,10 @@ class FloatingReceiptsTest(TestCase):
         gap = self.sale(20)  # issued in gap, unpaid
         s2 = self.till(30)
         # Still unpaid: shows as pending_receipts owed to till 2.
-        rows, tx, info, _ = _session_flow(s2)
+        rows, tx, info, *_ = _session_flow(s2)
         self.assertEqual(info["pending_receipts"], Decimal("100"))
         # Pay it after till 2 opened.
         self.pay(gap, 40)
-        rows, tx, info, _ = _session_flow(s2)
+        rows, tx, info, *_ = _session_flow(s2)
         self.assertEqual(rows["sales"]["CASH"], Decimal("100"))
         self.assertEqual(info["pending_receipts"], Decimal("0"))

@@ -17,10 +17,36 @@ the Vite/React static frontend (`frontend/`).
 process caps at roughly ~10 req/s regardless of hardware. Run multiple
 gunicorn workers (`--workers 4`, roughly 2×CPU+1) for real concurrency;
 SQLite deployments (`DB_ENGINE=sqlite`) additionally serialise writers —
-use MySQL when several tills sell at once.
+use MySQL when several tills sell at once. Keep `--timeout` generous
+(120s) — daily-report PDFs can exceed gunicorn's 30s default and would
+otherwise get the worker killed mid-request.
 
 A `Procfile` is included for Heroku-style platforms (`release` runs
-migrations, `web` starts gunicorn).
+migrations, `web` starts gunicorn with `--workers 4 --timeout 120`).
+
+### Concurrent tills + offline sync
+
+The POS is designed for several till devices selling at once, including
+through connection drops:
+
+- **Worker sizing**: budget ≈10 req/s per worker. The POS polls items
+  every 10 s per till — 4 workers comfortably cover ~10 active tills;
+  add a worker per ~5 extra tills or if report generation coincides
+  with selling.
+- **Offline resilience** (no server config needed): the POS caches
+  items/settings/clients in IndexedDB and queues sales with a
+  `client_ref` idempotency key; on reconnect it replays them in order
+  (`offline:true` replays are flagged `stock_conflict` when they
+  oversell, never dropped). Requirements are only that migration
+  `branches/0017` has run (handled by `release`) and the frontend
+  build includes the offline code — branch tokens last 24 h so a
+  till-day of queued sales still syncs.
+- **Throttles are per worker, per client-IP**: `verify_code` 600/min,
+  `branch_signin` 60/min are sized so all tills behind the shop's
+  public IP share the budget without 429s (4 workers ≈ 4× the budget).
+- **CORS**: `CORS_ALLOW_ALL_ORIGINS` defaults on only under
+  `DJANGO_DEBUG=1` — in production keep it `0` and set
+  `CORS_ALLOWED_ORIGINS` to the real frontend origin.
 
 ### Environment variables
 
@@ -33,6 +59,9 @@ migrations, `web` starts gunicorn).
 | `SQLITE_PATH`                  | optional; overrides the sqlite file path   |
 | `DB_NAME` / `DB_USER` / `DB_PASSWORD` / `DB_HOST` / `DB_PORT` | your MySQL/MariaDB credentials |
 | `CORS_ALLOWED_ORIGINS`         | `https://app.example.com` (frontend origin)  |
+| `CORS_ALLOW_ALL_ORIGINS`       | `0` (defaults `1` only when `DJANGO_DEBUG=1`) |
+| `DB_CONN_MAX_AGE`              | optional; pooled-connection lifetime secs (default 300) |
+| `BIND_HOST` / `PORT` / `WAITRESS_THREADS` | serve.py/waitress bind + pool (defaults `0.0.0.0`/`8000`/`8`) |
 | `CSRF_TRUSTED_ORIGINS`         | `https://api.example.com` (Django admin)     |
 | `DJANGO_SECURE_PROXY_SSL_HEADER` | `1` when behind a TLS-terminating proxy    |
 | `DJANGO_SECURE_SSL_REDIRECT`   | `1` to force HTTPS redirects (optional)    |

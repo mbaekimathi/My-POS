@@ -14,6 +14,7 @@ from reportlab.platypus import (
     BaseDocTemplate,
     Frame,
     HRFlowable,
+    KeepTogether,
     LongTable,
     NextPageTemplate,
     PageTemplate,
@@ -103,6 +104,7 @@ MAST_H = 30 * mm
 STRIP_H = 8 * mm
 EDGE_W = 1.8 * mm
 RUN_H = 12 * mm
+C_MAST_H = 15 * mm  # compact header: plain letterhead band
 
 LABEL = ParagraphStyle(
     "label", fontName="Helvetica", fontSize=6.8, textColor=SLATE_LIGHT,
@@ -114,6 +116,10 @@ BODY = ParagraphStyle(
 KPI = ParagraphStyle(
     "kpi", fontName="Helvetica-Bold", fontSize=11, textColor=INK,
     leading=13,
+)
+KPI_C = ParagraphStyle(
+    "kpi_c", fontName="Helvetica-Bold", fontSize=9.5, textColor=INK,
+    leading=11,
 )
 FOOT = ParagraphStyle(
     "foot", fontName="Helvetica", fontSize=6.8, textColor=SLATE_LIGHT,
@@ -450,15 +456,77 @@ def _draw_running_header(c, theme, heading):
     c.restoreState()
 
 
-def _frames_and_chrome(theme, heading, right=None):
+def _draw_masthead_compact(c, theme, heading, company=None):
+    """Plain letterhead header: title + report family left, company
+    letterhead right, one ink rule underneath. No bars, tiles or fills —
+    minimal ink and minimal page space."""
+    y0 = PAGE_H - C_MAST_H
+    mid = y0 + C_MAST_H / 2
+    c.saveState()
+
+    x = MARGIN
+    c.setFillColor(INK)
+    c.setFont("Helvetica-Bold", 13.5)
+    c.drawString(x, mid + 0.6 * mm, heading)
+    c.setFont("Helvetica", 6.6)
+    c.setFillColor(SLATE_LIGHT)
+    c.drawString(x, mid - 3.4 * mm, f"MY-ACCOUNTANT · {theme.blurb}")
+
+    # Company letterhead, right-aligned — replaces the classic strip.
+    company = company or {}
+    rx = PAGE_W - MARGIN
+    name = (company.get("name") or "").strip() or "MY-ACCOUNTANT"
+    c.setFillColor(theme.deep)
+    c.setFont("Helvetica-Bold", 8.5)
+    c.drawRightString(rx, mid + 2.4 * mm, name.upper())
+    c.setFillColor(SLATE)
+    c.setFont("Helvetica", 6.2)
+    addr = " · ".join(
+        (company.get(k) or "").strip()
+        for k in ("tagline", "address")
+        if (company.get(k) or "").strip()
+    )
+    if addr:
+        c.drawRightString(rx, mid - 0.6 * mm, addr)
+    bits = [
+        (company.get("phone") or "").strip(),
+        (company.get("email") or "").strip(),
+        (
+            f"PIN {(company.get('kra_pin') or '').strip()}"
+            if (company.get("kra_pin") or "").strip()
+            else ""
+        ),
+        (company.get("website") or "").strip(),
+    ]
+    bits = [b for b in bits if b]
+    if bits:
+        c.drawRightString(rx, mid - 3.8 * mm, " · ".join(bits))
+
+    c.setStrokeColor(INK)
+    c.setLineWidth(0.9)
+    c.line(0, y0, PAGE_W, y0)
+    c.restoreState()
+
+
+def _frames_and_chrome(theme, heading, right=None, compact=False,
+                       foot=None):
     """First-page frame clears the masthead + letterhead strip; later
-    pages clear the slim running header. Page callbacks draw the chrome."""
+    pages clear the slim running header. Page callbacks draw the chrome.
+    `compact` swaps the dark masthead for the slim letterhead header;
+    `foot` overrides the footer's left caption."""
     company = company_profile()
     company_name = (company.get("name") or "").strip().upper() or None
+    foot_txt = foot or f"MY-ACCOUNTANT · {theme.blurb}"
     bottom = MARGIN + FOOTER_H
     f_first = Frame(
         MARGIN, bottom, CONTENT_W,
-        PAGE_H - (MAST_H + STRIP_H + 8 * mm) - bottom,
+        PAGE_H
+        - (
+            (C_MAST_H + 4 * mm)
+            if compact
+            else (MAST_H + STRIP_H + 8 * mm)
+        )
+        - bottom,
         leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0,
     )
     f_later = Frame(
@@ -468,27 +536,32 @@ def _frames_and_chrome(theme, heading, right=None):
     )
 
     def on_first(c, _doc):
-        _draw_masthead(c, theme, heading, right, company)
-        _draw_edge(c, theme)
+        if compact:
+            _draw_masthead_compact(c, theme, heading, company)
+        else:
+            _draw_masthead(c, theme, heading, right, company)
+            _draw_edge(c, theme)
         _draw_footer(
-            c, theme, f"MY-ACCOUNTANT · {theme.blurb}",
+            c, theme, foot_txt,
             f"Page {c.getPageNumber()}", center=company_name,
         )
 
     def on_later(c, _doc):
         _draw_running_header(c, theme, heading)
-        _draw_edge(c, theme)
+        if not compact:
+            _draw_edge(c, theme)
         _draw_footer(
-            c, theme, f"MY-ACCOUNTANT · {theme.blurb}",
+            c, theme, foot_txt,
             f"Page {c.getPageNumber()}", center=company_name,
         )
 
     return f_first, f_later, on_first, on_later
 
 
-def _themed_doc(buf, doc_title, theme, heading, right=None, chrome=True):
+def _themed_doc(buf, doc_title, theme, heading, right=None, chrome=True,
+                compact=False, foot=None):
     f_first, f_later, on_first, on_later = _frames_and_chrome(
-        theme, heading, right
+        theme, heading, right, compact, foot=foot
     )
     doc = BaseDocTemplate(
         buf,
@@ -626,33 +699,43 @@ def _signature_canvas_maker(total_pages, theme, right):
     return SignedCanvas
 
 
-def _meta_strip(pairs, theme):
-    """One rounded stat card per (label, value) pair."""
+def _meta_strip(pairs, theme, compact=False):
+    """One rounded stat card per (label, value) pair — compact mode drops
+    the fills and accent ticks, leaving bare stat columns."""
+    pad = 3.5 if compact else 6
+    style = [
+        ("LEFTPADDING", (0, 0), (-1, -1), 0 if compact else 9),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 7),
+        ("TOPPADDING", (0, 0), (-1, 0), pad),
+        ("BOTTOMPADDING", (0, 0), (-1, 0), 1),
+        ("TOPPADDING", (0, 1), (-1, 1), 0.5),
+        ("BOTTOMPADDING", (0, -1), (-1, -1), pad),
+    ]
+    if compact:
+        style += [
+            ("LINEBELOW", (0, -1), (-1, -1), 0.5, theme.line),
+            ("LINEAFTER", (0, 0), (-2, -1), 0.4, theme.line),
+            ("LEFTPADDING", (1, 0), (-1, -1), 10),
+        ]
+    else:
+        style += [
+            ("BACKGROUND", (0, 0), (-1, -1), theme.light),
+            ("ROUNDEDCORNERS", [4, 4, 4, 4]),
+            ("LINEBEFORE", (0, 0), (0, -1), 2.4, theme.primary),
+        ]
     cards = [
         Table(
             [
                 [
                     Paragraph(
-                        f'<font color="{_h(theme.deep)}">{_esc(k)}</font>',
+                        f'<font color="{_h(SLATE_LIGHT if compact else theme.deep)}">{_esc(k)}</font>',
                         LABEL,
                     )
                 ],
-                [Paragraph(_esc(v), KPI)],
+                [Paragraph(_esc(v), KPI_C if compact else KPI)],
             ],
             colWidths=["*"],
-            style=TableStyle(
-                [
-                    ("BACKGROUND", (0, 0), (-1, -1), theme.light),
-                    ("ROUNDEDCORNERS", [4, 4, 4, 4]),
-                    ("LEFTPADDING", (0, 0), (-1, -1), 9),
-                    ("RIGHTPADDING", (0, 0), (-1, -1), 7),
-                    ("TOPPADDING", (0, 0), (-1, 0), 6),
-                    ("BOTTOMPADDING", (0, 0), (-1, 0), 1),
-                    ("TOPPADDING", (0, 1), (-1, 1), 0.5),
-                    ("BOTTOMPADDING", (0, -1), (-1, -1), 6),
-                    ("LINEBEFORE", (0, 0), (0, -1), 2.4, theme.primary),
-                ]
-            ),
+            style=TableStyle(style),
         )
         for k, v in pairs
     ]
@@ -1168,6 +1251,10 @@ _SECTION_TOTAL = ParagraphStyle(
     "sec_total", fontName="Helvetica-Bold", fontSize=10.5,
     textColor=SLATE, leading=13, alignment=2,
 )
+_SECTION_TOTAL_C = ParagraphStyle(
+    "sec_total_c", fontName="Helvetica-Bold", fontSize=9.5,
+    textColor=INK, leading=11.5, alignment=2,
+)
 
 
 def _to_dt(v):
@@ -1212,28 +1299,49 @@ def _num(v):
     return float(v or 0)
 
 
-def _section_heading(title, count, total, theme):
+def _section_heading(title, count, total, theme, compact=False,
+                     desc=None):
     label = _esc(title)
     if count is not None:
-        label += f'  <font size="8" color="#94a3b8">· {count}</font>'
+        label += (
+            f'  <font size="{"7" if compact else "8"}" color="#94a3b8">'
+            f"· {count}</font>"
+        )
     right = _fmt_num(total) if total is not None else ""
-    tbl = Table(
+    rows = [
         [
+            "",
+            Paragraph(
+                label,
+                ParagraphStyle(
+                    "sec_title",
+                    fontName="Helvetica-Bold",
+                    fontSize=9 if compact else 10.5,
+                    textColor=theme.deep,
+                    leading=11 if compact else 13,
+                ),
+            ),
+            Paragraph(
+                right, _SECTION_TOTAL_C if compact else _SECTION_TOTAL
+            ),
+        ]
+    ]
+    if desc:
+        # "What is this section" caption under the title — the reader
+        # knows what they're looking at before scanning the rows.
+        rows.append(
             [
                 "",
                 Paragraph(
-                    label,
-                    ParagraphStyle(
-                        "sec_title",
-                        fontName="Helvetica-Bold",
-                        fontSize=10.5,
-                        textColor=theme.deep,
-                        leading=13,
-                    ),
+                    f'<font size="6.6" color="{_h(SLATE_LIGHT)}">'
+                    f"{_esc(desc)}</font>",
+                    BODY,
                 ),
-                Paragraph(right, _SECTION_TOTAL),
+                "",
             ]
-        ],
+        )
+    tbl = Table(
+        rows,
         colWidths=[2.2 * mm, CONTENT_W * 0.7 - 2.2 * mm, CONTENT_W * 0.3],
         style=TableStyle(
             [
@@ -1242,9 +1350,44 @@ def _section_heading(title, count, total, theme):
                 ("LEFTPADDING", (1, 0), (1, 0), 7),
                 ("RIGHTPADDING", (0, 0), (-1, -1), 0),
                 ("TOPPADDING", (0, 0), (-1, -1), 0),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-                ("LINEBELOW", (0, 0), (-1, -1), 0.5, theme.line),
+                ("BOTTOMPADDING", (0, -1), (-1, -1),
+                 2.4 if compact else 4),
+                ("LINEBELOW", (0, -1), (-1, -1), 0.5, theme.line),
                 ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ]
+        ),
+    )
+    tbl.keepWithNext = True
+    return tbl
+
+
+def _part_label(text, theme):
+    """Part divider — a ruled band naming the group of sections that
+    follows, so the report's shape is obvious at a glance."""
+    tbl = Table(
+        [
+            [
+                Paragraph(
+                    _esc(text.upper()),
+                    ParagraphStyle(
+                        "part",
+                        fontName="Helvetica-Bold",
+                        fontSize=7.8,
+                        textColor=theme.primary,
+                        leading=9.5,
+                    ),
+                )
+            ]
+        ],
+        colWidths=[CONTENT_W],
+        style=TableStyle(
+            [
+                ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                ("TOPPADDING", (0, 0), (-1, -1), 1.6),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 1.8),
+                ("LINEABOVE", (0, 0), (-1, 0), 0.9, theme.primary),
+                ("LINEBELOW", (0, 0), (-1, -1), 0.4, theme.line),
             ]
         ),
     )
@@ -1258,39 +1401,89 @@ def _empty_note(title):
     )
 
 
-def _payment_rows(items, mode_labels):
-    rows = []
-    for p in items:
-        channel = mode_labels.get(p["mode"], p["mode"])
-        if p.get("mpesa_code"):
-            channel += f" · {p['mpesa_code']}"
-        receipt = _esc(p["receipt_no"])
-        if p.get("sale_cancelled"):
-            receipt += ' <font color="#e11d48" size="6.5">· CANCELLED</font>'
-        rows.append(
-            [
-                Paragraph(receipt, BODY),
-                Paragraph(_esc(p.get("client_name") or "—"), BODY),
-                Paragraph(_esc(channel), BODY),
-                _fmt_dval(p.get("receipt_date")),
-                _fmt_time(p.get("created_at")),
-                _fmt_num(p.get("amount")),
-            ]
+_LI_AMOUNT = ParagraphStyle(
+    "li_amt", fontName="Helvetica-Bold", fontSize=9.5, textColor=INK,
+    leading=12, alignment=2,
+)
+
+
+def _li_para(title_html, meta_html=None):
+    """One list entry's left cell: bold title, optional small grey
+    meta sub-line."""
+    html = f"<b>{title_html}</b>"
+    if meta_html:
+        html += (
+            f'<br/><font size="6.6" color="{_h(SLATE_LIGHT)}">'
+            f"{meta_html}</font>"
         )
-    return rows
+    return Paragraph(html, BODY)
 
 
-_PAYMENT_TABLE = (
-    ["RECEIPT", "CLIENT", "CHANNEL", "RECEIPT DATE", "PAID AT", "AMOUNT"],
-    [0.13, 0.22, 0.25, 0.13, 0.09, 0.18],
-    ["LEFT", "LEFT", "LEFT", "LEFT", "LEFT", "RIGHT"],
+def _amt_para(text, color=None):
+    if color:
+        return Paragraph(
+            f'<font color="{_h(color)}">{_esc(text)}</font>', _LI_AMOUNT
+        )
+    return Paragraph(_esc(text), _LI_AMOUNT)
+
+
+def _list_table(items, theme, footer=None, compact=False):
+    """Compact list-format table: title/meta on the left, amount on the
+    right, hairline separators — no header band, no zebra. `footer` is
+    an optional (left, right) highlighted total row."""
+    row_pad = 1.7 if compact else 2.6
+    data = [list(pair) for pair in items]
+    if footer:
+        left, right = footer
+        if isinstance(left, str):
+            left = Paragraph(f"<b>{_esc(left)}</b>", BODY)
+        data.append([left, right])
+    tbl = Table(data, colWidths=[CONTENT_W * 0.78, CONTENT_W * 0.22])
+    style = [
+        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+        ("RIGHTPADDING", (1, 0), (1, -1), 2),
+        ("TOPPADDING", (0, 0), (-1, -1), row_pad),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), row_pad),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+    ]
+    for r in range(len(items)):
+        style.append(
+            ("LINEBELOW", (0, r), (-1, r), 0.35, theme.line)
+        )
+    if footer:
+        r = len(items)
+        style += [
+            ("BACKGROUND", (0, r), (-1, r), theme.light),
+            ("LINEABOVE", (0, r), (-1, r), 0.9, theme.primary),
+            ("TOPPADDING", (0, r), (-1, r), 2.8 if compact else 3.4),
+            ("BOTTOMPADDING", (0, r), (-1, r), 2.8 if compact else 3.4),
+        ]
+    tbl.setStyle(TableStyle(style))
+    return tbl
+
+
+# Monochrome palette for the daily report — plain ink on paper: black
+# text, grey meta lines, hairline rules, no coloured fills or accents.
+PLAIN_THEME = SimpleNamespace(
+    primary=INK,
+    deep=INK,
+    light=colors.white,
+    line=colors.HexColor("#dfe5ec"),
+    zebra=colors.white,
+    on_band=SLATE_LIGHT,
+    blurb=THEMES["daily"].blurb,
+    mark=THEMES["daily"].mark,
 )
 
 
 def build_daily_report_pdf(report, branch_name=None):
+    """Plain list-format daily report: every section is a heading plus
+    one-line entries (bold title, grey meta sub-line, right-aligned
+    amount) separated by hairlines — no boxed tables, no colour."""
     from branches.models import SalePayment
 
-    theme = THEMES["daily"]
+    theme = PLAIN_THEME
     modes = report["modes"]
     mode_labels = {m.value: m.label for m in SalePayment.Mode}
     rows = report["rows"]
@@ -1305,6 +1498,7 @@ def build_daily_report_pdf(report, branch_name=None):
         for k in ("returns", "expenses", "banking")
         for m in modes
     )
+    expected_total = sum(_num(v) for v in rows["expected"].values())
 
     story = [
         _meta_strip(
@@ -1314,310 +1508,538 @@ def build_daily_report_pdf(report, branch_name=None):
                 ("GENERATED", _fmt_dtm(timezone.localtime())),
                 ("MONEY IN", _fmt_num(money_in)),
                 ("MONEY OUT", _fmt_num(money_out)),
-                (
-                    "EXPECTED IN TILL",
-                    _fmt_num(sum(_num(v) for v in rows["expected"].values())),
-                ),
+                ("EXPECTED IN TILL", _fmt_num(expected_total)),
             ],
             theme,
+            compact=True,
         ),
-        Spacer(1, 6 * mm),
+        Spacer(1, 2.2 * mm),
     ]
+    skipped = []  # section titles with no rows — summarised at the end
 
-    # ---- Money flow matrix (flows x payment channels) ----
-    n = len(modes)
-    flow_widths = [0.13] + [0.66 / n] * n + [0.12, 0.09]
-    flow_headers = (
-        ["FLOW"]
-        + [mode_labels.get(m, m).upper() for m in modes]
-        + ["PENDING RECEIPTS", "CREDITS"]
-    )
-    flow_rows = []
+    def meta(*parts):
+        return " · ".join(_esc(p) for p in parts if p)
+
+    def li(title, sub, amount, color=None):
+        return (_li_para(title, sub), _amt_para(amount, color))
+
+    # ---- Money flow (one row per flow, channel split as the sub-line) ----
+    flow_items = []
     for key, label, sign in _DAILY_FLOW_ROWS:
-        row = [Paragraph(_esc(label), BODY)]
-        for m in modes:
-            v = _num(rows.get(key, {}).get(m))
-            row.append(("−" if sign < 0 else "") + _fmt_num(v) if v else "—")
-        row.append(
-            _fmt_num(report["pending_receipts"]) if key == "sales" else "—"
+        total = sum(_num(rows.get(key, {}).get(m)) for m in modes)
+        if not total:
+            continue
+        chans = " · ".join(
+            f"{mode_labels.get(m, m)} {_fmt_num(rows[key].get(m))}"
+            for m in modes
+            if _num(rows[key].get(m))
         )
-        row.append(
-            _fmt_num(report["credit_balance"]) if key == "credits" else "—"
-        )
-        flow_rows.append(row)
-    story.append(_section_heading("Money flow", None, None, theme))
-    story.append(
-        _report_table(
-            flow_headers,
-            flow_rows,
-            flow_widths,
-            ["LEFT"] + ["RIGHT"] * (n + 2),
-            [
-                (
-                    ["EXPECTED IN TILL"]
-                    + [_fmt_num(rows["expected"].get(m)) for m in modes]
-                    + ["", ""],
-                    0,
-                )
-            ],
-            theme,
-        )
-    )
-    story.append(Spacer(1, 5 * mm))
-
-    def section(title, count, total, headers, data_rows, widths, aligns,
-                footers=()):
-        story.append(_section_heading(title, count, total, theme))
-        if data_rows:
-            story.append(
-                _report_table(
-                    headers, data_rows, widths, aligns, footers, theme
-                )
+        flow_items.append(
+            li(
+                _esc(label),
+                _esc(chans),
+                ("−" if sign < 0 else "") + _fmt_num(total),
             )
-        else:
-            story.append(_empty_note(title))
-        story.append(Spacer(1, 5 * mm))
-
-    # ---- Items sold ----
-    items = report["items_sold"]
-    items_total = sum(_num(i["amount"]) for i in items)
-    section(
-        "Items sold",
-        len(items),
-        items_total,
-        ["ITEM", "UOM", "QTY SOLD", "AMOUNT"],
-        [
-            [
-                Paragraph(_esc(i["item_name"]), BODY),
-                i["unit_of_measure"],
-                _fmt_num(i["sold_qty"]),
-                _fmt_num(i["amount"]),
-            ]
-            for i in items
-        ],
-        [0.55, 0.12, 0.15, 0.18],
-        ["LEFT", "CENTER", "RIGHT", "RIGHT"],
-        [(["TOTAL", "", "", _fmt_num(items_total)], 2)],
-    )
-
-    # ---- Payments received (sales & credit collections) ----
-    headers, widths, aligns = _PAYMENT_TABLE
-    section(
-        "Sales collected",
-        len(report["sale_payments"]),
-        sum(_num(rows["sales"].get(m)) for m in modes),
-        headers,
-        _payment_rows(report["sale_payments"], mode_labels),
-        widths,
-        aligns,
-    )
-    section(
-        "Pending receipts",
-        len(report["pending_sale_receipts"]),
-        report["pending_receipts"],
-        ["RECEIPT", "CLIENT", "SERVED BY", "TIME", "TOTAL", "PAID",
-         "BALANCE"],
-        [
-            [
-                Paragraph(_esc(s["receipt_no"]), BODY),
-                Paragraph(_esc(s.get("client_name") or "—"), BODY),
-                Paragraph(_esc(s.get("served_by_name") or "—"), BODY),
-                _fmt_time(s.get("created_at")),
-                _fmt_num(s.get("total")),
-                _fmt_num(s.get("amount_paid")),
-                _fmt_num(s.get("balance")),
-            ]
-            for s in report["pending_sale_receipts"]
-        ],
-        [0.15, 0.21, 0.18, 0.08, 0.13, 0.12, 0.13],
-        ["LEFT", "LEFT", "LEFT", "LEFT", "RIGHT", "RIGHT", "RIGHT"],
-    )
-    section(
-        "Credit payments collected",
-        len(report["credit_payments"]),
-        sum(_num(rows["credits"].get(m)) for m in modes),
-        headers,
-        _payment_rows(report["credit_payments"], mode_labels),
-        widths,
-        aligns,
-    )
-
-    status_labels = {
-        "PENDING": ("Pending", AMBER),
-        "PARTIAL": ("Partial", SKY),
-        "CONFIRMED": ("Cleared", EMERALD),
-    }
-
-    def credit_status(value):
-        lbl_color = status_labels.get(value)
-        if not lbl_color:
-            return "—"
-        return Paragraph(
-            f'<font color="{_h(lbl_color[1])}"><b>{lbl_color[0]}</b></font>',
-            BODY,
         )
-
-    section(
-        "Credits issued this day",
-        len(report["credit_receipts"]),
-        report["credit_balance"],
-        ["RECEIPT", "CLIENT", "STATUS", "TIME", "TOTAL", "COLLECTED",
-         "BALANCE"],
-        [
-            [
-                Paragraph(_esc(s["receipt_no"]), BODY),
-                Paragraph(_esc(s.get("client_name") or "—"), BODY),
-                credit_status(s.get("payment_status")),
-                _fmt_time(s.get("created_at")),
-                _fmt_num(s.get("total")),
-                _fmt_num(s.get("amount_paid")),
-                _fmt_num(s.get("balance")),
-            ]
-            for s in report["credit_receipts"]
-        ],
-        [0.15, 0.21, 0.11, 0.08, 0.15, 0.15, 0.15],
-        ["LEFT", "LEFT", "LEFT", "LEFT", "RIGHT", "RIGHT", "RIGHT"],
+    if _num(report["pending_receipts"]):
+        flow_items.append(
+            li(
+                "Pending receipts",
+                "issued this day, not yet collected",
+                _fmt_num(report["pending_receipts"]),
+                SLATE,
+            )
+        )
+    if _num(report["credit_balance"]):
+        flow_items.append(
+            li(
+                "Credits outstanding",
+                "balance still owed on credit receipts",
+                _fmt_num(report["credit_balance"]),
+                SLATE,
+            )
+        )
+    # Daily target — the day's till targets, and how far the sales
+    # issued under targeted tills got toward them.
+    if _num(report.get("target")):
+        shared_sales = sum(
+            _num(e["sales_total"])
+            for e in report["employees"]
+            if e.get("target_share") is not None
+        )
+        pct = shared_sales / _num(report["target"]) * 100
+        flow_items.append(
+            li(
+                "Daily target",
+                "set on the day's till sessions",
+                _fmt_num(report["target"]),
+            )
+        )
+        flow_items.append(
+            li(
+                "Target attained",
+                "issued sales vs the day's target",
+                f"{pct:.1f}%",
+                INK if pct >= 100 else SLATE,
+            )
+        )
+    story.append(_part_label("Day at a glance", theme))
+    story.append(
+        _section_heading(
+            "Money flow",
+            None,
+            None,
+            theme,
+            compact=True,
+            desc="cash in, cash out & what's left in the till",
+        )
     )
-
-    section(
-        "Returns paid (cancelled receipts)",
-        len(report["returns"]),
-        sum(_num(s["amount_paid"]) for s in report["returns"]),
-        ["RECEIPT", "TYPE", "CLIENT", "CANCELLED BY", "AT", "RETURNED"],
-        [
-            [
-                Paragraph(_esc(s["receipt_no"]), BODY),
-                s.get("kind") or "—",
-                Paragraph(_esc(s.get("client_name") or "—"), BODY),
-                Paragraph(_esc(s.get("cancelled_by_name") or "—"), BODY),
-                _fmt_time(s.get("cancelled_at")),
-                _fmt_num(s.get("amount_paid")),
-            ]
-            for s in report["returns"]
-        ],
-        [0.15, 0.13, 0.24, 0.20, 0.10, 0.18],
-        ["LEFT", "LEFT", "LEFT", "LEFT", "LEFT", "RIGHT"],
-    )
-
-    section(
-        "Customer prepayments",
-        len(report["prepayments"]),
-        sum(_num(rows["prepayments"].get(m)) for m in modes),
-        ["CLIENT", "PHONE", "BRANCH", "CHANNEL", "NOTE", "TIME", "AMOUNT"],
-        [
-            [
-                Paragraph(_esc(p.get("client_name") or "—"), BODY),
-                p.get("client_phone") or "—",
-                p.get("branch_name") or "—",
-                mode_labels.get(p["mode"], p["mode"]),
-                Paragraph(_esc(p.get("note") or "—"), FOOT),
-                _fmt_time(p.get("created_at")),
-                _fmt_num(p.get("amount")),
-            ]
-            for p in report["prepayments"]
-        ],
-        [0.15, 0.11, 0.13, 0.13, 0.21, 0.08, 0.19],
-        ["LEFT", "LEFT", "LEFT", "LEFT", "LEFT", "LEFT", "RIGHT"],
-    )
-
-    section(
-        "Expenses paid",
-        len(report["expenses"]),
-        sum(_num(rows["expenses"].get(m)) for m in modes),
-        ["SUPPLIER", "BRANCH", "DESCRIPTION", "CHANNEL", "BY", "TIME",
-         "AMOUNT"],
-        [
-            [
-                Paragraph(_esc(e.get("supplier_name") or "—"), BODY),
-                e.get("branch_name") or "—",
-                Paragraph(_esc(e.get("description") or "—"), FOOT),
-                mode_labels.get(e["mode"], e["mode"]),
-                e.get("created_by_name") or "—",
-                _fmt_time(e.get("created_at")),
-                _fmt_num(e.get("amount")),
-            ]
-            for e in report["expenses"]
-        ],
-        [0.16, 0.12, 0.22, 0.12, 0.13, 0.08, 0.17],
-        ["LEFT", "LEFT", "LEFT", "LEFT", "LEFT", "LEFT", "RIGHT"],
-    )
-
-    section(
-        "Banking & owner drawings",
-        len(report["drawings"]),
-        sum(_num(rows["banking"].get(m)) for m in modes),
-        ["TYPE", "BRANCH", "CHANNEL", "NOTE", "TIME", "AMOUNT", "TXN COST",
-         "TOTAL OUT"],
-        [
-            [
-                "Owner drawing" if d.get("kind") == "OWNER_DRAWING"
-                else "Banking",
-                d.get("branch_name") or "—",
-                " · ".join(
-                    mode_labels.get(m, m)
-                    for m in (d.get("splits") or {d["mode"]: None})
+    story.append(
+        _list_table(
+            flow_items,
+            theme,
+            compact=True,
+            footer=(
+                _li_para(
+                    "EXPECTED IN TILL",
+                    _esc(
+                        " · ".join(
+                            f"{mode_labels.get(m, m)} "
+                            f"{_fmt_num(rows['expected'].get(m))}"
+                            for m in modes
+                            if _num(rows["expected"].get(m))
+                        )
+                        or "—"
+                    ),
                 ),
-                Paragraph(_esc(d.get("note") or "—"), FOOT),
-                _fmt_time(d.get("created_at")),
-                _fmt_num(d.get("amount")),
-                _fmt_num(d.get("transaction_cost"))
-                if _num(d.get("transaction_cost"))
-                else "—",
-                _fmt_num(d.get("total_deducted")),
-            ]
-            for d in report["drawings"]
-        ],
-        [0.12, 0.12, 0.12, 0.20, 0.08, 0.12, 0.10, 0.14],
-        ["LEFT", "LEFT", "LEFT", "LEFT", "LEFT", "RIGHT", "RIGHT", "RIGHT"],
+                _amt_para(_fmt_num(expected_total), theme.deep),
+            ),
+        )
     )
+    story.append(Spacer(1, 2.5 * mm))
+
+    def part(text, *lists):
+        # A group label only earns its place when at least one section
+        # under it has rows to show.
+        if not any(lists):
+            return
+        story.append(_part_label(text, theme))
+        story.append(Spacer(1, 1.2 * mm))
+
+    sec_no = [0]
+
+    def section(title, count, total, items, footer=None, desc=None):
+        # Empty sections don't earn their own heading — they fold into a
+        # single "no activity" line at the end of the report.
+        if not items:
+            skipped.append(title.lower())
+            return
+        # Numbered sections — the reader can reference "section 3"
+        # instead of hunting for a title.
+        sec_no[0] += 1
+        heading = _section_heading(
+            f"{sec_no[0]}. {title}", count, total, theme,
+            compact=True, desc=desc,
+        )
+        # Long lists split across pages anyway — let them start filling
+        # the current page instead of being pushed whole to the next one.
+        if len(items) > 12:
+            heading.keepWithNext = False
+        story.append(heading)
+        story.append(
+            _list_table(items, theme, compact=True, footer=footer)
+        )
+        story.append(Spacer(1, 2.2 * mm))
+
+    part(
+        "Till & sales",
+        report["till_sessions"],
+        report["items_sold"],
+        report.get("combos"),
+        report["employees"],
+    )
+
+    # ---- Till sessions opened (top, matching the web report) ----
+    def sess_item(s):
+        title = _esc(s.get("branch_name") or "GENERAL") + (
+            f'  <font size="6.8" color='
+            f'"{_h(INK if s.get("is_open") else SLATE_LIGHT)}">'
+            f'<b>{"OPEN" if s.get("is_open") else "CLOSED"}</b></font>'
+        )
+        lines = [
+            meta(
+                f"float {_fmt_floats(s.get('floats'), mode_labels)}",
+                f"by {s.get('opened_by_name') or '—'}",
+                _fmt_time(s.get("opened_at"))
+                + (
+                    f" → {_fmt_time(s.get('closed_at'))}"
+                    if s.get("closed_at")
+                    else ""
+                ),
+                (
+                    f"target {_fmt_num(s.get('target'))}"
+                    if _num(s.get("target"))
+                    else None
+                ),
+            )
+        ]
+        det = []
+        if s.get("collected"):
+            det.append(
+                f"collected "
+                f"{_fmt_floats(s['collected'], mode_labels)}"
+            )
+        expected = s.get("expected_amounts") or s.get("live_expected")
+        if expected:
+            det.append(
+                f"expected {_fmt_floats(expected, mode_labels)}"
+            )
+        if det:
+            lines.append(meta(*det))
+        if not s.get("is_open"):
+            close_parts = []
+            if s.get("closing_counts"):
+                close_parts.append(
+                    _esc(
+                        "counted "
+                        + _fmt_floats(s["closing_counts"], mode_labels)
+                    )
+                )
+            if s.get("variance") is not None:
+                vv = _num(s["variance"])
+                if vv:
+                    close_parts.append(
+                        f'<font color="{_h(INK)}"><b>variance '
+                        f'{"+" if vv > 0 else "−"}'
+                        f"{_fmt_num(abs(vv))}</b></font>"
+                    )
+                else:
+                    close_parts.append("variance 0 · balanced")
+            if s.get("variance_reason"):
+                close_parts.append(_esc(s["variance_reason"]))
+            if close_parts:
+                lines.append(" · ".join(close_parts))
+        return li(title, "<br/>".join(lines), _fmt_num(s.get("opening_float")))
 
     section(
         "Till sessions opened",
         len(report["till_sessions"]),
         None,
-        ["BRANCH", "STATUS", "FLOAT CHANNELS", "OPENED BY", "OPENED AT",
-         "FLOAT"],
-        [
-            [
-                s.get("branch_name") or "GENERAL",
-                Paragraph(
-                    f'<font color="{_h(EMERALD if s.get("is_open") else SLATE_LIGHT)}">'
-                    f'<b>{"OPEN" if s.get("is_open") else "CLOSED"}</b>'
-                    "</font>",
-                    BODY,
-                ),
-                Paragraph(
-                    _esc(_fmt_floats(s.get("floats"), mode_labels)), FOOT
-                ),
-                s.get("opened_by_name") or "—",
-                _fmt_time(s.get("opened_at")),
-                _fmt_num(s.get("opening_float")),
-            ]
-            for s in report["till_sessions"]
-        ],
-        [0.16, 0.10, 0.32, 0.15, 0.10, 0.17],
-        ["LEFT", "LEFT", "LEFT", "LEFT", "LEFT", "RIGHT"],
+        [sess_item(s) for s in report["till_sessions"]],
+        desc="float, collected, expected & counted per till",
     )
 
+    # ---- Items sold ----
+    items = report["items_sold"]
+    combos = report.get("combos", [])
+    items_total = sum(_num(i["amount"]) for i in items) + sum(
+        _num(c["amount"]) for c in combos
+    )
+    item_list = [
+        li(
+            _esc(i["item_name"]),
+            _esc(f"{_fmt_num(i['sold_qty'])} {i['unit_of_measure']}"),
+            _fmt_num(i["amount"]),
+        )
+        for i in items
+    ]
+    # Combinations sell through their component items above — list the
+    # combos themselves at the bottom, value only (no qty).
+    item_list += [
+        li(_esc(c["item_name"]), "combination", _fmt_num(c["amount"]))
+        for c in combos
+    ]
+    section(
+        "Items sold",
+        len(items),
+        items_total,
+        item_list,
+        footer=("TOTAL", _amt_para(_fmt_num(items_total), theme.deep)),
+        desc="everything sold today, by value",
+    )
+
+    # ---- Employee sales performance ----
     employees = report["employees"]
     emp_total = sum(_num(e["sales_total"]) for e in employees)
     section(
         "Employee sales performance",
         len(employees),
         emp_total,
-        ["EMPLOYEE", "RECEIPTS", "ITEMS SOLD", "SALES VALUE"],
         [
-            [
-                Paragraph(_esc(e["name"]), BODY),
-                str(e["receipts"]),
-                _fmt_num(e["items_qty"]),
+            li(
+                _esc(e["name"]),
+                _esc(
+                    f"{e['receipts']} receipts · "
+                    f"{_fmt_num(e['items_qty'])} items"
+                    + (
+                        f" · share {_fmt_num(e['target_share'])} · "
+                        f"{e['target_pct']}% of target"
+                        if e.get("target_share") is not None
+                        else ""
+                    )
+                ),
                 _fmt_num(e["sales_total"]),
-            ]
+            )
             for e in employees
         ],
-        [0.46, 0.16, 0.18, 0.20],
-        ["LEFT", "RIGHT", "RIGHT", "RIGHT"],
-        [(["TOTAL", "", "", _fmt_num(emp_total)], 2)],
+        footer=("TOTAL", _amt_para(_fmt_num(emp_total), theme.deep)),
+        desc="what each seller issued today",
+    )
+
+    part(
+        "Credits & collections",
+        report["pending_sale_receipts"],
+        report["credit_receipts"],
+        report["credit_payments"],
+        report["prepayments"],
+    )
+
+    # ---- Pending receipts ----
+    section(
+        "Pending receipts",
+        len(report["pending_sale_receipts"]),
+        report["pending_receipts"],
+        [
+            li(
+                _esc(s["receipt_no"]),
+                meta(
+                    s.get("client_name"),
+                    f"served by {s.get('served_by_name') or '—'}",
+                    _fmt_time(s.get("created_at")),
+                    f"total {_fmt_num(s.get('total'))}",
+                    f"paid {_fmt_num(s.get('amount_paid'))}",
+                ),
+                _fmt_num(s.get("balance")),
+                SLATE,
+            )
+            for s in report["pending_sale_receipts"]
+        ],
+        desc="issued today, payment still due",
+    )
+
+    # ---- Credits issued this day ----
+    status_labels = {
+        "PENDING": ("PENDING", SLATE),
+        "PARTIAL": ("PARTIAL", SLATE),
+        "CONFIRMED": ("CLEARED", SLATE),
+    }
+    credit_items = []
+    for s in report["credit_receipts"]:
+        title = _esc(s["receipt_no"])
+        lbl = status_labels.get(s.get("payment_status"))
+        if lbl:
+            title += (
+                f'  <font size="6.8" color="{_h(lbl[1])}">'
+                f"<b>{lbl[0]}</b></font>"
+            )
+        credit_items.append(
+            li(
+                title,
+                meta(
+                    s.get("client_name"),
+                    _fmt_time(s.get("created_at")),
+                    f"total {_fmt_num(s.get('total'))}",
+                    f"collected {_fmt_num(s.get('amount_paid'))}",
+                ),
+                _fmt_num(s.get("balance")),
+                SLATE,
+            )
+        )
+    section(
+        "Credits issued this day",
+        len(report["credit_receipts"]),
+        report["credit_balance"],
+        credit_items,
+        desc="sold on credit, balance still outstanding",
+    )
+
+    # ---- Credit payments collected ----
+    credit_pay_items = []
+    for p in report["credit_payments"]:
+        channel = mode_labels.get(p["mode"], p["mode"])
+        if p.get("mpesa_code"):
+            channel += f" · {p['mpesa_code']}"
+        title = _esc(p["receipt_no"])
+        if p.get("sale_cancelled"):
+            title += (
+                f' <font color="{_h(SLATE_LIGHT)}" size="6.5">'
+                "· CANCELLED</font>"
+            )
+        credit_pay_items.append(
+            li(
+                title,
+                meta(
+                    p.get("client_name"),
+                    channel,
+                    f"receipt {_fmt_dval(p.get('receipt_date'))}",
+                    f"paid {_fmt_time(p.get('created_at'))}",
+                ),
+                _fmt_num(p.get("amount")),
+            )
+        )
+    section(
+        "Credit payments collected",
+        len(report["credit_payments"]),
+        sum(_num(rows["credits"].get(m)) for m in modes),
+        credit_pay_items,
+        desc="payments received on credit receipts",
+    )
+
+    # ---- Customer prepayments ----
+    section(
+        "Customer prepayments",
+        len(report["prepayments"]),
+        sum(_num(rows["prepayments"].get(m)) for m in modes),
+        [
+            li(
+                _esc(p.get("client_name") or "—"),
+                meta(
+                    p.get("client_phone"),
+                    p.get("branch_name"),
+                    mode_labels.get(p["mode"], p["mode"]),
+                    p.get("note"),
+                    _fmt_time(p.get("created_at")),
+                ),
+                _fmt_num(p.get("amount")),
+            )
+            for p in report["prepayments"]
+        ],
+        desc="advance payments for future orders",
+    )
+
+    part(
+        "Paid out",
+        report["returns"],
+        report["expenses"],
+        report["drawings"],
+    )
+
+    # ---- Returns paid ----
+    section(
+        "Returns paid (cancelled receipts)",
+        len(report["returns"]),
+        sum(_num(s["amount_paid"]) for s in report["returns"]),
+        [
+            li(
+                _esc(s["receipt_no"])
+                + f'  <font size="6.8" color="{_h(SLATE_LIGHT)}">'
+                f"{_esc(s.get('kind') or '—')}</font>",
+                meta(
+                    s.get("client_name"),
+                    f"cancelled by {s.get('cancelled_by_name') or '—'}",
+                    _fmt_time(s.get("cancelled_at")),
+                ),
+                _fmt_num(s.get("amount_paid")),
+            )
+            for s in report["returns"]
+        ],
+        desc="refunds on cancelled receipts",
+    )
+
+    # ---- Expenses paid ----
+    section(
+        "Expenses paid",
+        len(report["expenses"]),
+        sum(_num(rows["expenses"].get(m)) for m in modes),
+        [
+            li(
+                _esc(e.get("supplier_name") or "—"),
+                meta(
+                    e.get("description"),
+                    e.get("branch_name"),
+                    mode_labels.get(e["mode"], e["mode"]),
+                    f"by {e.get('created_by_name') or '—'}",
+                    _fmt_time(e.get("created_at")),
+                ),
+                _fmt_num(e.get("amount")),
+            )
+            for e in report["expenses"]
+        ],
+        desc="supplier & running costs from the till",
+    )
+
+    # ---- Banking & owner drawings ----
+    section(
+        "Banking & owner drawings",
+        len(report["drawings"]),
+        sum(_num(rows["banking"].get(m)) for m in modes),
+        [
+            li(
+                "Owner drawing"
+                if d.get("kind") == "OWNER_DRAWING"
+                else "Banking",
+                meta(
+                    d.get("branch_name"),
+                    " · ".join(
+                        mode_labels.get(m, m)
+                        for m in (d.get("splits") or {d["mode"]: None})
+                    ),
+                    f"to {d['received_by']}"
+                    if d.get("received_by")
+                    else None,
+                    d.get("note"),
+                    _fmt_time(d.get("created_at")),
+                    f"txn cost {_fmt_num(d.get('transaction_cost'))}"
+                    if _num(d.get("transaction_cost"))
+                    else None,
+                ),
+                _fmt_num(d.get("total_deducted")),
+            )
+            for d in report["drawings"]
+        ],
+        desc="cash banked or drawn by the owner",
+    )
+
+    if skipped:
+        story.append(
+            Paragraph(
+                f'<i><font color="{_h(SLATE_LIGHT)}">'
+                "No activity recorded this day: "
+                f"{_esc(' · '.join(skipped))}.</font></i>",
+                FOOT,
+            )
+        )
+
+    # Sign-off — a day sheet that gets printed should carry the
+    # preparation/verification trail, in a single compact row.
+    story.append(Spacer(1, 2.5 * mm))
+    sig_caption = ParagraphStyle(
+        "sig_caption", fontName="Helvetica-Bold", fontSize=6.5,
+        textColor=INK, leading=9,
+    )
+    story.append(
+        KeepTogether(
+            Table(
+                [
+                    [
+                        Paragraph("PREPARED BY", sig_caption),
+                        "",
+                        Paragraph("VERIFIED BY", sig_caption),
+                        "",
+                        Paragraph("DATE", sig_caption),
+                    ],
+                    ["", "", "", "", ""],
+                ],
+                colWidths=[
+                    CONTENT_W * 0.36, CONTENT_W * 0.06,
+                    CONTENT_W * 0.36, CONTENT_W * 0.06,
+                    CONTENT_W * 0.16,
+                ],
+                rowHeights=[None, 5.5 * mm],
+                style=TableStyle(
+                    [
+                        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                        ("TOPPADDING", (0, 0), (-1, -1), 0),
+                        ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+                        ("LINEBELOW", (0, 1), (0, 1), 0.6, INK),
+                        ("LINEBELOW", (2, 1), (2, 1), 0.6, INK),
+                        ("LINEBELOW", (4, 1), (4, 1), 0.6, INK),
+                        ("VALIGN", (0, 1), (-1, 1), "BOTTOM"),
+                    ]
+                ),
+            )
+        )
     )
 
     buf = io.BytesIO()
@@ -1626,6 +2048,11 @@ def build_daily_report_pdf(report, branch_name=None):
         f"Daily Report {report['date']}",
         theme,
         "DAILY REPORT",
+        compact=True,
+        foot=(
+            f"Daily report · {_fmt_d(report['date'])} · "
+            f"{branch_name or 'All branches'}"
+        ),
     ).build([NextPageTemplate("later"), *story])
     buf.seek(0)
     return buf

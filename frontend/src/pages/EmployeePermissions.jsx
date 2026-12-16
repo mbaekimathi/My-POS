@@ -1,7 +1,9 @@
 import {
   ArrowLeft,
   Building2,
+  HandCoins,
   Loader2,
+  Pencil,
   ReceiptText,
   ShieldCheck,
   UsersRound,
@@ -26,16 +28,60 @@ import {
   STATUS_TONES,
 } from "../lib/api";
 
-function PermissionToggle({ label, hint, checked, disabled, busy, onChange }) {
+const PERMISSIONS = [
+  {
+    key: "can_record_payments",
+    icon: HandCoins,
+    tone: "bg-emerald-50 text-emerald-500 dark:bg-emerald-500/10 dark:text-emerald-400",
+    label: "Record payments",
+    hint: "Their code may record a payment while completing a POS sale. Confirming pending receipts afterwards (Accounts → Receipts, or Pay/Pay all on a client) is open to everyone.",
+    on: (n) => `${n} can now record payments.`,
+    off: (n) => `${n} can no longer record payments.`,
+  },
+  {
+    key: "can_edit_till",
+    icon: Pencil,
+    tone: "bg-amber-50 text-amber-500 dark:bg-amber-500/10 dark:text-amber-400",
+    label: "Edit till sessions",
+    hint: "Can correct till floats, notes and counted amounts. Edits on a closed till still need a second employee's code.",
+    on: (n) => `${n} can now edit till sessions.`,
+    off: (n) => `${n} can no longer edit till sessions.`,
+  },
+  {
+    key: "can_void_receipts",
+    icon: ReceiptText,
+    tone: "bg-indigo-50 text-indigo-500 dark:bg-indigo-500/10 dark:text-indigo-400",
+    label: "Void (cancel) receipts",
+    hint: "Can authorise receipt cancellations — at the POS with their 6-digit code and in Accounts. Cancelling restores stock and records collected payments as returns.",
+    on: (n) => `${n} can now void receipts.`,
+    off: (n) => `${n} can no longer void receipts.`,
+  },
+];
+
+function PermissionToggle({
+  icon: Icon,
+  tone,
+  label,
+  hint,
+  checked,
+  disabled,
+  busy,
+  onChange,
+}) {
   return (
     <div
-      className={`flex items-center justify-between gap-4 rounded-xl border border-slate-200/80 px-4 py-3 transition-colors dark:border-white/10 ${
+      className={`flex items-center gap-4 rounded-xl border border-slate-200/80 px-4 py-3.5 transition-colors dark:border-white/10 ${
         disabled
           ? "opacity-70"
           : "hover:border-slate-300 hover:bg-slate-50/70 dark:hover:border-white/20 dark:hover:bg-white/[0.03]"
       }`}
     >
-      <div className="min-w-0">
+      <span
+        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${tone}`}
+      >
+        <Icon className="h-4.5 w-4.5" />
+      </span>
+      <div className="min-w-0 flex-1">
         <p className="text-sm font-semibold">{label}</p>
         {hint && (
           <p className="mt-0.5 text-xs text-slate-400 dark:text-slate-500">
@@ -47,6 +93,7 @@ function PermissionToggle({ label, hint, checked, disabled, busy, onChange }) {
         type="button"
         role="switch"
         aria-checked={checked}
+        aria-label={label}
         disabled={disabled || busy}
         onClick={() => onChange(!checked)}
         className={`relative inline-flex h-6.5 w-12 shrink-0 items-center rounded-full transition-colors duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed dark:focus-visible:ring-offset-[#060a14] ${
@@ -97,7 +144,7 @@ export default function EmployeePermissions() {
   const [employee, setEmployee] = useState(null);
   const [missing, setMissing] = useState(false);
   const [error, setError] = useState(null);
-  const [saving, setSaving] = useState(false);
+  const [saving, setSaving] = useState(null);
 
   // The detail endpoint is admin-only, so the employee is resolved from
   // the list endpoint — branch managers can load it too (branch-scoped).
@@ -120,26 +167,22 @@ export default function EmployeePermissions() {
     load();
   }, [load]);
 
-  const setVoid = async (on) => {
+  const setFlag = async (perm, on) => {
     if (!canManage || saving || !employee) return;
-    const prev = employee.can_void_receipts;
-    setSaving(true);
-    setEmployee((e) => ({ ...e, can_void_receipts: on }));
+    const prev = employee[perm.key];
+    setSaving(perm.key);
+    setEmployee((e) => ({ ...e, [perm.key]: on }));
     try {
       await api(`/admin/users/${employee.id}/`, {
         method: "PATCH",
-        body: { can_void_receipts: on },
+        body: { [perm.key]: on },
       });
-      toast.success(
-        on
-          ? `${employee.full_name} can now void receipts.`
-          : `${employee.full_name} can no longer void receipts.`
-      );
+      toast.success((on ? perm.on : perm.off)(employee.full_name));
     } catch (e) {
-      setEmployee((emp) => ({ ...emp, can_void_receipts: prev }));
+      setEmployee((emp) => ({ ...emp, [perm.key]: prev }));
       toast.error(e.message);
     } finally {
-      setSaving(false);
+      setSaving(null);
     }
   };
 
@@ -210,22 +253,34 @@ export default function EmployeePermissions() {
             </Card>
 
             <Card className="p-5">
-              <div className="mb-3 flex items-center gap-2.5">
+              <div className="mb-4 flex items-center gap-2.5">
                 <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-50 text-indigo-500 dark:bg-indigo-500/10 dark:text-indigo-400">
-                  <ReceiptText className="h-4 w-4" />
+                  <ShieldCheck className="h-4 w-4" />
                 </span>
-                <h3 className="font-display text-sm font-bold uppercase tracking-wide">
-                  Receipt permissions
-                </h3>
+                <div>
+                  <h3 className="font-display text-sm font-bold uppercase tracking-wide">
+                    What they can do
+                  </h3>
+                  <p className="text-xs text-slate-400 dark:text-slate-500">
+                    Everything else stays off until you switch it on.
+                  </p>
+                </div>
               </div>
-              <PermissionToggle
-                label="Void (cancel) receipts"
-                hint="Can authorise receipt cancellations — at the POS with their 6-digit code and in Accounts. Cancelling restores stock and records collected payments as returns."
-                checked={!!employee.can_void_receipts}
-                disabled={!canManage}
-                busy={saving}
-                onChange={setVoid}
-              />
+              <div className="space-y-3">
+                {PERMISSIONS.map((perm) => (
+                  <PermissionToggle
+                    key={perm.key}
+                    icon={perm.icon}
+                    tone={perm.tone}
+                    label={perm.label}
+                    hint={perm.hint}
+                    checked={!!employee[perm.key]}
+                    disabled={!canManage}
+                    busy={saving === perm.key}
+                    onChange={(on) => setFlag(perm, on)}
+                  />
+                ))}
+              </div>
               {!canManage && (
                 <p className="mt-3 text-xs text-slate-400 dark:text-slate-500">
                   Only Admin and IT Support can change permissions.

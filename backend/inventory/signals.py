@@ -1,0 +1,34 @@
+"""Invalidate the serialized POS item-list cache on any item change.
+
+`BranchItemsView` caches the serialized counter-item payload under
+`pos-items-data` — every open till polls it every 10 s, and with ~200
+items the serializer costs ~0.3-0.9 s of pure Python per call. Every
+stock/qty/serial/component mutation funnels through a save() on one of
+these models (sales adjust `stock_qty` via `item.save(update_fields=`)`,
+so save+delete signals cover all paths. The cache key also has a 30 s
+TTL as a backstop.
+"""
+from django.core.cache import cache
+from django.db.models.signals import post_delete, post_save
+from django.dispatch import receiver
+
+from .models import ItemComponent, ItemSerial, Section, StoreItem
+
+POS_ITEMS_CACHE_KEY = "pos-items-data"
+
+
+def staff_items_cache_key(section):
+    return f"staff-items:{section or 'ALL'}"
+
+
+STAFF_ITEMS_KEYS = [staff_items_cache_key(s) for s in Section.values]
+
+
+@receiver(post_save, sender=StoreItem)
+@receiver(post_delete, sender=StoreItem)
+@receiver(post_save, sender=ItemSerial)
+@receiver(post_delete, sender=ItemSerial)
+@receiver(post_save, sender=ItemComponent)
+@receiver(post_delete, sender=ItemComponent)
+def _drop_pos_items_cache(**_kwargs):
+    cache.delete_many([POS_ITEMS_CACHE_KEY, *STAFF_ITEMS_KEYS])

@@ -108,7 +108,7 @@ def main():
         staff_token = json.loads(resp.read())["tokens"]["access"]
 
     r = urllib.request.Request(args.base + "/branches/login/",
-        data=json.dumps({"branch": 1, "password": "branch123"}).encode(),
+        data=json.dumps({"branch": 1, "password": "123123"}).encode(),
         method="POST")
     r.add_header("Content-Type","application/json")
     with urllib.request.urlopen(r) as resp:

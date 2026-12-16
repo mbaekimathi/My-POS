@@ -12,9 +12,11 @@ from .views import (
     BranchSalesView,
     BranchSettingsView,
     BranchSignInView,
+    BranchTargetView,
     BranchVerifyCodeView,
     ClientDetailView,
     ClientListView,
+    ClientPayView,
     CustomerPrepaymentListCreateView,
     DailyReportDetailView,
     DailyReportListView,
@@ -32,6 +34,7 @@ from .views import (
     TillDrawingListCreateView,
     TillSessionCloseView,
     TillSessionDetailView,
+    TillSessionEditView,
     TillSessionLastView,
     TillSessionListCreateView,
 )
@@ -58,6 +61,11 @@ urlpatterns = [
         "clients/<int:pk>/",
         ClientDetailView.as_view(),
         name="client_detail",
+    ),
+    path(
+        "clients/<int:pk>/pay/",
+        ClientPayView.as_view(),
+        name="client_pay",
     ),
     path(
         "supplier-accounts/",
@@ -111,6 +119,11 @@ urlpatterns = [
         "till/sessions/<int:pk>/close/",
         TillSessionCloseView.as_view(),
         name="till_session_close",
+    ),
+    path(
+        "till/sessions/<int:pk>/edit/",
+        TillSessionEditView.as_view(),
+        name="till_session_edit",
     ),
     path(
         "till/sessions/<int:pk>/",
@@ -176,6 +189,11 @@ urlpatterns = [
         "branches/<int:pk>/sales/<int:sale_pk>/cancel/",
         BranchSaleCancelView.as_view(),
         name="branch_sale_cancel",
+    ),
+    path(
+        "branches/<int:pk>/target/",
+        BranchTargetView.as_view(),
+        name="branch_target",
     ),
     path(
         "branches/<int:pk>/settings/",

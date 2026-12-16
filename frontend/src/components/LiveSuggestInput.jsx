@@ -17,6 +17,8 @@ export default function LiveSuggestInput({
   required,
   token,
   pickValue,
+  onResults,
+  fallback,
 }) {
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -40,12 +42,22 @@ export default function LiveSuggestInput({
         const data = await api(`${endpoint}?q=${encodeURIComponent(q)}`, {
           token,
         });
+        onResults?.(data);
         if (!cancelled) {
           setResults(data.slice(0, 8));
           setOpen(true);
         }
       } catch {
-        if (!cancelled) setResults([]);
+        // Offline — fall back to the caller's cached suggestions.
+        const fb = await fallback?.(q).catch(() => null);
+        if (!cancelled) {
+          if (fb?.length) {
+            setResults(fb.slice(0, 8));
+            setOpen(true);
+          } else {
+            setResults([]);
+          }
+        }
       } finally {
         if (!cancelled) setLoading(false);
       }

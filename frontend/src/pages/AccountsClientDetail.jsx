@@ -11,6 +11,7 @@ import { useNavigate, useParams } from "react-router-dom";
 import DashboardLayout from "../components/DashboardLayout";
 import DateFilter from "../components/DateFilter";
 import { useDateRange, withRange } from "../lib/dateRange";
+import ClientPayModal from "../components/ClientPayModal";
 import ReceiptDetailModal from "../components/ReceiptDetailModal";
 import {
   KIND_TONES,
@@ -69,6 +70,7 @@ export default function AccountsClientDetail() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
   const [selected, setSelected] = useState(null);
+  const [payAllOpen, setPayAllOpen] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -102,6 +104,22 @@ export default function AccountsClientDetail() {
   }, [data]);
 
   const client = data?.client;
+
+  const creditOutstanding = useMemo(
+    () =>
+      (data?.sales ?? []).reduce(
+        (s, x) =>
+          x.kind === "CREDIT" && !x.is_cancelled
+            ? s + Number(x.balance)
+            : s,
+        0
+      ),
+    [data]
+  );
+  const payable = (s) =>
+    s.kind === "CREDIT" &&
+    !s.is_cancelled &&
+    Number(s.balance) > 0;
 
   return (
     <DashboardLayout
@@ -156,12 +174,24 @@ export default function AccountsClientDetail() {
                   {client.phone} · client since {fmtD(client.created_at)}
                 </p>
               </div>
-              <Badge
-                tone="indigo"
-                className="bg-white/15 text-white ring-white/25"
-              >
-                CLIENT ACCOUNT
-              </Badge>
+              <div className="flex shrink-0 flex-col items-end gap-2">
+                <Badge
+                  tone="indigo"
+                  className="bg-white/15 text-white ring-white/25"
+                >
+                  CLIENT ACCOUNT
+                </Badge>
+                {creditOutstanding > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setPayAllOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-xs font-bold text-indigo-700 shadow transition-colors hover:bg-indigo-50"
+                  >
+                    <HandCoins className="h-3.5 w-3.5" />
+                    Pay all · {fmtNum(creditOutstanding)}
+                  </button>
+                )}
+              </div>
             </div>
             <div className="grid grid-cols-2 gap-x-6 gap-y-3 px-6 py-4 sm:grid-cols-5">
               <Stat label="Receipts" value={data.sales.length} />
@@ -233,12 +263,24 @@ export default function AccountsClientDetail() {
                         <span aria-hidden="true">·</span>
                         <span>balance {fmtNum(s.balance)}</span>
                       </div>
-                      <div className="mt-1.5">
+                      <div className="mt-1.5 flex items-center justify-between gap-2">
                         <PaymentStatusBadge
                           kind={s.kind}
                           status={s.payment_status}
                           cancelled={s.is_cancelled}
                         />
+                        {payable(s) && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelected(s.id);
+                            }}
+                            className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white shadow-sm transition-colors hover:bg-emerald-700"
+                          >
+                            Pay
+                          </button>
+                        )}
                       </div>
                     </li>
                   ))}
@@ -290,11 +332,25 @@ export default function AccountsClientDetail() {
                             {fmtNum(s.balance)}
                           </td>
                           <td className="px-5 py-3">
-                            <PaymentStatusBadge
-                              kind={s.kind}
-                              status={s.payment_status}
-                              cancelled={s.is_cancelled}
-                            />
+                            <div className="flex items-center gap-2.5">
+                              <PaymentStatusBadge
+                                kind={s.kind}
+                                status={s.payment_status}
+                                cancelled={s.is_cancelled}
+                              />
+                              {payable(s) && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setSelected(s.id);
+                                  }}
+                                  className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white shadow-sm transition-colors hover:bg-emerald-700"
+                                >
+                                  Pay
+                                </button>
+                              )}
+                            </div>
                           </td>
                         </tr>
                       ))}
@@ -518,6 +574,18 @@ export default function AccountsClientDetail() {
         saleId={selected}
         onClose={() => setSelected(null)}
         onChanged={load}
+      />
+      <ClientPayModal
+        open={payAllOpen}
+        client={client}
+        outstanding={creditOutstanding}
+        onClose={() => setPayAllOpen(false)}
+        onSaved={(amt) => {
+          toast.success(
+            `Payment of ${fmtNum(amt)} recorded across the client's credit receipts.`
+          );
+          load();
+        }}
       />
     </DashboardLayout>
   );

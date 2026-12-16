@@ -1,6 +1,7 @@
 from decimal import Decimal
 
-from django.db import transaction
+from django.db import IntegrityError, transaction
+from django.utils import timezone
 from rest_framework import serializers
 
 from inventory.models import (
@@ -26,6 +27,7 @@ from .models import (
     SalePayment,
     TillDrawing,
     TillSession,
+    TillSessionEdit,
     merged_pos_settings,
     pos_defaults,
 )
@@ -34,7 +36,7 @@ from .receipt_security import receipt_token
 
 class BranchSerializer(serializers.ModelSerializer):
     password = serializers.CharField(
-        write_only=True, required=False, min_length=4, max_length=64
+        write_only=True, required=False, max_length=6
     )
     created_by_name = serializers.CharField(
         source="created_by.full_name", read_only=True
@@ -94,6 +96,13 @@ class BranchSerializer(serializers.ModelSerializer):
 
     def validate_contact(self, value):
         return value.strip()
+
+    def validate_password(self, value):
+        if not (len(value) == 6 and value.isdigit()):
+            raise serializers.ValidationError(
+                "Password must be exactly 6 digits."
+            )
+        return value
 
     def validate(self, attrs):
         if self.instance is None and not attrs.get("password"):
@@ -433,6 +442,9 @@ class SaleSerializer(serializers.ModelSerializer):
             "verification_code",
             "lines",
             "payments",
+            "client_ref",
+            "synced_at",
+            "stock_conflict",
             "created_at",
         ]
 
@@ -508,6 +520,8 @@ class SaleSummarySerializer(serializers.ModelSerializer):
             "confirmed_at",
             "confirmed_by_name",
             "line_count",
+            "client_ref",
+            "stock_conflict",
             "created_at",
         ]
 
@@ -569,12 +583,31 @@ class SalePaymentCreateSerializer(serializers.Serializer):
         return sale
 
 
+class ClientCreditPaymentSerializer(serializers.Serializer):
+    """One or more payment lines paid off a client's outstanding credit
+    receipts — the view spreads them across receipts oldest-first."""
+
+    payments = SalePaymentLineSerializer(many=True)
+
+    def validate_payments(self, value):
+        if not value:
+            raise serializers.ValidationError("Add at least one payment.")
+        return value
+
+
 class SaleCreateSerializer(serializers.Serializer):
     kind = serializers.ChoiceField(choices=Sale.Kind.choices)
     client = ClientInputSerializer(required=False, allow_null=True)
     code = serializers.CharField(max_length=6)
     lines = SaleLineInputSerializer(many=True)
     payments = SalePaymentLineSerializer(many=True, required=False)
+    # Every POS sale carries the till's idempotency key so a retry or an
+    # offline-queue replay can never duplicate it. `offline` marks a
+    # queued replay (relaxed stock checks + real sale time honored) —
+    # without it a live sale keeps strict validation.
+    client_ref = serializers.UUIDField(required=False)
+    offline = serializers.BooleanField(required=False, default=False)
+    sold_at = serializers.DateTimeField(required=False)
 
     def validate(self, attrs):
         kind = attrs["kind"]
@@ -597,17 +630,23 @@ class SaleCreateSerializer(serializers.Serializer):
                 }
             )
         served_by = user_from_code(attrs["code"])
-        if payments and not served_by.is_accountant:
+        if payments and not served_by.can_record_payments:
             raise serializers.ValidationError(
                 {
                     "payments": (
-                        "Only an accountant can record a payment — "
-                        "untick 'Add payment' or use an accountant's "
-                        "code."
+                        "Only an authorised employee can record a "
+                        "payment — untick 'Add payment' or use an "
+                        "authorised code."
                     )
                 }
             )
         attrs["served_by"] = served_by
+
+        # Offline-synced sales already happened physically — stock and
+        # availability checks are skipped (a shortage is re-detected under
+        # the row lock in create() and flagged as stock_conflict instead
+        # of failing the upload). Payload-integrity checks still apply.
+        is_sync = bool(attrs.get("client_ref")) and attrs.get("offline")
 
         errors = []
         moves_stock = kind != Sale.Kind.QUOTATION
@@ -621,8 +660,7 @@ class SaleCreateSerializer(serializers.Serializer):
             seen.add(item.pk)
             if (
                 item.section != Section.COUNTER
-                or not item.for_sale
-                or item.is_suspended
+                or (not is_sync and (not item.for_sale or item.is_suspended))
             ):
                 errors.append(f'"{item.name}" is not available for sale.')
                 continue
@@ -637,22 +675,27 @@ class SaleCreateSerializer(serializers.Serializer):
                         f'"{item.name}" has a duplicate serial number.'
                     )
                     continue
-                available = set(
-                    item.serials.values_list("serial_number", flat=True)
-                )
-                missing = [s for s in serials if s not in available]
-                if missing:
-                    errors.append(
-                        f'"{item.name}" serial(s) not available: '
-                        + ", ".join(missing)
+                if not is_sync:
+                    available = set(
+                        item.serials.values_list("serial_number", flat=True)
                     )
-                    continue
+                    missing = [s for s in serials if s not in available]
+                    if missing:
+                        errors.append(
+                            f'"{item.name}" serial(s) not available: '
+                            + ", ".join(missing)
+                        )
+                        continue
                 line["qty"] = Decimal(len(serials))
             elif item.track_stock:
                 if line.get("qty") is None:
                     errors.append(f'Enter a quantity for "{item.name}".')
                     continue
-                if moves_stock and line["qty"] > (item.stock_qty or 0):
+                if (
+                    not is_sync
+                    and moves_stock
+                    and line["qty"] > (item.stock_qty or 0)
+                ):
                     errors.append(
                         f'Not enough stock for "{item.name}" '
                         f"(available {item.stock_qty or 0})."
@@ -720,12 +763,30 @@ class SaleCreateSerializer(serializers.Serializer):
         served_by = validated_data["served_by"]
         moves_stock = kind != Sale.Kind.QUOTATION
 
+        client_ref = validated_data.get("client_ref")
+        if client_ref:
+            # Idempotent create — a retried upload or offline-queue
+            # replay returns the sale already recorded for this ref.
+            existing = Sale.objects.filter(client_ref=client_ref).first()
+            if existing is not None:
+                return existing
+        is_sync = bool(client_ref) and validated_data.get("offline")
+
+        # Only sync uploads may carry the real sale time; a live sale can
+        # never backdate itself. Future timestamps are clock skew — clamp.
+        sold_at = None
+        if is_sync:
+            sold_at = validated_data.get("sold_at")
+            if sold_at and sold_at > timezone.now():
+                sold_at = timezone.now()
+
         # Lock the line items before moving stock — the instances checked
         # in validate() were fetched unlocked, so a concurrent sale at
         # another till could have drained stock/serials in between and
         # oversold. `order_by("pk")` keeps lock acquisition consistent
         # between transactions, avoiding deadlocks on multi-line sales.
         locked = {}
+        stock_conflict = False
         if moves_stock:
             locked = {
                 i.pk: i
@@ -748,21 +809,48 @@ class SaleCreateSerializer(serializers.Serializer):
                         if s not in available
                     ]
                     if missing:
-                        shortage.append(
-                            f'"{item.name}" serial(s) no longer available: '
-                            + ", ".join(missing)
-                        )
+                        if is_sync:
+                            # The serials were sold elsewhere while this
+                            # till was offline — record the sale and flag
+                            # it for review instead of failing the upload.
+                            stock_conflict = True
+                        else:
+                            shortage.append(
+                                f'"{item.name}" serial(s) no longer available: '
+                                + ", ".join(missing)
+                            )
                 elif item.track_stock and line["qty"] > (item.stock_qty or 0):
-                    shortage.append(
-                        f'Not enough stock for "{item.name}" '
-                        f"(available {item.stock_qty or 0})."
-                    )
+                    if is_sync:
+                        stock_conflict = True
+                    else:
+                        shortage.append(
+                            f'Not enough stock for "{item.name}" '
+                            f"(available {item.stock_qty or 0})."
+                        )
             if shortage:
                 raise serializers.ValidationError({"lines": shortage})
 
-        sale = Sale.objects.create(
-            branch=branch, kind=kind, client=client, served_by=served_by
-        )
+        try:
+            with transaction.atomic():
+                sale = Sale.objects.create(
+                    branch=branch,
+                    kind=kind,
+                    client=client,
+                    served_by=served_by,
+                    client_ref=client_ref,
+                    synced_at=timezone.now() if is_sync else None,
+                    stock_conflict=stock_conflict,
+                )
+        except IntegrityError:
+            # A duplicate client_ref raced this request — the first
+            # upload already recorded it; return that sale.
+            if is_sync:
+                existing = Sale.objects.filter(client_ref=client_ref).first()
+                if existing is not None:
+                    return existing
+            raise
+        movements = []
+        payments_made = []
         total = Decimal("0")
         for line in validated_data["lines"]:
             item = locked.get(line["item"].pk, line["item"])
@@ -797,12 +885,14 @@ class SaleCreateSerializer(serializers.Serializer):
             else:
                 item.stock_qty = (item.stock_qty or Decimal("0")) - qty
             item.save(update_fields=["stock_qty"])
-            StockMovement.objects.create(
-                item=item,
-                kind=StockMovement.Kind.STOCK_OUT,
-                qty=qty,
-                reason=f"POS {kind} {sale.receipt_no}",
-                created_by=served_by,
+            movements.append(
+                StockMovement.objects.create(
+                    item=item,
+                    kind=StockMovement.Kind.STOCK_OUT,
+                    qty=qty,
+                    reason=f"POS {kind} {sale.receipt_no}",
+                    created_by=served_by,
+                )
             )
             for comp in components:
                 component = comp.item
@@ -813,20 +903,56 @@ class SaleCreateSerializer(serializers.Serializer):
                     component.stock_qty or Decimal("0")
                 ) - deduct
                 component.save(update_fields=["stock_qty"])
-                StockMovement.objects.create(
-                    item=component,
-                    kind=StockMovement.Kind.STOCK_OUT,
-                    qty=deduct,
-                    reason=f"POS {kind} {sale.receipt_no} ({item.name})",
-                    created_by=served_by,
+                movements.append(
+                    StockMovement.objects.create(
+                        item=component,
+                        kind=StockMovement.Kind.STOCK_OUT,
+                        qty=deduct,
+                        reason=f"POS {kind} {sale.receipt_no} ({item.name})",
+                        created_by=served_by,
+                    )
                 )
         sale.total = total
         sale.save(update_fields=["total"])
         for p in validated_data.get("payments") or []:
-            SalePayment.objects.create(
-                sale=sale, created_by=served_by, **p
+            payments_made.append(
+                SalePayment.objects.create(
+                    sale=sale, created_by=served_by, **p
+                )
             )
+        if sold_at is not None:
+            # The sale happened earlier on the till — backdate the sale,
+            # its payments and stock movements so daily reports, till
+            # windows and stock reports keep the real timeline.
+            sale.created_at = sold_at
+            sale.save(update_fields=["created_at"])
+            for p in payments_made:
+                p.created_at = sold_at
+                p.save(update_fields=["created_at"])
+            for mv in movements:
+                mv.created_at = sold_at
+                mv.save(update_fields=["created_at"])
         return sale
+
+
+class TillSessionEditSerializer(serializers.ModelSerializer):
+    edited_by_name = serializers.CharField(
+        source="edited_by.full_name", read_only=True, default=None
+    )
+    verified_by_name = serializers.CharField(
+        source="verified_by.full_name", read_only=True, default=None
+    )
+
+    class Meta:
+        model = TillSessionEdit
+        fields = [
+            "id",
+            "edited_by_name",
+            "verified_by_name",
+            "changes",
+            "created_at",
+        ]
+        read_only_fields = ["id", "created_at"]
 
 
 class TillSessionSerializer(serializers.ModelSerializer):
@@ -845,6 +971,7 @@ class TillSessionSerializer(serializers.ModelSerializer):
     variance = serializers.DecimalField(
         max_digits=14, decimal_places=2, read_only=True, allow_null=True
     )
+    edits = TillSessionEditSerializer(many=True, read_only=True)
 
     class Meta:
         model = TillSession
@@ -860,10 +987,13 @@ class TillSessionSerializer(serializers.ModelSerializer):
             "is_open",
             "note",
             "variance_reason",
+            "target",
+            "opened_by",
             "opened_by_name",
             "opened_at",
             "closed_by_name",
             "closed_at",
+            "edits",
         ]
         read_only_fields = ["id", "is_open", "opened_at", "closed_at"]
 
@@ -882,6 +1012,15 @@ class TillSessionOpenSerializer(serializers.Serializer):
     )
     variance_reason = serializers.CharField(
         required=False, allow_blank=True, max_length=255
+    )
+    # Optional daily sales target — set at open; changing it later goes
+    # through the edit endpoint with an authorised employee's code.
+    target = serializers.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        min_value=Decimal("0"),
+        required=False,
+        allow_null=True,
     )
 
     def validate_note(self, value):
@@ -917,9 +1056,17 @@ class TillSessionOpenSerializer(serializers.Serializer):
         return attrs
 
     def create(self, validated_data):
-        return TillSession.objects.create(
-            opened_by=self.context["request"].user, **validated_data
-        )
+        try:
+            return TillSession.objects.create(
+                opened_by=self.context["request"].user, **validated_data
+            )
+        except IntegrityError:
+            # Lost the race against a concurrent open — the unique
+            # open_branch_key fired where validate()'s pre-check
+            # couldn't see it.
+            raise serializers.ValidationError(
+                {"branch": "A till is already open for this branch."}
+            )
 
 
 class TillSessionCloseSerializer(serializers.Serializer):
@@ -937,6 +1084,74 @@ class TillSessionCloseSerializer(serializers.Serializer):
             for k, v in value.items()
             if k in SalePayment.Mode.values
         }
+
+
+class TillSessionUpdateSerializer(serializers.Serializer):
+    """Edits saved on a till session — floats/note/variance reason
+    while open; counted amounts too once closed (a second employee's
+    6-digit `code` authorises those, checked in the view). A `target`
+    change always needs a verifying `code` from another employee who
+    may edit tills — open or closed."""
+
+    target = serializers.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        min_value=Decimal("0"),
+        required=False,
+        allow_null=True,
+    )
+    floats = serializers.DictField(
+        child=serializers.DecimalField(
+            max_digits=14, decimal_places=2, min_value=Decimal("0")
+        ),
+        required=False,
+    )
+    closing_counts = serializers.DictField(
+        child=serializers.DecimalField(
+            max_digits=14, decimal_places=2, min_value=Decimal("0")
+        ),
+        required=False,
+    )
+    note = serializers.CharField(
+        required=False, allow_blank=True, max_length=255
+    )
+    variance_reason = serializers.CharField(
+        required=False, allow_blank=True, max_length=255
+    )
+    code = serializers.CharField(
+        required=False, allow_blank=True, max_length=6
+    )
+
+    def validate_floats(self, value):
+        cleaned = {
+            k: v
+            for k, v in value.items()
+            if k in SalePayment.Mode.values and v > 0
+        }
+        if not cleaned:
+            raise serializers.ValidationError(
+                "Enter a float amount for at least one channel."
+            )
+        return {k: str(v) for k, v in cleaned.items()}
+
+    def validate_closing_counts(self, value):
+        bad = [k for k in value if k not in SalePayment.Mode.values]
+        if bad:
+            raise serializers.ValidationError(
+                f"Unknown payment channel: {', '.join(bad)}."
+            )
+        cleaned = {k: str(v) for k, v in value.items() if v > 0}
+        if not cleaned:
+            raise serializers.ValidationError(
+                "Enter a counted amount for at least one channel."
+            )
+        return cleaned
+
+    def validate_note(self, value):
+        return value.strip().upper()
+
+    def validate_variance_reason(self, value):
+        return value.strip().upper()
 
 
 class TillDrawingSerializer(serializers.ModelSerializer):
@@ -964,6 +1179,7 @@ class TillDrawingSerializer(serializers.ModelSerializer):
             "cost_mode",
             "total_deducted",
             "note",
+            "received_by",
             "created_by_name",
             "created_at",
         ]
@@ -1007,6 +1223,9 @@ class TillDrawingCreateSerializer(serializers.Serializer):
     note = serializers.CharField(
         required=False, allow_blank=True, max_length=255
     )
+    # Name of who physically received the withdrawal — accountability
+    # for cash leaving the till; required on every new drawing.
+    received_by = serializers.CharField(max_length=120)
 
     def validate_splits(self, value):
         bad = [k for k in value if k not in SalePayment.Mode.values]
@@ -1040,6 +1259,9 @@ class TillDrawingCreateSerializer(serializers.Serializer):
         return attrs
 
     def validate_note(self, value):
+        return value.strip().upper()
+
+    def validate_received_by(self, value):
         return value.strip().upper()
 
     def create(self, validated_data):

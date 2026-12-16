@@ -24,6 +24,9 @@ const AccountsSupplierDetail = lazy(() => import("./pages/AccountsSupplierDetail
 const AccountsSuppliers = lazy(() => import("./pages/AccountsSuppliers"));
 const AccountsTill = lazy(() => import("./pages/AccountsTill"));
 const AccountsTillSession = lazy(() => import("./pages/AccountsTillSession"));
+const AccountsTillSessionReport = lazy(
+  () => import("./pages/AccountsTillSessionReport")
+);
 const Analytics = lazy(() => import("./pages/Analytics"));
 const AnalyticsEmployees = lazy(() => import("./pages/AnalyticsEmployees"));
 const AnalyticsItems = lazy(() => import("./pages/AnalyticsItems"));
@@ -325,6 +328,10 @@ export default function App() {
         <Route
           path="accounts/till/:id"
           element={<AccountsTillSession />}
+        />
+        <Route
+          path="accounts/till/:id/report"
+          element={<AccountsTillSessionReport />}
         />
         <Route path="kra" element={<Kra />} />
         <Route path="kra/settings" element={<KraSettings />} />

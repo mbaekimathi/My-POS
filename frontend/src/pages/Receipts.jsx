@@ -5,7 +5,9 @@ import {
   Gift,
   ReceiptText,
   ScanBarcode,
+  Search,
   ShoppingBag,
+  TriangleAlert,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import DashboardLayout from "../components/DashboardLayout";
@@ -23,7 +25,6 @@ import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { accountsNav } from "../lib/accountsNav";
 import { api, roleBase } from "../lib/api";
-import { useBranchPick } from "../lib/branchPick";
 
 const fmtNum = (v) =>
   Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
@@ -66,9 +67,14 @@ export default function Receipts() {
   const [receipts, setReceipts] = useState([]);
   const [selected, setSelected] = useState(null);
   const [branches, setBranches] = useState([]);
-  const [branch, setBranch] = useBranchPick(user);
-  const [kind, setKind] = useState("SALE");
+  // Default is every branch + every kind — the accountant's branch is
+  // not pre-picked here; the select can still filter to it.
+  const [branch, setBranch] = useState("");
+  const [kind, setKind] = useState("");
   const [status, setStatus] = useState("");
+  const [conflictOnly, setConflictOnly] = useState(false);
+  const [q, setQ] = useState("");
+  const [qLive, setQLive] = useState("");
   const { range, onRange } = useDateRange();
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
@@ -80,6 +86,12 @@ export default function Receipts() {
       .catch(() => setBranches([]));
   }, []);
 
+  // Debounce the search — keystrokes refetch after 250ms idle.
+  useEffect(() => {
+    const t = setTimeout(() => setQLive(q.trim()), 250);
+    return () => clearTimeout(t);
+  }, [q]);
+
   const load = useCallback(async () => {
     setLoading(true);
     try {
@@ -87,6 +99,8 @@ export default function Receipts() {
       params.set("summary", "1");
       if (branch) params.set("branch", branch);
       if (kind) params.set("kind", kind);
+      if (conflictOnly) params.set("conflict", "1");
+      if (qLive) params.set("q", qLive);
       const qs = params.toString();
       setReceipts(await api(`/receipts/${qs ? `?${qs}` : ""}`));
       setLoadError(null);
@@ -96,7 +110,7 @@ export default function Receipts() {
     } finally {
       setLoading(false);
     }
-  }, [branch, kind, range, toast]);
+  }, [branch, kind, conflictOnly, qLive, range, toast]);
 
   useEffect(() => {
     load();
@@ -124,6 +138,17 @@ export default function Receipts() {
             <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
               Every point-of-sale receipt — click one to confirm its payment.
             </p>
+          </div>
+          <div className="relative w-full sm:w-72">
+            <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <input
+              type="search"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="Search no., client, employee, branch, M-Pesa code…"
+              aria-label="Search receipts"
+              className={`${selectCls} w-full pl-9`}
+            />
           </div>
           <Button
             variant="secondary"
@@ -184,9 +209,22 @@ export default function Receipts() {
               </button>
             );
           })}
+          <button
+            type="button"
+            onClick={() => setConflictOnly((v) => !v)}
+            title="Offline-synced receipts that oversold stock — review them"
+            className={`ml-auto inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold transition-all ${
+              conflictOnly
+                ? "bg-amber-500 text-white shadow-md shadow-amber-600/25"
+                : "bg-amber-50 text-amber-600 hover:bg-amber-100 dark:bg-amber-500/10 dark:text-amber-300 dark:hover:bg-amber-500/20"
+            }`}
+          >
+            <TriangleAlert className="h-3.5 w-3.5" />
+            Review stock
+          </button>
         </div>
 
-        {loading ? (
+        {loading && receipts.length === 0 ? (
           <div className="flex justify-center py-16">
             <Spinner />
           </div>
@@ -234,12 +272,15 @@ export default function Receipts() {
                       </>
                     )}
                   </div>
-                  <div className="mt-1.5">
+                  <div className="mt-1.5 flex items-center gap-1.5">
                     <PaymentStatusBadge
                       kind={r.kind}
                       status={r.payment_status}
                       cancelled={r.is_cancelled}
                     />
+                    {r.stock_conflict && (
+                      <Badge tone="amber">Review stock</Badge>
+                    )}
                   </div>
                 </li>
               ))}
@@ -294,11 +335,16 @@ export default function Receipts() {
                         {fmtNum(r.total)}
                       </td>
                       <td className="px-4 py-3.5">
-                        <PaymentStatusBadge
-                          kind={r.kind}
-                          status={r.payment_status}
-                          cancelled={r.is_cancelled}
-                        />
+                        <div className="flex items-center gap-1.5">
+                          <PaymentStatusBadge
+                            kind={r.kind}
+                            status={r.payment_status}
+                            cancelled={r.is_cancelled}
+                          />
+                          {r.stock_conflict && (
+                            <Badge tone="amber">Review stock</Badge>
+                          )}
+                        </div>
                       </td>
                       <td className="px-3 py-3.5 text-slate-300 dark:text-slate-600">
                         <ChevronRight className="h-4 w-4" />

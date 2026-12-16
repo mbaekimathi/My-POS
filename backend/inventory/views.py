@@ -1,6 +1,7 @@
 import logging
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
+from django.core.cache import cache
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.db.models import (
@@ -20,7 +21,9 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts.permissions import SectionAccess
+from .signals import staff_items_cache_key
 from accounts.utils import date_range, filter_date_range
+from .combo import comp_parts, effective_components
 from .models import (
     ItemCategory,
     ItemSerial,
@@ -301,7 +304,9 @@ class ItemsReportPdfView(APIView):
     permission_classes = [SectionAccess("store", read=("production",))]
 
     def get(self, request):
-        qs = StoreItem.objects.select_related("category").prefetch_related(
+        qs = StoreItem.objects.select_related(
+            "category", "updated_by"
+        ).prefetch_related(
             "components__item"
         )
         section = (request.query_params.get("section") or "").upper()
@@ -351,8 +356,24 @@ class StoreItemListCreateView(generics.ListCreateAPIView):
     serializer_class = StoreItemSerializer
     permission_classes = [SectionAccess("store", read=("production",))]
 
+    def list(self, request, *args, **kwargs):
+        # Serializing ~200 items costs ~0.4 s of pure Python — cache per
+        # section (same invalidation as the POS items cache: any
+        # item/serial/component save drops it; 30 s TTL backstop).
+        section = (request.query_params.get("section") or "").upper()
+        key = staff_items_cache_key(section)
+        data = cache.get(key)
+        if data is None:
+            data = self.get_serializer(
+                self.get_queryset(), many=True
+            ).data
+            cache.set(key, data, 30)
+        return Response(data)
+
     def get_queryset(self):
-        qs = StoreItem.objects.select_related("category").prefetch_related(
+        qs = StoreItem.objects.select_related(
+            "category", "updated_by"
+        ).prefetch_related(
             "serials", "components__item"
         )
         section = self.request.query_params.get("section")
@@ -369,7 +390,9 @@ class StoreItemDetailView(generics.RetrieveUpdateDestroyAPIView):
     permission_classes = [SectionAccess("store")]
 
     def get_queryset(self):
-        return StoreItem.objects.select_related("category").prefetch_related(
+        return StoreItem.objects.select_related(
+            "category", "updated_by"
+        ).prefetch_related(
             "serials", "components__item"
         )
 
@@ -730,20 +753,20 @@ class ProductionReportView(APIView):
             for r in sold_qs.values("item").annotate(qty=Sum("qty"))
         }
         # Combo sales also consume their components — each line snapshots
-        # them (`components: [{item, portions}]`) and logs a POS stock-out
-        # on the component item. Count those portions as sold too —
-        # otherwise a component (typically untracked, allowed to go
-        # negative) shows zero sales and its stock-out reads as
-        # unexplained variation.
-        for r in (
-            sold_qs.exclude(components=[]).values("qty", "components")
-        ):
-            for comp in r["components"] or []:
-                try:
-                    cid = int(comp["item"])
-                    portions = Decimal(str(comp["portions"]))
-                except (KeyError, TypeError, ValueError, InvalidOperation):
-                    continue
+        # them (`components: [{item, portions}]`, falling back to the
+        # item's CURRENT recipe when the snapshot is empty) and logs a
+        # POS stock-out on the component item. Count those portions as
+        # sold too — otherwise a component (typically untracked, allowed
+        # to go negative) shows zero sales and its stock-out reads as
+        # unexplained variation. The combination's own line qty drops
+        # off its item row for the same reason.
+        line_rows = list(sold_qs.values("item", "qty", "components"))
+        for r, comps in zip(line_rows, effective_components(line_rows)):
+            parts = list(comp_parts(comps))
+            if not parts:
+                continue
+            sold[r["item"]] = sold.get(r["item"], Decimal("0")) - r["qty"]
+            for cid, portions in parts:
                 sold[cid] = sold.get(cid, Decimal("0")) + (
                     r["qty"] * portions
                 )

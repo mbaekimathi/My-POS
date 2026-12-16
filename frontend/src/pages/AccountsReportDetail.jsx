@@ -1,13 +1,14 @@
 import {
-  ArrowDownToLine,
   ArrowUpFromLine,
   Ban,
   CalendarDays,
   CreditCard,
   ExternalLink,
+  FileDiff,
   FileDown,
   HandCoins,
   PackageOpen,
+  Pencil,
   PiggyBank,
   Printer,
   Share2,
@@ -21,6 +22,8 @@ import { useCallback, useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import DashboardLayout from "../components/DashboardLayout";
 import { PAYMENT_MODES } from "../components/DrawingModal";
+import TillEditModal from "../components/TillEditModal";
+import TillEditsModal from "../components/TillEditsModal";
 import { Badge, Button, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
@@ -59,6 +62,12 @@ const theadCls =
 const tbodyCls = "divide-y divide-slate-100 dark:divide-white/5";
 const cellCls = "px-4 py-3 text-slate-500 dark:text-slate-400";
 const numCls = "px-4 py-3 text-right font-semibold tabular-nums";
+
+const editedBadgeCls =
+  "inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-700 ring-1 ring-inset ring-amber-600/20 transition-colors hover:bg-amber-200 dark:bg-amber-500/15 dark:text-amber-400 dark:ring-amber-400/20 dark:hover:bg-amber-500/25";
+
+const editLinkCls =
+  "inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 transition-colors hover:text-indigo-500 disabled:opacity-50 dark:text-indigo-400 dark:hover:text-indigo-300";
 
 const MODE_LABELS = Object.fromEntries(PAYMENT_MODES);
 
@@ -100,7 +109,16 @@ function ReceiptLink({ to, children, cancelled }) {
   );
 }
 
-function Section({ icon: Icon, title, items, total, tone, mobile, children }) {
+function Section({
+  icon: Icon,
+  title,
+  items,
+  total,
+  tone,
+  mobile,
+  footer,
+  children,
+}) {
   return (
     <Card className="overflow-hidden p-0">
       <div className="flex items-center justify-between gap-3 border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
@@ -133,6 +151,7 @@ function Section({ icon: Icon, title, items, total, tone, mobile, children }) {
           </div>
         </>
       )}
+      {footer}
     </Card>
   );
 }
@@ -415,6 +434,9 @@ export default function AccountsReportDetail() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
   const [busy, setBusy] = useState(null);
+  const [editCtx, setEditCtx] = useState(null);
+  const [editsFor, setEditsFor] = useState(null);
+  const [openingEdit, setOpeningEdit] = useState(null);
 
   const pdfPath = () =>
     `/reports/daily/${date}/pdf/${branch ? `?branch=${branch}` : ""}`;
@@ -456,9 +478,39 @@ export default function AccountsReportDetail() {
 
   const modes = report?.modes ?? [];
   const rows = report?.rows ?? {};
+
+  // Till edit links: the report row lacks the channel list the modal
+  // needs, so the session detail is fetched on demand.
+  const canEditTill = (s) =>
+    s.is_open ? s.opened_by === user?.id : true;
+
+  const openTillEdit = async (s) => {
+    setOpeningEdit(s.id);
+    try {
+      const d = await api(`/till/sessions/${s.id}/`);
+      setEditCtx({ session: d.session, modes: d.modes });
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setOpeningEdit(null);
+    }
+  };
   const itemsTotal = report
-    ? report.items_sold.reduce((t, i) => t + Number(i.amount), 0)
+    ? report.items_sold.reduce((t, i) => t + Number(i.amount), 0) +
+      (report.combos ?? []).reduce((t, c) => t + Number(c.amount), 0)
     : 0;
+
+  // Daily target — split evenly across the employees who sold under
+  // each targeted till's branch; attainment counts only their sales.
+  const hasTarget = report?.target != null;
+  const sharedSales = (report?.employees ?? []).reduce(
+    (t, e) => t + (e.target_share != null ? Number(e.sales_total) : 0),
+    0
+  );
+  const attainedPct =
+    hasTarget && Number(report.target) > 0
+      ? (sharedSales / Number(report.target)) * 100
+      : null;
 
   return (
     <DashboardLayout nav={nav} title="Daily Report">
@@ -715,6 +767,140 @@ export default function AccountsReportDetail() {
             </Card>
 
             <Section
+              icon={Vault}
+              title="Till sessions opened"
+              tone="from-slate-500 to-slate-600"
+              items={report.till_sessions}
+              mobile={
+                <ul className={mlist}>
+                  {report.till_sessions.map((s) => (
+                    <li key={s.id} className={mli}>
+                      <div className="flex items-center gap-2">
+                        <p className="min-w-0 flex-1 truncate text-sm font-semibold">
+                          {s.branch_name ?? "GENERAL"}
+                        </p>
+                        <Badge tone={s.is_open ? "emerald" : "slate"}>
+                          {s.is_open ? "OPEN" : "CLOSED"}
+                        </Badge>
+                        {s.edits?.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setEditsFor(s)}
+                            className={editedBadgeCls}
+                            title="See what was edited"
+                          >
+                            <FileDiff className="h-3 w-3" />
+                            EDITED
+                          </button>
+                        )}
+                        <span className={mamt}>
+                          {fmtNum(s.opening_float)}
+                        </span>
+                      </div>
+                      <p className={mmeta}>
+                        <span className="truncate">
+                          {fmtFloats(s.floats)}
+                        </span>
+                        {msep}
+                        <span>by {s.opened_by_name ?? "—"}</span>
+                        {msep}
+                        <span>{fmtTime(s.opened_at)}</span>
+                        {s.target != null && (
+                          <>
+                            {msep}
+                            <span>target {fmtNum(s.target)}</span>
+                          </>
+                        )}
+                        {canEditTill(s) && (
+                          <>
+                            {msep}
+                            <button
+                              type="button"
+                              onClick={() => openTillEdit(s)}
+                              disabled={openingEdit === s.id}
+                              className={editLinkCls}
+                            >
+                              <Pencil className="h-3 w-3" />
+                              {openingEdit === s.id
+                                ? "Opening…"
+                                : "Edit"}
+                            </button>
+                          </>
+                        )}
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              }
+            >
+              <thead>
+                <tr className={theadCls}>
+                  <th className={`${thCls} pl-5`}>Branch</th>
+                  <th className={thCls}>Status</th>
+                  <th className={thCls}>Float channels</th>
+                  <th className={thCls}>Opened by</th>
+                  <th className={thCls}>Opened at</th>
+                  <th className={thRight}>Float</th>
+                  <th className={thRight}>Target</th>
+                  <th className={`${thCls} pr-5`}></th>
+                </tr>
+              </thead>
+              <tbody className={tbodyCls}>
+                {report.till_sessions.map((s) => (
+                  <tr key={s.id}>
+                    <td className="px-4 py-3 pl-5 font-semibold">
+                      {s.branch_name ?? "GENERAL"}
+                    </td>
+                    <td className="px-4 py-3">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Badge tone={s.is_open ? "emerald" : "slate"}>
+                          {s.is_open ? "OPEN" : "CLOSED"}
+                        </Badge>
+                        {s.edits?.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setEditsFor(s)}
+                            className={editedBadgeCls}
+                            title="See what was edited"
+                          >
+                            <FileDiff className="h-3 w-3" />
+                            EDITED
+                          </button>
+                        )}
+                      </span>
+                    </td>
+                    <td className={cellCls}>
+                      {fmtFloats(s.floats)}
+                    </td>
+                    <td className={cellCls}>{s.opened_by_name ?? "—"}</td>
+                    <td className={`${cellCls} tabular-nums`}>
+                      {fmtTime(s.opened_at)}
+                    </td>
+                    <td className={numCls}>
+                      {fmtNum(s.opening_float)}
+                    </td>
+                    <td className={`${numCls} text-slate-500 dark:text-slate-400`}>
+                      {s.target != null ? fmtNum(s.target) : "—"}
+                    </td>
+                    <td className="px-4 py-3 pr-5">
+                      {canEditTill(s) && (
+                        <button
+                          type="button"
+                          onClick={() => openTillEdit(s)}
+                          disabled={openingEdit === s.id}
+                          className={editLinkCls}
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                          {openingEdit === s.id ? "Opening…" : "Edit"}
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </Section>
+
+            <Section
               icon={PackageOpen}
               title="Items sold"
               tone="from-emerald-500 to-teal-600"
@@ -739,6 +925,30 @@ export default function AccountsReportDetail() {
                   ))}
                 </ul>
               }
+              footer={
+                (report.combos ?? []).length > 0 && (
+                  <div className="border-t border-slate-200/80 px-5 py-4 dark:border-white/10">
+                    <p className="mb-2.5 text-[10px] font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500">
+                      Combinations sold
+                    </p>
+                    <ul className="space-y-1.5">
+                      {report.combos.map((c) => (
+                        <li
+                          key={c.item}
+                          className="flex items-baseline justify-between gap-3 text-sm"
+                        >
+                          <span className="min-w-0 truncate font-medium">
+                            {c.item_name}
+                          </span>
+                          <span className="shrink-0 font-semibold tabular-nums">
+                            {fmtNum(c.amount)}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )
+              }
             >
               <thead>
                 <tr className={theadCls}>
@@ -762,22 +972,6 @@ export default function AccountsReportDetail() {
                   </tr>
                 ))}
               </tbody>
-            </Section>
-
-            <Section
-              icon={ArrowDownToLine}
-              title="Sales collected"
-              tone="from-emerald-500 to-teal-600"
-              items={report.sale_payments}
-              total={modes.reduce(
-                (t, m) => t + Number(rows.sales?.[m] ?? 0),
-                0
-              )}
-              mobile={
-                <PaymentCards items={report.sale_payments} base={base} />
-              }
-            >
-              <PaymentRows items={report.sale_payments} base={base} />
             </Section>
 
             <Section
@@ -1097,6 +1291,14 @@ export default function AccountsReportDetail() {
                             ? fmtFloats(d.splits)
                             : (MODE_LABELS[d.mode] ?? d.mode)}
                         </span>
+                        {d.received_by && (
+                          <>
+                            {msep}
+                            <span className="truncate">
+                              To {d.received_by}
+                            </span>
+                          </>
+                        )}
                         {d.note && (
                           <>
                             {msep}
@@ -1123,6 +1325,7 @@ export default function AccountsReportDetail() {
                   <th className={`${thCls} pl-5`}>Type</th>
                   <th className={thCls}>Branch</th>
                   <th className={thCls}>Channel</th>
+                  <th className={thCls}>Received by</th>
                   <th className={thCls}>Note</th>
                   <th className={thCls}>Time</th>
                   <th className={thRight}>Amount</th>
@@ -1142,6 +1345,7 @@ export default function AccountsReportDetail() {
                         ? fmtFloats(d.splits)
                         : (MODE_LABELS[d.mode] ?? d.mode)}
                     </td>
+                    <td className={cellCls}>{d.received_by || "—"}</td>
                     <td className={`${cellCls} max-w-44 text-xs`}>
                       {d.note || "—"}
                     </td>
@@ -1158,76 +1362,6 @@ export default function AccountsReportDetail() {
                     </td>
                     <td className={`${numCls} pr-5 text-rose-600 dark:text-rose-400`}>
                       {fmtNum(d.total_deducted)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </Section>
-
-            <Section
-              icon={Vault}
-              title="Till sessions opened"
-              tone="from-slate-500 to-slate-600"
-              items={report.till_sessions}
-              mobile={
-                <ul className={mlist}>
-                  {report.till_sessions.map((s) => (
-                    <li key={s.id} className={mli}>
-                      <div className="flex items-center gap-2">
-                        <p className="min-w-0 flex-1 truncate text-sm font-semibold">
-                          {s.branch_name ?? "GENERAL"}
-                        </p>
-                        <Badge tone={s.is_open ? "emerald" : "slate"}>
-                          {s.is_open ? "OPEN" : "CLOSED"}
-                        </Badge>
-                        <span className={mamt}>
-                          {fmtNum(s.opening_float)}
-                        </span>
-                      </div>
-                      <p className={mmeta}>
-                        <span className="truncate">
-                          {fmtFloats(s.floats)}
-                        </span>
-                        {msep}
-                        <span>by {s.opened_by_name ?? "—"}</span>
-                        {msep}
-                        <span>{fmtTime(s.opened_at)}</span>
-                      </p>
-                    </li>
-                  ))}
-                </ul>
-              }
-            >
-              <thead>
-                <tr className={theadCls}>
-                  <th className={`${thCls} pl-5`}>Branch</th>
-                  <th className={thCls}>Status</th>
-                  <th className={thCls}>Float channels</th>
-                  <th className={thCls}>Opened by</th>
-                  <th className={thCls}>Opened at</th>
-                  <th className={`${thRight} pr-5`}>Float</th>
-                </tr>
-              </thead>
-              <tbody className={tbodyCls}>
-                {report.till_sessions.map((s) => (
-                  <tr key={s.id}>
-                    <td className="px-4 py-3 pl-5 font-semibold">
-                      {s.branch_name ?? "GENERAL"}
-                    </td>
-                    <td className="px-4 py-3">
-                      <Badge tone={s.is_open ? "emerald" : "slate"}>
-                        {s.is_open ? "OPEN" : "CLOSED"}
-                      </Badge>
-                    </td>
-                    <td className={cellCls}>
-                      {fmtFloats(s.floats)}
-                    </td>
-                    <td className={cellCls}>{s.opened_by_name ?? "—"}</td>
-                    <td className={`${cellCls} tabular-nums`}>
-                      {fmtTime(s.opened_at)}
-                    </td>
-                    <td className={`${numCls} pr-5`}>
-                      {fmtNum(s.opening_float)}
                     </td>
                   </tr>
                 ))}
@@ -1259,10 +1393,54 @@ export default function AccountsReportDetail() {
                         <span>{e.receipts} receipts</span>
                         {msep}
                         <span>{fmtNum(e.items_qty)} items sold</span>
+                        {e.target_share != null && (
+                          <>
+                            {msep}
+                            <span>
+                              share {fmtNum(e.target_share)} ·{" "}
+                              <b
+                                className={
+                                  Number(e.target_pct) >= 100
+                                    ? "text-emerald-600 dark:text-emerald-400"
+                                    : "text-slate-500 dark:text-slate-400"
+                                }
+                              >
+                                {e.target_pct}%
+                              </b>{" "}
+                              of target
+                            </span>
+                          </>
+                        )}
                       </p>
                     </li>
                   ))}
                 </ul>
+              }
+              footer={
+                hasTarget && (
+                  <div className="flex flex-wrap gap-x-6 gap-y-1 border-t border-slate-200/80 px-5 py-3 text-xs dark:border-white/10">
+                    <span className="text-slate-500 dark:text-slate-400">
+                      Daily target{" "}
+                      <b className="tabular-nums text-slate-700 dark:text-slate-200">
+                        {fmtNum(report.target)}
+                      </b>
+                    </span>
+                    {attainedPct != null && (
+                      <span className="text-slate-500 dark:text-slate-400">
+                        Attained{" "}
+                        <b
+                          className={`tabular-nums ${
+                            attainedPct >= 100
+                              ? "text-emerald-600 dark:text-emerald-400"
+                              : "text-slate-700 dark:text-slate-200"
+                          }`}
+                        >
+                          {attainedPct.toFixed(1)}%
+                        </b>
+                      </span>
+                    )}
+                  </div>
+                )
               }
             >
               <thead>
@@ -1270,7 +1448,15 @@ export default function AccountsReportDetail() {
                   <th className={`${thCls} pl-5`}>Employee</th>
                   <th className={thRight}>Receipts</th>
                   <th className={thRight}>Items sold</th>
-                  <th className={`${thRight} pr-5`}>Sales value</th>
+                  <th className={`${thRight} ${hasTarget ? "" : "pr-5"}`}>
+                    Sales value
+                  </th>
+                  {hasTarget && (
+                    <>
+                      <th className={thRight}>Target share</th>
+                      <th className={`${thRight} pr-5`}>% of target</th>
+                    </>
+                  )}
                 </tr>
               </thead>
               <tbody className={tbodyCls}>
@@ -1285,9 +1471,39 @@ export default function AccountsReportDetail() {
                     <td className={`${numCls} text-slate-500 dark:text-slate-400`}>
                       {fmtNum(e.items_qty)}
                     </td>
-                    <td className={`${numCls} pr-5`}>
+                    <td className={`${numCls} ${hasTarget ? "" : "pr-5"}`}>
                       {fmtNum(e.sales_total)}
                     </td>
+                    {hasTarget && (
+                      <>
+                        <td
+                          className={`${numCls} text-slate-500 dark:text-slate-400`}
+                        >
+                          {e.target_share != null
+                            ? fmtNum(e.target_share)
+                            : "—"}
+                        </td>
+                        <td className={`${numCls} pr-5`}>
+                          {e.target_pct != null ? (
+                            <span
+                              className={
+                                Number(e.target_pct) >= 100
+                                  ? "text-emerald-600 dark:text-emerald-400"
+                                  : Number(e.target_pct) >= 50
+                                    ? "text-amber-600 dark:text-amber-400"
+                                    : "text-rose-600 dark:text-rose-400"
+                              }
+                            >
+                              {e.target_pct}%
+                            </span>
+                          ) : (
+                            <span className="font-normal text-slate-300 dark:text-slate-600">
+                              —
+                            </span>
+                          )}
+                        </td>
+                      </>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -1296,6 +1512,21 @@ export default function AccountsReportDetail() {
         ) : null}
       </div>
 
+      <TillEditModal
+        open={!!editCtx}
+        session={editCtx?.session}
+        modes={editCtx?.modes ?? []}
+        onClose={() => setEditCtx(null)}
+        onSaved={() => {
+          toast.success("Till updated.");
+          load();
+        }}
+      />
+      <TillEditsModal
+        open={!!editsFor}
+        session={editsFor}
+        onClose={() => setEditsFor(null)}
+      />
     </DashboardLayout>
   );
 }

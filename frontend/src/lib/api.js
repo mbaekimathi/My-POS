@@ -1,4 +1,17 @@
-const BASE = import.meta.env.VITE_API_URL ?? "http://127.0.0.1:8000/api";
+// Prefer the configured API URL; otherwise assume the API is on the
+// same host that served the app — a till opened via the LAN address
+// (http://192.168.x.x:5173) then reaches the right backend instead of
+// its own localhost. In production VITE_API_URL always wins.
+const BASE =
+  import.meta.env.VITE_API_URL ??
+  `http://${typeof window === "undefined" ? "127.0.0.1" : window.location.hostname}:8000/api`;
+
+// A hung connection can take minutes for fetch() to reject on its own —
+// a timeout turns it into a fast network error so cache/queue
+// fallbacks kick in instead of the UI freezing.
+const DEFAULT_TIMEOUT_MS = 20000;
+
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1"]);
 
 export const tokens = {
   get access() {
@@ -14,16 +27,34 @@ export const tokens = {
   clear() {
     localStorage.removeItem("ma_access");
     localStorage.removeItem("ma_refresh");
+    localStorage.removeItem("ma_user");
   },
 };
 
 async function doFetch(path, options) {
   try {
-    return await fetch(`${BASE}${path}`, options);
+    const res = await fetch(`${BASE}${path}`, options);
+    // Any successful response proves connectivity — the offline module
+    // listens for this (kept decoupled to avoid an import cycle).
+    window.dispatchEvent(new Event("ma:net-ok"));
+    return res;
   } catch (cause) {
-    const err = new Error(
-      `Cannot reach the server at ${BASE} — check that the backend is running and your connection is up.`
-    );
+    let message = `Cannot reach the server at ${BASE} — check that the backend is running and your connection is up.`;
+    // Classic till misconfig: the app is opened on another device (LAN
+    // IP) while the API address still points at localhost — fetch can
+    // never reach it, the error is not a dropped connection.
+    if (typeof window !== "undefined") {
+      const apiHost = new URL(BASE).hostname;
+      const pageHost = window.location.hostname;
+      if (LOCAL_HOSTS.has(apiHost) && !LOCAL_HOSTS.has(pageHost)) {
+        message =
+          `Cannot reach the API — the app is open on "${pageHost}" but ` +
+          `the API address (${BASE}) points back at this device itself. ` +
+          `Set VITE_API_URL to the server's address (e.g. ` +
+          `"http://${pageHost}:8000/api") and rebuild.`;
+      }
+    }
+    const err = new Error(message);
     err.status = 0;
     err.network = true;
     err.cause = cause;
@@ -31,7 +62,7 @@ async function doFetch(path, options) {
   }
 }
 
-async function raw(path, { method = "GET", body, auth = true, token } = {}) {
+async function raw(path, { method = "GET", body, auth = true, token, signal, timeoutMs } = {}) {
   const headers = {};
   const bearer = token ?? tokens.access;
   if (auth && bearer) headers.Authorization = `Bearer ${bearer}`;
@@ -40,7 +71,15 @@ async function raw(path, { method = "GET", body, auth = true, token } = {}) {
     headers["Content-Type"] = "application/json";
     payload = JSON.stringify(body);
   }
-  const res = await doFetch(path, { method, headers, body: payload });
+  // Caller signal + a deadline — whichever fires first aborts.
+  const timeout =
+    AbortSignal.timeout?.(timeoutMs ?? DEFAULT_TIMEOUT_MS) ?? null;
+  const signals = [signal, timeout].filter(Boolean);
+  const merged =
+    signals.length > 1 && AbortSignal.any
+      ? AbortSignal.any(signals)
+      : signals[0];
+  const res = await doFetch(path, { method, headers, body: payload, signal: merged });
   const data = res.status === 204 ? null : await res.json().catch(() => null);
   return { res, data };
 }
@@ -86,6 +125,7 @@ export async function apiBlob(path) {
   const fetchWithAuth = async () => {
     const res = await doFetch(path, {
       headers: tokens.access ? { Authorization: `Bearer ${tokens.access}` } : {},
+      signal: AbortSignal.timeout?.(DEFAULT_TIMEOUT_MS),
     });
     if (res.status === 401 && tokens.refresh) {
       if (await refreshAccess()) return fetchWithAuth();
@@ -97,7 +137,7 @@ export async function apiBlob(path) {
   return res.blob();
 }
 
-export async function api(path, opts = {}) {
+async function request(path, opts = {}) {
   let { res, data } = await raw(path, opts);
   if (res.status === 401 && opts.auth !== false && tokens.refresh) {
     if (await refreshAccess()) {
@@ -111,6 +151,25 @@ export async function api(path, opts = {}) {
     throw err;
   }
   return data;
+}
+
+export async function api(path, opts = {}) {
+  const method = (opts.method ?? "GET").toUpperCase();
+  // One retry for safe (GET) requests absorbs transient drops, dev
+  // server reloads and lock hiccups — mutations are never retried
+  // blindly (non-idempotent; the POS sale path queues instead).
+  const maxAttempts = method === "GET" ? 2 : 1;
+  let lastErr;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await request(path, opts);
+    } catch (err) {
+      lastErr = err;
+      if (!err.network || attempt === maxAttempts) throw err;
+      await new Promise((r) => setTimeout(r, 400));
+    }
+  }
+  throw lastErr;
 }
 
 export const ROLE_SLUGS = {

@@ -9,7 +9,7 @@ const isIOS = () =>
 
 const isAndroid = () => /Android/i.test(navigator.userAgent);
 
-function downloadBlob(blob, filename) {
+export function downloadBlob(blob, filename) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;

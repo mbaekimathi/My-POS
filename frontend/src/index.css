@@ -237,6 +237,10 @@ input[type="number"] {
   size: 58mm 297mm;
   margin: 0;
 }
+@page till-report {
+  size: A4;
+  margin: 11mm 9mm;
+}
 @page {
   margin: 0;
 }
@@ -252,8 +256,10 @@ input[type="number"] {
   }
 
   /* Remove everything that isn't the receipt or one of its ancestors —
-     this collapses the whole app so it can't leak blank pages. */
-  body :not(#pos-receipt, #pos-receipt *, :has(#pos-receipt)) {
+     this collapses the whole app so it can't leak blank pages. Scoped
+     to body:has() so pages without a receipt still print normally. */
+  body:has(#pos-receipt)
+    :not(#pos-receipt, #pos-receipt *, :has(#pos-receipt)) {
     display: none !important;
   }
 
@@ -313,5 +319,21 @@ input[type="number"] {
      copy's real height. */
   #pos-receipt > .receipt-copy ~ .receipt-copy {
     break-before: page;
+  }
+
+  /* Till-session report — colours always printed (the palette stays
+     readable in grayscale too), rows kept whole, table headers
+     repeated on every printed page. */
+  .till-report {
+    page: till-report;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .till-report tr,
+  .till-report li {
+    break-inside: avoid;
+  }
+  .till-report thead {
+    display: table-header-group;
   }
 }

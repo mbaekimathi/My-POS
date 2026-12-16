@@ -13,6 +13,7 @@ import {
 import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
+import CodeInput from "../components/CodeInput";
 import DashboardLayout from "../components/DashboardLayout";
 import {
   Badge,
@@ -120,11 +121,11 @@ function BranchLoginModal({ branch, onClose, onDone }) {
               </span>{" "}
               to open its dashboard.
             </p>
-            <Input
-              label="Branch password"
-              type="password"
+            <CodeInput
+              label="6-digit branch password"
+              masked
               value={password}
-              onChange={(e) => setPassword(e.target.value)}
+              onChange={setPassword}
               autoComplete="off"
               autoFocus
               error={error}
@@ -151,6 +152,11 @@ function BranchRegisterModal({ onClose, onDone }) {
 
   const setField = (key) => (e) => {
     setForm((f) => ({ ...f, [key]: e.target.value }));
+    setErrors((errs) => ({ ...errs, [key]: undefined }));
+  };
+
+  const setFieldValue = (key) => (value) => {
+    setForm((f) => ({ ...f, [key]: value }));
     setErrors((errs) => ({ ...errs, [key]: undefined }));
   };
 
@@ -244,14 +250,13 @@ function BranchRegisterModal({ onClose, onDone }) {
               error={errors.contact}
             />
             <div className="sm:col-span-2">
-              <Input
-                label="Branch login password"
+              <CodeInput
+                label="6-digit branch login password"
                 name="password"
-                type="password"
+                masked
                 value={form.password}
-                onChange={setField("password")}
-                placeholder="Password used to open this branch"
-                hint="Required to log in to the branch dashboard."
+                onChange={setFieldValue("password")}
+                hint="Exactly 6 digits — required to log in to the branch dashboard."
                 error={errors.password}
                 autoComplete="new-password"
                 required

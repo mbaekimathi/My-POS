@@ -66,13 +66,22 @@ if os.getenv("DB_ENGINE", "mysql") == "sqlite":
         "default": {
             "ENGINE": "django.db.backends.sqlite3",
             "NAME": os.getenv("SQLITE_PATH", BASE_DIR / "db.sqlite3"),
-            # WAL lets readers proceed while a writer holds the lock —
-            # the default journal mode serialises every request that
-            # touches the DB, which breaks down under concurrent POS
-            # sessions.
+            # busy_timeout lets writers queue instead of failing fast —
+            # with WAL below readers proceed while a writer holds the
+            # lock, so concurrent POS sessions stop serialising.
             "OPTIONS": {"timeout": 20},
         }
     }
+
+    from django.db.backends.signals import connection_created
+
+    def _sqlite_wal(sender, connection, **kwargs):
+        if connection.vendor == "sqlite":
+            with connection.cursor() as c:
+                c.execute("PRAGMA journal_mode=WAL")
+                c.execute("PRAGMA synchronous=NORMAL")
+
+    connection_created.connect(_sqlite_wal)
 else:
     DATABASES = {
         "default": {
@@ -132,11 +141,15 @@ REST_FRAMEWORK = {
     # endpoints — brute-forcing passwords and 6-digit codes stays cheap
     # without it. Uses the default locmem cache: per-process counters,
     # which still caps each worker under a multi-process deployment.
+    # These idents are per-IP (branch calls aren't staff-authenticated)
+    # and every till on the LAN shares the shop's public IP, so the
+    # budgets must cover ALL tills combined — a 429 on verify-code
+    # otherwise blocks checkouts mid-sale.
     "DEFAULT_THROTTLE_RATES": {
         "login": "20/min",
         "signup": "10/min",
-        "branch_signin": "20/min",
-        "verify_code": "60/min",
+        "branch_signin": "60/min",
+        "verify_code": "600/min",
     },
 }
 
@@ -150,6 +163,13 @@ CORS_ALLOWED_ORIGINS = os.getenv(
     "CORS_ALLOWED_ORIGINS",
     "http://localhost:5173,http://127.0.0.1:5173",
 ).split(",")
+
+# Multi-till LAN use: tills open the app on the server's LAN IP, so the
+# origin list can't enumerate them. Default-open under DEBUG; set
+# CORS_ALLOW_ALL_ORIGINS=0 for production (use the allowlist instead).
+CORS_ALLOW_ALL_ORIGINS = (
+    os.getenv("CORS_ALLOW_ALL_ORIGINS", "1" if DEBUG else "0") == "1"
+)
 
 CSRF_TRUSTED_ORIGINS = [
     o for o in os.getenv("CSRF_TRUSTED_ORIGINS", "").split(",") if o

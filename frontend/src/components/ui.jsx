@@ -115,13 +115,14 @@ export const Input = forwardRef(function Input(
   );
 });
 
-export function Card({ className, children }) {
+export function Card({ className, children, ...props }) {
   return (
     <div
       className={cx(
         "rounded-2xl border border-slate-200/80 bg-white shadow-sm shadow-slate-900/[0.03] dark:border-white/10 dark:bg-white/[0.04] dark:shadow-none",
         className
       )}
+      {...props}
     >
       {children}
     </div>

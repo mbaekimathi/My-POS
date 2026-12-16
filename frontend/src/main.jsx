@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import App from "./App.jsx";
 import InstallAppPrompt from "./components/InstallAppPrompt.jsx";
+import SyncStatus from "./components/SyncStatus.jsx";
 import { AuthProvider } from "./context/AuthContext.jsx";
 import { StoreRequestsProvider } from "./context/StoreRequestsContext.jsx";
 import { ThemeProvider } from "./context/ThemeContext.jsx";
@@ -21,6 +22,7 @@ createRoot(document.getElementById("root")).render(
             <StoreRequestsProvider>
               <App />
               <InstallAppPrompt />
+              <SyncStatus />
             </StoreRequestsProvider>
           </ToastProvider>
         </AuthProvider>

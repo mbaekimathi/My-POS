@@ -48,6 +48,14 @@ class User(AbstractUser):
         default=False,
         help_text="May void (cancel) receipts at the POS and in accounts.",
     )
+    can_record_payments = models.BooleanField(
+        default=False,
+        help_text="May record payments on receipts and client credit balances.",
+    )
+    can_edit_till = models.BooleanField(
+        default=False,
+        help_text="May edit till sessions (floats, notes, counted amounts).",
+    )
 
     USERNAME_FIELD = "login_code"
     REQUIRED_FIELDS = ["email", "first_name", "last_name"]

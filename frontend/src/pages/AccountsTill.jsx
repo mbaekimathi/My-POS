@@ -1,9 +1,11 @@
-import { Plus, Vault } from "lucide-react";
+import { FileDiff, Plus, Vault } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import DashboardLayout from "../components/DashboardLayout";
 import DateFilter from "../components/DateFilter";
 import { useDateRange, withRange } from "../lib/dateRange";
+import ReportsList from "../components/ReportsList";
+import TillEditsModal from "../components/TillEditsModal";
 import TillOpenModal from "../components/TillOpenModal";
 import { Badge, Button, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
@@ -29,6 +31,21 @@ const selectCls =
 
 const thCls = "px-4 py-3 text-left";
 const thRight = "px-4 py-3 text-right";
+
+const editedBadgeCls =
+  "inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-700 ring-1 ring-inset ring-amber-600/20 transition-colors hover:bg-amber-200 dark:bg-amber-500/15 dark:text-amber-400 dark:ring-amber-400/20 dark:hover:bg-amber-500/25";
+
+const tabCls = (active) =>
+  `rounded-lg px-3 py-1.5 text-xs font-bold transition-all ${
+    active
+      ? "bg-white text-indigo-600 shadow-sm dark:bg-white/10 dark:text-indigo-300"
+      : "text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
+  }`;
+
+const TABS = [
+  ["till", "Till sessions"],
+  ["reports", "Daily reports"],
+];
 
 function VarianceCell({ value }) {
   if (value == null) {
@@ -59,7 +76,12 @@ export default function AccountsTill() {
   const navigate = useNavigate();
   const base = roleBase(user);
 
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tab =
+    searchParams.get("tab") === "reports" ? "reports" : "till";
+
   const [modal, setModal] = useState(null);
+  const [editsFor, setEditsFor] = useState(null);
   const nav = accountsNav(base);
 
   const { range, onRange } = useDateRange();
@@ -96,7 +118,7 @@ export default function AccountsTill() {
   }, [load]);
 
   return (
-    <DashboardLayout nav={nav} title="Till">
+    <DashboardLayout nav={nav} title="Till/Reports">
       <div className="mx-auto max-w-6xl">
         <div className="mb-6 flex flex-wrap items-start gap-3.5">
           <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/25">
@@ -104,35 +126,61 @@ export default function AccountsTill() {
           </span>
           <div className="min-w-0 flex-1">
             <h2 className="font-display text-xl font-bold sm:text-2xl">
-              Till
+              Till/Reports
             </h2>
             <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-              Till sessions — click one to view its transactions.
+              Till sessions and daily reports — click a row to open it.
             </p>
           </div>
-          <select
-            value={branch}
-            onChange={(e) => setBranch(e.target.value)}
-            className={`${selectCls} w-full sm:w-auto`}
-            aria-label="Filter by branch"
-          >
-            <option value="">All branches</option>
-            {branches.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.name} — {b.location}
-              </option>
-            ))}
-          </select>
-          <Button
-            size="sm"
-            className="w-full sm:w-auto"
-            onClick={() => setModal("till")}
-          >
-            <Plus className="h-4 w-4" />
-            Open new till
-          </Button>
+          {tab === "till" && (
+            <>
+              <select
+                value={branch}
+                onChange={(e) => setBranch(e.target.value)}
+                className={`${selectCls} w-full sm:w-auto`}
+                aria-label="Filter by branch"
+              >
+                <option value="">All branches</option>
+                {branches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name} — {b.location}
+                  </option>
+                ))}
+              </select>
+              <Button
+                size="sm"
+                className="w-full sm:w-auto"
+                onClick={() => setModal("till")}
+              >
+                <Plus className="h-4 w-4" />
+                Open new till
+              </Button>
+            </>
+          )}
         </div>
 
+        <div className="mb-6 inline-flex flex-wrap rounded-xl bg-slate-100 p-1 dark:bg-white/5">
+          {TABS.map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() =>
+                setSearchParams(
+                  key === "till" ? {} : { tab: key },
+                  { replace: true }
+                )
+              }
+              className={tabCls(tab === key)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {tab === "reports" ? (
+          <ReportsList bare />
+        ) : (
+          <>
         <DateFilter onChange={onRange} className="mb-6" />
 
         {loading && sessions.length === 0 ? (
@@ -156,7 +204,11 @@ export default function AccountsTill() {
                   {sessions.map((s) => (
                     <li
                       key={s.id}
-                      onClick={() => navigate(`${base}/accounts/till/${s.id}`)}
+                      onClick={() =>
+                        navigate(`${base}/accounts/till/${s.id}`, {
+                          state: { opened: s.opened_at },
+                        })
+                      }
                       className="cursor-pointer px-4 py-3.5 transition-colors hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
                     >
                       <div className="flex items-center gap-2">
@@ -180,6 +232,20 @@ export default function AccountsTill() {
                         <Badge tone={s.is_open ? "emerald" : "slate"}>
                           {s.is_open ? "OPEN" : "CLOSED"}
                         </Badge>
+                        {s.edits?.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setEditsFor(s);
+                            }}
+                            className={editedBadgeCls}
+                            title="See what was edited"
+                          >
+                            <FileDiff className="h-3 w-3" />
+                            EDITED
+                          </button>
+                        )}
                       </div>
                       <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-slate-400">
                         <span>opened {fmtDT(s.opened_at)}</span>
@@ -187,6 +253,9 @@ export default function AccountsTill() {
                           closed {s.closed_at ? fmtDT(s.closed_at) : "—"}
                         </span>
                         <span>by {s.opened_by_name ?? "—"}</span>
+                        {s.target != null && (
+                          <span>target {fmtNum(s.target)}</span>
+                        )}
                         {s.opening_variance != null && (
                           <span>
                             open var{" "}
@@ -218,6 +287,7 @@ export default function AccountsTill() {
                         <th className={thCls}>Opened</th>
                         <th className={thCls}>Closed</th>
                         <th className={thCls}>Employee</th>
+                        <th className={thRight}>Target</th>
                         <th className={thRight}>Opening var.</th>
                         <th className={thRight}>Variance</th>
                         <th className={`${thCls} pr-5`}>Status</th>
@@ -228,7 +298,9 @@ export default function AccountsTill() {
                         <tr
                           key={s.id}
                           onClick={() =>
-                            navigate(`${base}/accounts/till/${s.id}`)
+                            navigate(`${base}/accounts/till/${s.id}`, {
+                              state: { opened: s.opened_at },
+                            })
                           }
                           className="cursor-pointer transition-colors hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
                         >
@@ -245,15 +317,42 @@ export default function AccountsTill() {
                             {s.opened_by_name ?? "—"}
                           </td>
                           <td className="px-4 py-3 text-right font-semibold tabular-nums">
+                            {s.target != null ? (
+                              fmtNum(s.target)
+                            ) : (
+                              <span className="font-normal text-slate-300 dark:text-slate-600">
+                                —
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 text-right font-semibold tabular-nums">
                             <VarianceCell value={s.opening_variance} />
                           </td>
                           <td className="px-4 py-3 text-right font-semibold tabular-nums">
                             <VarianceCell value={s.variance} />
                           </td>
                           <td className="px-4 py-3 pr-5">
-                            <Badge tone={s.is_open ? "emerald" : "slate"}>
-                              {s.is_open ? "OPEN" : "CLOSED"}
-                            </Badge>
+                            <span className="inline-flex items-center gap-1.5">
+                              <Badge
+                                tone={s.is_open ? "emerald" : "slate"}
+                              >
+                                {s.is_open ? "OPEN" : "CLOSED"}
+                              </Badge>
+                              {s.edits?.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setEditsFor(s);
+                                  }}
+                                  className={editedBadgeCls}
+                                  title="See what was edited"
+                                >
+                                  <FileDiff className="h-3 w-3" />
+                                  EDITED
+                                </button>
+                              )}
+                            </span>
                           </td>
                         </tr>
                       ))}
@@ -264,8 +363,15 @@ export default function AccountsTill() {
             )}
           </Card>
         )}
+          </>
+        )}
       </div>
 
+      <TillEditsModal
+        open={!!editsFor}
+        session={editsFor}
+        onClose={() => setEditsFor(null)}
+      />
       <TillOpenModal
         open={modal === "till"}
         onClose={() => setModal(null)}

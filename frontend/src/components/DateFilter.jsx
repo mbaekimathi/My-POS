@@ -30,14 +30,18 @@ export default function DateFilter({
   onChange,
   className = "",
   defaultMode = "all",
+  defaultDay = null,
+  defaultFrom = null,
+  defaultTo = null,
 }) {
   const [today] = useState(() => iso(new Date()));
+  const initial = defaultDay || today;
   const [mode, setMode] = useState(defaultMode);
-  const [day, setDay] = useState(today);
-  const [from, setFrom] = useState(today);
-  const [to, setTo] = useState(today);
-  const [month, setMonth] = useState(today.slice(0, 7));
-  const [year, setYear] = useState(today.slice(0, 4));
+  const [day, setDay] = useState(initial);
+  const [from, setFrom] = useState(defaultFrom || initial);
+  const [to, setTo] = useState(defaultTo || initial);
+  const [month, setMonth] = useState(initial.slice(0, 7));
+  const [year, setYear] = useState(initial.slice(0, 4));
 
   const range = useMemo(() => {
     switch (mode) {

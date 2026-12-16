@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  CloudOff,
   Columns2,
   CreditCard,
   FileText,
@@ -30,24 +31,40 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useNavigate, useParams } from "react-router-dom";
+import { useLocation, useNavigate, useParams } from "react-router-dom";
 import BranchHeader from "../components/BranchHeader";
+import CodeInput from "../components/CodeInput";
 import DashboardLayout from "../components/DashboardLayout";
 import { MOBILE_MODES } from "../components/DrawingModal";
 import LiveSuggestInput from "../components/LiveSuggestInput";
 import PosSettingsModal from "../components/PosSettingsModal";
+import TargetPulse from "../components/TargetPulse";
 import ReceiptModal, { ReceiptCopies } from "../components/ReceiptModal";
 import {
   Badge,
   Button,
   Card,
   ErrorState,
-  Input,
   Spinner,
 } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { api, canAccessSection, roleBase } from "../lib/api";
+import {
+  applySaleToItems,
+  buildOfflineReceipt,
+  cachedGet,
+  cacheRead,
+  cacheReadMeta,
+  cacheWrite,
+  enqueueSale,
+  isNetworkErr,
+  lookupClients,
+  lookupCode,
+  markOffline,
+  rememberClients,
+  rememberCode,
+} from "../lib/offline";
 import {
   formatBranchTime,
   POS_THEMES,
@@ -245,6 +262,7 @@ export default function BranchDashboard() {
   const { user, loading: authLoading } = useAuth();
   const toast = useToast();
   const navigate = useNavigate();
+  const location = useLocation();
   const base = roleBase(user);
 
   const tokenKey = `ma_branch_token_${branchId}`;
@@ -258,7 +276,16 @@ export default function BranchDashboard() {
     }
   });
   const [token, setToken] = useState(() => sessionStorage.getItem(tokenKey));
+  // Offline mode: no branch token (e.g. the tab was closed mid-outage)
+  // but cached items exist — the till keeps selling, sales queue in the
+  // outbox and sync after the branch signs in properly.
+  const [offlineMode, setOfflineMode] = useState(
+    () => location.state?.offline === true
+  );
+  const [canOffline, setCanOffline] = useState(false);
+  const session = token ?? (offlineMode ? "offline" : null);
   const [items, setItems] = useState(null);
+  const [itemsAt, setItemsAt] = useState(null);
   const [loadError, setLoadError] = useState(null);
 
   const [password, setPassword] = useState("");
@@ -266,7 +293,19 @@ export default function BranchDashboard() {
   const [unlockError, setUnlockError] = useState(null);
 
   /* POS state */
-  const [cart, setCart] = useState([]);
+  // The cart survives a page refresh — a mid-sale reload keeps the
+  // lines (sessionStorage is per-tab, so a fresh tab starts empty).
+  const cartKey = `ma_cart_${branchId}`;
+  const [cart, setCart] = useState(() => {
+    try {
+      return JSON.parse(sessionStorage.getItem(cartKey) ?? "[]");
+    } catch {
+      return [];
+    }
+  });
+  useEffect(() => {
+    sessionStorage.setItem(cartKey, JSON.stringify(cart));
+  }, [cart, cartKey]);
   const [search, setSearch] = useState("");
   const [view, setView] = useState(
     () =>
@@ -304,6 +343,14 @@ export default function BranchDashboard() {
     navigate(user ? `${base}/my-branches` : "/login");
   }, [tokenKey, infoKey, navigate, base, user]);
 
+  // Auth failures drop whatever session was active — real or offline.
+  const dropSession = useCallback(() => {
+    sessionStorage.removeItem(tokenKey);
+    setToken(null);
+    setOfflineMode(false);
+    setItems(null);
+  }, [tokenKey]);
+
   // Branch details for the header (staff-authenticated lookup; branch-only
   // sessions get the details back from the sign-in response instead).
   useEffect(() => {
@@ -316,35 +363,73 @@ export default function BranchDashboard() {
       .catch((err) => setLoadError(err.message));
   }, [branch, branchId, infoKey, user, authLoading]);
 
+  // Persist branch details so the login page can offer this till's
+  // "Work offline" entry even after sessionStorage is gone.
+  useEffect(() => {
+    if (branch?.id) cacheWrite(`pos-branch:${branch.id}`, branch);
+  }, [branch]);
+
+  // In offline mode sessionStorage info may be gone — restore branch
+  // details (settings/theme/payment methods) from the persistent copy.
+  useEffect(() => {
+    if (branch || !offlineMode) return;
+    cacheRead(`pos-branch:${branchId}`).then(
+      (b) => b && setBranch(b)
+    );
+  }, [branch, offlineMode, branchId]);
+
+  const itemsCacheKey = `pos-items:${branchId}`;
+
+  // Items grid: live fetch, falling back to the last good snapshot when
+  // the network is down so the POS keeps working offline. An
+  // offline-mode session reads the cache straight away — it has no real
+  // token and a request would only 401.
   const loadItems = useCallback(
     async (tok) => {
+      if (tok === "offline") {
+        const hit = await cacheReadMeta(itemsCacheKey);
+        setItems(hit?.data ?? []);
+        setItemsAt(hit?.at ?? null);
+        setLoadError(null);
+        return;
+      }
       try {
-        setItems(await api(`/branches/${branchId}/items/`, { token: tok }));
+        setItemsAt(null);
+        setItems(
+          await cachedGet(itemsCacheKey, `/branches/${branchId}/items/`, {
+            token: tok,
+            onFallback: setItemsAt,
+          })
+        );
         setLoadError(null);
       } catch (err) {
         if (err.status === 401 || err.status === 403) {
-          sessionStorage.removeItem(tokenKey);
-          setToken(null);
-          setItems(null);
+          dropSession();
         } else {
           setLoadError(err.message);
           setItems([]);
         }
       }
     },
-    [branchId, tokenKey]
+    [branchId, itemsCacheKey, dropSession]
   );
 
   useEffect(() => {
-    if (token) loadItems(token);
-  }, [token, loadItems]);
+    if (session) loadItems(session);
+  }, [session, loadItems]);
+
+  // With no session, offer offline mode when the till has cached items.
+  useEffect(() => {
+    if (token) return;
+    cacheRead(itemsCacheKey).then((d) => setCanOffline(Boolean(d)));
+  }, [token, itemsCacheKey]);
 
   // Live stock — poll the counter items so stock-ins, production runs
   // and sales at other tills show up without refreshing the page.
   // Non-auth failures are swallowed so a transient error never blanks
   // the grid; 401/403 still signs the branch session out.
   useEffect(() => {
-    if (!token) return;
+    if (!session || session === "offline") return;
     // Skip a poll while the previous one is still in flight — under load
     // a slow response would otherwise stack overlapping requests.
     let inFlight = false;
@@ -352,12 +437,15 @@ export default function BranchDashboard() {
       if (inFlight) return;
       inFlight = true;
       try {
-        setItems(await api(`/branches/${branchId}/items/`, { token }));
+        const fresh = await api(`/branches/${branchId}/items/`, {
+          token: session,
+        });
+        setItems(fresh);
+        setItemsAt(null);
+        cacheWrite(`pos-items:${branchId}`, fresh);
       } catch (err) {
         if (err.status === 401 || err.status === 403) {
-          sessionStorage.removeItem(tokenKey);
-          setToken(null);
-          setItems(null);
+          dropSession();
         }
       } finally {
         inFlight = false;
@@ -374,7 +462,7 @@ export default function BranchDashboard() {
       document.removeEventListener("visibilitychange", tick);
       window.removeEventListener("focus", tick);
     };
-  }, [token, branchId, tokenKey]);
+  }, [session, branchId, dropSession]);
 
   // Merge freshly polled items into the cart lines so stock limits and
   // serial availability stay accurate against live data.
@@ -439,8 +527,18 @@ export default function BranchDashboard() {
     });
 
   const openSettings = async () => {
+    if (session === "offline") {
+      if (branch?.settings) {
+        setSettingsOpen(true);
+      } else {
+        toast.error("Settings need a connection — sign in first.");
+      }
+      return;
+    }
     try {
-      const fresh = await api(`/branches/${branchId}/settings/`, { token });
+      const fresh = await api(`/branches/${branchId}/settings/`, {
+        token: session,
+      });
       setBranch(fresh);
       sessionStorage.setItem(infoKey, JSON.stringify(fresh));
       setSettingsOpen(true);
@@ -605,24 +703,64 @@ export default function BranchDashboard() {
     }
     let cancelled = false;
     setCodeState({ status: "checking" });
+    if (session === "offline") {
+      lookupCode(code).then((hit) => {
+        if (cancelled) return;
+        setCodeState(
+          hit
+            ? {
+                status: "ok",
+                name: hit.name,
+                accountant: hit.accountant,
+                offline: true,
+              }
+            : { status: "unverified" }
+        );
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
     api(`/branches/${branchId}/verify-code/`, {
       method: "POST",
       body: { code },
-      token,
+      token: session,
     })
-      .then(
-        (d) =>
-          !cancelled &&
+      .then((d) => {
+        rememberCode(code, d);
+        if (!cancelled) {
           setCodeState({
             status: "ok",
             name: d.name,
-            accountant: d.accountant,
-          })
-      )
+            accountant: d.can_record_payments ?? d.accountant,
+          });
+        }
+      })
       .catch((err) => {
         if (cancelled) return;
         if (err.status === 401 || err.status === 403) {
           signOutBranch();
+          return;
+        }
+        if (isNetworkErr(err) || err.status === 429) {
+          // Offline or rate-limited: resolve the code from the local
+          // cache; an unknown code is accepted optimistically and
+          // verified at sync — the sale endpoint checks it anyway, so
+          // a throttle 429 must never block a checkout.
+          if (isNetworkErr(err)) markOffline();
+          lookupCode(code).then((hit) => {
+            if (cancelled) return;
+            setCodeState(
+              hit
+                ? {
+                    status: "ok",
+                    name: hit.name,
+                    accountant: hit.accountant,
+                    offline: true,
+                  }
+                : { status: "unverified" }
+            );
+          });
           return;
         }
         setCodeState({ status: "bad" });
@@ -630,7 +768,7 @@ export default function BranchDashboard() {
     return () => {
       cancelled = true;
     };
-  }, [code, branchId, token, signOutBranch]);
+  }, [code, branchId, session, signOutBranch]);
 
   /* ---------- checkout ---------- */
 
@@ -681,10 +819,14 @@ export default function BranchDashboard() {
       : null;
   const paymentReady = !payable || !payOpen || payments !== null;
 
-  // Only an accountant's code may record a payment — a verified
-  // non-accountant must untick "Add payment" before the sale completes.
+  // Only an authorised employee's code may record a payment — a
+  // verified non-authorised user must untick "Add payment" before the
+  // sale completes. Offline-unverified codes can't prove it either.
   const payBlocked =
-    payable && payOpen && codeState.status === "ok" && !codeState.accountant;
+    payable &&
+    payOpen &&
+    (codeState.status === "unverified" ||
+      (codeState.status === "ok" && !codeState.accountant));
 
   const setPayRow = (i, patch) =>
     setPayRows((rs) =>
@@ -737,29 +879,31 @@ export default function BranchDashboard() {
   const complete = async () => {
     setCheckoutError(null);
     setCompleting(true);
-    try {
-      const hasClient = client.name.trim() && client.phone.trim();
-      const sale = await api(`/branches/${branchId}/sales/`, {
-        method: "POST",
-        token,
-        body: {
-          kind,
-          code,
-          client: hasClient
-            ? {
-                ...(client.id ? { id: client.id } : {}),
-                name: client.name.trim(),
-                phone: client.phone.trim(),
-              }
-            : null,
-          lines: cart.map((l) => ({
-            item: l.item.id,
-            qty: l.item.track_serials ? l.serials.length : Number(l.qty),
-            serials: l.serials,
-          })),
-          payments: payable && payments ? payments : [],
-        },
-      });
+    const clientRef =
+      crypto.randomUUID?.() ??
+      `off-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const hasClient = client.name.trim() && client.phone.trim();
+    const body = {
+      kind,
+      code,
+      client: hasClient
+        ? {
+            ...(client.id ? { id: client.id } : {}),
+            name: client.name.trim(),
+            phone: client.phone.trim(),
+          }
+        : null,
+      lines: cart.map((l) => ({
+        item: l.item.id,
+        qty: l.item.track_serials ? l.serials.length : Number(l.qty),
+        serials: l.serials,
+      })),
+      payments: payable && payments ? payments : [],
+      // Sent on the live call too — if this request times out and the
+      // queued replay lands, the server's idempotency key dedupes them.
+      client_ref: clientRef,
+    };
+    const finish = (sale, offline) => {
       setReceipt(sale);
       setCartOpen(false);
       setCart([]);
@@ -768,18 +912,63 @@ export default function BranchDashboard() {
       pickedPhone.current = "";
       setCode("");
       setPayOpen(false);
-      loadItems(token);
+      if (!offline) loadItems(session);
       toast.success(
-        cfg.pos.auto_print
-          ? `${sale.receipt_no} completed — printing receipt.`
-          : `${sale.receipt_no} completed.`
+        offline
+          ? `${sale.receipt_no} saved offline — syncs when reconnected.`
+          : cfg.pos.auto_print
+            ? `${sale.receipt_no} completed — printing receipt.`
+            : `${sale.receipt_no} completed.`
       );
-    } catch (err) {
-      if (err.status === 401 || err.status === 403) {
-        signOutBranch();
+    };
+    const queue = async () => {
+      const receipt = await buildOfflineReceipt({
+        branch: branch ?? { id: Number(branchId) },
+        payload: body,
+        cart,
+        servedByName: codeState.name ?? null,
+        clientRef,
+      });
+      await enqueueSale(branchId, { ...body, offline: true }, receipt);
+      // Decrement the local snapshot so the next offline sale sees
+      // the stock and serials this sale consumed.
+      setItems((cur) => {
+        const next = applySaleToItems(cur ?? [], body.lines);
+        cacheWrite(itemsCacheKey, next);
+        return next;
+      });
+      finish(receipt, true);
+    };
+    try {
+      if (session === "offline") {
+        // No branch token — a real POST would only 401. Queue it.
+        await queue();
         return;
       }
-      setCheckoutError(err.message);
+      const sale = await api(`/branches/${branchId}/sales/`, {
+        method: "POST",
+        token: session,
+        body,
+        // A dead-but-up interface can hang the fetch — bail to the
+        // offline queue instead of blocking the till.
+        signal: AbortSignal.timeout?.(15000),
+      });
+      finish(sale, false);
+    } catch (err) {
+      if (isNetworkErr(err)) {
+        try {
+          await queue();
+        } catch {
+          setCheckoutError(
+            "Couldn't save the sale offline — please try again."
+          );
+        }
+      } else if (err.status === 401 || err.status === 403) {
+        signOutBranch();
+        return;
+      } else {
+        setCheckoutError(err.message);
+      }
     } finally {
       setCompleting(false);
     }
@@ -790,7 +979,7 @@ export default function BranchDashboard() {
     completeRef.current = complete;
   });
 
-  // Notify a verified non-accountant that payments are accountant-only —
+  // Notify a verified non-authorised user that payments are restricted —
   // once each time the blocked state is entered (tick or code verify).
   const payBlockNotified = useRef(false);
   useEffect(() => {
@@ -801,15 +990,20 @@ export default function BranchDashboard() {
     if (payBlockNotified.current) return;
     payBlockNotified.current = true;
     toast.error(
-      "Not authorised — only an accountant can record a payment. " +
-        "Untick 'Add payment' or enter an accountant's code."
+      codeState.status === "unverified"
+        ? "Offline — the code can't be verified, so payments can't be " +
+            "recorded. Untick 'Add payment' to complete the sale."
+        : "Not authorised — this employee can't record payments. " +
+            "Untick 'Add payment' or enter an authorised code."
     );
-  }, [payBlocked, toast]);
+  }, [payBlocked, codeState.status, toast]);
 
   // The code doubles as the signature: the sale endpoint verifies it
   // server-side anyway, so fire on the 6th digit without waiting for
   // verify-code — except when a payment is pending (payments need the
-  // verified accountant flag) or the code already failed.
+  // verified accountant flag) or the code already failed. Offline the
+  // code may stay unverified — the sale queues and the server checks
+  // it at sync.
   const autoSubmitted = useRef(false);
   useEffect(() => {
     if (codeState.status === "checking") autoSubmitted.current = false;
@@ -817,7 +1011,9 @@ export default function BranchDashboard() {
       code.length === 6 &&
       checkoutReady &&
       codeState.status !== "bad" &&
-      (codeState.status === "ok" || !(payable && payOpen));
+      (codeState.status === "ok" ||
+        codeState.status === "unverified" ||
+        !(payable && payOpen));
     if (ready && !autoSubmitted.current) {
       autoSubmitted.current = true;
       completeRef.current();
@@ -867,7 +1063,7 @@ export default function BranchDashboard() {
 
   /* ---------- locked state ---------- */
 
-  if (!token) {
+  if (!session) {
     return (
       <DashboardLayout nav={nav} title="Branch Login">
         <div className="mx-auto max-w-md">
@@ -895,11 +1091,11 @@ export default function BranchDashboard() {
               <p className="text-sm text-slate-500 dark:text-slate-400">
                 Enter this branch's login password to open its dashboard.
               </p>
-              <Input
-                label="Branch password"
-                type="password"
+              <CodeInput
+                label="6-digit branch password"
+                masked
                 value={password}
-                onChange={(e) => setPassword(e.target.value)}
+                onChange={setPassword}
                 autoComplete="off"
                 autoFocus
                 error={unlockError}
@@ -908,6 +1104,17 @@ export default function BranchDashboard() {
                 <LogIn className="h-4 w-4" />
                 Log in to branch
               </Button>
+              {canOffline && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  className="w-full"
+                  onClick={() => setOfflineMode(true)}
+                >
+                  <CloudOff className="h-4 w-4" />
+                  Work offline — sales queue & sync later
+                </Button>
+              )}
             </form>
           </Card>
         </div>
@@ -1079,12 +1286,24 @@ export default function BranchDashboard() {
               </div>
             </div>
 
+            {itemsAt && items?.length > 0 && (
+              <div className="flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-bold text-amber-700 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-300">
+                <CloudOff className="h-3.5 w-3.5" />
+                Offline — stock shown as of{" "}
+                {new Date(itemsAt).toLocaleTimeString([], {
+                  hour: "2-digit",
+                  minute: "2-digit",
+                })}
+                . Sales still queue and sync.
+              </div>
+            )}
+
             {items === null ? (
               loadError ? (
                 <Card>
                   <ErrorState
                     message={loadError}
-                    onRetry={() => loadItems(token)}
+                    onRetry={() => loadItems(session)}
                   />
                 </Card>
               ) : (
@@ -1418,9 +1637,9 @@ export default function BranchDashboard() {
                       {payBlocked && (
                         <p className="flex items-start gap-1.5 rounded-lg bg-rose-50 px-2.5 py-2 text-xs font-semibold text-rose-600 dark:bg-rose-500/10 dark:text-rose-400">
                           <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                          {codeState.name} is not an accountant — untick
-                          Add payment or use an accountant's code to
-                          record one.
+                          {codeState.status === "unverified"
+                            ? "Offline — your code can't be verified, so no payment can be recorded. Untick Add payment to continue."
+                            : `${codeState.name} is not authorised to record payments — untick Add payment or use an authorised code.`}
                         </p>
                       )}
                       {payRows.map((r, i) => (
@@ -1609,6 +1828,8 @@ export default function BranchDashboard() {
                   <LiveSuggestInput
                     endpoint={`/branches/${branchId}/clients/`}
                     token={token}
+                    onResults={(list) => rememberClients(branchId, list)}
+                    fallback={(q) => lookupClients(branchId, q)}
                     value={client.phone}
                     onChange={(v) =>
                       setClient((c) => ({
@@ -1628,6 +1849,8 @@ export default function BranchDashboard() {
                   <LiveSuggestInput
                     endpoint={`/branches/${branchId}/clients/`}
                     token={token}
+                    onResults={(list) => rememberClients(branchId, list)}
+                    fallback={(q) => lookupClients(branchId, q)}
                     value={client.name}
                     onChange={(v) =>
                       setClient((c) => ({ ...c, name: v }))
@@ -1697,11 +1920,16 @@ export default function BranchDashboard() {
                   ) : payBlocked ? (
                     <span className="text-rose-500">
                       Not authorised to record a payment — untick Add
-                      payment above or use an accountant's code.
+                      payment above or use an authorised code.
                     </span>
                   ) : codeState.status === "ok" ? (
                     <span className="text-emerald-600 dark:text-emerald-400">
                       Verified — {codeState.name}
+                      {codeState.offline ? " (offline)" : ""}
+                    </span>
+                  ) : codeState.status === "unverified" ? (
+                    <span className="text-amber-600 dark:text-amber-400">
+                      Offline — code verified when the sale syncs
                     </span>
                   ) : codeState.status === "bad" ? (
                     <span className="text-rose-500">
@@ -1749,6 +1977,10 @@ export default function BranchDashboard() {
         </div>
       </div>
 
+      {/* floating live % to today's target — draggable, tap for the
+          employee performance split */}
+      <TargetPulse branchId={branchId} token={session} />
+
       {serialItem && (
         <SerialPickerModal
           item={serialItem}
@@ -1762,7 +1994,7 @@ export default function BranchDashboard() {
       {settingsOpen && (
         <PosSettingsModal
           branch={branch}
-          token={token}
+          token={session === "offline" ? null : session}
           onClose={() => setSettingsOpen(false)}
           onSaved={applySavedSettings}
         />

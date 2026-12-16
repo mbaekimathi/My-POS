@@ -1,9 +1,11 @@
 import {
   ArrowRight,
   ChevronDown,
+  CloudOff,
   KeyRound,
   ShieldCheck,
   Store,
+  UserRound,
   UserRoundPlus,
 } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -13,10 +15,11 @@ import AuthBrandPanel from "../components/AuthBrandPanel";
 import CodeInput from "../components/CodeInput";
 import Logo from "../components/Logo";
 import ThemeToggle from "../components/ThemeToggle";
-import { Button, Card, Input } from "../components/ui";
+import { Button, Card } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
-import { api, destinationFor } from "../lib/api";
+import { api, destinationFor, ROLE_LABELS } from "../lib/api";
+import { offlineBranches } from "../lib/offline";
 
 const MODES = [
   { id: "employee", label: "Employee", icon: KeyRound },
@@ -56,7 +59,7 @@ function SheenButton({ loading, children, ...props }) {
 }
 
 export default function Login() {
-  const { login } = useAuth();
+  const { login, user } = useAuth();
   const toast = useToast();
   const navigate = useNavigate();
   const location = useLocation();
@@ -65,6 +68,7 @@ export default function Login() {
   const [branch, setBranch] = useState({ id: "", password: "" });
   const [branches, setBranches] = useState(null);
   const [branchesError, setBranchesError] = useState(null);
+  const [offlineList, setOfflineList] = useState([]);
   const [loading, setLoading] = useState(false);
   const [shake, setShake] = useState(0);
 
@@ -84,6 +88,13 @@ export default function Login() {
       cancelled = true;
     };
   }, [mode, branches]);
+
+  // When the branch list can't be fetched (offline), offer the tills
+  // whose data is cached on this device — they can run in offline mode.
+  useEffect(() => {
+    if (!branchesError) return;
+    offlineBranches().then(setOfflineList).catch(() => {});
+  }, [branchesError]);
 
   const set = (k) => (v) => setForm((f) => ({ ...f, [k]: v }));
 
@@ -244,6 +255,30 @@ export default function Login() {
                   onChange={set("password")}
                 />
                 <SheenButton loading={loading}>Sign in</SheenButton>
+                {user && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      navigate(
+                        location.state?.from?.pathname ??
+                          destinationFor(user),
+                        { replace: true }
+                      )
+                    }
+                    className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm font-semibold text-slate-600 transition-colors hover:border-indigo-300 hover:text-indigo-600 dark:border-white/10 dark:bg-white/5 dark:text-slate-300 dark:hover:border-indigo-400/50 dark:hover:text-indigo-300"
+                  >
+                    <UserRound className="h-4 w-4" />
+                    Continue as{" "}
+                    {user.full_name ??
+                      user.first_name ??
+                      "your account"}
+                    {user.role && (
+                      <span className="font-normal text-slate-400 dark:text-slate-500">
+                        ({ROLE_LABELS[user.role] ?? user.role})
+                      </span>
+                    )}
+                  </button>
+                )}
               </form>
             ) : (
               <form onSubmit={submitBranch} className="space-y-5">
@@ -280,21 +315,51 @@ export default function Login() {
                     <ChevronDown className="pointer-events-none absolute right-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                   </div>
                 </div>
-                <Input
-                  label="Branch password"
+                <CodeInput
+                  label="6-digit branch password"
                   name="branch_password"
-                  type="password"
-                  placeholder="••••••"
+                  masked
                   autoComplete="current-password"
                   required
                   value={branch.password}
-                  onChange={setBranchField("password")}
+                  onChange={(v) =>
+                    setBranch((f) => ({ ...f, password: v }))
+                  }
                 />
                 <SheenButton loading={loading}>
                   <Store className="h-4 w-4" />
                   Open branch POS
                 </SheenButton>
               </form>
+            )}
+
+            {mode === "branch" && offlineList.length > 0 && (
+              <div className="mt-5">
+                <div className="mb-2.5 flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-amber-600 dark:text-amber-400">
+                  <CloudOff className="h-3.5 w-3.5" />
+                  Offline — work on a cached till
+                </div>
+                <div className="space-y-2">
+                  {offlineList.map((b) => (
+                    <button
+                      key={b.id}
+                      type="button"
+                      onClick={() =>
+                        navigate(`/branch/${b.id}`, {
+                          state: { offline: true },
+                        })
+                      }
+                      className="flex w-full items-center gap-2.5 rounded-xl border border-amber-200 bg-amber-50/60 px-4 py-3 text-left text-sm font-semibold text-amber-800 transition-colors hover:border-amber-300 hover:bg-amber-50 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-200 dark:hover:border-amber-500/40"
+                    >
+                      <Store className="h-4 w-4 shrink-0" />
+                      <span className="flex-1">{b.name}</span>
+                      <span className="text-[11px] font-bold uppercase tracking-wide opacity-70">
+                        Work offline
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
             )}
           </div>
 

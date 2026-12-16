@@ -1,0 +1,1528 @@
+import { FileDiff, Vault } from "lucide-react";
+import { PAYMENT_METHOD_MODES } from "../lib/posSettings";
+import { Badge, Card } from "./ui";
+
+export const fmtNum = (v) =>
+  Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
+
+export const fmtDT = (v) =>
+  new Date(v).toLocaleString("en-GB", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+
+export const fmtD = (v) =>
+  new Date(v).toLocaleDateString("en-GB", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+
+const MODE_LABELS = Object.fromEntries(PAYMENT_METHOD_MODES);
+
+export const fmtFloats = (f) => {
+  const parts = Object.entries(f ?? {})
+    .filter(([, v]) => Number(v))
+    .map(([m, v]) => `${MODE_LABELS[m] ?? m} ${fmtNum(v)}`);
+  return parts.length ? parts.join(" · ") : "—";
+};
+
+const MONEY_IN = [
+  ["sales", "Sales collected", 1],
+  ["credits", "Credit payments collected", 1],
+  ["pending_collected", "Earlier receipts collected", 1],
+  ["prepayments", "Prepayments collected", 1],
+];
+
+const MONEY_OUT = [
+  ["returns", "Returns paid", -1],
+  ["expenses", "Expenses paid", -1],
+  ["banking", "Banking (Owner drawing)", -1],
+];
+
+// [info key, label, paid_by_mode key] — the paid part of each receipt
+// set piles into its channel column; the total stays on the metric.
+const INFO_ROWS = [
+  ["sales_all", "Total sold (incl. credit + gifts)", "sold_win"],
+  ["credits_sold", "Sold on credit", "credits_win"],
+  ["gifts", "Given as gifts", null],
+];
+
+const editedBadgeCls =
+  "inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-700 ring-1 ring-inset ring-amber-600/20 transition-colors hover:bg-amber-200 dark:bg-amber-500/15 dark:text-amber-400 dark:ring-amber-400/20 dark:hover:bg-amber-500/25";
+
+export function SectionCard({ title, count, action, children }) {
+  return (
+    <Card className="overflow-hidden p-0" data-pdf-section>
+      <div className="flex items-center justify-between gap-3 border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
+        <h3 className="font-display font-bold">{title}</h3>
+        {action ?? (count != null && <Badge tone="slate">{count}</Badge>)}
+      </div>
+      {children}
+    </Card>
+  );
+}
+
+function MoneyCell({ value, sign }) {
+  return Number(value) ? (
+    <span
+      className={`tabular-nums ${
+        sign < 0
+          ? "text-rose-600 dark:text-rose-400"
+          : "text-emerald-600 dark:text-emerald-400"
+      }`}
+    >
+      {sign < 0 ? "−" : ""}
+      {fmtNum(value)}
+    </span>
+  ) : (
+    <span className="text-slate-300 dark:text-slate-600">—</span>
+  );
+}
+
+const FLOW_IN_BG = "bg-emerald-50/50 dark:bg-emerald-500/[0.04]";
+const FLOW_OUT_BG = "bg-rose-50/50 dark:bg-rose-500/[0.03]";
+const INFO_ROW_BG = "bg-slate-50/70 dark:bg-white/[0.03]";
+const COUNTED_ROW_BG = "bg-sky-50/70 dark:bg-sky-500/[0.06]";
+
+const dash = <span className="text-slate-300 dark:text-slate-600">—</span>;
+
+function ListSection({ title, cols, rows, empty, mob, footer }) {
+  return (
+    <SectionCard title={title} count={rows.length}>
+      {rows.length === 0 ? (
+        <p className="px-5 py-6 text-center text-sm text-slate-400 dark:text-slate-500">
+          {empty}
+        </p>
+      ) : (
+        <>
+          {/* Mobile: compact rows — fits the screen, no sideways scroll */}
+          <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
+            {rows.map((r, i) => {
+              const m = mob(r);
+              return (
+                <li key={r.id ?? i} className="px-4 py-3">
+                  <div className="flex items-baseline justify-between gap-3">
+                    <p className="min-w-0 flex-1 truncate text-sm font-medium">
+                      {m.title}
+                    </p>
+                    <p className="font-semibold tabular-nums">
+                      {m.amount}
+                    </p>
+                  </div>
+                  {m.meta && (
+                    <p className="mt-0.5 truncate text-xs text-slate-400">
+                      {m.meta}
+                    </p>
+                  )}
+                  {m.sub?.map((line, j) => (
+                    <p
+                      key={j}
+                      className="mt-0.5 truncate text-[11px] text-slate-400 dark:text-slate-500"
+                    >
+                      {line}
+                    </p>
+                  ))}
+                </li>
+              );
+            })}
+          </ul>
+          {/* Tablet / desktop: table */}
+          <div className="hidden overflow-x-auto scroll-slim sm:block">
+            <table className="w-full min-w-[36rem] text-sm">
+              <thead>
+                <tr className="border-b border-slate-200/80 bg-slate-50/60 text-left text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
+                  {cols.map((c) => (
+                    <th
+                      key={c.label}
+                      className={`px-4 py-2.5 ${
+                        c.right ? "text-right" : ""
+                      }`}
+                    >
+                      {c.label}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+                {rows.map((r, i) => (
+                  <tr key={r.id ?? i}>
+                    {cols.map((c) => (
+                      <td
+                        key={c.label}
+                        className={`px-4 py-2.5 ${
+                          c.right
+                            ? "text-right font-semibold tabular-nums"
+                            : ""
+                        }`}
+                      >
+                        {c.render(r)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+      {footer}
+    </SectionCard>
+  );
+}
+
+/** Session header — icon, branch name, status/edited badges and the
+ *  opened/closed/float/coverage meta line. `onEdits` makes the EDITED
+ *  badge a button; without it the badge renders as a static label. */
+export function TillSessionTitle({ session, data, onEdits }) {
+  const meta = session && (
+    <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
+      Opened {fmtDT(session.opened_at)}
+      {session.opened_by_name ? ` · ${session.opened_by_name}` : ""}
+      {session.closed_at &&
+        ` — Closed ${fmtDT(session.closed_at)}${
+          session.closed_by_name ? ` · ${session.closed_by_name}` : ""
+        }`}
+      {" · "}Float: {fmtFloats(session.floats)}
+      {" · "}Covers{" "}
+      {data?.window_start
+        ? `activity since ${fmtDT(data.window_start)}`
+        : "all earlier activity"}
+      {data?.opening_variance != null && (
+        <>
+          {" · "}Opening variance{" "}
+          <span
+            className={`font-semibold tabular-nums ${
+              Number(data.opening_variance) > 0
+                ? "text-emerald-600 dark:text-emerald-400"
+                : Number(data.opening_variance) < 0
+                  ? "text-rose-600 dark:text-rose-400"
+                  : ""
+            }`}
+          >
+            {Number(data.opening_variance) > 0 ? "+" : ""}
+            {fmtNum(data.opening_variance)}
+          </span>
+        </>
+      )}
+      {session.variance_reason && ` (${session.variance_reason})`}
+    </p>
+  );
+  return (
+    <>
+      <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/25">
+        <Vault className="h-5.5 w-5.5" />
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <h2 className="font-display text-xl font-bold sm:text-2xl">
+            {session ? (session.branch_name ?? "GENERAL") : "Till"}
+          </h2>
+          {session && (
+            <Badge tone={session.is_open ? "emerald" : "slate"}>
+              {session.is_open ? "OPEN" : "CLOSED"}
+            </Badge>
+          )}
+          {session?.edits?.length > 0 &&
+            (onEdits ? (
+              <button
+                type="button"
+                onClick={onEdits}
+                className={editedBadgeCls}
+                title="See what was edited"
+              >
+                <FileDiff className="h-3 w-3" />
+                EDITED
+              </button>
+            ) : (
+              <span className={editedBadgeCls}>
+                <FileDiff className="h-3 w-3" />
+                EDITED
+              </span>
+            ))}
+        </div>
+        {meta}
+      </div>
+    </>
+  );
+}
+
+/** The whole body of the till-session view: daily target card, the
+ *  money-flow matrix and every itemized list section — identical on
+ *  the session page and the printable report.
+ *
+ *  Props:
+ *    sessionId   — the till's id (till-provenance comparisons)
+ *    data        — GET /till/sessions/<id>/ payload
+ *    storeReport — GET /stock-report/ rows pre-filtered to SHELF, or
+ *                  null when the viewer can't see the store section
+ *    flowView    — "expected" | "actual" (defaults to "expected")
+ *    onFlowView  — when set, the "Collected + expected / Collected
+ *                  only" toggle renders (hidden in print)
+ *    targetAction — optional node for the Daily target card header
+ */
+export function TillSessionBody({
+  sessionId,
+  data,
+  storeReport = null,
+  flowView = "expected",
+  onFlowView = null,
+  targetAction = null,
+}) {
+  const session = data?.session;
+  const hasCounts =
+    session?.closing_counts &&
+    Object.keys(session.closing_counts).length > 0;
+  const modes = data?.modes ?? [];
+  const rows = data?.rows ?? {};
+  const info = data?.info ?? {};
+  const lists = data?.lists ?? {};
+  const rowTotal = (key) =>
+    modes.reduce((s, m) => s + Number(rows[key]?.[m] ?? 0), 0);
+
+  const groupRow = (label) => (
+    <tr key={`group-${label}`}>
+      <td
+        colSpan={modes.length + 5}
+        className="px-4 pb-1 pl-5 pt-4 text-[10px] font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500"
+      >
+        {label}
+      </td>
+    </tr>
+  );
+
+  // Carried balances land in their own columns on the flow they
+  // belong to: unpaid sale balances under sales, credit balances
+  // under credit collections — amber because the money isn't in yet.
+  const carriedCells = (key) => (
+    <>
+      <td className="px-4 py-2 text-right">
+        {key === "sales" && Number(info.pending_receipts) ? (
+          <span className="font-semibold tabular-nums text-amber-600 dark:text-amber-400">
+            {fmtNum(info.pending_receipts)}
+          </span>
+        ) : (
+          dash
+        )}
+      </td>
+      <td className="px-4 py-2 text-right">
+        {key === "credits" && Number(info.credits_balance) ? (
+          <span className="font-semibold tabular-nums text-amber-600 dark:text-amber-400">
+            {fmtNum(info.credits_balance)}
+          </span>
+        ) : (
+          dash
+        )}
+      </td>
+      <td className="px-4 py-2 text-right">
+        {key === "gifts" && Number(info.gifts) ? (
+          <span className="font-semibold tabular-nums text-violet-600 dark:text-violet-400">
+            {fmtNum(info.gifts)}
+          </span>
+        ) : (
+          dash
+        )}
+      </td>
+    </>
+  );
+
+  const moneyRow = ([key, label, sign]) => (
+    <tr key={key} className={sign < 0 ? FLOW_OUT_BG : FLOW_IN_BG}>
+      <td className="px-4 py-2 pl-5 font-medium">{label}</td>
+      {modes.map((m) => (
+        <td key={m} className="px-4 py-2 text-right">
+          <MoneyCell value={rows[key]?.[m]} sign={sign} />
+        </td>
+      ))}
+      {carriedCells(key)}
+      <td className="px-4 py-2 pr-5 text-right font-semibold tabular-nums">
+        <span
+          className={
+            sign < 0 && rowTotal(key)
+              ? "text-rose-600 dark:text-rose-400"
+              : "text-emerald-600 dark:text-emerald-400"
+          }
+        >
+          {sign < 0 && rowTotal(key) ? "−" : ""}
+          {fmtNum(rowTotal(key))}
+        </span>
+      </td>
+    </tr>
+  );
+
+  const mGroup = (label) => (
+    <li
+      key={`m-${label}`}
+      className="bg-slate-50/60 px-5 pb-1.5 pt-3 text-[10px] font-bold uppercase tracking-widest text-slate-400 dark:bg-white/[0.02] dark:text-slate-500"
+    >
+      {label}
+    </li>
+  );
+
+  const mFlowRow = ([key, label, sign]) => {
+    const parts = modes
+      .map((m) => [m, Number(rows[key]?.[m] ?? 0)])
+      .filter(([, v]) => v);
+    const total = rowTotal(key);
+    return (
+      <li
+        key={key}
+        className={`px-5 py-3 ${sign < 0 ? FLOW_OUT_BG : FLOW_IN_BG}`}
+      >
+        <div className="flex items-baseline justify-between gap-3">
+          <p className="text-sm font-medium">{label}</p>
+          <p
+            className={`font-semibold tabular-nums ${
+              sign < 0 && total
+                ? "text-rose-600 dark:text-rose-400"
+                : "text-emerald-600 dark:text-emerald-400"
+            }`}
+          >
+            {sign < 0 && total ? "−" : ""}
+            {fmtNum(total)}
+          </p>
+        </div>
+        {parts.length > 0 && (
+          <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-slate-400">
+            {parts.map(([m, v]) => (
+              <span key={m}>
+                {MODE_LABELS[m] ?? m}{" "}
+                <span
+                  className={
+                    sign < 0
+                      ? "text-rose-500 dark:text-rose-400"
+                      : "font-medium text-emerald-600/80 dark:text-emerald-400/80"
+                  }
+                >
+                  {sign < 0 ? "−" : ""}
+                  {fmtNum(v)}
+                </span>
+              </span>
+            ))}
+          </p>
+        )}
+      </li>
+    );
+  };
+
+  // Per-channel cell for info rows — the paid part of a receipt set
+  // piling up under the channel it came in through.
+  const paidCell = (paidKey, m) => {
+    const v = Number(info.paid_by_mode?.[paidKey]?.[m] ?? 0);
+    return v ? (
+      <span className="tabular-nums text-slate-500 dark:text-slate-400">
+        {fmtNum(v)}
+      </span>
+    ) : (
+      <span className="text-slate-300 dark:text-slate-600">—</span>
+    );
+  };
+
+  const mInfoRow = (key, label, valueClass = "", paidKey = null) => {
+    const paidMap = paidKey ? (info.paid_by_mode?.[paidKey] ?? {}) : null;
+    const parts = paidMap
+      ? modes.map((m) => [m, Number(paidMap[m] ?? 0)]).filter(([, v]) => v)
+      : [];
+    return (
+      <li key={key} className={`px-5 py-3 ${INFO_ROW_BG}`}>
+        <div className="flex items-baseline justify-between gap-3">
+          <p className="text-sm font-medium text-slate-600 dark:text-slate-300">
+            {label}
+          </p>
+          <p className={`font-semibold tabular-nums ${valueClass}`}>
+            {fmtNum(info[key] ?? 0)}
+          </p>
+        </div>
+        {parts.length > 0 && (
+          <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-slate-400">
+            {parts.map(([m, v]) => (
+              <span key={m}>
+                {MODE_LABELS[m] ?? m}{" "}
+                <span className="font-medium text-slate-500 dark:text-slate-300">
+                  {fmtNum(v)}
+                </span>
+              </span>
+            ))}
+          </p>
+        )}
+      </li>
+    );
+  };
+
+  // ---- Analysis list columns ----------------------------------------
+  const refCell = (r) => (
+    <span className="font-medium">
+      {r.ref}
+      {r.carried && (
+        <Badge tone="amber" className="ml-1.5">
+          carried
+        </Badge>
+      )}
+    </span>
+  );
+  const clientCell = (r) => r.client || dash;
+  const dtCell = (key) => (r) => (
+    <span className="tabular-nums text-slate-500 dark:text-slate-400">
+      {fmtDT(r[key])}
+    </span>
+  );
+  const numCell = (key) => (r) => fmtNum(r[key]);
+
+  // A till is identified by the employee who opened it (+ when).
+  const tillCell = (key) => (r) =>
+    r[key] ? (
+      <span
+        title={`Till #${r[key].id} · opened ${fmtDT(r[key].at)}`}
+        className="whitespace-nowrap"
+      >
+        {r[key].by || dash}
+      </span>
+    ) : (
+      dash
+    );
+  const collectionsCell = (r) =>
+    r.collections?.length ? (
+      <ul className="space-y-0.5">
+        {r.collections.map((p, i) => {
+          const otherTill = !p.till || p.till.id !== Number(sessionId);
+          return (
+            <li key={i} className="whitespace-nowrap text-xs">
+              <span className="font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
+                {fmtNum(p.amount)}
+              </span>{" "}
+              <span
+                className={
+                  otherTill
+                    ? "text-amber-600 dark:text-amber-400"
+                    : "text-slate-500 dark:text-slate-400"
+                }
+              >
+                {MODE_LABELS[p.mode] ?? p.mode} · {p.by || "—"} ·{" "}
+                {p.till
+                  ? otherTill
+                    ? `${p.till.by}'s till`
+                    : "this till"
+                  : "no till"}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+    ) : (
+      dash
+    );
+
+  // "Money" column — marks each collection as money into this till
+  // vs money that went to another till (none here).
+  const moneyDirCell = (r) => {
+    const inn = (r.collections ?? [])
+      .filter((p) => p.till && p.till.id === Number(sessionId))
+      .reduce((t, p) => t + Number(p.amount), 0);
+    const out = (r.collections ?? [])
+      .filter((p) => !p.till || p.till.id !== Number(sessionId))
+      .reduce((t, p) => t + Number(p.amount), 0);
+    return inn || out ? (
+      <ul className="space-y-1 whitespace-nowrap text-xs">
+        {inn > 0 && (
+          <li className="flex items-center gap-1.5">
+            <Badge tone="emerald">Money in</Badge>
+            <span className="font-semibold tabular-nums">
+              {fmtNum(inn)}
+            </span>
+          </li>
+        )}
+        {out > 0 && (
+          <li className="flex items-center gap-1.5">
+            <Badge tone="amber">To another till</Badge>
+            <span className="font-semibold tabular-nums">
+              {fmtNum(out)}
+            </span>
+          </li>
+        )}
+      </ul>
+    ) : (
+      dash
+    );
+  };
+  const clearedHereCell = (r) =>
+    !r.cleared_till || r.cleared_till.id !== Number(sessionId) ? (
+      <Badge tone="amber">To another till</Badge>
+    ) : (
+      <Badge tone="emerald">Money in</Badge>
+    );
+
+  const dueCols = [
+    { label: "Receipt", render: refCell },
+    { label: "Client", render: clientCell },
+    { label: "Issued", render: dtCell("created_at") },
+    { label: "Sold by", render: (r) => r.sold_by || dash },
+    { label: "Total", right: true, render: numCell("total") },
+    { label: "Paid", right: true, render: numCell("paid") },
+    {
+      label: "Balance",
+      right: true,
+      render: (r) => (
+        <span className="text-amber-600 dark:text-amber-400">
+          {fmtNum(r.balance)}
+        </span>
+      ),
+    },
+    { label: "Money", render: moneyDirCell },
+    { label: "Collections", render: collectionsCell },
+  ];
+  const giftCols = [
+    { label: "Receipt", render: refCell },
+    { label: "Client", render: clientCell },
+    { label: "Issued", render: dtCell("created_at") },
+    { label: "Value", right: true, render: numCell("total") },
+  ];
+  const cancelledCols = [
+    { label: "Receipt", render: refCell },
+    {
+      label: "Kind",
+      render: (r) => <Badge tone="rose">{r.kind}</Badge>,
+    },
+    { label: "Client", render: clientCell },
+    { label: "Issued", render: dtCell("created_at") },
+    { label: "Cancelled", render: dtCell("cancelled_at") },
+    { label: "Cancelled by", render: (r) => r.by || dash },
+    { label: "Total", right: true, render: numCell("total") },
+  ];
+  const bankingCols = [
+    { label: "Time", render: dtCell("created_at") },
+    { label: "Type", render: (r) => r.kind },
+    { label: "Channels", render: (r) => fmtFloats(r.channels) },
+    { label: "Received by", render: (r) => r.received_by || dash },
+    { label: "Note", render: (r) => r.note || dash },
+    { label: "By", render: (r) => r.by || dash },
+    { label: "Amount", right: true, render: numCell("amount") },
+  ];
+  const itemCols = [
+    {
+      label: "Item",
+      render: (r) => <span className="font-medium">{r.item}</span>,
+    },
+    {
+      label: "Qty",
+      right: true,
+      render: (r) => fmtNum(r.qty),
+    },
+    {
+      label: "Unit",
+      render: (r) =>
+        r.unit ? (
+          <span className="text-slate-500 dark:text-slate-400">
+            {r.unit}
+          </span>
+        ) : (
+          dash
+        ),
+    },
+    {
+      label: "Returned",
+      right: true,
+      render: (r) =>
+        Number(r.returned) ? (
+          <span className="text-rose-600 dark:text-rose-400">
+            {fmtNum(r.returned)}
+          </span>
+        ) : (
+          dash
+        ),
+    },
+    { label: "Value", right: true, render: numCell("total") },
+  ];
+  // Shelf stock ledger — Used bundles both out-movements (trade +
+  // stock out).
+  const usedQty = (r) =>
+    Number(r.traded_out ?? 0) + Number(r.stocked_out ?? 0);
+  const storeCols = [
+    {
+      label: "Item",
+      render: (r) => (
+        <>
+          <p className="font-medium">{r.name}</p>
+          <p className="text-xs font-normal text-slate-400 dark:text-slate-500">
+            {r.category ?? "UNCATEGORIZED"} · {r.unit_of_measure}
+          </p>
+        </>
+      ),
+    },
+    { label: "Opening", right: true, render: numCell("opening") },
+    { label: "Requested", right: true, render: numCell("requested") },
+    { label: "Purchases", right: true, render: numCell("stocked_in") },
+    {
+      label: "Used",
+      right: true,
+      render: (r) => fmtNum(usedQty(r)),
+    },
+    { label: "Closing", right: true, render: numCell("closing") },
+  ];
+  const collectedCols = [
+    { label: "Receipt", render: refCell },
+    { label: "Client", render: clientCell },
+    { label: "Issued", render: dtCell("sale_created_at") },
+    { label: "Sold by", render: (r) => r.sold_by || dash },
+    { label: "Sold under", render: tillCell("sold_till") },
+    { label: "Mode", render: (r) => MODE_LABELS[r.mode] ?? r.mode },
+    { label: "Collected", render: dtCell("created_at") },
+    { label: "Cleared by", render: (r) => r.cleared_by || dash },
+    { label: "Cleared under", render: tillCell("cleared_till") },
+    { label: "Money", render: clearedHereCell },
+    { label: "Amount", right: true, render: numCell("amount") },
+  ];
+
+  const dueMob = (r) => ({
+    title: r.ref,
+    amount: fmtNum(r.balance),
+    meta: `${r.client || "No client"} · paid ${fmtNum(r.paid)} of ${fmtNum(
+      r.total
+    )} · ${fmtDT(r.created_at)}`,
+    sub: (r.collections ?? []).map((p) =>
+      p.till && p.till.id === Number(sessionId)
+        ? `money in ${fmtNum(p.amount)} ${
+            MODE_LABELS[p.mode] ?? p.mode
+          } · ${p.by || "—"}`
+        : `to ${p.till ? `${p.till.by}'s till` : "no till"} ${fmtNum(
+            p.amount
+          )} ${MODE_LABELS[p.mode] ?? p.mode} · ${p.by || "—"}`
+    ),
+  });
+  const giftMob = (r) => ({
+    title: r.ref,
+    amount: fmtNum(r.total),
+    meta: `${r.client || "No client"} · ${fmtDT(r.created_at)}`,
+  });
+  const cancelledMob = (r) => ({
+    title: r.ref,
+    amount: fmtNum(r.total),
+    meta: `${r.kind} · ${r.client || "No client"} · cancelled ${fmtDT(
+      r.cancelled_at
+    )}`,
+  });
+  const bankingMob = (r) => ({
+    title: r.kind,
+    amount: fmtNum(r.amount),
+    meta: `${fmtFloats(r.channels)} · ${fmtDT(r.created_at)}${
+      r.received_by ? ` · to ${r.received_by}` : ""
+    }`,
+  });
+  const itemMob = (r) => ({
+    title: r.item,
+    amount: fmtNum(r.total),
+    meta: `Qty ${fmtNum(r.qty)}${r.unit ? ` ${r.unit}` : ""}${
+      Number(r.returned) ? ` · returned ${fmtNum(r.returned)}` : ""
+    }`,
+  });
+  const storeMob = (r) => ({
+    title: r.name,
+    amount: fmtNum(r.closing),
+    meta: `${r.category ?? "Uncategorized"} · opening ${fmtNum(
+      r.opening
+    )} · requested ${fmtNum(r.requested)} · purchases ${fmtNum(
+      r.stocked_in
+    )} · used ${fmtNum(usedQty(r))}`,
+  });
+  const collectedMob = (r) => ({
+    title: r.ref,
+    amount: fmtNum(r.amount),
+    meta: `${
+      !r.cleared_till || r.cleared_till.id !== Number(sessionId)
+        ? `to ${r.cleared_till ? `${r.cleared_till.by}'s till` : "no till"}`
+        : "money in"
+    } · ${r.client || "No client"} · ${
+      MODE_LABELS[r.mode] ?? r.mode
+    } · ${fmtDT(r.created_at)}`,
+    sub: [
+      `sold by ${r.sold_by || "—"}${
+        r.sold_till ? ` · under ${r.sold_till.by}'s till` : ""
+      }${r.sale_created_at ? ` · ${fmtD(r.sale_created_at)}` : ""}`,
+      `cleared by ${r.cleared_by || "—"}${
+        r.cleared_till ? ` · under ${r.cleared_till.by}'s till` : ""
+      }`,
+    ],
+  });
+
+  // Totals for the two collection directions — money this till's
+  // receipts brought in vs money taken under other tills.
+  const sumRows = (rows, f) => rows.reduce((t, r) => t + f(r), 0);
+  const collSplit = (r, other) =>
+    sumRows(r.collections ?? [], (p) =>
+      (!p.till || p.till.id !== Number(sessionId)) === other
+        ? Number(p.amount)
+        : 0
+    );
+  const footStat = (label, value, tone) => (
+    <span className="text-slate-500 dark:text-slate-400">
+      {label}{" "}
+      <b className={`tabular-nums ${tone}`}>{fmtNum(value)}</b>
+    </span>
+  );
+  const dueFooter = (rows) =>
+    rows.length > 0 && (
+      <div className="flex flex-wrap gap-x-6 gap-y-1 border-t border-slate-200/80 px-5 py-3 text-xs dark:border-white/10">
+        {footStat(
+          "Collected under this till:",
+          sumRows(rows, (r) => collSplit(r, false)),
+          "text-emerald-600 dark:text-emerald-400"
+        )}
+        {footStat(
+          "Collected under other tills:",
+          sumRows(rows, (r) => collSplit(r, true)),
+          "text-amber-600 dark:text-amber-400"
+        )}
+        {footStat(
+          "Still owed:",
+          sumRows(rows, (r) => Number(r.balance)),
+          "text-rose-600 dark:text-rose-400"
+        )}
+      </div>
+    );
+  const collectedFooter = (rows) =>
+    rows.length > 0 && (
+      <div className="border-t border-slate-200/80 px-5 py-3 text-xs dark:border-white/10">
+        {footStat(
+          "Money in — collected under this till:",
+          sumRows(rows, (r) => Number(r.amount)),
+          "text-emerald-600 dark:text-emerald-400"
+        )}
+      </div>
+    );
+  const storeFooter = (rows) =>
+    rows.length > 0 && (
+      <div className="flex flex-wrap gap-x-6 gap-y-1 border-t border-slate-200/80 px-5 py-3 text-xs dark:border-white/10">
+        {footStat(
+          "Opening:",
+          sumRows(rows, (r) => Number(r.opening)),
+          ""
+        )}
+        {footStat(
+          "Requested:",
+          sumRows(rows, (r) => Number(r.requested)),
+          ""
+        )}
+        {footStat(
+          "Purchases:",
+          sumRows(rows, (r) => Number(r.stocked_in)),
+          ""
+        )}
+        {footStat("Used:", sumRows(rows, usedQty), "")}
+        {footStat(
+          "Closing:",
+          sumRows(rows, (r) => Number(r.closing)),
+          ""
+        )}
+        <span className="text-slate-400 dark:text-slate-500">
+          Used = trade out + stock out
+        </span>
+      </div>
+    );
+
+  // Daily target — attainment is measured on issued money-kind
+  // receipts (SALE + CREDIT), which follow the date filter too.
+  const target =
+    Number(session?.target) > 0 ? Number(session.target) : null;
+  const targetBase = Number(info.sales_issued ?? 0);
+  const targetPct = target ? (targetBase / target) * 100 : null;
+  // Everything collected to date on sale/credit receipts, plus what is
+  // still owed — balanced against everything ever sold on those kinds.
+  const issued = Number(
+    info.sold_to_date ?? Number(info.sales_all ?? 0) - Number(info.gifts ?? 0)
+  );
+  const collectedToDate = Object.values(info.paid_by_mode?.sold ?? {}).reduce(
+    (s, v) => s + Number(v),
+    0
+  );
+  const owedToDate =
+    Number(info.pending_receipts ?? 0) +
+    Number(info.credits_balance ?? 0);
+  const checkDiff = issued - collectedToDate - owedToDate;
+
+  const checkCell =
+    Math.abs(checkDiff) < 0.005 ? (
+      <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+        ✓ adds up
+      </span>
+    ) : checkDiff > 0 ? (
+      <span className="font-semibold text-amber-600 dark:text-amber-400">
+        +{fmtNum(checkDiff)} paid after close
+      </span>
+    ) : (
+      <span className="font-semibold text-rose-600 dark:text-rose-400">
+        {fmtNum(checkDiff)} missing
+      </span>
+    );
+
+  return (
+    <div className="space-y-5">
+      <SectionCard title="Daily target" action={targetAction}>
+        {target == null ? (
+          <p className="px-5 py-6 text-center text-sm text-slate-400 dark:text-slate-500">
+            No daily target set on this till.
+          </p>
+        ) : (
+          <div className="px-5 py-4">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <p className="text-sm text-slate-500 dark:text-slate-400">
+                Sales issued{" "}
+                <b className="font-display text-base text-slate-900 dark:text-slate-100">
+                  {fmtNum(targetBase)}
+                </b>{" "}
+                of{" "}
+                <b className="font-display text-base text-slate-900 dark:text-slate-100">
+                  {fmtNum(target)}
+                </b>
+              </p>
+              <p
+                className={`font-display text-lg font-bold tabular-nums ${
+                  targetPct >= 100
+                    ? "text-emerald-600 dark:text-emerald-400"
+                    : "text-indigo-600 dark:text-indigo-400"
+                }`}
+              >
+                {targetPct.toFixed(1)}%
+              </p>
+            </div>
+            <div className="mt-2.5 h-2 overflow-hidden rounded-full bg-slate-100 dark:bg-white/5">
+              <div
+                className={`h-full rounded-full ${
+                  targetPct >= 100
+                    ? "bg-gradient-to-r from-emerald-500 to-emerald-400"
+                    : "bg-gradient-to-r from-indigo-500 to-violet-500"
+                }`}
+                style={{
+                  width: `${Math.min(targetPct, 100)}%`,
+                }}
+              />
+            </div>
+            <p className="mt-1.5 text-xs text-slate-400 dark:text-slate-500">
+              {targetPct >= 100
+                ? `Target exceeded by ${fmtNum(
+                    targetBase - target
+                  )}`
+                : `${fmtNum(target - targetBase)} short of target`}
+            </p>
+          </div>
+        )}
+        {(lists.employees ?? []).length > 0 && (
+          <div className="border-t border-slate-200/80 dark:border-white/5">
+            <p className="px-5 pb-1 pt-3.5 text-[10px] font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500">
+              Employee performance
+            </p>
+            <ul className="divide-y divide-slate-100 dark:divide-white/5">
+              {lists.employees.map((e) => (
+                <li
+                  key={e.id ?? e.name}
+                  className="flex items-center justify-between gap-3 px-5 py-2.5"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-semibold">
+                      {e.name}
+                    </p>
+                    <p className="text-xs text-slate-400 dark:text-slate-500">
+                      {e.receipts} receipts · issued{" "}
+                      {fmtNum(e.sales_total)}
+                      {e.target_share != null &&
+                        ` · share ${fmtNum(e.target_share)}`}
+                    </p>
+                  </div>
+                  {(e.target_pct != null ||
+                    e.target_pct_total != null) && (
+                    <div className="flex shrink-0 items-start gap-4 text-right">
+                      {e.target_pct != null && (
+                        <div>
+                          <p
+                            className={`font-display text-sm font-bold tabular-nums ${
+                              e.target_pct >= 100
+                                ? "text-emerald-600 dark:text-emerald-400"
+                                : e.target_pct >= 50
+                                  ? "text-amber-600 dark:text-amber-400"
+                                  : "text-rose-600 dark:text-rose-400"
+                            }`}
+                          >
+                            {e.target_pct}%
+                          </p>
+                          <p className="text-[9px] font-bold uppercase tracking-wide text-slate-400 dark:text-slate-500">
+                            of share
+                          </p>
+                        </div>
+                      )}
+                      {e.target_pct_total != null && (
+                        <div>
+                          <p className="font-display text-sm font-bold tabular-nums text-indigo-600 dark:text-indigo-400">
+                            {e.target_pct_total}%
+                          </p>
+                          <p className="text-[9px] font-bold uppercase tracking-wide text-slate-400 dark:text-slate-500">
+                            of target
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </SectionCard>
+
+      <SectionCard
+        title="Money flow"
+        action={
+          onFlowView && (
+            <div className="flex rounded-xl bg-slate-100 p-0.5 text-xs font-semibold print:hidden dark:bg-white/5">
+              {[
+                ["expected", "Collected + expected"],
+                ["actual", "Collected only"],
+              ].map(([v, label]) => (
+                <button
+                  key={v}
+                  type="button"
+                  onClick={() => onFlowView(v)}
+                  className={`rounded-lg px-3 py-1.5 transition-all ${
+                    flowView === v
+                      ? "bg-white text-indigo-600 shadow-sm dark:bg-white/10 dark:text-indigo-300"
+                      : "text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )
+        }
+      >
+        {/* Mobile: stacked flow rows — no sideways scroll */}
+        <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
+          {mFlowRow(["opening_float", "Opening float", 1])}
+          {mGroup("Money in")}
+          {MONEY_IN.map(mFlowRow)}
+          {mGroup("Money out")}
+          {MONEY_OUT.map(mFlowRow)}
+          <li className="border-t-2 border-slate-200 bg-slate-50/60 px-5 py-3 dark:border-white/10 dark:bg-white/[0.03]">
+            <div className="flex items-baseline justify-between gap-3">
+              <p className="font-display font-bold">Expected in till</p>
+              <p className="font-display font-bold tabular-nums">
+                {fmtNum(rowTotal("expected"))}
+              </p>
+            </div>
+            <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-slate-400">
+              {modes.map((m) => (
+                <span key={m}>
+                  {MODE_LABELS[m] ?? m}{" "}
+                  <span className="font-semibold text-slate-600 dark:text-slate-300">
+                    {fmtNum(rows.expected?.[m] ?? 0)}
+                  </span>
+                </span>
+              ))}
+            </p>
+          </li>
+          {flowView === "expected" && (
+            <>
+              {mGroup("Still to collect")}
+              {mInfoRow(
+                "pending_receipts",
+                "Unpaid receipts",
+                "text-amber-600 dark:text-amber-400",
+                "pending"
+              )}
+              {mInfoRow(
+                "credits_balance",
+                "Still owed on credit",
+                "text-amber-600 dark:text-amber-400",
+                "credits_owed"
+              )}
+              <li className="flex items-baseline justify-between gap-3 border-t border-slate-200 bg-amber-50/60 px-5 py-3 dark:border-white/10 dark:bg-amber-500/5">
+                <p className="font-display font-bold">
+                  Should end up in till
+                </p>
+                <p className="font-display font-bold tabular-nums">
+                  {fmtNum(
+                    rowTotal("expected") +
+                      Number(info.pending_receipts ?? 0) +
+                      Number(info.credits_balance ?? 0)
+                  )}
+                </p>
+              </li>
+              {mGroup("Sold on paper — no money taken")}
+              {INFO_ROWS.map(([key, label, paidKey]) =>
+                mInfoRow(key, label, "", paidKey)
+              )}
+              <li
+                className={`flex items-baseline justify-between gap-3 px-5 py-3 ${INFO_ROW_BG}`}
+              >
+                <p className="text-sm font-medium text-slate-600 dark:text-slate-300">
+                  Check — sold = collected + owed
+                </p>
+                <p className="tabular-nums">{checkCell}</p>
+              </li>
+            </>
+          )}
+          {hasCounts && (
+            <>
+              <li className={`px-5 py-3 ${COUNTED_ROW_BG}`}>
+                <div className="flex items-baseline justify-between gap-3">
+                  <p className="text-sm font-semibold text-sky-700 dark:text-sky-300">
+                    Money counted at close
+                  </p>
+                  <p className="font-semibold tabular-nums">
+                    {fmtNum(
+                      Object.values(session.closing_counts).reduce(
+                        (s, v) => s + Number(v),
+                        0
+                      )
+                    )}
+                  </p>
+                </div>
+                <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-slate-400">
+                  {modes.map(
+                    (m) =>
+                      session.closing_counts[m] != null && (
+                        <span key={m}>
+                          {MODE_LABELS[m] ?? m}{" "}
+                          {fmtNum(session.closing_counts[m])}
+                        </span>
+                      )
+                  )}
+                </p>
+              </li>
+              <li className={`px-5 py-3 ${INFO_ROW_BG}`}>
+                <div className="flex items-baseline justify-between gap-3">
+                  <p className="text-sm font-medium text-slate-600 dark:text-slate-300">
+                    Difference
+                  </p>
+                  <p
+                    className={`font-display font-bold tabular-nums ${
+                      Number(session.variance) > 0
+                        ? "text-emerald-600 dark:text-emerald-400"
+                        : Number(session.variance) < 0
+                          ? "text-rose-600 dark:text-rose-400"
+                          : ""
+                    }`}
+                  >
+                    {Number(session.variance) > 0 ? "+" : ""}
+                    {fmtNum(session.variance ?? 0)}
+                  </p>
+                </div>
+                <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-slate-400">
+                  {modes.map((m) => {
+                    const v =
+                      session.closing_counts[m] != null
+                        ? Number(session.closing_counts[m]) -
+                          Number(rows.expected?.[m] ?? 0)
+                        : null;
+                    return (
+                      v != null && (
+                        <span
+                          key={m}
+                          className={
+                            v > 0
+                              ? "text-emerald-600 dark:text-emerald-400"
+                              : v < 0
+                                ? "text-rose-600 dark:text-rose-400"
+                                : ""
+                          }
+                        >
+                          {MODE_LABELS[m] ?? m} {v > 0 ? "+" : ""}
+                          {fmtNum(v)}
+                        </span>
+                      )
+                    );
+                  })}
+                </p>
+              </li>
+            </>
+          )}
+        </ul>
+
+        {/* Tablet / desktop: matrix table */}
+        <div className="hidden overflow-x-auto scroll-slim sm:block">
+          <table className="w-full min-w-[40rem] text-sm">
+            <thead>
+              <tr className="border-b border-slate-200/80 bg-slate-50/60 text-left text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
+                <th className="px-4 pt-2.5 pl-5" rowSpan={2}>
+                  Flow
+                </th>
+                {modes.map((m) => (
+                  <th
+                    key={m}
+                    className="px-4 pt-2.5 text-right"
+                    rowSpan={2}
+                  >
+                    {MODE_LABELS[m] ?? m}
+                  </th>
+                ))}
+                <th
+                  colSpan={2}
+                  className="px-4 pt-2.5 text-right text-[9px] font-normal uppercase tracking-widest text-amber-500/80 dark:text-amber-400/70"
+                >
+                  still to collect · all days
+                </th>
+                <th
+                  className="px-4 pt-2.5 text-right text-violet-500 dark:text-violet-400"
+                  rowSpan={2}
+                >
+                  Gifts
+                </th>
+                <th
+                  className="px-4 pt-2.5 pr-5 text-right"
+                  rowSpan={2}
+                >
+                  Total
+                </th>
+              </tr>
+              <tr className="border-b border-slate-200/80 bg-slate-50/60 dark:border-white/5 dark:bg-white/[0.02]">
+                <th className="px-4 pb-2.5 text-right text-amber-500 dark:text-amber-400">
+                  Unpaid sales
+                </th>
+                <th className="px-4 pb-2.5 text-right text-amber-500 dark:text-amber-400">
+                  On credit
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+              <tr>
+                <td className="px-4 py-2 pl-5 font-medium">
+                  Opening float
+                </td>
+                {modes.map((m) => (
+                  <td key={m} className="px-4 py-2 text-right">
+                    <MoneyCell
+                      value={rows.opening_float?.[m]}
+                      sign={1}
+                    />
+                  </td>
+                ))}
+                {carriedCells("opening_float")}
+                <td className="px-4 py-2 pr-5 text-right font-semibold tabular-nums">
+                  {fmtNum(rowTotal("opening_float"))}
+                </td>
+              </tr>
+              {groupRow("Money in")}
+              {MONEY_IN.map(moneyRow)}
+              {groupRow("Money out")}
+              {MONEY_OUT.map(moneyRow)}
+              <tr className="border-t-2 border-slate-200 bg-slate-50/60 dark:border-white/10 dark:bg-white/[0.03]">
+                <td className="px-4 py-2.5 pl-5 font-display font-bold">
+                  Expected in till
+                </td>
+                {modes.map((m) => (
+                  <td
+                    key={m}
+                    className="px-4 py-2.5 text-right font-display font-bold tabular-nums"
+                  >
+                    {fmtNum(rows.expected?.[m] ?? 0)}
+                  </td>
+                ))}
+                {carriedCells("expected")}
+                <td className="px-4 py-2.5 pr-5 text-right font-display font-bold tabular-nums">
+                  {fmtNum(rowTotal("expected"))}
+                </td>
+              </tr>
+              {flowView === "expected" && (
+                <>
+                  <tr className="border-t border-slate-200 bg-amber-50/60 dark:border-white/10 dark:bg-amber-500/5">
+                    <td className="px-4 py-2.5 pl-5 font-display font-bold">
+                      Should end up in till
+                    </td>
+                    {modes.map((m) => (
+                      <td
+                        key={m}
+                        className="px-4 py-2.5 text-right font-display font-bold tabular-nums"
+                      >
+                        {fmtNum(rows.expected?.[m] ?? 0)}
+                      </td>
+                    ))}
+                    <td className="px-4 py-2.5 text-right font-display font-bold tabular-nums text-amber-600 dark:text-amber-400">
+                      {fmtNum(info.pending_receipts ?? 0)}
+                    </td>
+                    <td className="px-4 py-2.5 text-right font-display font-bold tabular-nums text-amber-600 dark:text-amber-400">
+                      {fmtNum(info.credits_balance ?? 0)}
+                    </td>
+                    <td className="px-4 py-2.5 text-right text-slate-300 dark:text-slate-600">
+                      —
+                    </td>
+                    <td className="px-4 py-2.5 pr-5 text-right font-display font-bold tabular-nums">
+                      {fmtNum(
+                        rowTotal("expected") +
+                          Number(info.pending_receipts ?? 0) +
+                          Number(info.credits_balance ?? 0)
+                      )}
+                    </td>
+                  </tr>
+                  {groupRow("Sold on paper — no money taken")}
+                  {INFO_ROWS.map(([key, label, paidKey]) => (
+                    <tr key={key} className={INFO_ROW_BG}>
+                      <td className="px-4 py-2 pl-5 font-medium text-slate-600 dark:text-slate-300">
+                        {label}
+                      </td>
+                      {modes.map((m) => (
+                        <td key={m} className="px-4 py-2 text-right">
+                          {paidKey ? (
+                            paidCell(paidKey, m)
+                          ) : (
+                            <span className="text-slate-300 dark:text-slate-600">
+                              —
+                            </span>
+                          )}
+                        </td>
+                      ))}
+                      <td className="px-4 py-2 text-right text-slate-300 dark:text-slate-600">
+                        —
+                      </td>
+                      <td className="px-4 py-2 text-right text-slate-300 dark:text-slate-600">
+                        —
+                      </td>
+                      <td className="px-4 py-2 text-right">
+                        {key === "gifts" &&
+                        Number(info.gifts) ? (
+                          <span className="font-semibold tabular-nums text-violet-600 dark:text-violet-400">
+                            {fmtNum(info.gifts)}
+                          </span>
+                        ) : (
+                          <span className="text-slate-300 dark:text-slate-600">
+                            —
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-4 py-2 pr-5 text-right font-semibold tabular-nums text-slate-500 dark:text-slate-400">
+                        {fmtNum(info[key] ?? 0)}
+                      </td>
+                    </tr>
+                  ))}
+                  <tr className={INFO_ROW_BG}>
+                    <td className="px-4 py-2.5 pl-5 font-medium text-slate-600 dark:text-slate-300">
+                      Check — sold = collected + owed
+                    </td>
+                    {modes.map((m) => (
+                      <td
+                        key={m}
+                        className="px-4 py-2.5 text-right text-slate-300 dark:text-slate-600"
+                      >
+                        —
+                      </td>
+                    ))}
+                    <td className="px-4 py-2.5 text-right text-slate-300 dark:text-slate-600">
+                      —
+                    </td>
+                    <td className="px-4 py-2.5 text-right text-slate-300 dark:text-slate-600">
+                      —
+                    </td>
+                    <td className="px-4 py-2.5 text-right text-slate-300 dark:text-slate-600">
+                      —
+                    </td>
+                    <td className="px-4 py-2.5 pr-5 text-right tabular-nums">
+                      {checkCell}
+                    </td>
+                  </tr>
+                </>
+              )}
+              {hasCounts && (
+                <>
+                  <tr className={COUNTED_ROW_BG}>
+                    <td className="px-4 py-2 pl-5 font-semibold text-sky-700 dark:text-sky-300">
+                      Money counted at close
+                    </td>
+                    {modes.map((m) => (
+                      <td
+                        key={m}
+                        className="px-4 py-2 text-right font-medium tabular-nums text-sky-800 dark:text-sky-200"
+                      >
+                        {session.closing_counts[m] != null ? (
+                          fmtNum(session.closing_counts[m])
+                        ) : (
+                          <span className="text-slate-300 dark:text-slate-600">
+                            —
+                          </span>
+                        )}
+                      </td>
+                    ))}
+                    <td className="px-4 py-2 text-right text-slate-300 dark:text-slate-600">
+                      —
+                    </td>
+                    <td className="px-4 py-2 text-right text-slate-300 dark:text-slate-600">
+                      —
+                    </td>
+                    <td className="px-4 py-2 text-right text-slate-300 dark:text-slate-600">
+                      —
+                    </td>
+                    <td className="px-4 py-2 pr-5 text-right font-semibold tabular-nums text-sky-800 dark:text-sky-200">
+                      {fmtNum(
+                        Object.values(session.closing_counts).reduce(
+                          (s, v) => s + Number(v),
+                          0
+                        )
+                      )}
+                    </td>
+                  </tr>
+                  <tr className={INFO_ROW_BG}>
+                    <td className="px-4 py-2 pl-5 font-medium text-slate-600 dark:text-slate-300">
+                      Difference
+                    </td>
+                    {modes.map((m) => {
+                      const v =
+                        session.closing_counts[m] != null
+                          ? Number(session.closing_counts[m]) -
+                            Number(rows.expected?.[m] ?? 0)
+                          : null;
+                      return (
+                        <td
+                          key={m}
+                          className={`px-4 py-2 text-right font-semibold tabular-nums ${
+                            v == null
+                              ? ""
+                              : v > 0
+                                ? "text-emerald-600 dark:text-emerald-400"
+                                : v < 0
+                                  ? "text-rose-600 dark:text-rose-400"
+                                  : "text-slate-500 dark:text-slate-400"
+                          }`}
+                        >
+                          {v == null ? (
+                            <span className="text-slate-300 dark:text-slate-600">
+                              —
+                            </span>
+                          ) : (
+                            <>
+                              {v > 0 ? "+" : ""}
+                              {fmtNum(v)}
+                            </>
+                          )}
+                        </td>
+                      );
+                    })}
+                    <td className="px-4 py-2 text-right text-slate-300 dark:text-slate-600">
+                      —
+                    </td>
+                    <td className="px-4 py-2 text-right text-slate-300 dark:text-slate-600">
+                      —
+                    </td>
+                    <td className="px-4 py-2 text-right text-slate-300 dark:text-slate-600">
+                      —
+                    </td>
+                    <td
+                      className={`px-4 py-2 pr-5 text-right font-display font-bold tabular-nums ${
+                        Number(session.variance) > 0
+                          ? "text-emerald-600 dark:text-emerald-400"
+                          : Number(session.variance) < 0
+                            ? "text-rose-600 dark:text-rose-400"
+                            : ""
+                      }`}
+                    >
+                      {Number(session.variance) > 0 ? "+" : ""}
+                      {fmtNum(session.variance ?? 0)}
+                    </td>
+                  </tr>
+                </>
+              )}
+            </tbody>
+          </table>
+        </div>
+        <p className="hidden border-t border-slate-100 px-5 py-3 text-xs text-slate-400 md:block dark:border-white/5 dark:text-slate-500">
+          Expected in till = float + money in − money out. The amber
+          columns show money still owed from all previous days — unpaid
+          sales pile onto Sales collected, credit balances onto Credit
+          payments collected. Gifts is what was given away this till.
+        </p>
+      </SectionCard>
+
+      <ListSection
+        title="Pending receipts (this till's)"
+        cols={dueCols}
+        rows={lists.pending ?? []}
+        mob={dueMob}
+        footer={dueFooter(lists.pending ?? [])}
+        empty="No pending receipts in this window."
+      />
+      <ListSection
+        title="Credit receipts (this till's)"
+        cols={dueCols}
+        rows={lists.credits ?? []}
+        mob={dueMob}
+        footer={dueFooter(lists.credits ?? [])}
+        empty="No credit receipts issued in this window."
+      />
+      <ListSection
+        title="Gifts"
+        cols={giftCols}
+        rows={lists.gifts ?? []}
+        mob={giftMob}
+        empty="No gifts issued in this window."
+      />
+      <ListSection
+        title="Cancelled receipts (returned)"
+        cols={cancelledCols}
+        rows={lists.cancelled ?? []}
+        mob={cancelledMob}
+        empty="No receipts cancelled in this window."
+      />
+      <ListSection
+        title="Banking"
+        cols={bankingCols}
+        rows={lists.banking ?? []}
+        mob={bankingMob}
+        empty="No banking or drawings in this window."
+      />
+      <ListSection
+        title="Items sold"
+        cols={itemCols}
+        rows={lists.items ?? []}
+        mob={itemMob}
+        empty="No items sold in this window."
+        footer={
+          (lists.combos ?? []).length > 0 && (
+            <div className="border-t border-slate-200/80 px-5 py-4 dark:border-white/10">
+              <p className="mb-2.5 text-[10px] font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500">
+                Combinations sold
+              </p>
+              <ul className="space-y-1.5">
+                {lists.combos.map((c) => (
+                  <li
+                    key={c.id}
+                    className="flex items-baseline justify-between gap-3 text-sm"
+                  >
+                    <span className="min-w-0 truncate font-medium">
+                      {c.item}
+                    </span>
+                    <span className="shrink-0 font-semibold tabular-nums">
+                      {fmtNum(c.total)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )
+        }
+      />
+      <ListSection
+        title="Collected here for other tills (credit receipts)"
+        cols={collectedCols}
+        rows={lists.collected_credits ?? []}
+        mob={collectedMob}
+        footer={collectedFooter(lists.collected_credits ?? [])}
+        empty="No earlier credit receipts collected."
+      />
+      <ListSection
+        title="Collected here for other tills (pending receipts)"
+        cols={collectedCols}
+        rows={lists.collected_pending ?? []}
+        mob={collectedMob}
+        footer={collectedFooter(lists.collected_pending ?? [])}
+        empty="No earlier receipts collected."
+      />
+      {storeReport != null && (
+        <ListSection
+          title="Store report — shelf"
+          cols={storeCols}
+          rows={storeReport}
+          mob={storeMob}
+          footer={storeFooter(storeReport)}
+          empty="No shelf items."
+        />
+      )}
+    </div>
+  );
+}

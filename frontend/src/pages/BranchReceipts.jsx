@@ -1,4 +1,5 @@
 import {
+  CloudOff,
   CreditCard,
   FileText,
   Gift,
@@ -7,6 +8,7 @@ import {
   Lock,
   Printer,
   ReceiptText,
+  RefreshCw,
   Search,
   ShoppingBag,
   Store,
@@ -16,7 +18,7 @@ import { useNavigate, useParams } from "react-router-dom";
 import BranchHeader from "../components/BranchHeader";
 import DashboardLayout from "../components/DashboardLayout";
 import DateFilter from "../components/DateFilter";
-import { useDateRange, withRange } from "../lib/dateRange";
+import { iso, useDateRange, withRange } from "../lib/dateRange";
 import ReceiptModal from "../components/ReceiptModal";
 import {
   Badge,
@@ -28,6 +30,14 @@ import {
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { api, canAccessSection, roleBase } from "../lib/api";
+import {
+  cachedGet,
+  cacheRead,
+  isNetworkErr,
+  queuedReceipts,
+  retrySale,
+  syncedReceipts,
+} from "../lib/offline";
 import {
   payThroughLines,
   posSettingsOf,
@@ -97,6 +107,11 @@ export default function BranchReceipts() {
   const [token, setToken] = useState(() =>
     sessionStorage.getItem(tokenKey)
   );
+  // Offline mode mirrors the POS — read cached receipts and queued
+  // sales without a branch session.
+  const [offlineMode, setOfflineMode] = useState(false);
+  const [canOffline, setCanOffline] = useState(false);
+  const session = token ?? (offlineMode ? "offline" : null);
 
   const bcfg = posSettingsOf(branch);
   const payThrough = payThroughLines(bcfg);
@@ -111,7 +126,8 @@ export default function BranchReceipts() {
   const [search, setSearch] = useState("");
   const [debounced, setDebounced] = useState("");
   const [kind, setKind] = useState("");
-  const { range, onRange } = useDateRange();
+  const today = iso(new Date());
+  const { range, onRange } = useDateRange({ from: today, to: today });
 
   useEffect(() => {
     const t = setTimeout(() => setDebounced(search), 350);
@@ -151,6 +167,59 @@ export default function BranchReceipts() {
     );
   };
 
+  // Queued offline sales merge into the list as QUEUED/SYNC FAILED rows.
+  const queuedRows = useCallback(async () => {
+    const entries = await queuedReceipts(branchId);
+    const q = debounced.trim();
+    const queued = entries
+      .filter((e) => !kind || e.receipt.kind === kind)
+      .filter((e) => {
+        if (!q) return true;
+        const r = e.receipt;
+        return (
+          r.receipt_no.includes(q) ||
+          (r.client_name ?? "").includes(q) ||
+          (r.client_phone ?? "").includes(q)
+        );
+      })
+      .filter((e) => {
+        const day = e.receipt.created_at.slice(0, 10);
+        if (range?.from && day < range.from) return false;
+        if (range?.to && day > range.to) return false;
+        return true;
+      })
+      .map((e) => ({
+        ...e.receipt,
+        id: e.client_ref,
+        __queued: true,
+        sync_status: e.status,
+        sync_error: e.last_error,
+      }));
+
+    // A search for the printed OFF-#### number resolves to the real
+    // receipt the queued sale synced as (the server-side search can't
+    // see the provisional number).
+    if (!q) return queued;
+    const synced = await syncedReceipts(branchId);
+    const extra = synced
+      .filter(
+        ({ off_no, sale }) =>
+          (!kind || sale.kind === kind) &&
+          (off_no?.includes(q) ||
+            sale.receipt_no?.includes(q) ||
+            (sale.client_name ?? "").includes(q) ||
+            (sale.client_phone ?? "").includes(q)) &&
+          (!range?.from || sale.created_at.slice(0, 10) >= range.from) &&
+          (!range?.to || sale.created_at.slice(0, 10) <= range.to)
+      )
+      .map(({ off_no, sale }) => ({
+        ...sale,
+        __local: true,
+        __synced_from: off_no,
+      }));
+    return [...extra, ...queued];
+  }, [branchId, kind, debounced, range]);
+
   const loadSales = useCallback(
     async (tok, offset = 0) => {
       const params = withRange(range);
@@ -158,59 +227,132 @@ export default function BranchReceipts() {
       if (debounced.trim()) params.set("q", debounced.trim());
       if (offset) params.set("offset", String(offset));
       const qs = params.toString();
-      try {
-        const page = await api(
-          `/branches/${branchId}/sales/${qs ? `?${qs}` : ""}`,
-          { token: tok }
-        );
-        // Latest receipts first — re-sort after each page merge so the
-        // list stays descending regardless of API order.
-        setSales((prev) =>
-          (offset ? [...(prev ?? []), ...page] : page).sort(
+      const queued = offset ? [] : await queuedRows();
+      // An offline-mode session has no token — read the cached snapshot
+      // and queued sales without touching the network.
+      if (tok === "offline") {
+        const cached = await cacheRead(`receipts:${branchId}:${qs}`);
+        setSales(
+          [...(cached ?? []), ...queued].sort(
             (a, b) =>
               new Date(b.created_at) - new Date(a.created_at) ||
-              b.id - a.id
+              (typeof b.id === "number" && typeof a.id === "number"
+                ? b.id - a.id
+                : String(b.id).localeCompare(String(a.id)))
           )
         );
+        setHasMore(false);
+        setLoadError(null);
+        return;
+      }
+      try {
+        // cachedGet keeps the list readable offline — it returns the
+        // last good snapshot for this exact filter when the network
+        // is down.
+        const page = await cachedGet(
+          `receipts:${branchId}:${qs}`,
+          `/branches/${branchId}/sales/${qs ? `?${qs}` : ""}`,
+          { token: tok === "offline" ? undefined : tok }
+        );
+        // Latest receipts first — re-sort after each page merge so the
+        // list stays descending regardless of API order. Queued rows
+        // carry client_ref ids — sort those by created_at only.
+        setSales((prev) => {
+          const rows = offset ? [...(prev ?? []), ...page] : page;
+          const kept = offset
+            ? (prev ?? []).filter((s) => s.__queued)
+            : queued;
+          return [
+            ...rows.filter((s) => !s.__queued),
+            ...kept,
+          ].sort(
+            (a, b) =>
+              new Date(b.created_at) - new Date(a.created_at) ||
+              (typeof b.id === "number" && typeof a.id === "number"
+                ? b.id - a.id
+                : String(b.id).localeCompare(String(a.id)))
+          );
+        });
         setHasMore(page.length === PAGE);
         setLoadError(null);
       } catch (err) {
         if (err.status === 401 || err.status === 403) {
           sessionStorage.removeItem(tokenKey);
           setToken(null);
+          setOfflineMode(false);
           setSales(null);
         } else {
-          setLoadError(err.message);
-          if (!offset) setSales([]);
+          setLoadError(isNetworkErr(err) ? null : err.message);
+          // Offline with no cache yet — still show the queued sales.
+          if (!offset) setSales(queued);
         }
       }
     },
-    [branchId, tokenKey, kind, range, debounced]
+    [branchId, tokenKey, kind, range, debounced, queuedRows]
   );
 
   useEffect(() => {
-    if (token) loadSales(token);
-  }, [token, loadSales]);
+    if (session) loadSales(session);
+  }, [session, loadSales]);
+
+  // Queue mutations (sale queued / synced / retried) reload the list.
+  useEffect(() => {
+    const handler = () => {
+      if (session) loadSales(session);
+    };
+    window.addEventListener("ma:outbox", handler);
+    return () => window.removeEventListener("ma:outbox", handler);
+  }, [session, loadSales]);
+
+  // With no session, offer offline mode when there's cached/queued data.
+  useEffect(() => {
+    if (token) return;
+    (async () => {
+      const qs = withRange(range).toString();
+      const [cached, queued] = await Promise.all([
+        cacheRead(`receipts:${branchId}:${qs}`),
+        queuedReceipts(branchId),
+      ]);
+      setCanOffline(Boolean(cached) || queued.length > 0);
+    })();
+  }, [token, branchId, range]);
 
   const loadMore = async () => {
     setLoadingMore(true);
-    await loadSales(token, sales?.length ?? 0);
+    // Offset counts server rows only — queued offline sales aren't
+    // part of the server's pagination.
+    const serverRows = (sales ?? []).filter((s) => !s.__queued).length;
+    await loadSales(session, serverRows);
     setLoadingMore(false);
   };
 
   // Rows are slim summaries — the full receipt (lines, payments,
-  // verification code) is fetched when a row is opened.
+  // verification code) is fetched when a row is opened. Queued offline
+  // sales already carry their provisional receipt — open it directly.
   const openSale = async (s) => {
+    if (s.__queued || s.__local) {
+      // Queued sales carry the provisional receipt; synced-lookup rows
+      // carry the full server receipt cached at flush time.
+      setViewing(s);
+      return;
+    }
+    if (session === "offline") {
+      // The full receipt isn't in the list cache — only queued sales
+      // carry their receipt locally.
+      toast.error("Receipt details need a connection — sign in first.");
+      return;
+    }
     setOpeningId(s.id);
     try {
       const full = await api(`/branches/${branchId}/sales/${s.id}/`, {
-        token,
+        token: session,
       });
       setViewing(full);
     } catch (err) {
       if (err.status === 401 || err.status === 403) {
         sessionStorage.removeItem(tokenKey);
         setToken(null);
+        setOfflineMode(false);
         setSales(null);
       } else {
         toast.error(err.message);
@@ -237,7 +379,7 @@ export default function BranchReceipts() {
 
   /* ---------- locked state ---------- */
 
-  if (!token) {
+  if (!session) {
     return (
       <DashboardLayout nav={nav} title="Receipts">
         <div className="mx-auto max-w-md">
@@ -269,6 +411,16 @@ export default function BranchReceipts() {
                 <KeyRound className="h-4 w-4" />
                 Log in to branch
               </Button>
+              {canOffline && (
+                <Button
+                  variant="secondary"
+                  className="w-full"
+                  onClick={() => setOfflineMode(true)}
+                >
+                  <CloudOff className="h-4 w-4" />
+                  Work offline — queued receipts available
+                </Button>
+              )}
             </div>
           </Card>
         </div>
@@ -302,7 +454,7 @@ export default function BranchReceipts() {
             </div>
           </div>
           <div className="border-t border-slate-100 pt-3 dark:border-white/5">
-            <DateFilter onChange={onRange} />
+            <DateFilter onChange={onRange} defaultMode="day" />
           </div>
           <div className="flex flex-wrap gap-1.5 border-t border-slate-100 pt-3 dark:border-white/5">
             {["", ...Object.keys(KIND_META)].map((k) => {
@@ -333,7 +485,7 @@ export default function BranchReceipts() {
             <Card>
               <ErrorState
                 message={loadError}
-                onRetry={() => loadSales(token)}
+                onRetry={() => loadSales(session)}
               />
             </Card>
           ) : (
@@ -389,6 +541,11 @@ export default function BranchReceipts() {
                             </span>
                             <span className="font-display font-bold">
                               {s.receipt_no}
+                              {s.__synced_from && (
+                                <span className="block text-[10px] font-semibold text-amber-600 dark:text-amber-400">
+                                  was {s.__synced_from}
+                                </span>
+                              )}
                             </span>
                           </div>
                         </td>
@@ -439,14 +596,45 @@ export default function BranchReceipts() {
                           )}
                         </td>
                         <td className="px-4 py-3.5">
-                          <PaymentStatusBadge
-                            kind={s.kind}
-                            status={s.payment_status}
-                            cancelled={s.is_cancelled}
-                          />
+                          {s.__queued ? (
+                            <span
+                              className="inline-block"
+                              title={s.sync_error ?? undefined}
+                            >
+                              <Badge
+                                tone={
+                                  s.sync_status === "failed"
+                                    ? "rose"
+                                    : "amber"
+                                }
+                              >
+                                {s.sync_status === "failed"
+                                  ? "Sync failed"
+                                  : "Queued"}
+                              </Badge>
+                            </span>
+                          ) : (
+                            <PaymentStatusBadge
+                              kind={s.kind}
+                              status={s.payment_status}
+                              cancelled={s.is_cancelled}
+                            />
+                          )}
                         </td>
                         <td className="px-3 py-3.5 text-slate-300 dark:text-slate-600">
-                          {openingId === s.id ? (
+                          {s.sync_status === "failed" ? (
+                            <button
+                              type="button"
+                              title={`Retry sync — ${s.sync_error ?? ""}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                retrySale(s.client_ref);
+                              }}
+                              className="rounded-lg p-1 text-rose-500 transition-colors hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/10"
+                            >
+                              <RefreshCw className="h-4 w-4" />
+                            </button>
+                          ) : openingId === s.id ? (
                             <Loader2 className="h-4 w-4 animate-spin text-indigo-400" />
                           ) : (
                             <Printer className="h-4 w-4" />
@@ -494,8 +682,14 @@ export default function BranchReceipts() {
           onPrint={() => printTicket(viewing)}
           printLabel="Reprint"
           closeLabel="Close"
-          onCancelled={applyCancelled}
-          cancelToken={token}
+          onCancelled={
+            viewing.pending_sync ? undefined : applyCancelled
+          }
+          cancelToken={
+            viewing.pending_sync || session === "offline"
+              ? undefined
+              : session
+          }
           settings={bcfg.receipt}
           payThrough={payThrough}
           paper={bcfg.printer.paper}

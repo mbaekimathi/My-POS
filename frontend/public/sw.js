@@ -1,6 +1,6 @@
 // My Accountant service worker — makes the app installable and keeps the
 // app shell working offline. API calls always go to the network.
-const VERSION = "v3";
+const VERSION = "v4";
 const SHELL_CACHE = `ma-shell-${VERSION}`;
 const RUNTIME_CACHE = `ma-runtime-${VERSION}`;
 

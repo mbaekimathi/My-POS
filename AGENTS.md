@@ -95,22 +95,50 @@ the expense/prepayment/drawing/till-open modals (which also hide
 "General (no branch)" for `BRANCH_*` roles — `assert_branch_write`
 rejects null branches for them).
 
-### Per-user permissions (void receipts)
+### Per-user permissions (void / payments / till edits)
 
-`User.can_void_receipts` (migration `accounts/0007`, exposed on
-`UserSerializer` + writable via `AdminUserUpdateSerializer`) gates
-receipt cancellation — only toggled-on users may void, regardless of
-role: `ReceiptCancelView` (`POST /api/receipts/<id>/cancel/`) 403s when
-`request.user.can_void_receipts` is false, and `BranchSaleCancelView`
-(POS `sales/<id>/cancel/`) 403s when the authorising 6-digit code
-belongs to a user without the flag. Frontend: `/{role}/hr-management`
-has a **Permissions** link → `hr-management/permissions` lists
-employees → `hr-management/permissions/:userId` is the per-employee
-portal with the toggle (editable only by ADMIN/IT_SUPPORT; the detail
-page resolves the employee from `/api/admin/users/` since the
-detail GET is admin-only). `ReceiptDetailModal` hides its
-Cancel-receipt action when `me.can_void_receipts` is false; the POS
-still prompts for a code and lets the backend reject non-toggled users.
+Three per-user flags (all `accounts/0008`; `can_void_receipts` is from
+`0007`), exposed on `UserSerializer` + writable via
+`AdminUserUpdateSerializer` — only toggled-on users may do the action,
+regardless of role:
+
+- `can_void_receipts` — `ReceiptCancelView`
+  (`POST /api/receipts/<id>/cancel/`) 403s when
+  `request.user.can_void_receipts` is false, and `BranchSaleCancelView`
+  (POS `sales/<id>/cancel/`) 403s when the authorising 6-digit code
+  belongs to a user without the flag.
+- `can_record_payments` — gates POS sale-time payments only:
+  `SaleCreateSerializer` rejects `payments[]` unless the signature
+  code belongs to a toggled user, and `verify-code` returns
+  `can_record_payments` (offline `rememberCode` still stores it under
+  the legacy `accountant` key — it now means "authorised to take
+  payments at checkout"). Post-hoc confirmation of pending receipts is
+  open to every accounts-section user — `ReceiptDetailView` POST
+  (payment installments) and `ClientPayView
+  (`POST /api/clients/<id>/pay/` — spreads one payment across the
+  client's unpaid CREDIT sales oldest-first, branch-scoped) do NOT
+  check the flag. Migration `0008` seeds the flag for
+  ADMIN / IT_SUPPORT / COMPANY_ACCOUNTANT / BRANCH_ACCOUNTANT so
+  existing behaviour is preserved.
+- `can_edit_till` — `TillSessionEditView`
+  (`POST /api/till/sessions/<id>/edit/`) 403s without it (the closed-till
+  second-employee-code rule still applies on top). Seeded for every
+  accounts-section role.
+
+Frontend: `/{role}/hr-management` has a **Permissions** link →
+`hr-management/permissions` lists employees →
+`hr-management/permissions/:userId` is the per-employee portal with the
+three toggles (editable only by ADMIN/IT_SUPPORT; the detail page
+resolves the employee from `/api/admin/users/` since the detail GET is
+admin-only). `ReceiptDetailModal` always shows the Confirm-payment
+card on unpaid payable receipts (any accounts user may confirm a
+pending receipt) and hides the Cancel-receipt action when
+`me.can_void_receipts` is false; `AccountsTillSession` hides Edit till
+when `me.can_edit_till` is false; `AccountsClientDetail` shows a **Pay**
+button on each outstanding CREDIT receipt (opens the receipt's payment
+form) and a **Pay all** button on the client card (`ClientPayModal` →
+`clients/<id>/pay/`); the POS still prompts for a code and lets the
+backend reject non-toggled users.
 
 ## Branches
 
@@ -151,7 +179,20 @@ swallowed (grid keeps last good data), 401/403 signs the branch out.
 The `sold_qty` aggregate it returns (all-time `Sum(qty)` per item, used
 to sort POS category sections) is cached 60 s per branch
 (`pos-sold:<id>`) — it scanned the branch's whole sale history on every
-10 s poll otherwise.
+10 s poll otherwise. The serialized item payload itself is cached
+globally as `pos-items-data` (identical for every branch — only
+`sold_qty` differs, stamped onto per-branch row copies) and the
+branch-existence check is cached 60 s as `pos-branch-ok:<id>` — a warm
+poll runs **zero DB queries** (~10 ms vs ~0.6-1.4 s before). Both are
+invalidated by `inventory/signals.py`: `post_save`/`post_delete` on
+`StoreItem`/`ItemSerial`/`ItemComponent` → `cache.delete_many` (every
+stock mutation funnels through `item.save(update_fields=...)`), with
+30 s TTL as backstop. The same signal clears `staff-items:{section}`
+used by `StoreItemListCreateView.list()` (the store-management page's
+~0.4 s serializer cost → ~8 ms). **Every `StoreItem` queryset that
+feeds `StoreItemSerializer` must `select_related("updated_by")`** —
+`updated_by_name` lazy-fetches per row otherwise (was 200 queries per
+items list).
 Branch-token endpoints (all under
 `/api/branches/<id>/`, same `IsBranchToken` auth as items):
 
@@ -178,6 +219,21 @@ Branch-token endpoints (all under
   staff-side `POST /api/receipts/<id>/cancel/` — recording that user as
   `cancelled_by` (`cancelled_by_name`/`cancelled_at`/`is_cancelled` on the
   serialized sale).
+- `GET target/` — live progress toward today's till target for the POS's
+  floating widget: `{has_target, target, issued, pct, expected_pct,
+  prev_same_time_pct, prev_days, mood, employees[]}`. `expected_pct` is
+  the elapsed fraction of the trading day (branch's average of its last
+  5 closed till durations, 12 h fallback, 4 h floor); `prev_same_time_pct`
+  is the average attainment at the same clock time on the last ≤7 days
+  that had a target; `employees[]` carries each seller's equal share of
+  the target (`name/receipts/sales_total/share/pct`); `mood` rolls the
+  two pace checks into `smashed`/`on_track`/`steady`/`behind`. The
+  floating `TargetPulse` widget on `BranchDashboard` polls it every
+  30 s (skipped while the tab is hidden, refreshed on focus — same
+  pattern as the items poll), shows a draggable mood-emoji + % pill
+  (position persisted per branch in `localStorage`
+  `ma_target_pos_<id>`) and opens an employee-performance popup on
+  click. Hidden when there is no target or the session is offline.
 
 **POS settings**: `Branch.pos_settings` JSONField (exposed as `settings` on
 `BranchSerializer`; migration `0010_branch_settings`) holds per-branch POS
@@ -382,7 +438,14 @@ when `sale.is_cancelled`. Passing `onCancelled` + `cancelToken` (branch
 token) adds a "Cancel receipt" action that opens `CodePromptModal` (6-digit
 code → `sales/<id>/cancel/`); `BranchReceipts` wires it, `BranchDashboard`'s
 post-sale receipt does not. Company side: `/{role}/accounts/receipts` (`Receipts.jsx`)
-opens `components/ReceiptDetailModal.jsx` — a paper-style popup (zigzag edges,
+lists ALL receipts by default — kind tab starts on "All Receipts" and
+the branch filter on "All branches" (no `useBranchPick` pre-pin on this
+page; `branch_scope_ids` still scope-limits BRANCH_* roles server-side).
+A live search box debounces 250ms into `?q=` — matched server-side
+against receipt-number digits, client name/phone, serving employee,
+branch, kind, total and payment M-Pesa codes (the code match uses
+`Exists()` — a join would corrupt the `paid` annotation on summary
+rows). It opens `components/ReceiptDetailModal.jsx` — a paper-style popup (zigzag edges,
 status stamp, barcode footer, `#pos-receipt` print CSS) that fetches
 `GET /api/receipts/<id>/` (staff JWT), records payments via
 `POST /api/receipts/<id>/` and cancels via `POST /api/receipts/<id>/cancel/`.
@@ -567,12 +630,19 @@ first-page frame past the strip, and `_draw_footer` centres the company
 name.
 `_themed_doc` (BaseDocTemplate + two PageTemplates, `chrome=` off for
 the signed requisition whose canvas draws it all) wires this up; stories
-start with `NextPageTemplate("later")`. `_meta_strip` renders rounded
+start with `NextPageTemplate("later")`. `compact=True` (threaded through
+`_frames_and_chrome`) swaps the dark masthead for
+`_draw_masthead_compact` — a thin accent bar + one light band carrying
+monogram/title left and the company letterhead right — used by the
+daily report to save page-1 space and ink. `_meta_strip` renders rounded
 KPI stat cards, `_report_table` the themed data table (deep header,
 Paragraph headers so long labels wrap), `_section_heading` the accent-
-bar section titles. To add a report: pick a theme key (or add one to
-`THEMES`) and call `_generate_report(..., theme)`; the daily report
-passes its theme through `section()`/`_report_table` calls.
+bar section titles; `_meta_strip`/`_section_heading`/`_list_table` all
+take `compact=` for tighter type + padding. To add a report: pick a
+theme key (or add one to `THEMES`) and call `_generate_report(...,
+theme)`; the daily report builds its own `section()` helper over
+`_list_table` — empty sections fold into a trailing "No activity
+recorded this day: …" line instead of heading + note.
 
 `lib/pdf.js` (`openPdf`/`downloadPdf`/`printPdf`/`sharePdf`, all on
 `apiBlob`) backs the Open/Share/Download/Print buttons on `PdfReport`
@@ -611,16 +681,27 @@ Till: `TillSession` (branch FK nullable, `floats` JSON `{MODE: amount}`,
 `opening_float` property = total, `expected_amounts` + `closing_counts`
 JSON captured at close, `variance` property = counted − expected,
 `is_open`, opened/closed by+at — one open session per branch incl.
-NULL/general) and
+NULL/general, enforced at the DB level by `open_branch_key`: a unique
+nullable column set to `branch_id or 0` while `is_open` and NULL when
+closed — maintained in `TillSession.save()` (appended to
+`update_fields` automatically), populated for existing open tills by
+migration `0019`; a concurrent second open hits the unique index and
+`TillSessionOpenSerializer.create()` turns the IntegrityError into the
+same `branch` validation error the `validate()` pre-check raises) and
 `TillDrawing` (kind BANKING/OWNER_DRAWING, `mode`, `splits` JSON
 `{MODE: amount}` spreading the drawing across channels — empty on
 unsplit rows, `amount`, `transaction_cost`, `cost_mode` = channel the
 fee left; `total_deducted` = amount + cost, `channel_amounts` =
 per-channel totals incl. the fee — the banking row in till/report
 money flow iterates it, so a split drawing shows one transaction per
-channel). The `DrawingModal` Channel select offers "Multiple
-channels" → per-channel amount grid (must total the amount; when a
-transaction cost is set a "Charge fee to" select picks its channel). Endpoints:
+channel; `received_by` — migration `0020` — is the required name of
+who physically received the withdrawal, surfaced on the banking
+list/report/PDF and as the DRAWING transaction `ref`). The
+`DrawingModal` always shows the per-channel amount grid for every
+activated channel (total must equal the amount — at least one channel
+> 0; when a transaction cost is set and several channels are enabled a
+"Charge fee to" select picks its channel) plus a required "Received
+by" name input. Endpoints:
 `GET|POST /api/till/sessions/` (`?branch=`, `?open=1`; list rows carry
 `opening_variance` = the session's opening float minus the previous
 same-branch till's closing balance — counted amounts when recorded,
@@ -631,6 +712,17 @@ session when the open float doesn't match the last close),
 `{found, closed_at, closing_balance, variance}` for the most recent
 closed till — the open modal's starting-variance check,
 `POST /api/till/sessions/<id>/close/` (optional `{counts:{MODE: amt}}`),
+`POST /api/till/sessions/<id>/edit/` — till edits: `{floats, note,
+variance_reason}` on an open till; closed tills additionally take
+`{closing_counts}` and require `code` = a DIFFERENT approved user's
+6-digit code (self-code rejected). Open tills may only be edited by
+`opened_by` (or staff); floats edits on closed tills shift
+`expected_amounts` by the per-channel delta so variance stays honest.
+Every save writes a `TillSessionEdit` (migration `0018`) — session FK
+(`edits`), `edited_by`, `verified_by` (null for open-till self-edits),
+`changes` = `[{field, channel?, from, to}]` — exposed nested on
+`TillSessionSerializer` (which also exposes `opened_by` for the
+frontend's opener check),
 `GET|POST /api/till/drawings/`,
 `GET /api/till/sessions/<id>/` — session detail: its money-flow `rows`
 (`_session_flow()` helper — opening_float / sales [payments on receipts
@@ -640,6 +732,22 @@ expected), `info` (no-money issued values: sales_all [SALE+CREDIT+GIFT],
 credits_sold, pending_receipts [outstanding], gifts), plus a
 chronological `transactions` list (type/ref/detail/mode/signed amount),
 plus `opening_variance` vs the previous same-branch close.
+`lists.collected_credits` / `lists.collected_pending` rows carry the
+full provenance: `ref`, `client`, `sale_created_at`, `sold_by`
+(served_by), `sold_till`, `cleared_by` (payment.created_by),
+`cleared_till` — till tags are `{id, by, at}` resolved through
+`_covering_till()` (first session to close after the event; floating
+activity belongs to the next till). Issued-receipt rows
+(`lists.pending` / `lists.credits`) carry `sold_by` + `collections`
+— every payment ever recorded against the receipt
+(`{amount, mode, created_at, by, till}`) so a till can see which of
+its receipts were cleared later and under whose till. On the session
+page the issued-receipt sections ("Pending receipts (this till's)" /
+"Credit receipts (this till's)") highlight collections tagged to a
+different till in amber and total them in a footer ("Collected under
+this till" / "Collected under other tills" / "Still owed"); the
+"Collected here for other tills (...)" sections show a "Money in —
+collected under this till" total.
 
 **Floating receipts**: a session's coverage window starts where the
 previous till for the same branch closed (`_session_window_start()`) —
@@ -649,6 +757,31 @@ So receipts/payments/expenses/etc. recorded while no till was open stay
 remains floating). Transactions pre-dating `opened_at` carry
 `carried: true`; the detail response includes `window_start`; the
 session-open response includes `carried_receipts` (count absorbed).
+
+**Daily target**: `TillSession.target` (nullable Decimal, migration
+`branches/0021`) — the sales amount the till is expected to issue that
+day. Set optionally at open (`TillSessionOpenSerializer.target`, the
+"Daily sales target" field in `TillOpenModal`); every later change goes
+through `POST /till/sessions/<id>/edit/` and ALWAYS needs a second
+employee's `code` who has `can_edit_till` (open or closed — a
+target-only payload is also the one edit a non-opener may make on an
+open till). Audited as `{"field": "target"}` `TillSessionEdit` rows.
+Attainment is measured on `info.sales_issued` (issued SALE+CREDIT
+receipt value — gifts/quotations excluded) and follows the session
+page's date filter; the `AccountsTillSession` "Daily target" card shows
+amount/percent + progress bar and opens `TillTargetModal` (amount +
+authorising code) for `can_edit_till` users. The till list
+(`AccountsTill`) shows the target per session. The daily report sums
+the day's till targets per branch into `target` and splits each
+branch's target evenly across the employees who sold under it —
+`employees[]` gain `target_share` / `target_pct` (null when no target);
+`AccountsReportDetail` adds Target share / % of target columns + an
+attained-% footer, and `build_daily_report_pdf` prints the target +
+attained % in Money flow, `target …` in till-session meta, and
+`share …% of target` per employee. Tests: `branches/test_till_target.py`.
+The live POS widget polls `GET /api/branches/<id>/target/` (branch-token
+auth — see the branch-token endpoints list above); tests:
+`branches/test_branch_target.py`.
 
 Daily reports: `GET /api/reports/daily/` lists every date with activity
 (incl. till/payment/cancel-only days); `GET /api/reports/daily/<YYYY-MM-DD>/`
@@ -682,25 +815,55 @@ branch-scoped via `branch_scope_ids()` where the data has a branch FK.
 Credits reuse `GET /api/receipts/?kind=CREDIT` (grouped by client
 frontend-side).
 
-Frontend: `/{role}/accounts` is a hub — "Daily Reports" →
-`/{role}/accounts/reports` → `/{role}/accounts/reports/:date` (money-flow
-matrix + itemized sections). "Till" → `/{role}/accounts/till`
-(`AccountsTill` — sessions table: branch/opened/closed/employee/
+Frontend: `/{role}/accounts` is a hub — "Till/Reports" →
+`/{role}/accounts/till` (`AccountsTill` — two tabs: "Till sessions"
+and "Daily reports", switched via `?tab=reports`; the reports tab
+embeds `components/ReportsList.jsx`, the shared day list also used by
+the standalone `/{role}/accounts/reports` page, kept as a thin
+`AccountsReports` wrapper) → `/{role}/accounts/reports/:date` (money-flow
+matrix + itemized sections). The till tab shows the sessions table:
+branch/opened/closed/employee/
 variance/status; clicking a row goes to `/{role}/accounts/till/<id>`
 (`AccountsTillSession`: session's money flow + counted/variance rows +
 transactions). "Open new till" → `TillOpenModal` (per-channel floats; when a previous
 close exists for the branch it live-shows the starting variance and
 blocks submit behind a confirm step — proceed/go-back + optional
-variance reason saved on the session). The sessions table shows the
+variance reason saved on the session; it also fetches
+`/till/sessions/?open=1` on open and replaces the form with an
+"already open" notice — who/when — when the picked branch, or the
+general till, already has one). The sessions table shows the
 per-row `opening_variance` column, and `AccountsTillSession` shows the
 opening variance + reason in its header meta.
 "Close till" → `TillCloseModal` (per-channel counted amounts prefilled
 with expected → variance). On a successful close the modal stays open on
 a success step (recorded variance + a "Print daily report" button that
 `printPdf`s `/api/reports/daily/<closed-day>/pdf/` scoped to the till's
-branch); closed sessions also get a persistent "Print report" header
-button on `AccountsTillSession` targeting the same endpoint for the
-`closed_at` day. The entry modals (`ExpenseModal` /
+branch). The `AccountsTillSession` header's Open/Share/Download/Print
+buttons no longer hit the daily-report endpoint — they deep-link to the
+**till-session report view** `/{role}/accounts/till/:id/report`
+(`AccountsTillSessionReport`), a printable page that reuses the page's
+own components so the output is identical to what the user saw
+(letterhead from `pos-defaults` `company`, honours the page's active
+`?from`/`?to` filter, forced light theme while mounted, responsive on
+any device). `?act=print|pdf|share` auto-runs an action once data loads
+(the param is then stripped). Print uses `window.print()` —
+`.till-report` gets the named `@page till-report` (A4, 11mm/9mm margins)
++ `print-color-adjust: exact`; Download/Share rasterize the DOM into a
+real A4 .pdf via `lib/reportPdf.js` (`buildDocPdf` — same
+html-to-image + jsPDF receipt-print chunk; `[data-pdf-section]` blocks
+paginate whole, oversized ones slice at ink-free rows). The shared view
+pieces (SectionCard/ListSection/TillSessionTitle/TillSessionBody, fmt
+helpers, MONEY_IN/OUT, INFO_ROWS) live in
+`components/TillSession.jsx`. Editing: an "Edit till" header button opens
+`TillEditModal` — shown to `opened_by` while the till is open (floats /
+note / variance reason) and to everyone once closed (adds counted-amount
+fields + a verifying employee's 6-digit code). Edited tills show an
+amber "EDITED" pill (`FileDiff` icon) next to the status badge on both
+the sessions table and the session header — clicking it opens
+`TillEditsModal`, which lists every edit's editor, verifier and
+per-field from → to diff. The daily report's "Till sessions opened"
+section offers the same per-row Edit link (fetches the session detail
+for `modes`) and EDITED pill. The entry modals (`ExpenseModal` /
 `PrepaymentModal` / `DrawingModal`) are reachable ONLY from the till
 session page sidebar — `tillActionsNav({onExpense, onPrepayment,
 onDrawing, locked})` (`locked` greys + disables them with a lock icon on
@@ -740,6 +903,123 @@ same file holds the shared chart primitives (`Panel`, `ColChart`, `HBar`,
 `Heatmap`, `Empty`, `fmtNum`/`fmtDay`, `RawTable` for raw tabs); charts
 are hand-rolled Tailwind (no chart lib).
 
+## Offline POS
+
+The POS keeps working with no connection — reads fall back to an
+IndexedDB snapshot and sales queue locally, then replay in order when
+the network returns.
+
+**Client side** (`frontend/src/lib/`):
+
+- `offlineDb.js` — tiny promise wrapper over IndexedDB (`ma_offline`
+  db, stores `cache`/`outbox`/`codes`, all keyPath `key`); falls back
+  to an in-memory map when IDB is unavailable.
+- `offline.js` — `cachedGet(key, path, opts)` (live GET → refreshes
+  snapshot; network failure → last snapshot), `cacheRead`/`cacheWrite`,
+  `rememberCode`/`lookupCode` (verified 6-digit codes cached per till so
+  the signature check resolves offline; unknown codes are accepted
+  "unverified" and the server re-checks at sync — payments stay blocked
+  without a verified accountant), `enqueueSale`/`queuedReceipts`/
+  `retrySale`/`discardSale`, `flushOutbox()` (FIFO replay, stops on
+  network err or 401/403, parks server rejections as `failed`),
+  `buildOfflineReceipt` (SaleSerializer-shaped provisional receipt —
+  `OFF-####` per-branch sequence, `pending_sync: true`, no
+  `verification_code`) and `applySaleToItems` (decrements the cached
+  item snapshot so the next offline sale sees consumed stock/serials).
+  `useSyncStatus()` exposes `{online, pending, failed, syncing,
+  syncedAt, syncedCount}` via `useSyncExternalStore`; every outbox
+  mutation also fires the `ma:outbox` window event (BranchReceipts
+  reloads on it). `isNetworkErr(err)` = `err.network || status === 0`;
+  `markOffline()` updates the flag. Flush triggers: `online` event,
+  20 s interval, visibility return, after each enqueue. `api.js`
+  dispatches `ma:net-ok` on every successful fetch → marks online
+  (kept event-based to avoid an import cycle).
+- `components/SyncStatus.jsx` (mounted in `main.jsx`) — always-visible
+  status icon bottom-left: green Wi-Fi badge when online & synced,
+  amber "Offline — N queued", indigo "sync now"/"Syncing…", rose
+  "N failed — retry"; toasts on successful sync.
+- **Offline session restore**: `/auth/me`, `login` and `refreshUser`
+  cache the profile in `localStorage` (`ma_user`, cleared by
+  `tokens.clear()`); a network error on the boot `/auth/me` restores
+  it instead of logging out — the app keeps its role-scoped nav
+  offline and the POS stays reachable. A real 401 still clears
+  everything. Fresh logins still need the server (JWTs are
+  server-issued).
+- **Login page offline affordances** (`Login.jsx`): the Employee tab
+  shows "Continue as {name} ({role})" whenever a session is present
+  (restored or live); when the branch list can't be fetched, the
+  Branch tab lists `offlineBranches()` — tills with a `pos-items:*`
+  IndexedDB snapshot — each navigating to `/branch/<id>` with
+  `{state:{offline:true}}` so the POS boots straight into offline
+  mode. BranchDashboard persists branch info as `pos-branch:<id>` in
+  the cache store for the names (sessionStorage `ma_branch_info_*`
+  dies with the tab).
+- `BranchDashboard`: `session = token ?? (offlineMode ? "offline" :
+  null)` — locked screen offers **Work offline** when cached items
+  exist (`canOffline`); an "offline" session reads items from cache
+  only and never hits the network (a real request would just 401).
+  `complete()` sends `client_ref` on the LIVE POST too (a 15 s
+  `AbortSignal.timeout` covers dead-but-up interfaces) — a timed-out
+  request that still lands server-side dedupes against the queued
+  replay; on `isNetworkErr` the sale is queued, local stock
+  decremented, and the provisional receipt prints normally.
+- `BranchReceipts`: merges queued entries (`OFF-####`, Queued /
+  Sync-failed badge + row-level retry for failures) over the cached or
+  live list; queued rows open their stored provisional receipt (no
+  cancel action — nothing on the server yet). Offline session reads
+  cache + queue directly. Searching a printed `OFF-####` resolves via
+  the `pos-synced:<branch>:<client_ref>` map written at flush —
+  the real receipt row shows a "was OFF-####" tag and opens the
+  cached full receipt (`__local`).
+- `ReceiptModal` prints "*** PENDING SYNC ***" for `sale.pending_sync`;
+  `buildTicket` prints a `* PENDING SYNC - uploads later *` line on
+  thermal.
+- `Receipts.jsx` (staff list) badges `stock_conflict` rows
+  "Review stock" and has an amber **Review stock** filter chip —
+  `GET /api/receipts/?conflict=1` returns only flagged sales.
+- **Cart persistence**: the POS cart lives in sessionStorage
+  (`ma_cart_<branchId>`) — a mid-sale refresh keeps the lines; the
+  items-merge effect reconciles them against fresh data.
+- **Client suggestions offline**: `LiveSuggestInput` takes `onResults`
+  (merges hits into a capped `pos-clients:<id>` rolling cache via
+  `rememberClients`) + `fallback` (offline lookup via `lookupClients`).
+- `navigator.storage.persist()` is requested at boot — the outbox is
+  the only copy of unsynced sales.
+- **Request resilience** (`api.js`): every request carries a 20 s
+  `AbortSignal.timeout` (merged with the caller's signal via
+  `AbortSignal.any`; `timeoutMs` opt overrides) so a hung connection
+  fails fast into cache/queue fallbacks; **GETs retry once** on a
+  network error (mutations never retry blindly — sales dedupe via
+  `client_ref`); the fetch-failure message detects the
+  app-on-LAN-IP-but-API-on-localhost misconfig and says how to fix it
+  (`VITE_API_URL`). While marked offline, a 20 s probe of
+  `GET /branches/login/` (public, cheap) restores `online` + flushes —
+  `online` events are unreliable on captive portals/VPNs.
+
+**Server side**: `Sale` gained `client_ref` (UUID, unique, nullable —
+idempotency key; sent on every POS POST), `synced_at` (upload arrival
+time) and `stock_conflict` (migration `0017`). `SaleCreateSerializer`
+accepts `client_ref` + `offline` + `sold_at`: an existing `client_ref`
+returns the stored sale (idempotent replay, also covers a live request
+that timed out but landed); `offline:true` replays skip
+for-sale/suspended/stock/serial availability checks — the sale already
+happened physically — and instead flag `stock_conflict` when stock
+goes short or serials are already gone (stock is still deducted;
+whatever serials remain are consumed). `sold_at` is only honoured for
+offline replays and is clamped to now — `created_at` on the sale, its
+payments and its stock movements are backdated to it so daily reports,
+till windows and stock reports keep the real timeline.
+`branch_token()` now mints a **24 h** `AccessToken` (was the staff
+1 h default) so a till session + queue survives a trading day and
+overnight outages.
+
+Limits: branch unlock still needs the server (password isn't cached —
+offline mode works because items were cached while online); queued
+sales only flush once the branch signs in on that device again
+(`ma_branch_token_*` lives in sessionStorage); an unverified-offline
+code sale queues fine but a bad code fails at sync → parked `failed`
+with the error on the Receipts row.
+
 ## PWA (installable app)
 
 The app is a PWA: `public/manifest.webmanifest` (name/theme/icons),
@@ -767,14 +1047,24 @@ Bump the `VERSION` const in `sw.js` when changing precached assets.
 ## Running the app
 
 - `start.ps1` (or `start.bat`) boots MariaDB (XAMPP) if needed, runs
-  migrations, then starts Django on :8000 and Vite on :5173.
-- Backend: `backend/venv/Scripts/python.exe manage.py runserver 127.0.0.1:8000 --nothreading`
-  (`--nothreading` is required: `runserver` spawns a thread per TCP
-  connection and Django DB connections are thread-local, so without it
-  every new connection re-opens MySQL — which takes ~3-8s on this host.
-  `CONN_MAX_AGE`/`CONN_HEALTH_CHECKS` in `config/settings.py` keep the
-  single worker's connection alive; `DB_CONN_MAX_AGE` env overrides it.)
-- Frontend: `npm run dev -- --host 127.0.0.1` in `frontend/`
+  migrations, then starts the API on :8000 and Vite on :5173.
+- Backend: `backend/venv/Scripts/python.exe serve.py` — waitress with a
+  thread pool (`BIND_HOST`/`PORT`/`WAITRESS_THREADS` envs, defaults
+  `0.0.0.0:8000` × 8 threads). This REPLACED
+  `runserver --nothreading`: nothreading serialised every request so
+  one slow report blocked all tills, while threaded runserver pays a
+  fresh ~3-8s MySQL handshake per TCP connection (Django connections
+  are thread-local). Waitress threads persist → `CONN_MAX_AGE` keeps
+  each worker's connection warm → concurrent tills get real parallelism
+  at warm-connection speed. `0.0.0.0` bind + Vite `--host` make the app
+  reachable from other LAN devices; `api.js` defaults the API base to
+  `http://<app-host>:8000/api` when `VITE_API_URL` is unset, so tills
+  on the LAN IP hit the right backend automatically. **Waitress does
+  NOT auto-reload** — restart `serve.py` after backend edits or the API
+  keeps serving the old code.
+- Frontend: `npm run dev -- --host` in `frontend/` (`--host` binds
+  0.0.0.0 for LAN tills; `--host 127.0.0.1` for same-machine only)
+- Verify: `npx vite build` in `frontend/`
 - Verify: `npx vite build` in `frontend/`
 
 ## Performance / concurrency notes (Dec 2025 pass)
@@ -790,7 +1080,9 @@ Bump the `VERSION` const in `sw.js` when changing precached assets.
   `branches/0016` + `inventory/0020`.
 - **Receipts list**: `GET /api/receipts/?summary=1` returns slim rows
   (`SaleSummarySerializer`, `paid` annotated — no nested
-  lines/payments/verification code). `?offset=` pages past the 300 cap.
+  lines/payments/verification code). `?offset=` pages past the 300 cap;
+  `?q=` searches receipt details (never join `payments` for it — see
+  the `Exists()` note in `ReceiptListView`).
   `ReceiptDetailModal` refetches `/receipts/<id>/` on open, so rows
   don't need the full payload.
 - **Concurrent POS sales**: `SaleCreateSerializer.create()` locks the
@@ -804,10 +1096,15 @@ Bump the `VERSION` const in `sw.js` when changing precached assets.
   on MySQL. Verified: 15 concurrent sales on stock=10 → 10×201 + 5×400,
   stock ends exactly 0.
 - **Throttling**: `ScopedRateThrottle` via `throttle_scope` on
-  `LoginView`/`SignupView` (`login`/`signup` 10/min),
-  `BranchSignInView`/`BranchLoginView` (`branch_signin` 20/min),
-  `BranchVerifyCodeView` (`verify_code` 60/min). Rates in
+  `LoginView`/`SignupView` (`login`/`signup` 20/10 per min),
+  `BranchSignInView`/`BranchLoginView` (`branch_signin` 60/min),
+  `BranchVerifyCodeView` (`verify_code` 600/min). Rates in
   `REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]`; locmem cache = per-process.
+  Branch-scope idents are per-IP — every till behind the shop's LAN
+  shares one public IP, so budgets cover ALL tills combined (a 429 on
+  verify-code used to mark a code "bad" and block checkout; the POS now
+  treats 429 like a network blip — cached-code fallback, else
+  "unverified", and the sale endpoint still verifies the code anyway).
 - **Gzip**: `GZipMiddleware` is first in MIDDLEWARE — big JSON lists
   (receipts, analytics) compress ~10x.
 - **Migrations must stay portable**: `accounts/0006` converts to MySQL

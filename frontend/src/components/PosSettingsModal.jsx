@@ -1058,7 +1058,7 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved, defa
                   <div className="space-y-2.5">
                     <ToggleRow
                       label="“Add payment” option"
-                      hint="Let the cashier record how the client paid — an accountant's code is still required."
+                      hint="Let the cashier record how the client paid — an authorised employee's code is still required."
                       checked={cfg.cart.show_payment}
                       onChange={() =>
                         setGroup(

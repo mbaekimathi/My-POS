@@ -1,9 +1,22 @@
-import { CheckCircle2, Printer, Vault, X } from "lucide-react";
+import {
+  CheckCircle2,
+  ExternalLink,
+  FileDown,
+  Printer,
+  Share2,
+  Vault,
+  X,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../lib/api";
 import { iso } from "../lib/dateRange";
-import { printPdf } from "../lib/pdf";
+import {
+  downloadPdf,
+  openPdf,
+  printPdf,
+  sharePdf,
+} from "../lib/pdf";
 import { PAYMENT_MODES } from "./DrawingModal";
 import { Button, Card, Input } from "./ui";
 
@@ -25,7 +38,7 @@ export default function TillCloseModal({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
   const [done, setDone] = useState(false);
-  const [printing, setPrinting] = useState(false);
+  const [busy, setBusy] = useState(null);
   const [note, setNote] = useState(null);
   const [reportDay, setReportDay] = useState(null);
   const [closedVariance, setClosedVariance] = useState(null);
@@ -50,7 +63,7 @@ export default function TillCloseModal({
   // reset the success step back to the form.
   useEffect(() => {
     setDone(false);
-    setPrinting(false);
+    setBusy(null);
     setNote(null);
     setReportDay(null);
     setClosedVariance(null);
@@ -104,31 +117,71 @@ export default function TillCloseModal({
   };
 
   // The daily report covers the day the till was closed — today.
-  const printReport = async () => {
+  const reportPath = () => {
+    const day = reportDay ?? iso(new Date());
+    return {
+      path: `/reports/daily/${day}/pdf/${branch ? `?branch=${branch}` : ""}`,
+      file: `daily-report-${day}.pdf`,
+    };
+  };
+
+  const runReport = (key, fn, messages) => async () => {
     setError(null);
     setNote(null);
-    setPrinting(true);
+    setBusy(key);
     try {
-      const day = reportDay ?? iso(new Date());
-      const result = await printPdf(
-        `/reports/daily/${day}/pdf/${branch ? `?branch=${branch}` : ""}`,
-        `daily-report-${day}.pdf`
-      );
-      setNote(
-        result === "printed"
-          ? "Report sent to the printer."
-          : result === "shared"
-            ? "Use the share sheet to print or save the report."
-            : result === "downloaded"
-              ? "Printing isn't available on this browser — the PDF was downloaded instead."
-              : null
-      );
+      const { path, file } = reportPath();
+      const msg = messages[await fn(path, file)];
+      if (msg) setNote(msg);
     } catch (err) {
       setError(err);
     } finally {
-      setPrinting(false);
+      setBusy(null);
     }
   };
+
+  const reportActions = [
+    {
+      key: "open",
+      label: "Open report",
+      icon: ExternalLink,
+      fn: openPdf,
+      messages: {
+        downloaded:
+          "Couldn't open a preview tab — the report was downloaded instead.",
+      },
+    },
+    {
+      key: "share",
+      label: "Share",
+      icon: Share2,
+      fn: sharePdf,
+      messages: {
+        copied: "Report details copied to clipboard.",
+        downloaded:
+          "Sharing isn't available on this browser — the PDF was downloaded instead.",
+      },
+    },
+    {
+      key: "download",
+      label: "Download",
+      icon: FileDown,
+      fn: downloadPdf,
+      messages: { downloaded: "Report downloaded." },
+    },
+    {
+      key: "print",
+      label: "Print",
+      icon: Printer,
+      fn: printPdf,
+      messages: {
+        printed: "Report sent to the printer.",
+        shared: "Use the share sheet to print or save the report.",
+        downloaded:
+          "Printing isn't available on this browser — the PDF was downloaded instead.",
+      },
+    },
+  ];
 
   return createPortal(
     <div className="fixed inset-x-0 top-0 z-50 flex h-dvh items-center justify-center p-4">
@@ -186,13 +239,32 @@ export default function TillCloseModal({
               {note && (
                 <p className="text-center text-xs text-slate-400">{note}</p>
               )}
+              <div className="rounded-xl border border-slate-200/80 p-3.5 dark:border-white/10">
+                <p className="mb-2.5 text-center text-[11px] font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500">
+                  Daily report
+                </p>
+                <div className="grid grid-cols-2 gap-2.5">
+                  {reportActions.map(
+                    ({ key, label, icon: Icon, fn, messages }) => (
+                      <Button
+                        key={key}
+                        variant={
+                          key === "print" ? "primary" : "secondary"
+                        }
+                        size="sm"
+                        loading={busy === key}
+                        onClick={runReport(key, fn, messages)}
+                      >
+                        <Icon className="h-3.5 w-3.5" />
+                        {label}
+                      </Button>
+                    )
+                  )}
+                </div>
+              </div>
               <div className="flex items-center justify-end gap-2.5 pt-1">
                 <Button variant="secondary" onClick={onClose}>
                   Done
-                </Button>
-                <Button onClick={printReport} loading={printing}>
-                  <Printer className="h-4 w-4" />
-                  Print daily report
                 </Button>
               </div>
             </div>

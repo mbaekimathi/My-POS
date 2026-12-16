@@ -51,7 +51,7 @@ export default function Accounts() {
               Accounts
             </h2>
             <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-              Daily reports, expenses and customer prepayments.
+              Till sessions, daily reports, expenses and prepayments.
             </p>
           </div>
         </div>
@@ -77,7 +77,7 @@ export default function Accounts() {
         </div>
 
         <p className="mt-6 text-sm text-slate-500 dark:text-slate-400">
-          Use the sidebar to browse daily reports, receipts or the till.
+          Use the sidebar to browse receipts or the till & reports.
         </p>
       </div>
     </DashboardLayout>

@@ -312,7 +312,9 @@ export default function ReceiptDetailModal({ saleId, onClose, onChanged }) {
           ) : sale ? (
             <>
               {/* ---------- confirm payment ---------- */}
-              {!sale.is_cancelled && payable && balance > 0 && (
+              {!sale.is_cancelled &&
+                payable &&
+                balance > 0 && (
                 <Card className="mb-3 shrink-0 p-4">
                   <h3 className="font-display text-sm font-semibold">
                     Confirm payment

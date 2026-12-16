@@ -104,7 +104,7 @@ $backendListener = Get-PortListener 8000
 $frontendListener = Get-PortListener 5173
 
 $backendIsApp = $backendListener -and
-    ($backendListener.CommandLine -match "manage\.py.*runserver")
+    ($backendListener.CommandLine -match "manage\.py.*runserver|serve\.py|waitress")
 $frontendIsApp = $frontendListener -and
     ($frontendListener.CommandLine -match "vite")
 
@@ -176,9 +176,13 @@ $backend = $null
 $frontend = $null
 
 try {
+    # Waitress thread pool — concurrent tills on the LAN. runserver
+    # --nothreading serialised every request (one report blocked all
+    # devices); threads runserver pays a fresh MySQL handshake per
+    # connection. Waitress threads persist, so DB connections stay warm.
     $backend = Start-Process `
         -FilePath $python `
-        -ArgumentList @("manage.py", "runserver", "127.0.0.1:8000", "--nothreading") `
+        -ArgumentList @("serve.py") `
         -WorkingDirectory $backendDir `
         -NoNewWindow `
         -PassThru
@@ -187,9 +191,11 @@ try {
         throw "Django backend did not start listening on port 8000."
     }
 
+    # --host (0.0.0.0) so tills on other devices can load the app over
+    # the LAN — the frontend auto-points the API at the same hostname.
     $frontend = Start-Process `
         -FilePath "cmd.exe" `
-        -ArgumentList @("/c", "npm run dev -- --host 127.0.0.1") `
+        -ArgumentList @("/c", "npm run dev -- --host") `
         -WorkingDirectory $frontendDir `
         -NoNewWindow `
         -PassThru
