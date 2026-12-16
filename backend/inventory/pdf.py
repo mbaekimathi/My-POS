@@ -117,10 +117,6 @@ KPI = ParagraphStyle(
     "kpi", fontName="Helvetica-Bold", fontSize=11, textColor=INK,
     leading=13,
 )
-KPI_C = ParagraphStyle(
-    "kpi_c", fontName="Helvetica-Bold", fontSize=9.5, textColor=INK,
-    leading=11,
-)
 FOOT = ParagraphStyle(
     "foot", fontName="Helvetica", fontSize=6.8, textColor=SLATE_LIGHT,
     leading=9,
@@ -700,39 +696,56 @@ def _signature_canvas_maker(total_pages, theme, right):
 
 
 def _meta_strip(pairs, theme, compact=False):
-    """One rounded stat card per (label, value) pair — compact mode drops
-    the fills and accent ticks, leaving bare stat columns."""
-    pad = 3.5 if compact else 6
+    """Report header stats. Compact mode is a single dotted stat line —
+    "LABEL value" pairs over one hairline; the default is one rounded
+    stat card per pair."""
+    if compact:
+        sep = f'<font color="{_h(SLATE_LIGHT)}">  ·  </font>'
+        return Table(
+            [
+                [
+                    Paragraph(
+                        sep.join(
+                            f'<font size="6.4" color="{_h(SLATE_LIGHT)}">'
+                            f"{_esc(k)}</font>&nbsp;<b>{_esc(v)}</b>"
+                            for k, v in pairs
+                        ),
+                        BODY,
+                    )
+                ]
+            ],
+            colWidths=[CONTENT_W],
+            style=TableStyle(
+                [
+                    ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                    ("TOPPADDING", (0, 0), (-1, -1), 0),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 2.4),
+                    ("LINEBELOW", (0, 0), (-1, -1), 0.5, theme.line),
+                ]
+            ),
+        )
     style = [
-        ("LEFTPADDING", (0, 0), (-1, -1), 0 if compact else 9),
+        ("LEFTPADDING", (0, 0), (-1, -1), 9),
         ("RIGHTPADDING", (0, 0), (-1, -1), 7),
-        ("TOPPADDING", (0, 0), (-1, 0), pad),
+        ("TOPPADDING", (0, 0), (-1, 0), 6),
         ("BOTTOMPADDING", (0, 0), (-1, 0), 1),
         ("TOPPADDING", (0, 1), (-1, 1), 0.5),
-        ("BOTTOMPADDING", (0, -1), (-1, -1), pad),
+        ("BOTTOMPADDING", (0, -1), (-1, -1), 6),
+        ("BACKGROUND", (0, 0), (-1, -1), theme.light),
+        ("ROUNDEDCORNERS", [4, 4, 4, 4]),
+        ("LINEBEFORE", (0, 0), (0, -1), 2.4, theme.primary),
     ]
-    if compact:
-        style += [
-            ("LINEBELOW", (0, -1), (-1, -1), 0.5, theme.line),
-            ("LINEAFTER", (0, 0), (-2, -1), 0.4, theme.line),
-            ("LEFTPADDING", (1, 0), (-1, -1), 10),
-        ]
-    else:
-        style += [
-            ("BACKGROUND", (0, 0), (-1, -1), theme.light),
-            ("ROUNDEDCORNERS", [4, 4, 4, 4]),
-            ("LINEBEFORE", (0, 0), (0, -1), 2.4, theme.primary),
-        ]
     cards = [
         Table(
             [
                 [
                     Paragraph(
-                        f'<font color="{_h(SLATE_LIGHT if compact else theme.deep)}">{_esc(k)}</font>',
+                        f'<font color="{_h(theme.deep)}">{_esc(k)}</font>',
                         LABEL,
                     )
                 ],
-                [Paragraph(_esc(v), KPI_C if compact else KPI)],
+                [Paragraph(_esc(v), KPI)],
             ],
             colWidths=["*"],
             style=TableStyle(style),
@@ -1299,13 +1312,56 @@ def _num(v):
     return float(v or 0)
 
 
+_SEC_TITLE_C = ParagraphStyle(
+    "sec_title_c", fontName="Helvetica-Bold", fontSize=8.8,
+    textColor=INK, leading=10.6,
+)
+
+
 def _section_heading(title, count, total, theme, compact=False,
                      desc=None):
+    if compact:
+        # One line — bold title, grey "count · desc" tail, total right,
+        # a hairline under the lot. No accent bar, no second caption row.
+        label = f"<b>{_esc(title)}</b>"
+        tail = " · ".join(
+            t
+            for t in (None if count is None else str(count), desc)
+            if t
+        )
+        if tail:
+            label += (
+                f'  <font size="6.6" color="{_h(SLATE_LIGHT)}">'
+                f"{_esc(tail)}</font>"
+            )
+        tbl = Table(
+            [
+                [
+                    Paragraph(label, _SEC_TITLE_C),
+                    Paragraph(
+                        _fmt_num(total) if total is not None else "",
+                        _SECTION_TOTAL_C,
+                    ),
+                ]
+            ],
+            colWidths=[CONTENT_W * 0.74, CONTENT_W * 0.26],
+            style=TableStyle(
+                [
+                    ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                    ("TOPPADDING", (0, 0), (-1, -1), 0),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 1.6),
+                    ("LINEBELOW", (0, 0), (-1, -1), 0.7, theme.line),
+                    ("VALIGN", (0, 0), (-1, -1), "BOTTOM"),
+                ]
+            ),
+        )
+        tbl.keepWithNext = True
+        return tbl
     label = _esc(title)
     if count is not None:
         label += (
-            f'  <font size="{"7" if compact else "8"}" color="#94a3b8">'
-            f"· {count}</font>"
+            f'  <font size="8" color="#94a3b8">· {count}</font>'
         )
     right = _fmt_num(total) if total is not None else ""
     rows = [
@@ -1316,14 +1372,12 @@ def _section_heading(title, count, total, theme, compact=False,
                 ParagraphStyle(
                     "sec_title",
                     fontName="Helvetica-Bold",
-                    fontSize=9 if compact else 10.5,
+                    fontSize=10.5,
                     textColor=theme.deep,
-                    leading=11 if compact else 13,
+                    leading=13,
                 ),
             ),
-            Paragraph(
-                right, _SECTION_TOTAL_C if compact else _SECTION_TOTAL
-            ),
+            Paragraph(right, _SECTION_TOTAL),
         ]
     ]
     if desc:
@@ -1350,8 +1404,7 @@ def _section_heading(title, count, total, theme, compact=False,
                 ("LEFTPADDING", (1, 0), (1, 0), 7),
                 ("RIGHTPADDING", (0, 0), (-1, -1), 0),
                 ("TOPPADDING", (0, 0), (-1, -1), 0),
-                ("BOTTOMPADDING", (0, -1), (-1, -1),
-                 2.4 if compact else 4),
+                ("BOTTOMPADDING", (0, -1), (-1, -1), 4),
                 ("LINEBELOW", (0, -1), (-1, -1), 0.5, theme.line),
                 ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
             ]
@@ -1362,8 +1415,8 @@ def _section_heading(title, count, total, theme, compact=False,
 
 
 def _part_label(text, theme):
-    """Part divider — a ruled band naming the group of sections that
-    follows, so the report's shape is obvious at a glance."""
+    """Part divider — a small caps label over a single rule, naming the
+    group of sections that follows."""
     tbl = Table(
         [
             [
@@ -1372,9 +1425,9 @@ def _part_label(text, theme):
                     ParagraphStyle(
                         "part",
                         fontName="Helvetica-Bold",
-                        fontSize=7.8,
+                        fontSize=7.2,
                         textColor=theme.primary,
-                        leading=9.5,
+                        leading=9,
                     ),
                 )
             ]
@@ -1384,10 +1437,9 @@ def _part_label(text, theme):
             [
                 ("LEFTPADDING", (0, 0), (-1, -1), 0),
                 ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-                ("TOPPADDING", (0, 0), (-1, -1), 1.6),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 1.8),
-                ("LINEABOVE", (0, 0), (-1, 0), 0.9, theme.primary),
-                ("LINEBELOW", (0, 0), (-1, -1), 0.4, theme.line),
+                ("TOPPADDING", (0, 0), (-1, -1), 1.4),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 1.2),
+                ("LINEABOVE", (0, 0), (-1, 0), 0.8, theme.primary),
             ]
         ),
     )
@@ -1401,22 +1453,28 @@ def _empty_note(title):
     )
 
 
+_LI_BODY = ParagraphStyle(
+    "li_body", fontName="Helvetica", fontSize=8.3, textColor=SLATE,
+    leading=10.6,
+)
 _LI_AMOUNT = ParagraphStyle(
-    "li_amt", fontName="Helvetica-Bold", fontSize=9.5, textColor=INK,
-    leading=12, alignment=2,
+    "li_amt", fontName="Helvetica-Bold", fontSize=9, textColor=INK,
+    leading=10.6, alignment=2,
 )
 
 
 def _li_para(title_html, meta_html=None):
-    """One list entry's left cell: bold title, optional small grey
-    meta sub-line."""
+    """One list entry's left cell — bold title with the small grey meta
+    tail on the SAME line, so most rows take a single line. A row only
+    grows taller when the tail wraps (or carries its own <br/> for
+    genuinely multi-line rows)."""
     html = f"<b>{title_html}</b>"
     if meta_html:
         html += (
-            f'<br/><font size="6.6" color="{_h(SLATE_LIGHT)}">'
+            f'  <font size="6.6" color="{_h(SLATE_LIGHT)}">'
             f"{meta_html}</font>"
         )
-    return Paragraph(html, BODY)
+    return Paragraph(html, _LI_BODY)
 
 
 def _amt_para(text, color=None):
@@ -1431,12 +1489,12 @@ def _list_table(items, theme, footer=None, compact=False):
     """Compact list-format table: title/meta on the left, amount on the
     right, hairline separators — no header band, no zebra. `footer` is
     an optional (left, right) highlighted total row."""
-    row_pad = 1.7 if compact else 2.6
+    row_pad = 1.3 if compact else 2.6
     data = [list(pair) for pair in items]
     if footer:
         left, right = footer
         if isinstance(left, str):
-            left = Paragraph(f"<b>{_esc(left)}</b>", BODY)
+            left = Paragraph(f"<b>{_esc(left)}</b>", _LI_BODY)
         data.append([left, right])
     tbl = Table(data, colWidths=[CONTENT_W * 0.78, CONTENT_W * 0.22])
     style = [
@@ -1456,11 +1514,52 @@ def _list_table(items, theme, footer=None, compact=False):
         style += [
             ("BACKGROUND", (0, r), (-1, r), theme.light),
             ("LINEABOVE", (0, r), (-1, r), 0.9, theme.primary),
-            ("TOPPADDING", (0, r), (-1, r), 2.8 if compact else 3.4),
-            ("BOTTOMPADDING", (0, r), (-1, r), 2.8 if compact else 3.4),
+            ("TOPPADDING", (0, r), (-1, r), 2.2 if compact else 3.4),
+            ("BOTTOMPADDING", (0, r), (-1, r), 2.2 if compact else 3.4),
         ]
     tbl.setStyle(TableStyle(style))
     return tbl
+
+
+def _signoff_row():
+    """PREPARED BY / VERIFIED BY / DATE signature strip — the finance
+    reports share the one compact sign-off row."""
+    cap = ParagraphStyle(
+        "sig_cap", fontName="Helvetica-Bold", fontSize=6.5,
+        textColor=INK, leading=9,
+    )
+    return KeepTogether(
+        Table(
+            [
+                [
+                    Paragraph("PREPARED BY", cap),
+                    "",
+                    Paragraph("VERIFIED BY", cap),
+                    "",
+                    Paragraph("DATE", cap),
+                ],
+                ["", "", "", "", ""],
+            ],
+            colWidths=[
+                CONTENT_W * 0.36, CONTENT_W * 0.06,
+                CONTENT_W * 0.36, CONTENT_W * 0.06,
+                CONTENT_W * 0.16,
+            ],
+            rowHeights=[None, 5 * mm],
+            style=TableStyle(
+                [
+                    ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                    ("TOPPADDING", (0, 0), (-1, -1), 0),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+                    ("LINEBELOW", (0, 1), (0, 1), 0.6, INK),
+                    ("LINEBELOW", (2, 1), (2, 1), 0.6, INK),
+                    ("LINEBELOW", (4, 1), (4, 1), 0.6, INK),
+                    ("VALIGN", (0, 1), (-1, 1), "BOTTOM"),
+                ]
+            ),
+        )
+    )
 
 
 # Monochrome palette for the daily report — plain ink on paper: black
@@ -1513,7 +1612,7 @@ def build_daily_report_pdf(report, branch_name=None):
             theme,
             compact=True,
         ),
-        Spacer(1, 2.2 * mm),
+        Spacer(1, 1.6 * mm),
     ]
     skipped = []  # section titles with no rows — summarised at the end
 
@@ -1616,7 +1715,7 @@ def build_daily_report_pdf(report, branch_name=None):
             ),
         )
     )
-    story.append(Spacer(1, 2.5 * mm))
+    story.append(Spacer(1, 1.8 * mm))
 
     def part(text, *lists):
         # A group label only earns its place when at least one section
@@ -1624,7 +1723,7 @@ def build_daily_report_pdf(report, branch_name=None):
         if not any(lists):
             return
         story.append(_part_label(text, theme))
-        story.append(Spacer(1, 1.2 * mm))
+        story.append(Spacer(1, 1 * mm))
 
     sec_no = [0]
 
@@ -1649,7 +1748,7 @@ def build_daily_report_pdf(report, branch_name=None):
         story.append(
             _list_table(items, theme, compact=True, footer=footer)
         )
-        story.append(Spacer(1, 2.2 * mm))
+        story.append(Spacer(1, 1.6 * mm))
 
     part(
         "Till & sales",
@@ -2002,45 +2101,8 @@ def build_daily_report_pdf(report, branch_name=None):
 
     # Sign-off — a day sheet that gets printed should carry the
     # preparation/verification trail, in a single compact row.
-    story.append(Spacer(1, 2.5 * mm))
-    sig_caption = ParagraphStyle(
-        "sig_caption", fontName="Helvetica-Bold", fontSize=6.5,
-        textColor=INK, leading=9,
-    )
-    story.append(
-        KeepTogether(
-            Table(
-                [
-                    [
-                        Paragraph("PREPARED BY", sig_caption),
-                        "",
-                        Paragraph("VERIFIED BY", sig_caption),
-                        "",
-                        Paragraph("DATE", sig_caption),
-                    ],
-                    ["", "", "", "", ""],
-                ],
-                colWidths=[
-                    CONTENT_W * 0.36, CONTENT_W * 0.06,
-                    CONTENT_W * 0.36, CONTENT_W * 0.06,
-                    CONTENT_W * 0.16,
-                ],
-                rowHeights=[None, 5.5 * mm],
-                style=TableStyle(
-                    [
-                        ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-                        ("TOPPADDING", (0, 0), (-1, -1), 0),
-                        ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
-                        ("LINEBELOW", (0, 1), (0, 1), 0.6, INK),
-                        ("LINEBELOW", (2, 1), (2, 1), 0.6, INK),
-                        ("LINEBELOW", (4, 1), (4, 1), 0.6, INK),
-                        ("VALIGN", (0, 1), (-1, 1), "BOTTOM"),
-                    ]
-                ),
-            )
-        )
-    )
+    story.append(Spacer(1, 2 * mm))
+    story.append(_signoff_row())
 
     buf = io.BytesIO()
     _themed_doc(
@@ -2187,7 +2249,7 @@ def build_till_session_pdf(report, stock_rows=None, range_label=None):
         )
     story = [
         _list_table(facts, theme, compact=True),
-        Spacer(1, 1.4 * mm),
+        Spacer(1, 1.2 * mm),
     ]
 
     # ---- Money flow ----------------------------------------------------
@@ -2233,7 +2295,7 @@ def build_till_session_pdf(report, stock_rows=None, range_label=None):
             ),
         )
     )
-    story.append(Spacer(1, 1.4 * mm))
+    story.append(Spacer(1, 1.2 * mm))
 
     # ---- Reconciliation: owed, counted, issued, target ------------------
     pending_owed = _num(info.get("pending_receipts"))
@@ -2384,7 +2446,7 @@ def build_till_session_pdf(report, stock_rows=None, range_label=None):
         )
     )
     story.append(_list_table(recon_items, theme, compact=True))
-    story.append(Spacer(1, 1.4 * mm))
+    story.append(Spacer(1, 1.2 * mm))
 
     # ---- Itemized sections ----------------------------------------------
     skipped = []
@@ -2402,7 +2464,7 @@ def build_till_session_pdf(report, stock_rows=None, range_label=None):
             heading.keepWithNext = False
         story.append(heading)
         story.append(_list_table(items, theme, compact=True, footer=footer))
-        story.append(Spacer(1, 1.4 * mm))
+        story.append(Spacer(1, 1.2 * mm))
 
     def till_where(till):
         if not till:
@@ -2650,19 +2712,13 @@ def build_till_session_pdf(report, stock_rows=None, range_label=None):
         stock_list = [
             li(
                 _esc(r["name"]),
-                "<br/>".join(
-                    [
-                        meta(
-                            f"{r.get('category') or 'Uncategorized'} · "
-                            f"{r.get('unit_of_measure') or ''}",
-                        ),
-                        meta(
-                            f"opening {_fmt_num(r.get('opening'))}",
-                            f"requested {_fmt_num(r.get('requested'))}",
-                            f"purchases {_fmt_num(r.get('stocked_in'))}",
-                            f"used {_fmt_num(used_qty(r))}",
-                        ),
-                    ]
+                meta(
+                    f"{r.get('category') or 'Uncategorized'} · "
+                    f"{r.get('unit_of_measure') or ''}",
+                    f"opening {_fmt_num(r.get('opening'))}",
+                    f"requested {_fmt_num(r.get('requested'))}",
+                    f"purchases {_fmt_num(r.get('stocked_in'))}",
+                    f"used {_fmt_num(used_qty(r))}",
                 ),
                 _fmt_num(r.get("closing")),
             )
@@ -2707,45 +2763,8 @@ def build_till_session_pdf(report, stock_rows=None, range_label=None):
         )
 
     # ---- Sign-off -------------------------------------------------------------
-    story.append(Spacer(1, 2.5 * mm))
-    sig_caption = ParagraphStyle(
-        "sig_caption", fontName="Helvetica-Bold", fontSize=6.5,
-        textColor=INK, leading=9,
-    )
-    story.append(
-        KeepTogether(
-            Table(
-                [
-                    [
-                        Paragraph("PREPARED BY", sig_caption),
-                        "",
-                        Paragraph("VERIFIED BY", sig_caption),
-                        "",
-                        Paragraph("DATE", sig_caption),
-                    ],
-                    ["", "", "", "", ""],
-                ],
-                colWidths=[
-                    CONTENT_W * 0.36, CONTENT_W * 0.06,
-                    CONTENT_W * 0.36, CONTENT_W * 0.06,
-                    CONTENT_W * 0.16,
-                ],
-                rowHeights=[None, 5.5 * mm],
-                style=TableStyle(
-                    [
-                        ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-                        ("TOPPADDING", (0, 0), (-1, -1), 0),
-                        ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
-                        ("LINEBELOW", (0, 1), (0, 1), 0.6, INK),
-                        ("LINEBELOW", (2, 1), (2, 1), 0.6, INK),
-                        ("LINEBELOW", (4, 1), (4, 1), 0.6, INK),
-                        ("VALIGN", (0, 1), (-1, 1), "BOTTOM"),
-                    ]
-                ),
-            )
-        )
-    )
+    story.append(Spacer(1, 2 * mm))
+    story.append(_signoff_row())
 
     branch_name = session.get("branch_name") or "GENERAL"
     buf = io.BytesIO()

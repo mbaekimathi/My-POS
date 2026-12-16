@@ -4,6 +4,7 @@ import {
   HandCoins,
   Loader2,
   Pencil,
+  Printer,
   ReceiptText,
   ShieldCheck,
   UsersRound,
@@ -55,6 +56,15 @@ const PERMISSIONS = [
     hint: "Can authorise receipt cancellations — at the POS with their 6-digit code and in Accounts. Cancelling restores stock and records collected payments as returns.",
     on: (n) => `${n} can now void receipts.`,
     off: (n) => `${n} can no longer void receipts.`,
+  },
+  {
+    key: "can_reprint_receipts",
+    icon: Printer,
+    tone: "bg-sky-50 text-sky-500 dark:bg-sky-500/10 dark:text-sky-400",
+    label: "Reprint receipts",
+    hint: "Their 6-digit code may authorise reprints from the branch receipts page. First prints at the POS are unaffected.",
+    on: (n) => `${n} can now reprint receipts.`,
+    off: (n) => `${n} can no longer reprint receipts.`,
   },
 ];
 

@@ -509,7 +509,7 @@ export function printReceiptHtml() {
     const p = el.style.padding;
     const h = el.style.height;
     el.style.width = `${paper}mm`;
-    el.style.padding = paper === 58 ? "3mm 2mm" : "4mm 3mm";
+    el.style.padding = paper === 58 ? "2mm 2mm" : "2mm 3mm";
     // max-content defeats any flex/grid stretch so scrollHeight is the
     // true content height — the slip ends where the writing ends.
     el.style.height = "max-content";
@@ -523,15 +523,15 @@ export function printReceiptHtml() {
     const zoomVals = zoomed.map((n) => n.style.zoom);
     zoomed.forEach((n) => (n.style.zoom = "1"));
     const copies = el.querySelectorAll(":scope > .receipt-copy");
-    // +4mm safety tail; the container's vertical padding lands on the
-    // first (padding-top) and last (padding-bottom) pages only.
-    const pad = paper === 58 ? 3 : 4;
+    // +2mm safety tail; the container's vertical padding (2mm) lands on
+    // the first (padding-top) and last (padding-bottom) pages only.
+    const pad = 2;
     // Never declare a page shorter than it is wide — a short copy
     // (e.g. a one-item staff slip) would be a landscape page box and
     // the driver/viewer rotates the slip sideways. Clamp to portrait
     // like the PDF path does; the driver still cuts at page end.
     const mm = (px, extra = 0) =>
-      Math.max((px * 25.4) / 96 + 4 + extra, paper).toFixed(1);
+      Math.max((px * 25.4) / 96 + 2 + extra, paper).toFixed(1);
     let tag = document.getElementById("receipt-page-style");
     if (!tag) {
       tag = document.createElement("style");

@@ -56,6 +56,10 @@ class User(AbstractUser):
         default=False,
         help_text="May edit till sessions (floats, notes, counted amounts).",
     )
+    can_reprint_receipts = models.BooleanField(
+        default=False,
+        help_text="May authorise receipt reprints at the POS.",
+    )
 
     USERNAME_FIELD = "login_code"
     REQUIRED_FIELDS = ["email", "first_name", "last_name"]

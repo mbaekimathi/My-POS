@@ -94,7 +94,7 @@ export async function buildReceiptPdf(el) {
     overflow: el.style.overflow,
   };
   el.style.width = `${paper}mm`;
-  el.style.padding = paper === 58 ? "3mm 2mm" : "4mm 3mm";
+  el.style.padding = paper === 58 ? "2mm 2mm" : "2mm 3mm";
   el.style.height = "max-content";
   el.style.maxHeight = "none";
   el.style.overflow = "visible";
@@ -117,7 +117,7 @@ export async function buildReceiptPdf(el) {
       const hMm = dims[i][1] / PX_PER_MM;
       // Loose copies sit centred on the paper with a small margin; the
       // whole-receipt raster already carries the receipt's own padding.
-      const margin = wholeReceipt ? 0 : 2;
+      const margin = wholeReceipt ? 0 : 1;
       const pageW = wholeReceipt ? wMm : paper;
       // Keep the image inside the printer's printable area — drivers on
       // 80mm rolls typically print ~72mm and 58mm rolls ~48mm, and the

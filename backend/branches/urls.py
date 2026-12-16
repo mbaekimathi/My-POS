@@ -9,6 +9,7 @@ from .views import (
     BranchLoginView,
     BranchSaleCancelView,
     BranchSaleDetailView,
+    BranchSaleReprintView,
     BranchSalesView,
     BranchSettingsView,
     BranchSignInView,
@@ -195,6 +196,11 @@ urlpatterns = [
         "branches/<int:pk>/sales/<int:sale_pk>/cancel/",
         BranchSaleCancelView.as_view(),
         name="branch_sale_cancel",
+    ),
+    path(
+        "branches/<int:pk>/sales/<int:sale_pk>/reprint/",
+        BranchSaleReprintView.as_view(),
+        name="branch_sale_reprint",
     ),
     path(
         "branches/<int:pk>/target/",

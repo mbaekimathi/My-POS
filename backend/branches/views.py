@@ -743,6 +743,26 @@ class BranchSaleCancelView(BranchScopedView):
         )
 
 
+class BranchSaleReprintView(BranchScopedView):
+    """Authorise a receipt reprint — the 6-digit code must belong to a
+    user allowed to reprint receipts. The print itself stays
+    client-side; this only gates it and returns the authorising user's
+    name."""
+
+    def post(self, request, pk, sale_pk):
+        branch = self.get_branch()
+        user = user_from_code(request.data.get("code"))
+        if not user.can_reprint_receipts:
+            raise PermissionDenied(
+                f"{user.full_name} is not allowed to reprint receipts."
+            )
+        if not receipt_queryset().filter(
+            pk=sale_pk, branch=branch
+        ).exists():
+            raise Http404
+        return Response({"name": user.full_name})
+
+
 class ClientListView(APIView):
     """Staff-side client suggestions (expenses, prepayments, reports).
 

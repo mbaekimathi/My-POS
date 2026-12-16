@@ -79,7 +79,7 @@ class UserSerializer(serializers.ModelSerializer):
             "id", "login_code", "first_name", "last_name", "full_name",
             "email", "phone", "profile_photo", "status", "role", "branches",
             "can_void_receipts", "can_record_payments", "can_edit_till",
-            "date_joined",
+            "can_reprint_receipts", "date_joined",
         ]
 
     def get_profile_photo(self, obj):
@@ -103,7 +103,7 @@ class AdminUserUpdateSerializer(serializers.ModelSerializer):
         fields = [
             "first_name", "last_name", "email", "phone", "login_code",
             "status", "role", "branch_ids", "can_void_receipts",
-            "can_record_payments", "can_edit_till",
+            "can_record_payments", "can_edit_till", "can_reprint_receipts",
         ]
 
     def validate_role(self, value):

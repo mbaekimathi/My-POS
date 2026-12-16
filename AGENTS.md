@@ -95,12 +95,13 @@ the expense/prepayment/drawing/till-open modals (which also hide
 "General (no branch)" for `BRANCH_*` roles — `assert_branch_write`
 rejects null branches for them).
 
-### Per-user permissions (void / payments / till edits)
+### Per-user permissions (void / payments / till edits / reprints)
 
-Three per-user flags (all `accounts/0008`; `can_void_receipts` is from
-`0007`), exposed on `UserSerializer` + writable via
-`AdminUserUpdateSerializer` — only toggled-on users may do the action,
-regardless of role:
+Four per-user flags (`can_void_receipts` is from `0007`,
+`can_record_payments` + `can_edit_till` from `0008`,
+`can_reprint_receipts` from `0009`), exposed on `UserSerializer` +
+writable via `AdminUserUpdateSerializer` — only toggled-on users may do
+the action, regardless of role:
 
 - `can_void_receipts` — `ReceiptCancelView`
   (`POST /api/receipts/<id>/cancel/`) 403s when
@@ -124,11 +125,21 @@ regardless of role:
   (`POST /api/till/sessions/<id>/edit/`) 403s without it (the closed-till
   second-employee-code rule still applies on top). Seeded for every
   accounts-section role.
+- `can_reprint_receipts` — `BranchSaleReprintView`
+  (`POST /api/branches/<id>/sales/<sale_id>/reprint/`, branch token)
+  verifies the authorising 6-digit code then 403s without the flag; it
+  only gates the client-side reprint (returns `{name}` — the print
+  itself happens in the browser). Seeded for ADMIN / IT_SUPPORT /
+  COMPANY_MANAGER / COMPANY_ACCOUNTANT / BRANCH_MANAGER /
+  BRANCH_ACCOUNTANT. `ReceiptModal` takes `printEndpoint`/`printToken`
+  props — when set, the print button opens a `CodePromptModal` that
+  POSTs the code there first (used by `BranchReceipts` for reprints;
+  queued/offline receipts skip the gate — no server to verify against).
 
 Frontend: `/{role}/hr-management` has a **Permissions** link →
 `hr-management/permissions` lists employees →
 `hr-management/permissions/:userId` is the per-employee portal with the
-three toggles (editable only by ADMIN/IT_SUPPORT; the detail page
+four toggles (editable only by ADMIN/IT_SUPPORT; the detail page
 resolves the employee from `/api/admin/users/` since the detail GET is
 admin-only). `ReceiptDetailModal` always shows the Confirm-payment
 card on unpaid payable receipts (any accounts user may confirm a
@@ -641,7 +652,14 @@ daily report to save page-1 space and ink. `_meta_strip` renders rounded
 KPI stat cards, `_report_table` the themed data table (deep header,
 Paragraph headers so long labels wrap), `_section_heading` the accent-
 bar section titles; `_meta_strip`/`_section_heading`/`_list_table` all
-take `compact=` for tighter type + padding. To add a report: pick a
+take `compact=` — the compact forms are deliberately minimal:
+`_meta_strip` becomes one dotted "LABEL value" stat line over a
+hairline, `_section_heading` a single line (bold title + grey
+"count · desc" tail, total right, hairline under), `_li_para` puts the
+grey meta tail on the SAME line as the bold title (rows only grow a
+second line when the tail wraps or carries its own `<br/>`), and
+`_signoff_row()` is the shared PREPARED/VERIFIED/DATE signature strip
+used by both finance reports. To add a report: pick a
 theme key (or add one to `THEMES`) and call `_generate_report(...,
 theme)`; the daily report builds its own `section()` helper over
 `_list_table` — empty sections fold into a trailing "No activity

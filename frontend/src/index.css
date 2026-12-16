@@ -290,7 +290,7 @@ input[type="number"] {
     width: 80mm;
     max-width: 80mm;
     margin: 0 auto !important;
-    padding: 4mm 3mm !important;
+    padding: 2mm 3mm !important;
     max-height: none !important;
     overflow: visible !important;
     border-radius: 0 !important;
@@ -304,7 +304,7 @@ input[type="number"] {
     page: receipt-58;
     width: 58mm;
     max-width: 58mm;
-    padding: 3mm 2mm !important;
+    padding: 2mm 2mm !important;
   }
 
   /* zoom (the staff copy's 0.8 shrink) is ignored by print

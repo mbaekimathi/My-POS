@@ -289,7 +289,7 @@ export function ReceiptCopies({
   return copies.map((copy, i) => (
     <div key={copy} className="receipt-copy">
       {i > 0 && (
-        <div className="my-3 border-t-2 border-dashed border-slate-400" />
+        <div className="my-1.5 border-t-2 border-dashed border-slate-400" />
       )}
       <ReceiptCopy
         sale={sale}
@@ -316,16 +316,25 @@ export default function ReceiptModal({
   cancelToken,
   settings,
   onPrint = null,
+  printEndpoint = null,
+  printToken,
   payThrough = [],
   paper = "80",
 }) {
   const [confirmCancel, setConfirmCancel] = useState(false);
+  const [authPrint, setAuthPrint] = useState(false);
   const rc = { ...DEFAULT_POS_SETTINGS.receipt, ...(settings ?? {}) };
   const doPrint = onPrint ?? printReceipt;
   const printAndClose = () =>
     Promise.resolve()
       .then(() => doPrint())
       .finally(() => onClose?.());
+  // Reprints are gated server-side — a 6-digit code of a user allowed
+  // to reprint is POSTed to printEndpoint before anything prints.
+  const requestPrint = () => {
+    if (printEndpoint) setAuthPrint(true);
+    else printAndClose();
+  };
 
   // Preload the PDF-print libraries while the receipt is on screen so
   // printing (auto or button) opens the dialog without a chunk-download
@@ -343,6 +352,7 @@ export default function ReceiptModal({
 
   useEffect(() => {
     setConfirmCancel(false);
+    setAuthPrint(false);
   }, [sale?.id]);
 
   if (!sale) return null;
@@ -372,7 +382,7 @@ export default function ReceiptModal({
         </div>
         <div className="mt-3 space-y-2.5">
           <div className="flex gap-2.5">
-            <Button className="flex-1" onClick={printAndClose}>
+            <Button className="flex-1" onClick={requestPrint}>
               <Printer className="h-4 w-4" />
               {printLabel}
             </Button>
@@ -392,6 +402,19 @@ export default function ReceiptModal({
           )}
         </div>
       </div>
+      <CodePromptModal
+        open={authPrint}
+        title="Authorise reprint"
+        hint={`Reprinting ${sale.receipt_no} needs the 6-digit code of an employee allowed to reprint receipts.`}
+        endpoint={printEndpoint}
+        token={printToken}
+        submitLabel="Authorise & reprint"
+        onClose={() => setAuthPrint(false)}
+        onDone={() => {
+          setAuthPrint(false);
+          printAndClose();
+        }}
+      />
       <CodePromptModal
         open={confirmCancel}
         title="Cancel receipt"

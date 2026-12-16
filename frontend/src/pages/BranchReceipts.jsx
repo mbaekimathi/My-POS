@@ -680,6 +680,15 @@ export default function BranchReceipts() {
           reprinted
           autoPrint={false}
           onPrint={() => printTicket(viewing)}
+          printEndpoint={
+            viewing.__queued ||
+            viewing.__local ||
+            viewing.pending_sync ||
+            session === "offline"
+              ? undefined
+              : `/branches/${branchId}/sales/${viewing.id}/reprint/`
+          }
+          printToken={session === "offline" ? undefined : session}
           printLabel="Reprint"
           closeLabel="Close"
           onCancelled={
