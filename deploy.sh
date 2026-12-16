@@ -25,7 +25,10 @@ else
 fi
 
 echo "==> Updating frontend docroot..."
-unzip -o frontend/dist.zip -d "$HOME/raya-hotel.baunilawgroup.com"
+# The subdomain's cPanel docroot has a doubled path (it was created with
+# the relative path "home3/baunilaw/..." which resolves under $HOME).
+DOCROOT="${DOCROOT:-$HOME/home3/baunilaw/raya-hotel.baunilawgroup.com}"
+unzip -o frontend/dist.zip -d "$DOCROOT"
 
 echo "==> Restarting backend (Passenger)..."
 mkdir -p tmp
