@@ -17,15 +17,16 @@ import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { api, roleBase } from "../lib/api";
 import { iso } from "../lib/dateRange";
-import { downloadPdf, printPdf, sharePdf } from "../lib/pdf";
+import { downloadPdf, sharePdf } from "../lib/pdf";
 import { posSettingsOf } from "../lib/posSettings";
 
 // Till-session report preview — the same components the session page
-// uses, so what is on screen matches the data behind the PDF. Print /
-// Share / Download all fetch the server-side reportlab PDF
-// (`/till/sessions/<id>/pdf/`), which is real text in the same compact
-// list format as the daily report. Always rendered light;
-// `?act=print|pdf|share` runs an action as soon as the data is ready.
+// uses, so what is on screen is the printout. Print goes through
+// window.print() on the .till-report DOM (@page till-report +
+// @media print rules in index.css); Share / Download fetch the
+// server-side reportlab PDF (`/till/sessions/<id>/pdf/`). Always
+// rendered light; `?act=print|pdf|share` runs an action as soon as
+// the data is ready.
 export default function AccountsTillSessionReport() {
   const { user } = useAuth();
   const toast = useToast();
@@ -146,26 +147,13 @@ export default function AccountsTillSessionReport() {
     }
   };
 
-  const onPrint = async () => {
-    setBusy("print");
-    try {
-      const result = await printPdf(pdfPath(), filename);
-      if (result === "printed") {
-        toast.success("Report sent to the printer.");
-      } else if (result === "shared") {
-        toast.success(
-          "Use the share sheet to print or save the report."
-        );
-      } else if (result === "downloaded") {
-        toast.success(
-          "Printing isn't available on this browser — the PDF was downloaded instead."
-        );
-      }
-    } catch (err) {
-      toast.error(err.message);
-    } finally {
-      setBusy(null);
-    }
+  // Print = the browser prints this page's .till-report DOM directly
+  // (window.print + @page till-report / @media print rules in
+  // index.css) — the on-screen rows and columns are the printout.
+  // Download/Share still use the server-side reportlab PDF.
+  const onPrint = () => {
+    if (!data) return;
+    window.print();
   };
 
   // One-tap actions linked from the session page (`?act=`). Cleared
@@ -210,12 +198,7 @@ export default function AccountsTillSessionReport() {
           <p className="ml-1 mr-auto hidden font-display text-sm font-bold sm:block">
             Till session report
           </p>
-          <Button
-            variant="secondary"
-            size="sm"
-            loading={busy === "print"}
-            onClick={onPrint}
-          >
+          <Button variant="secondary" size="sm" onClick={onPrint}>
             <Printer className="h-3.5 w-3.5" />
             Print
           </Button>

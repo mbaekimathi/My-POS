@@ -290,7 +290,11 @@ input[type="number"] {
     width: 80mm;
     max-width: 80mm;
     margin: 0 auto !important;
-    padding: 2mm 3mm !important;
+    /* Side padding keeps content inside the real printable area —
+       ~72mm on 80mm rolls, ~48mm on 58mm — whether the driver's
+       printable strip is left-justified or centred (same safe box
+       receiptPdf.js rasters into: 4–72mm / 4–48mm). */
+    padding: 2mm 8mm 2mm 4mm !important;
     max-height: none !important;
     overflow: visible !important;
     border-radius: 0 !important;
@@ -304,7 +308,7 @@ input[type="number"] {
     page: receipt-58;
     width: 58mm;
     max-width: 58mm;
-    padding: 2mm 2mm !important;
+    padding: 2mm 10mm 2mm 4mm !important;
   }
 
   /* zoom (the staff copy's 0.8 shrink) is ignored by print
@@ -335,5 +339,15 @@ input[type="number"] {
   }
   .till-report thead {
     display: table-header-group;
+  }
+  /* Scroll containers and card wrappers must not clip rows that flow
+     across printed pages. */
+  .till-report .overflow-x-auto,
+  .till-report .overflow-hidden {
+    overflow: visible !important;
+  }
+  /* Keep each section title attached to the rows that follow it. */
+  .till-report div:has(> h3) {
+    break-after: avoid;
   }
 }

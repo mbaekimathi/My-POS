@@ -94,7 +94,11 @@ export async function buildReceiptPdf(el) {
     overflow: el.style.overflow,
   };
   el.style.width = `${paper}mm`;
-  el.style.padding = paper === 58 ? "2mm 2mm" : "2mm 3mm";
+  // Same safe-area padding as the @media print rules — the rasterized
+  // copy ends up ~68mm/~44mm wide, matching the imgW cap below so it
+  // lands on the page at ~1:1 scale.
+  el.style.padding =
+    paper === 58 ? "2mm 10mm 2mm 4mm" : "2mm 8mm 2mm 4mm";
   el.style.height = "max-content";
   el.style.maxHeight = "none";
   el.style.overflow = "visible";

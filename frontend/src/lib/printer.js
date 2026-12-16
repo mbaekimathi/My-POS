@@ -509,7 +509,11 @@ export function printReceiptHtml() {
     const p = el.style.padding;
     const h = el.style.height;
     el.style.width = `${paper}mm`;
-    el.style.padding = paper === 58 ? "2mm 2mm" : "2mm 3mm";
+    // Must match the @media print padding in index.css so the
+    // measured heights match the printed layout — content lands in
+    // the 4–72mm / 4–48mm printable safe area of the roll.
+    el.style.padding =
+      paper === 58 ? "2mm 10mm 2mm 4mm" : "2mm 8mm 2mm 4mm";
     // max-content defeats any flex/grid stretch so scrollHeight is the
     // true content height — the slip ends where the writing ends.
     el.style.height = "max-content";
