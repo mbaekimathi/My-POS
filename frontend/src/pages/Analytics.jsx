@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import DashboardLayout from "../components/DashboardLayout";
+import PageHero from "../components/PageHero";
 import { useAuth } from "../context/AuthContext";
 import { analyticsNav } from "../lib/analyticsNav";
 import { roleBase } from "../lib/api";
@@ -62,21 +63,15 @@ export default function Analytics() {
   return (
     <DashboardLayout nav={nav} title="Analytics">
       <div className="mx-auto max-w-4xl">
-        <div className="mb-6 flex items-start gap-3.5">
-          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/25">
-            <ChartColumn className="h-5.5 w-5.5" />
-          </span>
-          <div>
-            <h2 className="font-display text-xl font-bold sm:text-2xl">
-              Analytics
-            </h2>
-            <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-              {selfOnly
-                ? "Your personal sales performance — receipts you've served."
-                : "Sales, revenue, items, employees and trading-time performance across the business."}
-            </p>
-          </div>
-        </div>
+        <PageHero
+          icon={ChartColumn}
+          title="Analytics"
+          sub={
+            selfOnly
+              ? "Your personal sales performance — receipts you've served."
+              : "Sales, revenue, items, employees and trading-time performance across the business."
+          }
+        />
 
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {SECTIONS.map((s) => (

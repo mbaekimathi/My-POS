@@ -4,6 +4,7 @@ import CodePromptModal from "../components/CodePromptModal";
 import DashboardLayout from "../components/DashboardLayout";
 import DateFilter from "../components/DateFilter";
 import { iso, useDateRange, withRange } from "../lib/dateRange";
+import PageHero from "../components/PageHero";
 import { Badge, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
@@ -117,20 +118,13 @@ export default function ProductionStockIn() {
   return (
     <DashboardLayout nav={nav} title="Product Stock In">
       <div className="mx-auto max-w-6xl">
-        <div className="mb-5 flex items-start gap-3.5">
-          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-600 to-teal-600 text-white shadow-md shadow-emerald-600/25">
-            <PackagePlus className="h-5.5 w-5.5" />
-          </span>
-          <div>
-            <h2 className="font-display text-xl font-bold sm:text-2xl">
-              Product Stock In
-            </h2>
-            <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-              Stock in the portions you have produced — enter quantities, then
-              sign with your 6-digit code to add them to counter stock.
-            </p>
-          </div>
-        </div>
+        <PageHero
+          icon={PackagePlus}
+          tone="emerald"
+          title="Product Stock In"
+          sub="Stock in the portions you have produced — enter quantities, then sign with your 6-digit code to add them to counter stock."
+          className="mb-5"
+        />
 
         <div className="grid items-start gap-5 lg:grid-cols-[1fr_20rem] xl:grid-cols-[1fr_22rem]">
           <Card className="overflow-hidden">

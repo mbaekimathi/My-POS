@@ -15,6 +15,7 @@ import CodePromptModal from "../components/CodePromptModal";
 import DashboardLayout from "../components/DashboardLayout";
 import DateFilter from "../components/DateFilter";
 import { useDateRange, withRange } from "../lib/dateRange";
+import PageHero from "../components/PageHero";
 import RequisitionModal from "../components/RequisitionModal";
 import { Badge, Button, Card, ErrorState, Spinner } from "../components/ui";
 import { useToast } from "../context/ToastContext";
@@ -367,20 +368,11 @@ export default function Requisitions() {
 
   const renderList = () => (
     <div className="mx-auto max-w-4xl">
-      <div className="mb-6 flex items-start gap-3.5">
-        <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/25">
-          <ClipboardList className="h-5.5 w-5.5" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <h2 className="font-display text-xl font-bold sm:text-2xl">
-            Requisitions
-          </h2>
-          <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-            Signed item requests — click a requisition to view, edit, share,
-            download or print it.
-          </p>
-        </div>
-      </div>
+      <PageHero
+        icon={ClipboardList}
+        title="Requisitions"
+        sub="Signed item requests — click a requisition to view, edit, share, download or print it."
+      />
 
       <DateFilter onChange={onRange} className="mb-4" />
 

@@ -11,6 +11,7 @@ import { useCallback, useEffect, useState } from "react";
 import DashboardLayout from "../components/DashboardLayout";
 import DateFilter from "../components/DateFilter";
 import { useDateRange, withRange } from "../lib/dateRange";
+import PageHero from "../components/PageHero";
 import { Badge, Button, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
@@ -146,19 +147,11 @@ export default function RequisitionsReport() {
   return (
     <DashboardLayout nav={nav} title="Requisitions Report">
       <div className="mx-auto max-w-5xl">
-        <div className="mb-6 flex flex-wrap items-start gap-3.5">
-          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/25">
-            <FileText className="h-5.5 w-5.5" />
-          </span>
-          <div className="min-w-0 flex-1">
-            <h2 className="font-display text-xl font-bold sm:text-2xl">
-              Requisitions Report
-            </h2>
-            <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-              All store requisitions — click one to open its signed PDF.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
+        <PageHero
+          icon={FileText}
+          title="Requisitions Report"
+          sub="All store requisitions — click one to open its signed PDF."
+        >
             <Button
               size="sm"
               loading={busy === "report-open"}
@@ -213,8 +206,7 @@ export default function RequisitionsReport() {
               <Printer className="h-3.5 w-3.5" />
               Print
             </Button>
-          </div>
-        </div>
+        </PageHero>
 
         <DateFilter onChange={onRange} className="mb-4" />
 

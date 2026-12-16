@@ -11,6 +11,7 @@ import { Fragment, useCallback, useEffect, useState } from "react";
 import DashboardLayout from "../components/DashboardLayout";
 import DateFilter from "../components/DateFilter";
 import { EMPTY_RANGE, iso, useDateRange } from "../lib/dateRange";
+import PageHero from "../components/PageHero";
 import { Button, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
@@ -191,20 +192,9 @@ export default function PdfReport({
   );
 
   const heading = (
-    <div className="mb-6 flex flex-wrap items-start gap-3.5">
-      <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/25">
-        <Icon className="h-5.5 w-5.5" />
-      </span>
-      <div className="min-w-0 flex-1">
-        <h2 className="font-display text-xl font-bold sm:text-2xl">
-          {title}
-        </h2>
-        <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-          {blurb}
-        </p>
-      </div>
+    <PageHero icon={Icon} title={title} sub={blurb}>
       {listEndpoint && actions}
-    </div>
+    </PageHero>
   );
 
   if (!listEndpoint) {

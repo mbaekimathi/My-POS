@@ -4,6 +4,7 @@ import { useNavigate } from "react-router-dom";
 import DashboardLayout from "../components/DashboardLayout";
 import DateFilter from "../components/DateFilter";
 import { useDateRange, withRange } from "../lib/dateRange";
+import PageHero from "../components/PageHero";
 import { Badge, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
@@ -66,18 +67,12 @@ export default function AccountsSuppliers() {
   return (
     <DashboardLayout nav={nav} title="Suppliers">
       <div className="mx-auto max-w-6xl">
-        <div className="mb-6 flex flex-wrap items-start gap-3.5">
-          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-amber-500 to-orange-600 text-white shadow-md shadow-amber-600/25">
-            <Truck className="h-5.5 w-5.5" />
-          </span>
-          <div className="min-w-0 flex-1">
-            <h2 className="font-display text-xl font-bold sm:text-2xl">
-              Suppliers
-            </h2>
-            <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-              Every supplier account — click one to open their portal.
-            </p>
-          </div>
+        <PageHero
+          icon={Truck}
+          tone="amber"
+          title="Suppliers"
+          sub="Every supplier account — click one to open their portal."
+        >
           <div className="relative w-full sm:w-auto">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
@@ -88,7 +83,7 @@ export default function AccountsSuppliers() {
               aria-label="Search suppliers"
             />
           </div>
-        </div>
+        </PageHero>
 
         <DateFilter onChange={onRange} className="mb-6" />
 

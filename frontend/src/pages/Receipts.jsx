@@ -13,6 +13,7 @@ import { useCallback, useEffect, useState } from "react";
 import DashboardLayout from "../components/DashboardLayout";
 import DateFilter from "../components/DateFilter";
 import { useDateRange, withRange } from "../lib/dateRange";
+import PageHero from "../components/PageHero";
 import ReceiptDetailModal from "../components/ReceiptDetailModal";
 import ScanConfirmModal from "../components/ScanConfirmModal";
 import {
@@ -127,18 +128,11 @@ export default function Receipts() {
   return (
     <DashboardLayout nav={nav} title="Receipts">
       <div className="mx-auto max-w-6xl">
-        <div className="mb-6 flex flex-wrap items-start gap-3.5">
-          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/25">
-            <ReceiptText className="h-5.5 w-5.5" />
-          </span>
-          <div className="min-w-0 flex-1">
-            <h2 className="font-display text-xl font-bold sm:text-2xl">
-              Receipts
-            </h2>
-            <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-              Every point-of-sale receipt — click one to confirm its payment.
-            </p>
-          </div>
+        <PageHero
+          icon={ReceiptText}
+          title="Receipts"
+          sub="Every point-of-sale receipt — click one to confirm its payment."
+        >
           <div className="relative w-full sm:w-72">
             <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
@@ -184,7 +178,7 @@ export default function Receipts() {
               </option>
             ))}
           </select>
-        </div>
+        </PageHero>
 
         <div className="mb-4">
           <DateFilter onChange={onRange} />

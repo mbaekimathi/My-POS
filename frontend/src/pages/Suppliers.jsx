@@ -21,6 +21,7 @@ import {
 } from "react";
 import CodePromptModal from "../components/CodePromptModal";
 import DashboardLayout from "../components/DashboardLayout";
+import PageHero from "../components/PageHero";
 import StockSettingsModal from "../components/StockSettingsModal";
 import { Badge, Button, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
@@ -958,18 +959,9 @@ export default function Suppliers({
 
   const renderList = () => (
     <div className="mx-auto max-w-4xl">
-      <div className="mb-6 flex flex-wrap items-start gap-3.5">
-        <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/25">
-          <TitleIcon className="h-5.5 w-5.5" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <h2 className="font-display text-xl font-bold sm:text-2xl">{title}</h2>
-          <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-            {blurb}
-          </p>
-        </div>
+      <PageHero icon={TitleIcon} title={title} sub={blurb}>
         {reportActions}
-      </div>
+      </PageHero>
 
       <Card className="overflow-hidden">
         <div className="flex items-center justify-between border-b border-slate-200/80 px-5 py-4 dark:border-white/5">

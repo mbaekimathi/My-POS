@@ -9,6 +9,7 @@ import {
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import DashboardLayout from "../components/DashboardLayout";
+import PageHero from "../components/PageHero";
 import {
   Avatar,
   Badge,
@@ -75,20 +76,11 @@ export default function HrPermissions() {
   return (
     <DashboardLayout nav={nav} title="Employee Permissions">
       <div className="mx-auto max-w-4xl">
-        <div className="mb-6 flex flex-wrap items-start justify-between gap-3">
-          <div className="flex items-start gap-3.5">
-            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/25">
-              <ShieldCheck className="h-5.5 w-5.5" />
-            </span>
-            <div>
-              <h2 className="font-display text-xl font-bold sm:text-2xl">
-                Employee Permissions
-              </h2>
-              <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-                Pick an employee to manage what they are allowed to do.
-              </p>
-            </div>
-          </div>
+        <PageHero
+          icon={ShieldCheck}
+          title="Employee Permissions"
+          sub="Pick an employee to manage what they are allowed to do."
+        >
           <button
             onClick={load}
             className="rounded-lg p-2 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-white/10"
@@ -96,7 +88,7 @@ export default function HrPermissions() {
           >
             <RefreshCw className="h-4 w-4" />
           </button>
-        </div>
+        </PageHero>
 
         {!users ? (
           <Card>

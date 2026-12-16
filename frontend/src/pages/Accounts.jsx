@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import DashboardLayout from "../components/DashboardLayout";
+import PageHero from "../components/PageHero";
 import { useAuth } from "../context/AuthContext";
 import { accountsNav } from "../lib/accountsNav";
 import { roleBase } from "../lib/api";
@@ -42,19 +43,11 @@ export default function Accounts() {
   return (
     <DashboardLayout nav={nav} title="Accounts">
       <div className="mx-auto max-w-4xl">
-        <div className="mb-6 flex items-start gap-3.5">
-          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/25">
-            <Receipt className="h-5.5 w-5.5" />
-          </span>
-          <div>
-            <h2 className="font-display text-xl font-bold sm:text-2xl">
-              Accounts
-            </h2>
-            <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-              Till sessions, daily reports, expenses and prepayments.
-            </p>
-          </div>
-        </div>
+        <PageHero
+          icon={Receipt}
+          title="Accounts"
+          sub="Till sessions, daily reports, expenses and prepayments."
+        />
 
         <div className="grid gap-4 sm:grid-cols-3">
           {SECTIONS.map((s) => (

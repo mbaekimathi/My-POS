@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import DashboardLayout from "../components/DashboardLayout";
+import PageHero from "../components/PageHero";
 import { Badge, Card, ErrorState, Spinner, StatCard } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
@@ -181,21 +182,12 @@ export default function StockTake({ section = "COUNTER" }) {
   return (
     <DashboardLayout nav={nav} title={`${sectionName} Stock Take`}>
       <div className="mx-auto max-w-5xl">
-        <div className="mb-5 flex items-start gap-3.5">
-          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/25">
-            <ClipboardCheck className="h-5.5 w-5.5" />
-          </span>
-          <div>
-            <h2 className="font-display text-xl font-bold sm:text-2xl">
-              {sectionName} Stock Take
-            </h2>
-            <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-              Enter the physical count for each item — the variance is shown
-              against the system balance. Counts are saved as you go and do not
-              change the system stock.
-            </p>
-          </div>
-        </div>
+        <PageHero
+          icon={ClipboardCheck}
+          title={`${sectionName} Stock Take`}
+          sub="Enter the physical count for each item — the variance is shown against the system balance. Counts are saved as you go and do not change the system stock."
+          className="mb-5"
+        />
 
         <div className="mb-5 grid grid-cols-2 gap-4 sm:grid-cols-3">
           <StatCard

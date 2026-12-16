@@ -14,6 +14,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import DashboardLayout from "../components/DashboardLayout";
+import PageHero from "../components/PageHero";
 import { Badge, Button, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
@@ -414,20 +415,12 @@ export default function ProductionSettings() {
   return (
     <DashboardLayout nav={nav} title="Production Settings">
       <div className="mx-auto max-w-5xl">
-        <div className="mb-6 flex items-start gap-3.5">
-          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-amber-500 to-orange-600 text-white shadow-md shadow-amber-600/25">
-            <Settings2 className="h-5.5 w-5.5" />
-          </span>
-          <div>
-            <h2 className="font-display text-xl font-bold sm:text-2xl">
-              Production Settings
-            </h2>
-            <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-              Link shelf items to the counter items they produce. Changes made
-              on one tab apply to the other automatically.
-            </p>
-          </div>
-        </div>
+        <PageHero
+          icon={Settings2}
+          tone="amber"
+          title="Production Settings"
+          sub="Link shelf items to the counter items they produce. Changes made on one tab apply to the other automatically."
+        />
 
         <div className="mb-5 inline-flex gap-1 rounded-xl border border-slate-200 p-1 dark:border-white/10">
           {TABS.map((t) => (

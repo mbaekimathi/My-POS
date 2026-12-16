@@ -11,6 +11,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import DashboardLayout from "../components/DashboardLayout";
 import EmployeeEditModal from "../components/EmployeeEditModal";
+import PageHero from "../components/PageHero";
 import PendingApprovalsModal from "../components/PendingApprovalsModal";
 import {
   Avatar,
@@ -123,42 +124,30 @@ export default function HrManagement() {
   return (
     <DashboardLayout nav={nav} title="HR Management">
       <div className="mx-auto max-w-6xl">
-        <div className="mb-6 flex flex-wrap items-start justify-between gap-3">
-          <div className="flex items-start gap-3.5">
-            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/25">
-              <UsersRound className="h-5.5 w-5.5" />
-            </span>
-            <div>
-              <h2 className="font-display text-xl font-bold sm:text-2xl">
-                HR Management
-              </h2>
-              <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-                All employees — edit details, roles and branches, or suspend
-                access.
-              </p>
-            </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Link to={`${base}/hr-management/permissions`}>
-              <Button variant="secondary">
-                <ShieldCheck className="h-4 w-4" />
-                Permissions
-              </Button>
-            </Link>
-            {canManage && (
-              <Button
-                variant="secondary"
-                onClick={() => setApprovalsOpen(true)}
-              >
-                <UserCheck className="h-4 w-4" />
-                Pending approvals
-                {pendingCount > 0 && (
-                  <Badge tone="amber">{pendingCount}</Badge>
-                )}
-              </Button>
-            )}
-          </div>
-        </div>
+        <PageHero
+          icon={UsersRound}
+          title="HR Management"
+          sub="All employees — edit details, roles and branches, or suspend access."
+        >
+          <Link to={`${base}/hr-management/permissions`}>
+            <Button variant="secondary">
+              <ShieldCheck className="h-4 w-4" />
+              Permissions
+            </Button>
+          </Link>
+          {canManage && (
+            <Button
+              variant="secondary"
+              onClick={() => setApprovalsOpen(true)}
+            >
+              <UserCheck className="h-4 w-4" />
+              Pending approvals
+              {pendingCount > 0 && (
+                <Badge tone="amber">{pendingCount}</Badge>
+              )}
+            </Button>
+          )}
+        </PageHero>
 
         {!users ? (
           <Card>

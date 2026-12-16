@@ -10,6 +10,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import DashboardLayout from "../components/DashboardLayout";
 import DateFilter from "../components/DateFilter";
 import { iso, useDateRange, withRange } from "../lib/dateRange";
+import PageHero from "../components/PageHero";
 import { Badge, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
@@ -158,20 +159,13 @@ export default function ProductionRequests() {
   return (
     <DashboardLayout nav={nav} title="Request from Store">
       <div className="mx-auto max-w-6xl">
-        <div className="mb-5 flex items-start gap-3.5">
-          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-amber-500 to-orange-600 text-white shadow-md shadow-amber-600/25">
-            <PackageSearch className="h-5.5 w-5.5" />
-          </span>
-          <div>
-            <h2 className="font-display text-xl font-bold sm:text-2xl">
-              Request from Store
-            </h2>
-            <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-              Pick items and quantities — the store is notified and trades the
-              stock out to production once approved.
-            </p>
-          </div>
-        </div>
+        <PageHero
+          icon={PackageSearch}
+          tone="amber"
+          title="Request from Store"
+          sub="Pick items and quantities — the store is notified and trades the stock out to production once approved."
+          className="mb-5"
+        />
 
         <div className="grid items-start gap-5 lg:grid-cols-[1fr_20rem] xl:grid-cols-[1fr_22rem]">
           <Card className="overflow-hidden">

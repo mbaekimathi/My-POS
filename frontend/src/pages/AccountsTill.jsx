@@ -4,6 +4,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import DashboardLayout from "../components/DashboardLayout";
 import DateFilter from "../components/DateFilter";
 import { useDateRange, withRange } from "../lib/dateRange";
+import PageHero from "../components/PageHero";
 import ReportsList from "../components/ReportsList";
 import TillEditsModal from "../components/TillEditsModal";
 import TillOpenModal from "../components/TillOpenModal";
@@ -120,18 +121,11 @@ export default function AccountsTill() {
   return (
     <DashboardLayout nav={nav} title="Till/Reports">
       <div className="mx-auto max-w-6xl">
-        <div className="mb-6 flex flex-wrap items-start gap-3.5">
-          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/25">
-            <Vault className="h-5.5 w-5.5" />
-          </span>
-          <div className="min-w-0 flex-1">
-            <h2 className="font-display text-xl font-bold sm:text-2xl">
-              Till/Reports
-            </h2>
-            <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-              Till sessions and daily reports — click a row to open it.
-            </p>
-          </div>
+        <PageHero
+          icon={Vault}
+          title="Till/Reports"
+          sub="Till sessions and daily reports — click a row to open it."
+        >
           {tab === "till" && (
             <>
               <select
@@ -157,7 +151,7 @@ export default function AccountsTill() {
               </Button>
             </>
           )}
-        </div>
+        </PageHero>
 
         <div className="mb-6 inline-flex flex-wrap rounded-xl bg-slate-100 p-1 dark:bg-white/5">
           {TABS.map(([key, label]) => (

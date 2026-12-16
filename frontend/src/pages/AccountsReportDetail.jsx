@@ -22,6 +22,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import DashboardLayout from "../components/DashboardLayout";
 import { PAYMENT_MODES } from "../components/DrawingModal";
+import PageHero from "../components/PageHero";
 import TillEditModal from "../components/TillEditModal";
 import TillEditsModal from "../components/TillEditsModal";
 import { Badge, Button, Card, ErrorState, Spinner } from "../components/ui";
@@ -515,20 +516,11 @@ export default function AccountsReportDetail() {
   return (
     <DashboardLayout nav={nav} title="Daily Report">
       <div className="mx-auto max-w-6xl">
-        <div className="mb-6 flex flex-wrap items-start gap-3.5">
-          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/25">
-            <CalendarDays className="h-5.5 w-5.5" />
-          </span>
-          <div className="min-w-0 flex-1">
-            <h2 className="font-display text-xl font-bold sm:text-2xl">
-              {fmtD(date)}
-            </h2>
-            <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-              Money flow for the day by channel, with the receipts behind
-              every figure.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
+        <PageHero
+          icon={CalendarDays}
+          title={fmtD(date)}
+          sub="Money flow for the day by channel, with the receipts behind every figure."
+        >
             <Button
               size="sm"
               loading={busy === "open"}
@@ -580,8 +572,7 @@ export default function AccountsReportDetail() {
               <Printer className="h-3.5 w-3.5" />
               Print
             </Button>
-          </div>
-        </div>
+        </PageHero>
 
         {loading ? (
           <div className="flex justify-center py-16">

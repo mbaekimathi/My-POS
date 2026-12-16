@@ -145,78 +145,82 @@ export default function AccountsTillSession() {
   return (
     <DashboardLayout nav={nav} title="Till session">
       <div className="mx-auto max-w-6xl">
-        <div className="mb-6 flex flex-wrap items-center gap-3.5">
+        <div className="mb-6 flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
           <TillSessionTitle
             session={session}
             data={data}
             onEdits={() => setEditsOpen(true)}
           />
-          {session &&
-            user?.can_edit_till &&
-            (session.is_open
-              ? session.opened_by === user?.id
-              : true) && (
+          <div className="flex flex-wrap items-center gap-2">
+            {session &&
+              user?.can_edit_till &&
+              (session.is_open
+                ? session.opened_by === user?.id
+                : true) && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setEditOpen(true)}
+                >
+                  <Pencil className="h-4 w-4" />
+                  Edit till
+                </Button>
+              )}
+            {session?.is_open && (
               <Button
-                variant="secondary"
+                variant="danger"
                 size="sm"
-                onClick={() => setEditOpen(true)}
+                onClick={() => setCloseOpen(true)}
               >
-                <Pencil className="h-4 w-4" />
-                Edit till
+                Close till
               </Button>
             )}
-          {session?.is_open && (
-            <Button
-              variant="danger"
-              size="sm"
-              onClick={() => setCloseOpen(true)}
-            >
-              Close till
-            </Button>
-          )}
-          {session && (
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={openReport()}
-                title="Open the printable report view"
-              >
-                <ExternalLink className="h-3.5 w-3.5" />
-                Open
+            {session && (
+              <>
+                <span className="mx-0.5 hidden h-6 w-px bg-slate-200 sm:block dark:bg-white/10" />
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={openReport()}
+                  title="Open the printable report view"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  Open
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={openReport("share")}
+                >
+                  <Share2 className="h-3.5 w-3.5" />
+                  Share
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={openReport("pdf")}
+                >
+                  <FileDown className="h-3.5 w-3.5" />
+                  Download
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={openReport("print")}
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  Print
+                </Button>
+                <span className="mx-0.5 hidden h-6 w-px bg-slate-200 sm:block dark:bg-white/10" />
+              </>
+            )}
+            <Link to={`${base}/accounts/till`}>
+              <Button variant="secondary" size="sm">
+                <ArrowLeft className="h-4 w-4" />
+                Back to till
               </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={openReport("share")}
-              >
-                <Share2 className="h-3.5 w-3.5" />
-                Share
-              </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={openReport("pdf")}
-              >
-                <FileDown className="h-3.5 w-3.5" />
-                Download
-              </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={openReport("print")}
-              >
-                <Printer className="h-3.5 w-3.5" />
-                Print
-              </Button>
-            </div>
-          )}
-          <Link to={`${base}/accounts/till`}>
-            <Button variant="secondary" size="sm">
-              <ArrowLeft className="h-4 w-4" />
-              Back to till
-            </Button>
-          </Link>
+            </Link>
+          </div>
         </div>
 
         <DateFilter

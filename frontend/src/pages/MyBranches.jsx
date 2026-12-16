@@ -15,6 +15,7 @@ import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import CodeInput from "../components/CodeInput";
 import DashboardLayout from "../components/DashboardLayout";
+import PageHero from "../components/PageHero";
 import {
   Badge,
   Button,
@@ -396,29 +397,23 @@ export default function MyBranches() {
   return (
     <DashboardLayout nav={nav} title="My Branches">
       <div className="mx-auto max-w-6xl space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-start gap-3.5">
-            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/25">
-              <Store className="h-5.5 w-5.5" />
-            </span>
-            <div>
-              <h2 className="font-display text-xl font-bold sm:text-2xl">
-                My Branches
-              </h2>
-              <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-                {canRegister
-                  ? "Register branches and open a branch dashboard to see the counter items on sale."
-                  : "Branches you're allocated to — open one to start selling."}
-              </p>
-            </div>
-          </div>
+        <PageHero
+          icon={Store}
+          title="My Branches"
+          sub={
+            canRegister
+              ? "Register branches and open a branch dashboard to see the counter items on sale."
+              : "Branches you're allocated to — open one to start selling."
+          }
+          className="mb-0"
+        >
           {canRegister && (
             <Button onClick={() => setRegistering(true)}>
               <Plus className="h-4 w-4" />
               Register branch
             </Button>
           )}
-        </div>
+        </PageHero>
 
         <div className="flex items-center justify-between px-1">
           <h3 className="font-display font-semibold">Registered branches</h3>

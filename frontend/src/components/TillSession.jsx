@@ -177,23 +177,38 @@ function ListSection({ title, cols, rows, empty, mob, footer }) {
 /** Session header — icon, branch name, status/edited badges and the
  *  opened/closed/float/coverage meta line. `onEdits` makes the EDITED
  *  badge a button; without it the badge renders as a static label. */
+function MetaBit({ label, children }) {
+  return (
+    <span className="inline-flex items-baseline gap-1.5">
+      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+        {label}
+      </span>
+      <span className="text-slate-600 dark:text-slate-300">{children}</span>
+    </span>
+  );
+}
+
 export function TillSessionTitle({ session, data, onEdits }) {
   const meta = session && (
-    <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-      Opened {fmtDT(session.opened_at)}
-      {session.opened_by_name ? ` · ${session.opened_by_name}` : ""}
-      {session.closed_at &&
-        ` — Closed ${fmtDT(session.closed_at)}${
-          session.closed_by_name ? ` · ${session.closed_by_name}` : ""
-        }`}
-      {" · "}Float: {fmtFloats(session.floats)}
-      {" · "}Covers{" "}
-      {data?.window_start
-        ? `activity since ${fmtDT(data.window_start)}`
-        : "all earlier activity"}
+    <div className="mt-1.5 flex flex-wrap items-baseline gap-x-5 gap-y-1 text-sm text-slate-500 dark:text-slate-400">
+      <MetaBit label="Opened">
+        {fmtDT(session.opened_at)}
+        {session.opened_by_name ? ` · ${session.opened_by_name}` : ""}
+      </MetaBit>
+      {session.closed_at && (
+        <MetaBit label="Closed">
+          {fmtDT(session.closed_at)}
+          {session.closed_by_name ? ` · ${session.closed_by_name}` : ""}
+        </MetaBit>
+      )}
+      <MetaBit label="Float">{fmtFloats(session.floats)}</MetaBit>
+      <MetaBit label="Covers">
+        {data?.window_start
+          ? `activity since ${fmtDT(data.window_start)}`
+          : "all earlier activity"}
+      </MetaBit>
       {data?.opening_variance != null && (
-        <>
-          {" · "}Opening variance{" "}
+        <MetaBit label="Opening variance">
           <span
             className={`font-semibold tabular-nums ${
               Number(data.opening_variance) > 0
@@ -206,10 +221,10 @@ export function TillSessionTitle({ session, data, onEdits }) {
             {Number(data.opening_variance) > 0 ? "+" : ""}
             {fmtNum(data.opening_variance)}
           </span>
-        </>
+          {session.variance_reason ? ` (${session.variance_reason})` : ""}
+        </MetaBit>
       )}
-      {session.variance_reason && ` (${session.variance_reason})`}
-    </p>
+    </div>
   );
   return (
     <>

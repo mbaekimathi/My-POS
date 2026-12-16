@@ -7,6 +7,7 @@ import {
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import DashboardLayout from "../components/DashboardLayout";
+import PageHero from "../components/PageHero";
 import { Badge, Button, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
@@ -201,11 +202,12 @@ export default function ProductionDetail({ section = "SHELF" }) {
   return (
     <DashboardLayout nav={nav} title={title}>
       <div className="mx-auto max-w-5xl">
-        <div className="mb-6 flex items-start gap-3.5">
-          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-amber-500 to-orange-600 text-white shadow-md shadow-amber-600/25">
-            <SectionIcon className="h-5.5 w-5.5" />
-          </span>
-          <div className="min-w-0 flex-1">
+        <PageHero
+          icon={SectionIcon}
+          tone="amber"
+          title={title}
+          badges={item?.is_suspended && <Badge tone="rose">SUSPENDED</Badge>}
+          eyebrow={
             <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">
               <Link
                 to={`${base}/production-management`}
@@ -215,18 +217,14 @@ export default function ProductionDetail({ section = "SHELF" }) {
               </Link>{" "}
               · {isShelf ? "Shelf item" : "Counter item"}
             </p>
-            <h2 className="font-display text-xl font-bold sm:text-2xl">
-              {title}
-            </h2>
-            <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-              {item &&
-                (isShelf
-                  ? `${fmtNum(item.stock_qty)} ${item.unit_of_measure} in stock · ${fmtNum(totalUsage)} ${item.unit_of_measure} used by sold portions`
-                  : `${fmtNum(inStock)} ${item.unit_of_measure} in stock · ${fmtNum(soldToday)} sold today · ${fmtNum(stockedIn)} stocked in`)}
-            </p>
-          </div>
-          {item?.is_suspended && <Badge tone="rose">SUSPENDED</Badge>}
-        </div>
+          }
+          sub={
+            item &&
+            (isShelf
+              ? `${fmtNum(item.stock_qty)} ${item.unit_of_measure} in stock · ${fmtNum(totalUsage)} ${item.unit_of_measure} used by sold portions`
+              : `${fmtNum(inStock)} ${item.unit_of_measure} in stock · ${fmtNum(soldToday)} sold today · ${fmtNum(stockedIn)} stocked in`)
+          }
+        />
 
         {loading ? (
           <Card>

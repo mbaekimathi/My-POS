@@ -1,6 +1,7 @@
 import { CalendarClock, FileCheck2, Settings2, Wand2 } from "lucide-react";
 import { useState } from "react";
 import DashboardLayout from "../components/DashboardLayout";
+import PageHero from "../components/PageHero";
 import { Badge, Card } from "../components/ui";
 
 const STORAGE_KEY = "kra_auto_generation";
@@ -54,19 +55,12 @@ export default function KraSettings() {
     <DashboardLayout nav={[]} title="KRA Settings">
       <div className="mx-auto max-w-3xl space-y-6">
         {/* Page header */}
-        <div className="flex items-center gap-4">
-          <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-lg shadow-indigo-600/25">
-            <Settings2 className="h-6 w-6" />
-          </span>
-          <div className="min-w-0">
-            <h2 className="font-display text-xl font-bold sm:text-2xl">
-              KRA settings
-            </h2>
-            <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-              Control how returns and filings are generated.
-            </p>
-          </div>
-        </div>
+        <PageHero
+          icon={Settings2}
+          title="KRA settings"
+          sub="Control how returns and filings are generated."
+          className="mb-0"
+        />
 
         {/* Automation */}
         <Card className="overflow-hidden">

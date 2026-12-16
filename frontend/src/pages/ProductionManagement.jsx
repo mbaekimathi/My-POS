@@ -11,6 +11,7 @@ import { Link } from "react-router-dom";
 import DashboardLayout from "../components/DashboardLayout";
 import DateFilter from "../components/DateFilter";
 import { iso, useDateRange, withRange } from "../lib/dateRange";
+import PageHero from "../components/PageHero";
 import { Badge, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
@@ -195,20 +196,12 @@ export default function ProductionManagement() {
   return (
     <DashboardLayout nav={nav} title="Production Management">
       <div className="mx-auto max-w-5xl">
-        <div className="mb-6 flex items-start gap-3.5">
-          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-amber-500 to-orange-600 text-white shadow-md shadow-amber-600/25">
-            <Factory className="h-5.5 w-5.5" />
-          </span>
-          <div>
-            <h2 className="font-display text-xl font-bold sm:text-2xl">
-              Production Management
-            </h2>
-            <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-              Counter-item sales drive shelf usage — open an item for its full
-              production breakdown.
-            </p>
-          </div>
-        </div>
+        <PageHero
+          icon={Factory}
+          tone="amber"
+          title="Production Management"
+          sub="Counter-item sales drive shelf usage — open an item for its full production breakdown."
+        />
 
         <div className="mb-5 flex flex-wrap items-center gap-3">
           <div className="inline-flex gap-1 rounded-xl border border-slate-200 p-1 dark:border-white/10">

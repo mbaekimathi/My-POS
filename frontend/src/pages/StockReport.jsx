@@ -11,6 +11,7 @@ import { useCallback, useEffect, useState } from "react";
 import DashboardLayout from "../components/DashboardLayout";
 import DateFilter from "../components/DateFilter";
 import { useDateRange, withRange } from "../lib/dateRange";
+import PageHero from "../components/PageHero";
 import { Badge, Card, ErrorState, Spinner, StatCard } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
@@ -104,19 +105,11 @@ export default function StockReport({ section = "COUNTER" }) {
   return (
     <DashboardLayout nav={nav} title={`${sectionName}-Stock Report`}>
       <div className="mx-auto max-w-7xl">
-        <div className="mb-6 flex items-start gap-3.5">
-          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/25">
-            <ChartColumn className="h-5.5 w-5.5" />
-          </span>
-          <div>
-            <h2 className="font-display text-xl font-bold sm:text-2xl">
-              {sectionName}-Stock Report
-            </h2>
-            <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-              Opening, movement and closing balances for {sectionName.toLowerCase()} items.
-            </p>
-          </div>
-        </div>
+        <PageHero
+          icon={ChartColumn}
+          title={`${sectionName}-Stock Report`}
+          sub={`Opening, movement and closing balances for ${sectionName.toLowerCase()} items.`}
+        />
 
         <DateFilter onChange={onRange} className="mb-6" />
 

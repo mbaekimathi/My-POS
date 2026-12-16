@@ -14,6 +14,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import DashboardLayout from "../components/DashboardLayout";
 import LiveSuggestInput from "../components/LiveSuggestInput";
+import PageHero from "../components/PageHero";
 import StockModal from "../components/StockModal";
 import StockSettingsModal from "../components/StockSettingsModal";
 import { useAuth } from "../context/AuthContext";
@@ -425,21 +426,13 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
   return (
     <DashboardLayout nav={nav} title={`${sectionName} ${theme.label}`}>
       <div className="mx-auto max-w-6xl">
-        <div className="mb-5 flex items-start gap-3.5">
-          <span
-            className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-white shadow-md ${theme.iconBox}`}
-          >
-            <ThemeIcon className="h-5.5 w-5.5" />
-          </span>
-          <div className="min-w-0 flex-1">
-            <h2 className="font-display text-xl font-bold sm:text-2xl">
-              {sectionName} {theme.label}
-            </h2>
-            <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-              {theme.blurb}
-            </p>
-          </div>
-        </div>
+        <PageHero
+          icon={ThemeIcon}
+          tone={theme.iconBox}
+          title={`${sectionName} ${theme.label}`}
+          sub={theme.blurb}
+          className="mb-5"
+        />
 
         {tab === "TRANSFER" ? (
           <Card
