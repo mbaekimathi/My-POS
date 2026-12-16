@@ -334,7 +334,13 @@ drops `@page size` whenever the print dialog's margins aren't
 injection + `window.print()` straight on the live DOM) stays only as
 `printReceipt()`'s last-resort fallback, and both pages call
 `warmReceiptPdfLibs()` on mount so the lazy `receipt-print` chunk is
-already in before the first print. The POS sale fires on the 6th digit (the sale endpoint
+already in before the first print. **`printTicket` must return/await
+the fallback print promise** — the auto-print effect clears `receipt`
+(unmounting the hidden `#pos-receipt`) the moment it settles, so an
+unawaited fallback rasterizes a detached node, falls back to
+`printReceiptHtml` with no element, and `window.print()` prints the
+whole app page; `printReceiptHtml` itself also bails when
+`#pos-receipt` is missing. The POS sale fires on the 6th digit (the sale endpoint
 verifies the code server-side — `verify-code` still runs in parallel
 for the UI); it only waits for verification when a payment is pending
 (accountant check). The slower but fidelity-safer path (`printReceipt`)
