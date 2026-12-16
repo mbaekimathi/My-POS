@@ -610,7 +610,10 @@ with the items and gates each field (`show*`/`required`);
 
 ### PDF reports — share / download / print / open
 
-Every PDF is built by reportlab in `inventory/pdf.py`. Reports share a
+Every PDF is built by reportlab in `inventory/pdf.py` (the till-session
+report included — `build_till_session_pdf`, plain `PLAIN_THEME` list
+format like the daily report, fed by `branches/views.py`'s
+`_till_session_payload`). Reports share a
 theme engine (`THEMES` + `_mk_theme`) — each report family has its own
 colour identity + monogram mark (requisition doc = indigo "RQ",
 requisitions list = violet, purchases = amber/procurement "PU",
@@ -841,19 +844,24 @@ a success step (recorded variance + a "Print daily report" button that
 branch). The `AccountsTillSession` header's Open/Share/Download/Print
 buttons no longer hit the daily-report endpoint — they deep-link to the
 **till-session report view** `/{role}/accounts/till/:id/report`
-(`AccountsTillSessionReport`), a printable page that reuses the page's
-own components so the output is identical to what the user saw
+(`AccountsTillSessionReport`), a preview page that reuses the page's
+own components so the on-screen view matches the data behind the PDF
 (letterhead from `pos-defaults` `company`, honours the page's active
 `?from`/`?to` filter, forced light theme while mounted, responsive on
 any device). `?act=print|pdf|share` auto-runs an action once data loads
-(the param is then stripped). Print uses `window.print()` —
-`.till-report` gets the named `@page till-report` (A4, 11mm/9mm margins)
-+ `print-color-adjust: exact`; Download/Share rasterize the DOM into a
-real A4 .pdf via `lib/reportPdf.js` (`buildDocPdf` — same
-html-to-image + jsPDF receipt-print chunk; `[data-pdf-section]` blocks
-paginate whole, oversized ones slice at ink-free rows). The shared view
-pieces (SectionCard/ListSection/TillSessionTitle/TillSessionBody, fmt
-helpers, MONEY_IN/OUT, INFO_ROWS) live in
+(the param is then stripped). Print/Share/Download all fetch
+`GET /api/till/sessions/<id>/pdf/` (`TillSessionPdfView`, same
+`SectionAccess("accounts")` + `?from`/`?to` + branch scoping as the
+detail view) via `lib/pdf.js` — `build_till_session_pdf()` in
+`inventory/pdf.py` renders the session payload (`_till_session_payload()`
+shared with `TillSessionDetailView`) in the daily report's plain
+list format: meta strip, money-flow/reconciliation blocks, numbered
+itemized sections, shelf stock appended when
+`section_allowed(user, "store")` (reuses `stock_report_rows()`, the
+extracted `StockReportView` core). Earlier versions rasterized the page
+DOM into a screenshot-style PDF — don't bring that back. The shared
+view pieces (SectionCard/ListSection/TillSessionTitle/TillSessionBody,
+fmt helpers, MONEY_IN/OUT, INFO_ROWS) live in
 `components/TillSession.jsx`. Editing: an "Edit till" header button opens
 `TillEditModal` — shown to `opened_by` while the till is open (floats /
 note / variance reason) and to everyone once closed (adds counted-amount

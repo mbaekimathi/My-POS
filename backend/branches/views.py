@@ -43,7 +43,7 @@ from inventory.models import (
     StoreItem,
     Supplier,
 )
-from accounts.permissions import SectionAccess
+from accounts.permissions import SectionAccess, section_allowed
 from accounts.utils import date_range, day_end, day_start, filter_date_range
 from inventory.views import _pdf_response
 from inventory.serializers import (
@@ -2517,6 +2517,58 @@ class TillSessionEditView(APIView):
         return Response(TillSessionSerializer(session).data)
 
 
+def _till_session_payload(request, pk):
+    """The till-session detail payload — shared by the JSON detail view
+    and the PDF report so both tell the same story (branch scope +
+    ?from/?to filter included)."""
+    qs = TillSession.objects.select_related(
+        "branch", "opened_by", "closed_by"
+    ).prefetch_related("edits__edited_by", "edits__verified_by")
+    ids = branch_scope_ids(request.user)
+    if ids is not None:
+        qs = qs.filter(branch_id__in=ids)
+    try:
+        session = qs.get(pk=pk)
+    except TillSession.DoesNotExist:
+        raise Http404
+
+    start, end = date_range(request)
+    rows, _, info, window_start, lists = _session_flow(
+        session,
+        end=day_end(end) if end else None,
+        start=day_start(start) if start else None,
+    )
+    # Channels shown: the branch's enabled payment modes, plus any
+    # mode that already holds money so history is never hidden.
+    enabled = (
+        set(session.branch.payment_modes)
+        if session.branch_id
+        else set(SalePayment.Mode.values)
+    )
+    used = {m for row in rows.values() for m, v in row.items() if v}
+    for src in (
+        session.floats,
+        session.closing_counts,
+        session.expected_amounts,
+    ):
+        used.update(m for m, v in src.items() if v)
+    modes = [m for m in SalePayment.Mode.values if m in enabled | used]
+    prev = _previous_session(session)
+    return {
+        "session": TillSessionSerializer(session).data,
+        "opening_variance": (
+            str(session.opening_float - _closing_balance(prev))
+            if prev
+            else None
+        ),
+        "modes": modes,
+        "rows": rows,
+        "info": info,
+        "lists": lists,
+        "window_start": window_start,
+    }
+
+
 class TillSessionDetailView(APIView):
     """One till session with its full money flow — every transaction
     recorded between opening and closing (or now if still open)."""
@@ -2524,63 +2576,50 @@ class TillSessionDetailView(APIView):
     permission_classes = [SectionAccess("accounts")]
 
     def get(self, request, pk):
-        qs = TillSession.objects.select_related(
-            "branch", "opened_by", "closed_by"
-        ).prefetch_related("edits__edited_by", "edits__verified_by")
-        ids = branch_scope_ids(request.user)
-        if ids is not None:
-            qs = qs.filter(branch_id__in=ids)
-        try:
-            session = qs.get(pk=pk)
-        except TillSession.DoesNotExist:
-            raise Http404
+        return Response(_till_session_payload(request, pk))
 
+
+class TillSessionPdfView(APIView):
+    """The till-session report as a real text PDF — same compact list
+    format as the daily report (the old Download/Share path rasterized
+    the page DOM into an unsearchable screenshot)."""
+
+    permission_classes = [SectionAccess("accounts")]
+
+    def get(self, request, pk):
+        payload = _till_session_payload(request, pk)
         start, end = date_range(request)
-        rows, _, info, window_start, lists = _session_flow(
-            session,
-            end=day_end(end) if end else None,
-            start=day_start(start) if start else None,
+        # Shelf stock mirrors the page's optional section — only roles
+        # that can see the store section get it (same as /stock-report/).
+        stock_rows = None
+        if section_allowed(request.user, "store"):
+            from inventory.views import stock_report_rows
+
+            stock_rows = [
+                r
+                for r in stock_report_rows(start, end)
+                if r["section"] == "SHELF"
+            ]
+        session = payload["session"]
+        day = str(session.get("closed_at") or "")[:10] or str(
+            timezone.localdate()
         )
-        # Channels shown: the branch's enabled payment modes, plus any
-        # mode that already holds money so history is never hidden.
-        enabled = (
-            set(session.branch.payment_modes)
-            if session.branch_id
-            else set(SalePayment.Mode.values)
+        range_label = (
+            "Showing "
+            f"{start.strftime('%d %b %Y') if start else 'the start'} — "
+            f"{end.strftime('%d %b %Y') if end else 'now'}"
+            if start or end
+            else "All activity"
         )
-        used = {
-            m
-            for row in rows.values()
-            for m, v in row.items()
-            if v
-        }
-        for src in (
-            session.floats,
-            session.closing_counts,
-            session.expected_amounts,
-        ):
-            used.update(m for m, v in src.items() if v)
-        modes = [
-            m for m in SalePayment.Mode.values if m in enabled | used
-        ]
-        prev = _previous_session(session)
-        return Response(
-            {
-                "session": TillSessionSerializer(session).data,
-                "opening_variance": (
-                    str(
-                        session.opening_float - _closing_balance(prev)
-                    )
-                    if prev
-                    else None
-                ),
-                "modes": modes,
-                "rows": rows,
-                "info": info,
-                "lists": lists,
-                "window_start": window_start,
-            }
-        )
+
+        def build():
+            from inventory.pdf import build_till_session_pdf
+
+            return build_till_session_pdf(
+                payload, stock_rows=stock_rows, range_label=range_label
+            )
+
+        return _pdf_response(f"till-session-{pk}-{day}.pdf", build)
 
 
 class TillDrawingListCreateView(APIView):

@@ -17,16 +17,14 @@ import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { api, roleBase } from "../lib/api";
 import { iso } from "../lib/dateRange";
+import { downloadPdf, printPdf, sharePdf } from "../lib/pdf";
 import { posSettingsOf } from "../lib/posSettings";
-import {
-  downloadDocPdf,
-  shareDocPdf,
-  warmReportPdfLibs,
-} from "../lib/reportPdf";
 
-// Printable till-session report — the same components the session page
-// uses, so the printout is identical to what the user saw on screen.
-// Always rendered light (paper is white), responsive on any device;
+// Till-session report preview — the same components the session page
+// uses, so what is on screen matches the data behind the PDF. Print /
+// Share / Download all fetch the server-side reportlab PDF
+// (`/till/sessions/<id>/pdf/`), which is real text in the same compact
+// list format as the daily report. Always rendered light;
 // `?act=print|pdf|share` runs an action as soon as the data is ready.
 export default function AccountsTillSessionReport() {
   const { user } = useAuth();
@@ -45,14 +43,11 @@ export default function AccountsTillSessionReport() {
   const [loading, setLoading] = useState(true);
   const [flowView, setFlowView] = useState("expected");
   const [busy, setBusy] = useState(null);
-  const docRef = useRef(null);
   const acted = useRef(false);
 
   // Paper is white — drop dark mode while the report is mounted and
-  // put it back when leaving. Also warm the PDF chunk in the
-  // background so the first Download doesn't stall on it.
+  // put it back when leaving.
   useEffect(() => {
-    warmReportPdfLibs();
     const el = document.documentElement;
     const had = el.classList.contains("dark");
     el.classList.remove("dark");
@@ -97,6 +92,16 @@ export default function AccountsTillSessionReport() {
     : iso(new Date());
   const filename = `till-session-${id}-${day}.pdf`;
   const title = `Till session #${id}`;
+  // The downloadable/printable PDF is generated server-side (reportlab)
+  // — same compact list format as the daily report, with real text
+  // instead of a rasterized screenshot of this page.
+  const pdfPath = () => {
+    const qs = new URLSearchParams();
+    if (from) qs.set("from", from);
+    if (to) qs.set("to", to);
+    const s = qs.toString();
+    return `/till/sessions/${id}/pdf/${s ? `?${s}` : ""}`;
+  };
 
   useEffect(() => {
     const prev = document.title;
@@ -114,7 +119,7 @@ export default function AccountsTillSessionReport() {
   const onDownload = async () => {
     setBusy("pdf");
     try {
-      await downloadDocPdf(docRef.current, filename, title);
+      await downloadPdf(pdfPath(), filename);
       toast.success("Report downloaded.");
     } catch (err) {
       toast.error(err.message);
@@ -126,12 +131,34 @@ export default function AccountsTillSessionReport() {
   const onShare = async () => {
     setBusy("share");
     try {
-      const result = await shareDocPdf(docRef.current, filename, {
-        title,
-      });
+      const result = await sharePdf(pdfPath(), filename, { title });
       if (result === "downloaded") {
         toast.success(
           "Sharing isn't available on this device — the PDF was downloaded instead."
+        );
+      } else if (result === "copied") {
+        toast.success("Report details copied to clipboard.");
+      }
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const onPrint = async () => {
+    setBusy("print");
+    try {
+      const result = await printPdf(pdfPath(), filename);
+      if (result === "printed") {
+        toast.success("Report sent to the printer.");
+      } else if (result === "shared") {
+        toast.success(
+          "Use the share sheet to print or save the report."
+        );
+      } else if (result === "downloaded") {
+        toast.success(
+          "Printing isn't available on this browser — the PDF was downloaded instead."
         );
       }
     } catch (err) {
@@ -150,12 +177,7 @@ export default function AccountsTillSessionReport() {
     next.delete("act");
     setParams(next, { replace: true });
     if (act === "print") {
-      // Hold the dialog until the web fonts land so the printout uses
-      // Inter/Space Grotesk like the page does.
-      Promise.race([
-        document.fonts?.ready ?? Promise.resolve(),
-        new Promise((r) => setTimeout(r, 2000)),
-      ]).then(() => window.print());
+      onPrint();
     } else if (act === "pdf") {
       onDownload();
     } else if (act === "share") {
@@ -191,7 +213,8 @@ export default function AccountsTillSessionReport() {
           <Button
             variant="secondary"
             size="sm"
-            onClick={() => window.print()}
+            loading={busy === "print"}
+            onClick={onPrint}
           >
             <Printer className="h-3.5 w-3.5" />
             Print
@@ -228,15 +251,9 @@ export default function AccountsTillSessionReport() {
         </div>
       ) : data ? (
         <div className="mx-auto max-w-5xl px-3 py-6 sm:px-6 print:max-w-none print:p-0">
-          <div
-            ref={docRef}
-            className="till-report mx-auto w-full max-w-4xl bg-white p-5 shadow-md shadow-slate-900/5 sm:p-8 print:max-w-none print:p-0 print:shadow-none"
-          >
+          <div className="till-report mx-auto w-full max-w-4xl bg-white p-5 shadow-md shadow-slate-900/5 sm:p-8 print:max-w-none print:p-0 print:shadow-none">
             {/* Company letterhead */}
-            <div
-              data-pdf-section
-              className="flex flex-wrap items-end justify-between gap-4 border-b-2 border-slate-900 pb-4"
-            >
+            <div className="flex flex-wrap items-end justify-between gap-4 border-b-2 border-slate-900 pb-4">
               <div>
                 <p className="font-display text-lg font-bold uppercase tracking-wide">
                   {company.name || "MY-ACCOUNTANT"}
@@ -260,10 +277,7 @@ export default function AccountsTillSessionReport() {
             </div>
 
             {/* Session header — identical to the page */}
-            <div
-              data-pdf-section
-              className="mt-6 flex flex-wrap items-center gap-3.5"
-            >
+            <div className="mt-6 flex flex-wrap items-center gap-3.5">
               <TillSessionTitle session={session} data={data} />
             </div>
 
@@ -277,10 +291,7 @@ export default function AccountsTillSessionReport() {
               />
             </div>
 
-            <div
-              data-pdf-section
-              className="mt-6 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3 text-[10px] text-slate-400"
-            >
+            <div className="mt-6 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3 text-[10px] text-slate-400">
               <span>MY-ACCOUNTANT · Till session report</span>
               <span>{rangeLabel}</span>
             </div>

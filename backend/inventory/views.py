@@ -1047,103 +1047,109 @@ class StockMovementPayView(APIView):
         return Response(StockMovementSerializer(moves, many=True).data)
 
 
+def stock_report_rows(start, end):
+    """Per-item stock ledger for a window — the StockReportView payload,
+    also reused by the till-session PDF's shelf section."""
+
+    def grouped(qs):
+        totals = {}
+        for row in qs.values("item_id", "kind").annotate(
+            total=Sum("qty")
+        ):
+            totals.setdefault(row["item_id"], {})[row["kind"]] = row[
+                "total"
+            ]
+        return totals
+
+    movements = StockMovement.objects.all()
+    totals = grouped(filter_date_range(movements, start, end))
+    # Movements after the window — the live stock balance is "now", so
+    # the window's closing balance is worked back from it.
+    after = (
+        grouped(movements.filter(created_at__date__gt=end))
+        if end
+        else {}
+    )
+
+    requested = {
+        row["item_id"]: row["total"]
+        for row in filter_date_range(
+            RequisitionLine.objects.filter(item__isnull=False),
+            start,
+            end,
+            "requisition__created_at",
+        )
+        .values("item_id")
+        .annotate(total=Sum("qty"))
+    }
+
+    items = StoreItem.objects.select_related("category").order_by(
+        "section", "category__name", "name"
+    )
+    zero = Decimal("0")
+    data = []
+    for item in items:
+        m = totals.get(item.id, {})
+        a = after.get(item.id, {})
+        stocked_in = m.get(StockMovement.Kind.STOCK_IN, zero)
+        stocked_out = m.get(StockMovement.Kind.STOCK_OUT, zero)
+        traded_in = zero
+        traded_out = m.get(StockMovement.Kind.TRADE_OUT, zero)
+        transferred_in = zero
+        transferred_out = m.get(StockMovement.Kind.TRANSFER, zero)
+        produced_in = m.get(StockMovement.Kind.PRODUCED, zero)
+        closing = (item.stock_qty or zero) - (
+            a.get(StockMovement.Kind.STOCK_IN, zero)
+            + a.get(StockMovement.Kind.PRODUCED, zero)
+            - a.get(StockMovement.Kind.STOCK_OUT, zero)
+            - a.get(StockMovement.Kind.TRADE_OUT, zero)
+            - a.get(StockMovement.Kind.TRANSFER, zero)
+        )
+        opening = (
+            closing
+            - stocked_in
+            - transferred_in
+            - traded_in
+            - produced_in
+            + stocked_out
+            + transferred_out
+            + traded_out
+        )
+        data.append(
+            {
+                "id": item.id,
+                "name": item.name,
+                "section": item.section,
+                "category": item.category.name,
+                "unit_of_measure": item.unit_of_measure,
+                "is_suspended": item.is_suspended,
+                "track_stock": item.track_stock,
+                "track_serials": item.track_serials,
+                "low_stock_alert": item.low_stock_alert,
+                "low_stock_level": item.low_stock_level,
+                "for_sale": item.for_sale,
+                "min_selling_price": item.min_selling_price,
+                "opening": opening,
+                "requested": requested.get(item.id, zero),
+                "stocked_in": stocked_in,
+                "transferred_in": transferred_in,
+                "traded_in": traded_in,
+                "traded_out": traded_out,
+                "transferred_out": transferred_out,
+                "produced_in": produced_in,
+                "stocked_out": stocked_out,
+                "closing": closing,
+            }
+        )
+    return data
+
+
 class StockReportView(APIView):
     permission_classes = [SectionAccess("store")]
 
     def get(self, request):
         start, end = date_range(request)
-
-        def grouped(qs):
-            totals = {}
-            for row in qs.values("item_id", "kind").annotate(
-                total=Sum("qty")
-            ):
-                totals.setdefault(row["item_id"], {})[row["kind"]] = row[
-                    "total"
-                ]
-            return totals
-
-        movements = StockMovement.objects.all()
-        totals = grouped(filter_date_range(movements, start, end))
-        # Movements after the window — the live stock balance is "now", so
-        # the window's closing balance is worked back from it.
-        after = (
-            grouped(movements.filter(created_at__date__gt=end))
-            if end
-            else {}
-        )
-
-        requested = {
-            row["item_id"]: row["total"]
-            for row in filter_date_range(
-                RequisitionLine.objects.filter(item__isnull=False),
-                start,
-                end,
-                "requisition__created_at",
-            )
-            .values("item_id")
-            .annotate(total=Sum("qty"))
-        }
-
-        items = StoreItem.objects.select_related("category").order_by(
-            "section", "category__name", "name"
-        )
-        zero = Decimal("0")
-        data = []
-        for item in items:
-            m = totals.get(item.id, {})
-            a = after.get(item.id, {})
-            stocked_in = m.get(StockMovement.Kind.STOCK_IN, zero)
-            stocked_out = m.get(StockMovement.Kind.STOCK_OUT, zero)
-            traded_in = zero
-            traded_out = m.get(StockMovement.Kind.TRADE_OUT, zero)
-            transferred_in = zero
-            transferred_out = m.get(StockMovement.Kind.TRANSFER, zero)
-            produced_in = m.get(StockMovement.Kind.PRODUCED, zero)
-            closing = (item.stock_qty or zero) - (
-                a.get(StockMovement.Kind.STOCK_IN, zero)
-                + a.get(StockMovement.Kind.PRODUCED, zero)
-                - a.get(StockMovement.Kind.STOCK_OUT, zero)
-                - a.get(StockMovement.Kind.TRADE_OUT, zero)
-                - a.get(StockMovement.Kind.TRANSFER, zero)
-            )
-            opening = (
-                closing
-                - stocked_in
-                - transferred_in
-                - traded_in
-                - produced_in
-                + stocked_out
-                + transferred_out
-                + traded_out
-            )
-            data.append(
-                {
-                    "id": item.id,
-                    "name": item.name,
-                    "section": item.section,
-                    "category": item.category.name,
-                    "unit_of_measure": item.unit_of_measure,
-                    "is_suspended": item.is_suspended,
-                    "track_stock": item.track_stock,
-                    "track_serials": item.track_serials,
-                    "low_stock_alert": item.low_stock_alert,
-                    "low_stock_level": item.low_stock_level,
-                    "for_sale": item.for_sale,
-                    "min_selling_price": item.min_selling_price,
-                    "opening": opening,
-                    "requested": requested.get(item.id, zero),
-                    "stocked_in": stocked_in,
-                    "transferred_in": transferred_in,
-                    "traded_in": traded_in,
-                    "traded_out": traded_out,
-                    "transferred_out": transferred_out,
-                    "produced_in": produced_in,
-                    "stocked_out": stocked_out,
-                    "closing": closing,
-                }
-            )
-        return Response(data)
+        return Response(stock_report_rows(start, end))
 
 
 class RequisitionListCreateView(generics.ListCreateAPIView):

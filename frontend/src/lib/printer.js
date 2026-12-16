@@ -526,7 +526,12 @@ export function printReceiptHtml() {
     // +4mm safety tail; the container's vertical padding lands on the
     // first (padding-top) and last (padding-bottom) pages only.
     const pad = paper === 58 ? 3 : 4;
-    const mm = (px, extra = 0) => ((px * 25.4) / 96 + 4 + extra).toFixed(1);
+    // Never declare a page shorter than it is wide — a short copy
+    // (e.g. a one-item staff slip) would be a landscape page box and
+    // the driver/viewer rotates the slip sideways. Clamp to portrait
+    // like the PDF path does; the driver still cuts at page end.
+    const mm = (px, extra = 0) =>
+      Math.max((px * 25.4) / 96 + 4 + extra, paper).toFixed(1);
     let tag = document.getElementById("receipt-page-style");
     if (!tag) {
       tag = document.createElement("style");

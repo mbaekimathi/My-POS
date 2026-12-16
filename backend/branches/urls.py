@@ -37,6 +37,7 @@ from .views import (
     TillSessionEditView,
     TillSessionLastView,
     TillSessionListCreateView,
+    TillSessionPdfView,
 )
 
 urlpatterns = [
@@ -124,6 +125,11 @@ urlpatterns = [
         "till/sessions/<int:pk>/edit/",
         TillSessionEditView.as_view(),
         name="till_session_edit",
+    ),
+    path(
+        "till/sessions/<int:pk>/pdf/",
+        TillSessionPdfView.as_view(),
+        name="till_session_pdf",
     ),
     path(
         "till/sessions/<int:pk>/",

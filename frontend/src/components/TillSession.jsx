@@ -56,7 +56,7 @@ const editedBadgeCls =
 
 export function SectionCard({ title, count, action, children }) {
   return (
-    <Card className="overflow-hidden p-0" data-pdf-section>
+    <Card className="overflow-hidden p-0">
       <div className="flex items-center justify-between gap-3 border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
         <h3 className="font-display font-bold">{title}</h3>
         {action ?? (count != null && <Badge tone="slate">{count}</Badge>)}

@@ -2059,6 +2059,713 @@ def build_daily_report_pdf(report, branch_name=None):
 
 
 # ---------------------------------------------------------------------------
+# Till-session report (one till's money flow + itemized activity)
+# ---------------------------------------------------------------------------
+
+_TILL_FLOW_ROWS = [
+    ("opening_float", "Opening float", 1),
+    ("sales", "Sales collected", 1),
+    ("pending_collected", "Earlier receipts collected", 1),
+    ("credits", "Credit payments collected", 1),
+    ("prepayments", "Prepayments collected", 1),
+    ("returns", "Returns paid", -1),
+    ("expenses", "Expenses paid", -1),
+    ("banking", "Banking (Owner drawing)", -1),
+]
+
+
+def build_till_session_pdf(report, stock_rows=None, range_label=None):
+    """Till-session report in the same plain list format as the daily
+    report — real text in compact organised rows, not a page
+    screenshot. `report` is the GET /till/sessions/<pk>/ payload;
+    `stock_rows` is the SHELF slice of stock_report_rows() (None for
+    roles without store access, mirroring the page)."""
+    from branches.models import SalePayment
+
+    theme = PLAIN_THEME
+    session = report["session"]
+    session_id = session.get("id")
+    modes = report["modes"]
+    mode_labels = {m.value: m.label for m in SalePayment.Mode}
+    rows = report["rows"]
+    info = report["info"] or {}
+    lists = report["lists"] or {}
+    counts = session.get("closing_counts") or {}
+    counted_total = sum(_num(v) for v in counts.values())
+    variance = session.get("variance")
+
+    def dtm(v):
+        return _fmt_dtm(_to_dt(v))
+
+    def meta(*parts):
+        return " · ".join(_esc(p) for p in parts if p)
+
+    def li(title, sub, amount, color=None):
+        return (_li_para(title, sub), _amt_para(amount, color))
+
+    def row_total(key):
+        return sum(_num(rows.get(key, {}).get(m)) for m in modes)
+
+    expected_total = row_total("expected")
+
+    # ---- Header: session facts — a plain list, no cards ---------------
+    status = "OPEN" if session.get("is_open") else "CLOSED"
+    if session.get("edits"):
+        status += f" · EDITED ({len(session['edits'])})"
+    facts = [
+        li("Branch", None, session.get("branch_name") or "GENERAL"),
+        li("Status", None, status),
+        li(
+            "Opened",
+            meta(
+                f"by {session['opened_by_name']}"
+                if session.get("opened_by_name")
+                else ""
+            )
+            or None,
+            dtm(session.get("opened_at")),
+        ),
+    ]
+    if session.get("closed_at"):
+        facts.append(
+            li(
+                "Closed",
+                meta(
+                    f"by {session['closed_by_name']}"
+                    if session.get("closed_by_name")
+                    else ""
+                )
+                or None,
+                dtm(session["closed_at"]),
+            )
+        )
+    facts.append(
+        li(
+            "Covers",
+            (
+                "activity since"
+                if report.get("window_start")
+                else "all earlier activity"
+            ),
+            dtm(report.get("window_start")),
+        )
+    )
+    facts.append(
+        li(
+            "Float",
+            _esc(
+                " · ".join(
+                    f"{mode_labels.get(m, m)} {_fmt_num(v)}"
+                    for m, v in (session.get("floats") or {}).items()
+                    if _num(v)
+                )
+                or "—"
+            ),
+            _fmt_num(session.get("opening_float")),
+        )
+    )
+    if _num(session.get("target")):
+        facts.append(
+            li("Daily target", None, _fmt_num(session.get("target")))
+        )
+    ov = report.get("opening_variance")
+    if ov is not None:
+        ovv = _num(ov)
+        facts.append(
+            li(
+                "Opening variance",
+                _esc(session["variance_reason"])
+                if session.get("variance_reason")
+                else "float vs the previous close",
+                f"{'+' if ovv > 0 else ''}{_fmt_num(ovv)}",
+                SLATE,
+            )
+        )
+    if session.get("note"):
+        facts.append(
+            li("Note", None, _esc(session["note"]))
+        )
+    story = [
+        _list_table(facts, theme, compact=True),
+        Spacer(1, 1.4 * mm),
+    ]
+
+    # ---- Money flow ----------------------------------------------------
+    flow_items = []
+    for key, label, sign in _TILL_FLOW_ROWS:
+        total = row_total(key)
+        if not total and key != "opening_float":
+            continue
+        chans = " · ".join(
+            f"{mode_labels.get(m, m)} {_fmt_num(rows[key].get(m))}"
+            for m in modes
+            if _num(rows[key].get(m))
+        )
+        flow_items.append(
+            li(
+                _esc(label),
+                _esc(chans) or None,
+                ("−" if sign < 0 and total else "") + _fmt_num(total),
+            )
+        )
+    story.append(
+        _section_heading("Money flow", None, None, theme, compact=True)
+    )
+    story.append(
+        _list_table(
+            flow_items,
+            theme,
+            compact=True,
+            footer=(
+                _li_para(
+                    "EXPECTED IN TILL",
+                    _esc(
+                        " · ".join(
+                            f"{mode_labels.get(m, m)} "
+                            f"{_fmt_num(rows['expected'].get(m))}"
+                            for m in modes
+                            if _num(rows["expected"].get(m))
+                        )
+                        or "—"
+                    ),
+                ),
+                _amt_para(_fmt_num(expected_total), theme.deep),
+            ),
+        )
+    )
+    story.append(Spacer(1, 1.4 * mm))
+
+    # ---- Reconciliation: owed, counted, issued, target ------------------
+    pending_owed = _num(info.get("pending_receipts"))
+    credits_owed = _num(info.get("credits_balance"))
+
+    def paid_sub(key):
+        paid = info.get("paid_by_mode", {}).get(key) or {}
+        chans = " · ".join(
+            f"{mode_labels.get(m, m)} {_fmt_num(v)}"
+            for m, v in paid.items()
+            if _num(v)
+        )
+        return f"paid so far — {chans}" if chans else None
+
+    recon_items = [
+        li(
+            "Unpaid receipts",
+            _esc(paid_sub("pending") or "balances on sale receipts"),
+            _fmt_num(pending_owed),
+            SLATE,
+        ),
+        li(
+            "Still owed on credit",
+            _esc(
+                paid_sub("credits_owed") or "balances on credit receipts"
+            ),
+            _fmt_num(credits_owed),
+            SLATE,
+        ),
+        li(
+            "Should end up in till",
+            "expected + what is still owed",
+            _fmt_num(expected_total + pending_owed + credits_owed),
+        ),
+    ]
+    if counts:
+        diff_chans = " · ".join(
+            f"{mode_labels.get(m, m)} {'+' if d > 0 else ''}{_fmt_num(d)}"
+            for m in modes
+            if counts.get(m) is not None
+            for d in [_num(counts.get(m)) - _num(rows["expected"].get(m))]
+        )
+        recon_items += [
+            li(
+                "Money counted at close",
+                _esc(
+                    " · ".join(
+                        f"{mode_labels.get(m, m)} {_fmt_num(counts[m])}"
+                        for m in modes
+                        if counts.get(m) is not None
+                    )
+                    or "—"
+                ),
+                _fmt_num(counted_total),
+            ),
+            li(
+                "Difference vs expected",
+                (
+                    _esc(diff_chans)
+                    + (
+                        f" · {_esc(session['variance_reason'])}"
+                        if session.get("variance_reason")
+                        else ""
+                    )
+                )
+                or None,
+                (
+                    f"{'+' if _num(variance) > 0 else ''}"
+                    f"{_fmt_num(variance)}"
+                ),
+                SLATE,
+            ),
+        ]
+
+    issued = _num(
+        info.get("sold_to_date")
+        or _num(info.get("sales_all")) - _num(info.get("gifts"))
+    )
+    collected_to_date = sum(
+        _num(v)
+        for v in (info.get("paid_by_mode", {}).get("sold") or {}).values()
+    )
+    owed_to_date = pending_owed + credits_owed
+    check_diff = issued - collected_to_date - owed_to_date
+    check_text = (
+        "adds up"
+        if abs(check_diff) < 0.005
+        else (
+            f"+{_fmt_num(check_diff)} paid after close"
+            if check_diff > 0
+            else f"{_fmt_num(check_diff)} missing"
+        )
+    )
+    recon_items += [
+        li(
+            "Total sold (incl. credit + gifts)",
+            _esc(paid_sub("sold_win") or "") or None,
+            _fmt_num(info.get("sales_all")),
+            SLATE,
+        ),
+        li(
+            "Sold on credit",
+            _esc(paid_sub("credits_win") or "") or None,
+            _fmt_num(info.get("credits_sold")),
+            SLATE,
+        ),
+        li(
+            "Given as gifts",
+            None,
+            _fmt_num(info.get("gifts")),
+            SLATE,
+        ),
+        li(
+            "Check — sold = collected + owed",
+            _esc(
+                f"sold {_fmt_num(issued)} · collected "
+                f"{_fmt_num(collected_to_date)} · owed "
+                f"{_fmt_num(owed_to_date)}"
+            ),
+            check_text,
+            SLATE,
+        ),
+    ]
+    if _num(session.get("target")):
+        target = _num(session["target"])
+        base = _num(info.get("sales_issued"))
+        pct = base / target * 100
+        recon_items += [
+            li(
+                "Sales issued (SALE + CREDIT)",
+                "attainment vs the till's target",
+                _fmt_num(base),
+            ),
+            li(
+                "Target attainment",
+                _esc(
+                    f"exceeded by {_fmt_num(base - target)}"
+                    if pct >= 100
+                    else f"{_fmt_num(target - base)} short of target"
+                ),
+                f"{pct:.1f}%",
+                SLATE,
+            ),
+        ]
+    story.append(
+        _section_heading(
+            "Reconciliation", None, None, theme, compact=True
+        )
+    )
+    story.append(_list_table(recon_items, theme, compact=True))
+    story.append(Spacer(1, 1.4 * mm))
+
+    # ---- Itemized sections ----------------------------------------------
+    skipped = []
+    sec_no = [0]
+
+    def section(title, count, total, items, footer=None):
+        if not items:
+            skipped.append(title.lower())
+            return
+        sec_no[0] += 1
+        heading = _section_heading(
+            f"{sec_no[0]}. {title}", count, total, theme, compact=True
+        )
+        if len(items) > 12:
+            heading.keepWithNext = False
+        story.append(heading)
+        story.append(_list_table(items, theme, compact=True, footer=footer))
+        story.append(Spacer(1, 1.4 * mm))
+
+    def till_where(till):
+        if not till:
+            return "no till"
+        return (
+            "this till"
+            if till.get("id") == session_id
+            else f"{till.get('by') or '—'}'s till"
+        )
+
+    def receipt_li(r, amount_key="balance"):
+        title = _esc(r.get("ref"))
+        if r.get("carried"):
+            title += (
+                f' <font size="6.8" color="{_h(SLATE_LIGHT)}">'
+                "carried</font>"
+            )
+        lines = [
+            meta(
+                r.get("client") or "No client",
+                f"issued {dtm(r.get('created_at'))}",
+                f"by {r.get('sold_by') or '—'}",
+                f"total {_fmt_num(r.get('total'))}",
+                f"paid {_fmt_num(r.get('paid'))}",
+            )
+        ]
+        for p in r.get("collections") or []:
+            lines.append(
+                _esc(
+                    f"collected {_fmt_num(p.get('amount'))} "
+                    f"{mode_labels.get(p.get('mode'), p.get('mode'))} · "
+                    f"{p.get('by') or '—'} · "
+                    f"{till_where(p.get('till'))}"
+                )
+            )
+        return li(
+            title,
+            "<br/>".join(lines),
+            _fmt_num(r.get(amount_key)),
+            SLATE,
+        )
+
+    # ---- Items sold ------------------------------------------------------
+    items = lists.get("items") or []
+    combos = lists.get("combos") or []
+    items_total = sum(_num(i["total"]) for i in items) + sum(
+        _num(c["total"]) for c in combos
+    )
+    item_list = [
+        li(
+            _esc(i["item"]),
+            meta(
+                f"sold {_fmt_num(i.get('qty'))}"
+                + (f" {i['unit']}" if i.get("unit") else "")
+                + (
+                    f" (−{_fmt_num(i['returned'])} returned)"
+                    if _num(i.get("returned"))
+                    else ""
+                ),
+                f"opening {_fmt_num(i.get('opening'))} + "
+                f"produced {_fmt_num(i.get('stock_in'))}",
+                f"closing {_fmt_num(i.get('closing'))}",
+            ),
+            _fmt_num(i.get("total")),
+        )
+        for i in items
+    ]
+    item_list += [
+        li(_esc(c["item"]), "combination", _fmt_num(c["total"]))
+        for c in combos
+    ]
+    section(
+        "Items sold",
+        len(items) + len(combos),
+        items_total,
+        item_list,
+        footer=(
+            ("TOTAL", _amt_para(_fmt_num(items_total), theme.deep))
+            if item_list
+            else None
+        ),
+    )
+
+    # ---- Employee performance ---------------------------------------------
+    employees = lists.get("employees") or []
+    section(
+        "Employee performance",
+        len(employees),
+        sum(_num(e["sales_total"]) for e in employees),
+        [
+            li(
+                _esc(e["name"]),
+                meta(
+                    f"{e['receipts']} receipts · "
+                    f"issued {_fmt_num(e['sales_total'])}",
+                    (
+                        f"share {_fmt_num(e['target_share'])} · "
+                        f"{e.get('target_pct')}% of share · "
+                        f"{e.get('target_pct_total')}% of target"
+                        if e.get("target_share") is not None
+                        else None
+                    ),
+                ),
+                _fmt_num(e["sales_total"]),
+            )
+            for e in employees
+        ],
+    )
+
+    # ---- Receipts ----------------------------------------------------------
+    for key, title in (
+        ("pending", "Pending receipts (this till's)"),
+        ("credits", "Credit receipts (this till's)"),
+        ("gifts", "Gifts"),
+    ):
+        rows_list = lists.get(key) or []
+        section(
+            title,
+            len(rows_list),
+            sum(_num(r["balance"]) for r in rows_list),
+            [
+                receipt_li(
+                    r, "balance" if key != "gifts" else "total"
+                )
+                for r in rows_list
+            ],
+        )
+
+    # ---- Collections on earlier receipts ------------------------------------
+    for key, title in (
+        (
+            "collected_credits",
+            "Collected here for other tills (credit receipts)",
+        ),
+        (
+            "collected_pending",
+            "Collected here for other tills (pending receipts)",
+        ),
+    ):
+        col = lists.get(key) or []
+        col_items = []
+        for r in col:
+            st = r.get("sold_till")
+            ct = r.get("cleared_till")
+            direction = (
+                "money in — collected under this till"
+                if ct and ct.get("id") == session_id
+                else f"to {till_where(ct)}"
+            )
+            col_items.append(
+                li(
+                    _esc(r.get("ref")),
+                    "<br/>".join(
+                        [
+                            meta(
+                                r.get("client") or "No client",
+                                f"receipt "
+                                f"{_fmt_dval(r.get('sale_created_at'))}",
+                                f"sold by {r.get('sold_by') or '—'}"
+                                + (
+                                    f" · {st['by']}'s till"
+                                    if st and st.get("by")
+                                    else ""
+                                ),
+                            ),
+                            meta(
+                                mode_labels.get(
+                                    r.get("mode"), r.get("mode")
+                                ),
+                                f"collected {dtm(r.get('created_at'))}",
+                                f"by {r.get('cleared_by') or '—'}",
+                                direction,
+                            ),
+                        ]
+                    ),
+                    _fmt_num(r.get("amount")),
+                )
+            )
+        section(
+            title,
+            len(col),
+            sum(_num(r["amount"]) for r in col),
+            col_items,
+        )
+
+    # ---- Banking & drawings --------------------------------------------------
+    banking = lists.get("banking") or []
+    section(
+        "Banking & drawings",
+        len(banking),
+        sum(_num(r["amount"]) for r in banking),
+        [
+            li(
+                _esc(r.get("kind") or "—"),
+                meta(
+                    _fmt_floats(r.get("channels"), mode_labels),
+                    (
+                        f"to {r['received_by']}"
+                        if r.get("received_by")
+                        else None
+                    ),
+                    r.get("note"),
+                    f"by {r.get('by') or '—'}",
+                    dtm(r.get("created_at")),
+                ),
+                _fmt_num(r.get("amount")),
+            )
+            for r in banking
+        ],
+    )
+
+    # ---- Cancelled receipts ---------------------------------------------------
+    cancelled = lists.get("cancelled") or []
+    section(
+        "Cancelled receipts (returned)",
+        len(cancelled),
+        sum(_num(r["total"]) for r in cancelled),
+        [
+            li(
+                _esc(r["ref"])
+                + (
+                    f'  <font size="6.8" color="{_h(SLATE_LIGHT)}">'
+                    f"{_esc(r.get('kind'))}</font>"
+                    if r.get("kind")
+                    else ""
+                ),
+                meta(
+                    r.get("client") or "No client",
+                    f"issued {dtm(r.get('created_at'))}",
+                    f"cancelled {dtm(r.get('cancelled_at'))}",
+                    f"by {r.get('by') or '—'}",
+                ),
+                _fmt_num(r.get("total")),
+            )
+            for r in cancelled
+        ],
+    )
+
+    # ---- Shelf stock ------------------------------------------------------------
+    if stock_rows is not None:
+
+        def used_qty(r):
+            return _num(r.get("traded_out")) + _num(r.get("stocked_out"))
+
+        stock_list = [
+            li(
+                _esc(r["name"]),
+                "<br/>".join(
+                    [
+                        meta(
+                            f"{r.get('category') or 'Uncategorized'} · "
+                            f"{r.get('unit_of_measure') or ''}",
+                        ),
+                        meta(
+                            f"opening {_fmt_num(r.get('opening'))}",
+                            f"requested {_fmt_num(r.get('requested'))}",
+                            f"purchases {_fmt_num(r.get('stocked_in'))}",
+                            f"used {_fmt_num(used_qty(r))}",
+                        ),
+                    ]
+                ),
+                _fmt_num(r.get("closing")),
+            )
+            for r in stock_rows
+        ]
+        section(
+            "Store report — shelf",
+            len(stock_rows),
+            sum(_num(r["closing"]) for r in stock_rows),
+            stock_list,
+            footer=(
+                (
+                    _li_para(
+                        "TOTALS",
+                        _esc(
+                            f"opening {_fmt_num(sum(_num(r['opening']) for r in stock_rows))} · "
+                            f"requested {_fmt_num(sum(_num(r['requested']) for r in stock_rows))} · "
+                            f"purchases {_fmt_num(sum(_num(r['stocked_in']) for r in stock_rows))} · "
+                            f"used {_fmt_num(sum(used_qty(r) for r in stock_rows))}"
+                        ),
+                    ),
+                    _amt_para(
+                        _fmt_num(
+                            sum(_num(r["closing"]) for r in stock_rows)
+                        ),
+                        theme.deep,
+                    ),
+                )
+                if stock_rows
+                else None
+            ),
+        )
+
+    if skipped:
+        story.append(
+            Paragraph(
+                f'<i><font color="{_h(SLATE_LIGHT)}">'
+                f"No activity under this till: "
+                f"{_esc(' · '.join(skipped))}.</font></i>",
+                FOOT,
+            )
+        )
+
+    # ---- Sign-off -------------------------------------------------------------
+    story.append(Spacer(1, 2.5 * mm))
+    sig_caption = ParagraphStyle(
+        "sig_caption", fontName="Helvetica-Bold", fontSize=6.5,
+        textColor=INK, leading=9,
+    )
+    story.append(
+        KeepTogether(
+            Table(
+                [
+                    [
+                        Paragraph("PREPARED BY", sig_caption),
+                        "",
+                        Paragraph("VERIFIED BY", sig_caption),
+                        "",
+                        Paragraph("DATE", sig_caption),
+                    ],
+                    ["", "", "", "", ""],
+                ],
+                colWidths=[
+                    CONTENT_W * 0.36, CONTENT_W * 0.06,
+                    CONTENT_W * 0.36, CONTENT_W * 0.06,
+                    CONTENT_W * 0.16,
+                ],
+                rowHeights=[None, 5.5 * mm],
+                style=TableStyle(
+                    [
+                        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                        ("TOPPADDING", (0, 0), (-1, -1), 0),
+                        ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+                        ("LINEBELOW", (0, 1), (0, 1), 0.6, INK),
+                        ("LINEBELOW", (2, 1), (2, 1), 0.6, INK),
+                        ("LINEBELOW", (4, 1), (4, 1), 0.6, INK),
+                        ("VALIGN", (0, 1), (-1, 1), "BOTTOM"),
+                    ]
+                ),
+            )
+        )
+    )
+
+    branch_name = session.get("branch_name") or "GENERAL"
+    buf = io.BytesIO()
+    _themed_doc(
+        buf,
+        f"Till session #{session_id} — {branch_name}",
+        theme,
+        f"TILL SESSION #{session_id}",
+        compact=True,
+        foot=(
+            f"Till session #{session_id} · {branch_name} · "
+            f"{range_label or 'All activity'} · "
+            f"generated {_fmt_dtm(timezone.localtime())}"
+        ),
+    ).build([NextPageTemplate("later"), *story])
+    buf.seek(0)
+    return buf
+
+
+# ---------------------------------------------------------------------------
 # Item catalogue report (registered items, grouped by category)
 # ---------------------------------------------------------------------------
 
