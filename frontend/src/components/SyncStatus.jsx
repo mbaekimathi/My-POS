@@ -29,7 +29,7 @@ export default function SyncStatus() {
   }, [s.syncedAt, s.syncedCount, toast]);
 
   return (
-    <div className="fixed bottom-4 left-4 z-40 flex flex-col items-start gap-1.5">
+    <div className="fixed bottom-[calc(5.5rem+env(safe-area-inset-bottom))] left-4 z-40 flex flex-col items-start gap-1.5 lg:bottom-4">
       {s.failed > 0 && (
         <button
           type="button"

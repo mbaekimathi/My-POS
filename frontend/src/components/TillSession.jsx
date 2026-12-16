@@ -606,11 +606,6 @@ export function TillSessionBody({
       render: (r) => <span className="font-medium">{r.item}</span>,
     },
     {
-      label: "Qty",
-      right: true,
-      render: (r) => fmtNum(r.qty),
-    },
-    {
       label: "Unit",
       render: (r) =>
         r.unit ? (
@@ -621,18 +616,30 @@ export function TillSessionBody({
           dash
         ),
     },
+    { label: "Opening", right: true, render: numCell("opening") },
+    { label: "Production", right: true, render: numCell("stock_in") },
     {
-      label: "Returned",
+      // Stock on hand for the window — opening balance + produced in.
+      label: "Total production",
       right: true,
       render: (r) =>
-        Number(r.returned) ? (
-          <span className="text-rose-600 dark:text-rose-400">
-            {fmtNum(r.returned)}
-          </span>
-        ) : (
-          dash
-        ),
+        fmtNum(Number(r.opening ?? 0) + Number(r.stock_in ?? 0)),
     },
+    {
+      label: "Sold",
+      right: true,
+      render: (r) => (
+        <>
+          {fmtNum(r.qty)}
+          {Number(r.returned) ? (
+            <span className="ml-1 text-xs font-normal text-rose-600 dark:text-rose-400">
+              −{fmtNum(r.returned)}
+            </span>
+          ) : null}
+        </>
+      ),
+    },
+    { label: "Closing balance", right: true, render: numCell("closing") },
     { label: "Value", right: true, render: numCell("total") },
   ];
   // Shelf stock ledger — Used bundles both out-movements (trade +
@@ -713,9 +720,14 @@ export function TillSessionBody({
   const itemMob = (r) => ({
     title: r.item,
     amount: fmtNum(r.total),
-    meta: `Qty ${fmtNum(r.qty)}${r.unit ? ` ${r.unit}` : ""}${
-      Number(r.returned) ? ` · returned ${fmtNum(r.returned)}` : ""
-    }`,
+    meta: `sold ${fmtNum(r.qty)}${r.unit ? ` ${r.unit}` : ""}${
+      Number(r.returned) ? ` (−${fmtNum(r.returned)})` : ""
+    } · bal ${fmtNum(r.closing)}`,
+    sub: [
+      `opening ${fmtNum(r.opening)} + production ${fmtNum(
+        r.stock_in
+      )} = ${fmtNum(Number(r.opening ?? 0) + Number(r.stock_in ?? 0))}`,
+    ],
   });
   const storeMob = (r) => ({
     title: r.name,

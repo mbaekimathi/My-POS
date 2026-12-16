@@ -66,7 +66,7 @@ export default function InstallAppPrompt() {
   };
 
   return (
-    <div className="fixed inset-x-3 bottom-3 z-50 animate-fade-up sm:inset-x-auto sm:right-5 sm:bottom-5 sm:w-[22rem]">
+    <div className="fixed inset-x-3 bottom-[calc(5.5rem+env(safe-area-inset-bottom))] z-50 animate-fade-up sm:inset-x-auto sm:right-5 sm:w-[22rem] lg:bottom-5">
       <div className="relative overflow-hidden rounded-2xl border border-slate-200/80 bg-white p-4 shadow-2xl shadow-slate-900/15 dark:border-white/10 dark:bg-[#0d1526] dark:shadow-black/50">
         <div className="pointer-events-none absolute -top-10 -right-10 h-28 w-28 rounded-full bg-indigo-500/15 blur-2xl" />
         <button

@@ -48,6 +48,24 @@ const POLL_MS = 30000;
 const WIDGET_W = 68;
 const WIDGET_H = 84;
 
+// Keep the pill fully inside the viewport — a position saved on a large
+// monitor must not strand it off-screen on a phone (and vice versa).
+// It also stays below the sticky header and above the mobile cart bar,
+// so it can never cover page controls.
+const TOP_SAFE = 72;
+const bottomSafe = () => (window.innerWidth >= 1024 ? 4 : 96);
+
+const clampPos = (p) => ({
+  x: Math.min(
+    Math.max(p.x, 4),
+    Math.max(4, window.innerWidth - WIDGET_W - 4)
+  ),
+  y: Math.min(
+    Math.max(p.y, TOP_SAFE),
+    Math.max(TOP_SAFE, window.innerHeight - WIDGET_H - bottomSafe())
+  ),
+});
+
 export default function TargetPulse({ branchId, token }) {
   const posKey = `ma_target_pos_${branchId}`;
   const [data, setData] = useState(null);
@@ -59,16 +77,33 @@ export default function TargetPulse({ branchId, token }) {
     try {
       const saved = JSON.parse(localStorage.getItem(posKey) ?? "null");
       if (saved && Number.isFinite(saved.x) && Number.isFinite(saved.y)) {
-        return saved;
+        return clampPos(saved);
       }
     } catch {
       /* fall through to the default */
     }
-    return {
-      x: Math.max(8, window.innerWidth - WIDGET_W - 14),
-      y: Math.max(8, window.innerHeight - WIDGET_H - 180),
-    };
+    // Bottom-right corner — lifted above the floating cart bar on
+    // small screens so it never covers the "Cart & checkout" button.
+    return clampPos({
+      x: window.innerWidth - WIDGET_W - 14,
+      y:
+        window.innerHeight -
+        WIDGET_H -
+        (window.innerWidth >= 1024 ? 24 : 96),
+    });
   });
+
+  // Re-clamp on resize/orientation change so the pill can't end up
+  // outside the visible area after the viewport shrinks.
+  useEffect(() => {
+    const onResize = () => setPos((p) => clampPos(p));
+    window.addEventListener("resize", onResize);
+    window.addEventListener("orientationchange", onResize);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("orientationchange", onResize);
+    };
+  }, []);
 
   const load = useCallback(async () => {
     try {
@@ -136,16 +171,9 @@ export default function TargetPulse({ branchId, token }) {
       setDragging(true);
     }
     if (d.moved) {
-      setPos({
-        x: Math.min(
-          Math.max(e.clientX - d.dx, 4),
-          window.innerWidth - WIDGET_W - 4
-        ),
-        y: Math.min(
-          Math.max(e.clientY - d.dy, 4),
-          window.innerHeight - WIDGET_H - 4
-        ),
-      });
+      setPos(
+        clampPos({ x: e.clientX - d.dx, y: e.clientY - d.dy })
+      );
     }
   };
 

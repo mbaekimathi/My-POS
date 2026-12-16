@@ -57,7 +57,17 @@ function quietCut(ctx, w, ideal, min) {
   return ideal;
 }
 
+// Rasterizing the report DOM is the slow part (whole seconds), and
+// Share / Download / Print each used to rebuild it from scratch. The
+// built doc is cached per report element keyed on its HTML — a filter
+// refetch re-renders and invalidates naturally, while a second action
+// on an unchanged report reuses the first build.
+const docCache = new WeakMap(); // root element -> { html, doc }
+
 export async function buildDocPdf(root, title = "report") {
+  const html = root.innerHTML;
+  const hit = docCache.get(root);
+  if (hit?.html === html) return hit.doc;
   const [{ toPng }, { jsPDF }] = await loadLibs();
   const css = await Promise.race([
     fontCss(),
@@ -85,8 +95,11 @@ export async function buildDocPdf(root, title = "report") {
     cursor = MARGIN;
   };
 
-  for (const el of targets) {
-    const png = await toPng(el, opts);
+  // Rasterize the sections in parallel — each toPng clones its own
+  // node, so they don't depend on each other (same pattern the
+  // receipt builder uses).
+  const pngs = await Promise.all(targets.map((el) => toPng(el, opts)));
+  for (const png of pngs) {
     const img = await loadImg(png);
     const imgH = (img.height / img.width) * contentW;
     if (imgH <= contentH) {
@@ -139,6 +152,7 @@ export async function buildDocPdf(root, title = "report") {
       pageUsed = true;
     }
   }
+  docCache.set(root, { html, doc });
   return doc;
 }
 

@@ -3,6 +3,39 @@ import { apiBlob } from "./api";
 const REVOKE_OPEN_MS = 5 * 60_000;
 const REVOKE_DOWNLOAD_MS = 10_000;
 
+// Short-lived cache for generated PDFs. Open/Share/Download/Print on a
+// report page all hit the same endpoint and generation can take seconds,
+// so one fetch serves every action inside the window (same 60 s the POS
+// caches use) and simultaneous clicks share the in-flight request.
+const PDF_CACHE_MS = 60_000;
+const pdfBlobCache = new Map(); // path -> { at, blob, promise }
+
+function fetchPdfBlob(path) {
+  const now = Date.now();
+  const hit = pdfBlobCache.get(path);
+  if (hit) {
+    if (hit.blob && now - hit.at < PDF_CACHE_MS) {
+      return Promise.resolve(hit.blob);
+    }
+    if (hit.promise) return hit.promise;
+  }
+  const entry = { at: now, blob: null, promise: null };
+  entry.promise = apiBlob(path).then(
+    (blob) => {
+      entry.at = Date.now();
+      entry.blob = blob;
+      entry.promise = null;
+      return blob;
+    },
+    (err) => {
+      pdfBlobCache.delete(path);
+      throw err;
+    }
+  );
+  pdfBlobCache.set(path, entry);
+  return entry.promise;
+}
+
 const isIOS = () =>
   /iPad|iPhone|iPod/.test(navigator.userAgent) ||
   (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
@@ -64,7 +97,7 @@ export async function openPdf(path, filename = "report.pdf") {
     }
   }
   try {
-    const blob = await apiBlob(path);
+    const blob = await fetchPdfBlob(path);
     if (w) {
       const url = URL.createObjectURL(blob);
       w.location.href = url;
@@ -80,7 +113,7 @@ export async function openPdf(path, filename = "report.pdf") {
 }
 
 export async function downloadPdf(path, filename) {
-  downloadBlob(await apiBlob(path), filename);
+  downloadBlob(await fetchPdfBlob(path), filename);
   return "downloaded";
 }
 
@@ -128,7 +161,7 @@ function printBlobInIframe(blob) {
 }
 
 export async function printPdf(path, filename = "report.pdf") {
-  const blob = await apiBlob(path);
+  const blob = await fetchPdfBlob(path);
   // Phones/tablets can't print an embedded PDF — the native share sheet
   // offers Print / Save to Files instead.
   if (isIOS() || isAndroid()) {
@@ -155,7 +188,7 @@ export async function sharePdf(path, filename, { title, text } = {}) {
   let blob = null;
   let fetchError = null;
   try {
-    blob = await apiBlob(path);
+    blob = await fetchPdfBlob(path);
   } catch (err) {
     fetchError = err;
   }

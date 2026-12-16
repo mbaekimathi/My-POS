@@ -1244,8 +1244,8 @@ export default function BranchDashboard() {
         </>
       }
     >
-      <div className="space-y-5 pb-20 lg:pb-0">
-        <div className="grid items-start gap-5 lg:grid-cols-[1fr_23rem]">
+      <div className="space-y-5 pb-[calc(5.5rem_+_env(safe-area-inset-bottom))] lg:pb-0">
+        <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(19rem,23rem)]">
           {/* ---------- items ---------- */}
           <div className="space-y-4">
             <div className="flex items-center gap-2">
@@ -1798,14 +1798,14 @@ export default function BranchDashboard() {
                       key={id}
                       type="button"
                       onClick={() => setKind(id)}
-                      className={`flex flex-col items-center gap-1 rounded-xl px-1 py-2.5 text-[11px] font-bold transition-all ${
+                      className={`flex min-w-0 flex-col items-center gap-1 rounded-xl px-1 py-2.5 text-[10px] font-bold transition-all min-[420px]:text-[11px] ${
                         kind === id
                           ? `bg-gradient-to-b ${t.grad} text-white shadow-md ${t.shadow}`
                           : "bg-slate-100 text-slate-500 hover:bg-slate-200 dark:bg-white/5 dark:text-slate-400 dark:hover:bg-white/10"
                       }`}
                     >
-                      <Icon className="h-4 w-4" />
-                      {label}
+                      <Icon className="h-4 w-4 shrink-0" />
+                      <span className="w-full truncate">{label}</span>
                     </button>
                   ))}
                 </div>
@@ -1955,7 +1955,7 @@ export default function BranchDashboard() {
         </div>
 
         {/* floating cart bar — opens the drawer on small screens */}
-        <div className="fixed inset-x-0 bottom-0 z-30 px-4 pb-4 lg:hidden">
+        <div className="fixed inset-x-0 bottom-0 z-30 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] lg:hidden">
           <button
             type="button"
             onClick={() => setCartOpen(true)}

@@ -1533,7 +1533,7 @@ def _session_window_start(session):
     return prev.closed_at if prev else None
 
 
-def _session_flow(session, end=None, start=None):
+def _session_flow(session, end=None, start=None, rows_only=False):
     """Money-flow rows (incl. expected) and the transaction list for a
     till session between its coverage start and `end` (closed_at, or
     now), scoped to the session's branch. Coverage starts where the
@@ -1543,7 +1543,12 @@ def _session_flow(session, end=None, start=None):
     clamp the window to a requested date range. Returns (rows,
     transactions, info, window_start, lists) — `lists` holds the
     analysis breakdowns for the session report (receipts by status,
-    banking, items sold, collections on earlier receipts)."""
+    banking, items sold, collections on earlier receipts).
+    `rows_only` stops after the channel totals — transactions, info
+    and lists come back as None — for callers that just need
+    collected/expected and would otherwise pay for the whole session
+    report (every receipt annotate, item tally and stock movement
+    aggregate) only to discard it."""
     window_start = _session_window_start(session)
     if start is not None:
         window_start = (
@@ -1590,10 +1595,11 @@ def _session_flow(session, end=None, start=None):
     # An event at time `t` was "under" the first session to close after
     # it (floating activity is absorbed by the next till to close).
     till_by_branch = {}
-    for ts in TillSession.objects.select_related("opened_by").order_by(
-        "opened_at"
-    ):
-        till_by_branch.setdefault(ts.branch_id, []).append(ts)
+    if not rows_only:
+        for ts in TillSession.objects.select_related("opened_by").order_by(
+            "opened_at"
+        ):
+            till_by_branch.setdefault(ts.branch_id, []).append(ts)
 
     def _covering_till(branch_id_, when):
         for ts in till_by_branch.get(branch_id_, []):
@@ -1643,6 +1649,8 @@ def _session_flow(session, end=None, start=None):
         else:
             continue
         rows[key][p.mode] += p.amount
+        if rows_only:
+            continue
         if earlier:
             # Collection on a receipt issued before this till's
             # coverage — split by receipt kind for the report lists.
@@ -1706,6 +1714,8 @@ def _session_flow(session, end=None, start=None):
         ret_qs = ret_qs.filter(sale__branch_id=branch_id)
     for p in ret_qs:
         rows["returns"][p.mode] += p.amount
+        if rows_only:
+            continue
         transactions.append(
             {
                 "type": "RETURN",
@@ -1742,6 +1752,8 @@ def _session_flow(session, end=None, start=None):
         drw_qs = drw_qs.filter(branch_id=branch_id)
     for e in exp_qs:
         rows["expenses"][e.mode] += e.amount
+        if rows_only:
+            continue
         transactions.append(
             {
                 "type": "EXPENSE",
@@ -1757,6 +1769,8 @@ def _session_flow(session, end=None, start=None):
         )
     for p in pre_qs:
         rows["prepayments"][p.mode] += p.amount
+        if rows_only:
+            continue
         transactions.append(
             {
                 "type": "PREPAYMENT",
@@ -1774,19 +1788,22 @@ def _session_flow(session, end=None, start=None):
         channels = d.channel_amounts
         for m, total in channels.items():
             rows["banking"][m] += total
-            transactions.append(
-                {
-                    "type": "DRAWING",
-                    "label": d.get_kind_display(),
-                    "ref": d.received_by,
-                    "detail": d.note,
-                    "mode": m,
-                    "amount": total,
-                    "sign": -1,
-                    "created_at": d.created_at,
-                    "carried": d.created_at < opened_at,
-                }
-            )
+            if not rows_only:
+                transactions.append(
+                    {
+                        "type": "DRAWING",
+                        "label": d.get_kind_display(),
+                        "ref": d.received_by,
+                        "detail": d.note,
+                        "mode": m,
+                        "amount": total,
+                        "sign": -1,
+                        "created_at": d.created_at,
+                        "carried": d.created_at < opened_at,
+                    }
+                )
+        if rows_only:
+            continue
         lists["banking"].append(
             {
                 "kind": d.get_kind_display(),
@@ -1801,6 +1818,20 @@ def _session_flow(session, end=None, start=None):
                 "carried": d.created_at < opened_at,
             }
         )
+
+    if rows_only:
+        expected = {
+            m: rows["opening_float"][m]
+            + rows["sales"][m]
+            + rows["pending_collected"][m]
+            + rows["credits"][m]
+            + rows["prepayments"][m]
+            - rows["returns"][m]
+            - rows["expenses"][m]
+            - rows["banking"][m]
+            for m in modes
+        }
+        return {**rows, "expected": expected}, None, None, start, None
 
     # Receipts issued inside the coverage window — values, not money.
     sale_window = Sale.objects.filter(
@@ -1990,22 +2021,37 @@ def _session_flow(session, end=None, start=None):
             row["returned_qty" if cancelled else "sold_qty"] += r["qty"]
             if not cancelled:
                 row["sold_total"] += r["qty"] * r["unit_price"]
-    # Production stock-in (PRODUCED movements in the window) and the
-    # closing balance at `end` per tallied item — worked back from live
-    # stock the same way ProductionReportView does it: closing = live
-    # balance − net movement recorded after `end`. Stock is global
-    # (movements carry no branch), matching the production report.
+    # Production for the window per tallied item: the opening balance
+    # plus stock produced in (PRODUCED movements). Balances are worked
+    # back from live stock the same way ProductionReportView does it —
+    # closing = live − net movement after `end`, opening = closing −
+    # net movement inside the window. Stock is global (movements carry
+    # no branch), matching the production report.
     item_ids = list(tally)
-    prod_qs = StockMovement.objects.filter(
-        kind=StockMovement.Kind.PRODUCED,
-        item_id__in=item_ids,
-        created_at__lte=end,
+    in_kinds = [StockMovement.Kind.STOCK_IN, StockMovement.Kind.PRODUCED]
+    out_kinds = [
+        StockMovement.Kind.STOCK_OUT,
+        StockMovement.Kind.TRADE_OUT,
+        StockMovement.Kind.TRANSFER,
+    ]
+    window_qs = StockMovement.objects.filter(
+        item_id__in=item_ids, created_at__lte=end
     )
     if start is not None:
-        prod_qs = prod_qs.filter(created_at__gte=start)
+        window_qs = window_qs.filter(created_at__gte=start)
     stocked_in = {
         row["item_id"]: row["qty"] or Decimal("0")
-        for row in prod_qs.values("item_id").annotate(qty=Sum("qty"))
+        for row in window_qs.filter(kind=StockMovement.Kind.PRODUCED)
+        .values("item_id")
+        .annotate(qty=Sum("qty"))
+    }
+    net_window = {
+        row["item_id"]: (row["qty_in"] or Decimal("0"))
+        - (row["qty_out"] or Decimal("0"))
+        for row in window_qs.values("item_id").annotate(
+            qty_in=Sum("qty", filter=Q(kind__in=in_kinds)),
+            qty_out=Sum("qty", filter=Q(kind__in=out_kinds)),
+        )
     }
     moved_after = {
         row["item_id"]: (row["qty_in"] or Decimal("0"))
@@ -2015,30 +2061,18 @@ def _session_flow(session, end=None, start=None):
         )
         .values("item_id")
         .annotate(
-            qty_in=Sum(
-                "qty",
-                filter=Q(
-                    kind__in=[
-                        StockMovement.Kind.STOCK_IN,
-                        StockMovement.Kind.PRODUCED,
-                    ]
-                ),
-            ),
-            qty_out=Sum(
-                "qty",
-                filter=Q(
-                    kind__in=[
-                        StockMovement.Kind.STOCK_OUT,
-                        StockMovement.Kind.TRADE_OUT,
-                        StockMovement.Kind.TRANSFER,
-                    ]
-                ),
-            ),
+            qty_in=Sum("qty", filter=Q(kind__in=in_kinds)),
+            qty_out=Sum("qty", filter=Q(kind__in=out_kinds)),
         )
     }
     live_stock = {
         it.pk: it.stock_qty or Decimal("0")
         for it in StoreItem.objects.filter(pk__in=item_ids)
+    }
+    closing_stock = {
+        iid: live_stock.get(iid, Decimal("0"))
+        - moved_after.get(iid, Decimal("0"))
+        for iid in item_ids
     }
     lists["items"] = [
         {
@@ -2048,9 +2082,10 @@ def _session_flow(session, end=None, start=None):
             "qty": r["sold_qty"],
             "returned": r["returned_qty"],
             "total": r["sold_total"],
+            "opening": closing_stock[r["item"]]
+            - net_window.get(r["item"], Decimal("0")),
             "stock_in": stocked_in.get(r["item"], Decimal("0")),
-            "closing": live_stock.get(r["item"], Decimal("0"))
-            - moved_after.get(r["item"], Decimal("0")),
+            "closing": closing_stock[r["item"]],
         }
         for r in sorted(
             tally.values(), key=lambda r: r["sold_total"], reverse=True
@@ -2268,7 +2303,7 @@ class TillSessionCloseView(APIView):
         serializer.is_valid(raise_exception=True)
 
         now = timezone.now()
-        flow_rows, *_ = _session_flow(session, end=now)
+        flow_rows, *_ = _session_flow(session, end=now, rows_only=True)
         session.expected_amounts = {
             m: str(flow_rows["expected"][m])
             for m in SalePayment.Mode.values
@@ -3093,7 +3128,7 @@ def _daily_report_payload(request, day):
     # (closed ones carry their stored expected_amounts).
     sessions_data = TillSessionSerializer(sess_qs, many=True).data
     for session, data in zip(sess_qs, sessions_data):
-        flow_rows = _session_flow(session)[0]
+        flow_rows = _session_flow(session, rows_only=True)[0]
         data["collected"] = {
             m: float(v)
             for m, v in (

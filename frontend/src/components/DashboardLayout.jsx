@@ -245,7 +245,7 @@ export default function DashboardLayout({ nav, footerNav, title, header, headerA
             className="absolute inset-0 bg-slate-950/50 backdrop-blur-sm"
             onClick={() => setOpen(false)}
           />
-          <aside className="absolute inset-y-0 left-0 w-72 shadow-xl">{sidebar}</aside>
+          <aside className="absolute inset-y-0 left-0 w-72 max-w-[85vw] shadow-xl">{sidebar}</aside>
         </div>
       )}
 
@@ -273,7 +273,7 @@ export default function DashboardLayout({ nav, footerNav, title, header, headerA
               className="flex shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-sm font-semibold text-slate-600 shadow-sm transition-colors hover:border-indigo-300 hover:text-indigo-600 sm:px-3 dark:border-white/10 dark:bg-white/5 dark:text-slate-300 dark:hover:border-indigo-500/40 dark:hover:text-indigo-300"
             >
               <ArrowLeft className="h-4.5 w-4.5" />
-              Back
+              <span className="hidden sm:inline">Back</span>
             </button>
             <div className="min-w-0 flex-1">
               {header ?? (
@@ -307,7 +307,7 @@ export default function DashboardLayout({ nav, footerNav, title, header, headerA
                 onClick={() => window.location.reload()}
                 aria-label="Refresh"
                 title="Refresh"
-                className="rounded-lg p-2 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-slate-200"
+                className="hidden rounded-lg p-2 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 sm:block dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-slate-200"
               >
                 <RefreshCw className="h-4.5 w-4.5" />
               </button>
