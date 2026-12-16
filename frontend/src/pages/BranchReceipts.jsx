@@ -44,9 +44,10 @@ import {
 } from "../lib/posSettings";
 import {
   autoConnectPrinters,
-  printReceiptHtml,
+  printReceipt,
   printSaleTicket,
 } from "../lib/printer";
+import { warmReceiptPdfLibs } from "../lib/receiptPdf";
 import { KIND_TONES, PaymentStatusBadge } from "../components/receiptMeta";
 
 const PAGE = 100;
@@ -147,9 +148,12 @@ export default function BranchReceipts() {
   }, [branch, branchId, infoKey, user, authLoading]);
 
   // Reconnect the saved default printer — reprints go straight to it.
+  // Preload the PDF-print libraries too so a reprint fallback doesn't
+  // stall on the lazy chunk.
   useEffect(() => {
     const p = posSettingsOf(branch).printer;
     if (p.enabled && p.auto_connect) autoConnectPrinters(p);
+    warmReceiptPdfLibs();
   }, [branch]);
 
   const printTicket = (sale) => {
@@ -162,7 +166,7 @@ export default function BranchReceipts() {
       payThrough
     ).then(
       (sent) => {
-        if (!sent) printReceiptHtml();
+        if (!sent) printReceipt();
       }
     );
   };

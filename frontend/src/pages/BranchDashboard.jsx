@@ -75,9 +75,10 @@ import {
 } from "../lib/posSettings";
 import {
   autoConnectPrinters,
-  printReceiptHtml,
+  printReceipt,
   printSaleTicket,
 } from "../lib/printer";
+import { warmReceiptPdfLibs } from "../lib/receiptPdf";
 
 const fmtMoney = (v) =>
   Number(v).toLocaleString(undefined, {
@@ -495,10 +496,13 @@ export default function BranchDashboard() {
   }, [cfg.time.show_clock, cfg.time.format, cfg.time.utc_offset]);
 
   // Reconnect the saved default printer (USB / Bluetooth) when the POS
-  // opens or the printer settings change — best effort, silent.
+  // opens or the printer settings change — best effort, silent. Also
+  // preload the PDF-print libraries so the printReceipt fallback doesn't
+  // stall its first print on the lazy ~400KB chunk.
   useEffect(() => {
     const p = posSettingsOf(branch).printer;
     if (p.enabled && p.auto_connect) autoConnectPrinters(p);
+    warmReceiptPdfLibs();
   }, [branch]);
 
   // The cart is a slide-over drawer below the lg breakpoint — dismiss it
@@ -513,8 +517,9 @@ export default function BranchDashboard() {
   }, [cartOpen]);
 
   // Print through the configured printer when one is connected;
-  // otherwise the system print dialog opens instantly on the live
-  // receipt DOM (window.print, no PDF rasterize step).
+  // otherwise the PDF print path (printReceipt) — its page box can't
+  // be overridden by print-dialog margin settings the way @page size
+  // can, which is what left receipts centred on a full 297mm sheet.
   const printTicket = (sale) =>
     printSaleTicket(
       cfg.printer,
@@ -523,7 +528,7 @@ export default function BranchDashboard() {
       cfg.receipt,
       payThrough
     ).then((sent) => {
-      if (!sent) printReceiptHtml();
+      if (!sent) printReceipt();
     });
 
   const openSettings = async () => {
@@ -1022,7 +1027,7 @@ export default function BranchDashboard() {
   }, [code, codeState.status, checkoutReady, payable, payOpen]);
 
   // Auto-print: no receipt popup — the completed sale goes straight to
-  // the configured printer (or the instant system dialog fallback).
+  // the configured printer (or the PDF print fallback).
   // The off-screen #pos-receipt rendered below is what window.print()
   // prints; it's unmounted once printing settles. Only clears itself —
   // a newer sale's receipt is left alone.
