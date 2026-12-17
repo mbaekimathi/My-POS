@@ -827,7 +827,8 @@ def _signature_canvas_maker(total_pages, theme, right):
             else:
                 _draw_running_header(self, theme, "STORE REQUISITION")
             _draw_edge(self, theme)
-            self._draw_watermark()
+            if page == 1:
+                self._draw_status_stamp()
             _draw_footer(
                 self,
                 theme,
@@ -839,19 +840,51 @@ def _signature_canvas_maker(total_pages, theme, right):
             if page == total_pages:
                 self._draw_signatures()
 
-        def _draw_watermark(self):
-            """Faint diagonal status mark across the page body."""
+        def _draw_status_stamp(self):
+            """Round 'wet ink' status seal — top-right of page 1,
+            straddling the letterhead edge like a hand-applied stamp."""
             c = self
-            status = self._req.status
+            req = self._req
+            status = req.status
             if not status:
                 return
+            color = STATUS_COLORS.get(status, SLATE)
+            r = 15 * mm
+            cx = PAGE_W - MARGIN - r - 5 * mm
+            cy = PAGE_H - MAST_H - STRIP_H - 4 * mm
             c.saveState()
-            c.setFillAlpha(0.035)
-            c.setFillColor(STATUS_COLORS.get(status, SLATE))
-            c.translate(PAGE_W / 2, PAGE_H / 2)
-            c.rotate(32)
-            c.setFont("Helvetica-Bold", 92)
-            c.drawCentredString(0, -30, status)
+            c.translate(cx, cy)
+            c.rotate(-14)
+            c.setStrokeColor(color)
+            c.setLineWidth(1.6)
+            c.circle(0, 0, r, stroke=1, fill=0)
+            c.setFillColor(color)
+            c.setFillAlpha(0.05)
+            c.circle(0, 0, r - 2.4 * mm, stroke=0, fill=1)
+            c.setFillAlpha(1)
+            c.setLineWidth(0.5)
+            c.circle(0, 0, r - 2.4 * mm, stroke=1, fill=0)
+            c.setFillColor(color)
+            fs = 11.0
+            while (
+                c.stringWidth(status, "Helvetica-Bold", fs)
+                > 2 * r - 8 * mm
+                and fs > 6
+            ):
+                fs -= 0.5
+            c.setFont("Helvetica-Bold", 4.8)
+            c.drawCentredString(0, 4.6 * mm, "MY-ACCOUNTANT")
+            c.setFont("Helvetica-Bold", fs)
+            c.drawCentredString(0, -1.4 * mm, status)
+            when = {
+                "APPROVED": req.approved_at,
+                "ISSUED": req.issued_at,
+                "REJECTED": req.approved_at,
+            }.get(status) or req.created_at
+            c.setFont("Helvetica", 4.8)
+            c.drawCentredString(
+                0, -5.8 * mm, f"\u2022 {_fmt_d(when).upper()} \u2022"
+            )
             c.restoreState()
 
         def _draw_signatures(self):

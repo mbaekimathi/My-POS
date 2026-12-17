@@ -835,9 +835,10 @@ viewers, don't use them). The items table carries an IN STOCK column
 "SHORT n" when it doesn't, "—" for custom/untracked lines), and totals
 live in a right-aligned summary card (lines / total units / lines
 short / GRAND TOTAL on theme.deep). A rose STOCK SHORTFALL callout
-lists each under-stocked line when any exist. The canvas adds a faint
-diagonal status watermark (`setFillAlpha(0.035)`, STATUS_COLORS) on
-every page and draws the signature area as a rounded zebra card
+lists each under-stocked line when any exist. The canvas stamps a
+round tilted status seal (`_draw_status_stamp` — double ring, company
+name + status + date, STATUS_COLORS ink) top-right of page 1, and
+draws the signature area as a rounded zebra card
 holding per-role rubber-stamp marks (`stamp()` — double-bordered,
 tinted-ink, slightly rotated; pending slots are dashed "PENDING
 SIGNATURE" outlines; the web `SigBlock` mirrors them via
