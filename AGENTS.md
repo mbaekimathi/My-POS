@@ -826,11 +826,7 @@ theme)`; the daily report builds its own `section()` helper over
 recorded this day: …" line instead of heading + note.
 
 The signed requisition (`build_requisition_pdf`, indigo "RQ") layers
-more doc furniture on top: `_req_tracker` opens the story — a 3-step
-REQUESTED → APPROVED → ISSUED stepper card (accent rule per step,
-signer + timestamp, REJECTED renders step 2 in rose; step marks are
-WinAnsi `•`/`×`/`—` — ZapfDingbats glyphs rasterise as squares in some
-viewers, don't use them). The items table carries an IN STOCK column
+more doc furniture on top. The items table carries an IN STOCK column
 (`_stock_cell` — green "AVAILABLE" when stock covers the qty, rose
 "SHORT n" when it doesn't, "—" for custom/untracked lines), and totals
 live in a right-aligned summary card (lines / total units / lines
@@ -839,10 +835,12 @@ lists each under-stocked line when any exist. The canvas stamps a
 round tilted status seal (`_draw_status_stamp` — double ring, company
 name + status + date, STATUS_COLORS ink) top-right of page 1, and
 draws the signature area as a rounded zebra card
-holding per-role rubber-stamp marks (`stamp()` — double-bordered,
-tinted-ink, slightly rotated; pending slots are dashed "PENDING
-SIGNATURE" outlines; the web `SigBlock` mirrors them via
-`border-double` + `STAMP_TONES`). `RequisitionLineSerializer` exposes `in_stock`
+holding two rubber-stamp marks (`stamp()`/`combo_stamp()` —
+double-bordered, tinted-ink, slightly rotated): REQUESTED BY in indigo
+and a single wider APPROVED / ISSUED BY in emerald split into
+APPROVED | ISSUED halves (no login codes anywhere; pending slots are
+dashed "PENDING SIGNATURE" outlines; the web `SigBlock`/`ComboSigBlock`
+mirror them via `border-double` + `STAMP_TONES`). `RequisitionLineSerializer` exposes `in_stock`
 (`item.stock_qty`) — the Requisitions detail table + the modal's line
 rows show it (rose when qty > stock); custom/non-tracked items get
 "—" / nothing.
