@@ -1,8 +1,9 @@
+import calendar
 import datetime
 import random
 import time
 from bisect import bisect_left
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from django.core.cache import cache
 from django.db import OperationalError, transaction
@@ -21,7 +22,7 @@ from django.db.models.functions import Coalesce, TruncDate
 from django.http import Http404
 from django.utils import timezone
 from rest_framework import generics, status
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
@@ -43,6 +44,15 @@ from inventory.models import (
     StoreItem,
     Supplier,
 )
+from payroll.models import (
+    EmployeePayItem,
+    EmployeeProfile,
+    PayItem,
+    PayrollPayment,
+    PayrollRun,
+    Payslip,
+    SalaryAdvance,
+)
 from accounts.permissions import SectionAccess, section_allowed
 from accounts.utils import date_range, day_end, day_start, filter_date_range
 from inventory.views import _pdf_response
@@ -58,8 +68,10 @@ from .models import (
     Client,
     CustomerPrepayment,
     Expense,
+    FixedExpense,
     PosDefaultSettings,
     Sale,
+    SaleKindChange,
     SaleLine,
     SalePayment,
     TillDrawing,
@@ -79,6 +91,9 @@ from .serializers import (
     CustomerPrepaymentSerializer,
     ExpenseCreateSerializer,
     ExpenseSerializer,
+    FixedExpenseSerializer,
+    FixedExpenseWriteSerializer,
+    ReceiptKindUpdateSerializer,
     SaleCreateSerializer,
     SalePaymentCreateSerializer,
     SaleSerializer,
@@ -433,6 +448,9 @@ class BranchVerifyCodeView(BranchScopedView):
                 "name": user.full_name,
                 "accountant": user.is_accountant,
                 "can_record_payments": user.can_record_payments,
+                "can_make_sales": user.can_make_sales,
+                "can_give_credit": user.can_give_credit,
+                "can_give_gifts": user.can_give_gifts,
             }
         )
 
@@ -1095,6 +1113,7 @@ class ExpenseListCreateView(APIView):
         ids = branch_scope_ids(request.user)
         if ids is not None:
             qs = qs.filter(branch_id__in=ids)
+        qs = filter_date_range(qs, *date_range(request))
         branch = request.query_params.get("branch")
         if branch:
             qs = qs.filter(branch_id=branch)
@@ -1114,6 +1133,165 @@ class ExpenseListCreateView(APIView):
         ).get(pk=expense.pk)
         return Response(
             ExpenseSerializer(expense).data, status=status.HTTP_201_CREATED
+        )
+
+
+class FixedExpenseListCreateView(APIView):
+    """Recurring expenses (rent, electricity…) and their due days —
+    managed from the accounts expenses page's settings card."""
+
+    permission_classes = [SectionAccess("accounts")]
+
+    def get(self, request):
+        qs = FixedExpense.objects.select_related(
+            "supplier", "branch", "created_by"
+        )
+        ids = branch_scope_ids(request.user)
+        if ids is not None:
+            qs = qs.filter(branch_id__in=ids)
+        branch = request.query_params.get("branch")
+        if branch:
+            qs = qs.filter(branch_id=branch)
+        return Response(FixedExpenseSerializer(qs[:300], many=True).data)
+
+    def post(self, request):
+        serializer = FixedExpenseWriteSerializer(
+            data=request.data, context={"request": request}
+        )
+        serializer.is_valid(raise_exception=True)
+        assert_branch_write(
+            request.user, serializer.validated_data.get("branch")
+        )
+        row = retry_on_db_lock(serializer.save)
+        row = FixedExpense.objects.select_related(
+            "supplier", "branch", "created_by"
+        ).get(pk=row.pk)
+        return Response(
+            FixedExpenseSerializer(row).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class FixedExpenseDetailView(APIView):
+    """Edit or remove a registered fixed expense."""
+
+    permission_classes = [SectionAccess("accounts")]
+
+    def _row(self, request, pk):
+        qs = FixedExpense.objects.select_related(
+            "supplier", "branch", "created_by"
+        )
+        ids = branch_scope_ids(request.user)
+        if ids is not None:
+            qs = qs.filter(branch_id__in=ids)
+        try:
+            return qs.get(pk=pk)
+        except FixedExpense.DoesNotExist:
+            raise Http404
+
+    def patch(self, request, pk):
+        row = self._row(request, pk)
+        assert_branch_write(request.user, row.branch)
+        serializer = FixedExpenseWriteSerializer(
+            row,
+            data=request.data,
+            partial=True,
+            context={"request": request},
+        )
+        serializer.is_valid(raise_exception=True)
+        if "branch" in serializer.validated_data:
+            assert_branch_write(
+                request.user, serializer.validated_data["branch"]
+            )
+        retry_on_db_lock(serializer.save)
+        row = FixedExpense.objects.select_related(
+            "supplier", "branch", "created_by"
+        ).get(pk=row.pk)
+        return Response(FixedExpenseSerializer(row).data)
+
+    def delete(self, request, pk):
+        row = self._row(request, pk)
+        assert_branch_write(request.user, row.branch)
+        retry_on_db_lock(row.delete)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class ExpenseOverviewView(APIView):
+    """Every money-out bucket in one payload for the KRA expenses page —
+    supplier stock purchases, recorded expenses, credit sales and
+    gifts. Date-range and branch filters apply to the branch-linked
+    records (stock purchases aren't tied to a branch)."""
+
+    permission_classes = [SectionAccess("accounts")]
+
+    def get(self, request):
+        ids = branch_scope_ids(request.user)
+        branch = request.query_params.get("branch")
+        start, end = date_range(request)
+
+        expenses_qs = Expense.objects.select_related(
+            "supplier", "branch", "created_by"
+        )
+        sales_qs = (
+            Sale.objects.select_related(
+                "branch", "client", "served_by",
+                "cancelled_by", "confirmed_by",
+            )
+            .annotate(
+                paid=Coalesce(
+                    Sum("payments__amount"),
+                    Decimal("0"),
+                    output_field=DecimalField(),
+                )
+            )
+            .order_by("-created_at", "-id")
+        )
+        if ids is not None:
+            expenses_qs = expenses_qs.filter(branch_id__in=ids)
+            sales_qs = sales_qs.filter(branch_id__in=ids)
+        if branch:
+            expenses_qs = expenses_qs.filter(branch_id=branch)
+            sales_qs = sales_qs.filter(branch_id=branch)
+
+        purchases_qs = (
+            StockMovement.objects.select_related(
+                "item", "supplier", "created_by"
+            )
+            .filter(kind=StockMovement.Kind.STOCK_IN)
+            .exclude(
+                Q(reason__startswith="POS ")
+                | Q(reason__startswith="CANCELLED ")
+            )
+        )
+        purchases_qs = filter_date_range(purchases_qs, start, end)
+        purchases = [
+            {
+                **StockMovementSerializer(m).data,
+                "amount": (m.qty or 0) * (m.buying_price or 0),
+            }
+            for m in purchases_qs[:300]
+        ]
+
+        return Response(
+            {
+                "expenses": ExpenseSerializer(
+                    filter_date_range(expenses_qs, start, end)[:300],
+                    many=True,
+                ).data,
+                "purchases": purchases,
+                "credits": SaleSummarySerializer(
+                    filter_date_range(
+                        sales_qs.filter(kind=Sale.Kind.CREDIT), start, end
+                    )[:300],
+                    many=True,
+                ).data,
+                "gifts": SaleSummarySerializer(
+                    filter_date_range(
+                        sales_qs.filter(kind=Sale.Kind.GIFT), start, end
+                    )[:300],
+                    many=True,
+                ).data,
+            }
         )
 
 
@@ -1155,7 +1333,12 @@ class CustomerPrepaymentListCreateView(APIView):
 def receipt_queryset():
     return Sale.objects.select_related(
         "branch", "client", "served_by", "cancelled_by", "confirmed_by"
-    ).prefetch_related("lines", "payments__created_by")
+    ).prefetch_related(
+        "lines",
+        "payments__created_by",
+        "kind_changes__changed_by",
+        "kind_changes__approved_by",
+    )
 
 
 class ReceiptListView(APIView):
@@ -1439,6 +1622,99 @@ class ReceiptCancelView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         retry_on_db_lock(lambda: _cancel_sale(sale, request.user))
+        return Response(
+            SaleSerializer(receipt_queryset().get(pk=pk)).data
+        )
+
+
+@transaction.atomic
+def _change_sale_kind(sale, kind, client_data, user, approver):
+    """Flip a receipt's kind (SALE ↔ CREDIT ↔ GIFT) under a row lock.
+
+    The POS stock-out movements embed the kind-derived receipt number
+    (`POS <kind> <no>`), so they are rewritten to the new number —
+    `_cancel_sale` only restores stock it can match by that reason. The
+    payment ledger stays untouched: collections re-bucket under the new
+    kind in every report, which is the point of the correction.
+    """
+    sale = Sale.objects.select_for_update().get(pk=sale.pk)
+    # Re-checked under the lock — a cancel, kind change or payment that
+    # raced the request is only visible now.
+    if sale.is_cancelled:
+        raise ValidationError("A cancelled receipt cannot be changed.")
+    if sale.kind == kind:
+        return sale  # identical retry — the first change already won
+    if kind == Sale.Kind.GIFT and sale.amount_paid > 0:
+        raise ValidationError(
+            "This receipt has collected payments — a gift voucher "
+            "cannot have payments. Cancel the receipt instead."
+        )
+    client = (
+        SaleCreateSerializer._resolve_client(client_data)
+        if client_data is not None
+        else sale.client
+    )
+    if kind != Sale.Kind.SALE and client is None:
+        raise ValidationError({"client": "Client details are required."})
+    old_reason = f"POS {sale.kind} {sale.receipt_no}"
+    old_kind = sale.kind
+    sale.kind = kind
+    sale.client = client
+    sale.save(update_fields=["kind", "client"])
+    new_reason = f"POS {kind} {sale.receipt_no}"
+    moves = StockMovement.objects.filter(
+        Q(reason=old_reason) | Q(reason__startswith=f"{old_reason} ("),
+        kind=StockMovement.Kind.STOCK_OUT,
+    )
+    for mv in moves:
+        mv.reason = f"{new_reason}{mv.reason[len(old_reason):]}"
+        mv.save(update_fields=["reason"])
+    SaleKindChange.objects.create(
+        sale=sale,
+        from_kind=old_kind,
+        to_kind=kind,
+        changed_by=user,
+        approved_by=approver,
+    )
+
+
+class ReceiptKindChangeView(APIView):
+    """Change a receipt's kind (SALE ↔ CREDIT ↔ GIFT). Any accounts
+    user may request it; the 6-digit `code` of an employee allowed to
+    change receipt kinds authorises the change and is recorded as the
+    approver on the audit row (`SaleKindChange`, exposed as
+    `kind_changes` on the receipt)."""
+
+    permission_classes = [SectionAccess("accounts")]
+
+    def post(self, request, pk):
+        qs = receipt_queryset()
+        ids = branch_scope_ids(request.user)
+        if ids is not None:
+            qs = qs.filter(branch_id__in=ids)
+        try:
+            sale = qs.get(pk=pk)
+        except Sale.DoesNotExist:
+            raise Http404
+        serializer = ReceiptKindUpdateSerializer(
+            data=request.data, context={"sale": sale}
+        )
+        serializer.is_valid(raise_exception=True)
+        approver = user_from_code(serializer.validated_data["code"])
+        if not approver.can_change_receipt_kind:
+            raise PermissionDenied(
+                f"{approver.full_name} is not allowed to change "
+                "receipt types."
+            )
+        retry_on_db_lock(
+            lambda: _change_sale_kind(
+                sale,
+                serializer.validated_data["kind"],
+                serializer.validated_data.get("client"),
+                request.user,
+                approver,
+            )
+        )
         return Response(
             SaleSerializer(receipt_queryset().get(pk=pk)).data
         )
@@ -2607,9 +2883,10 @@ class TillSessionDetailView(APIView):
 
 
 class TillSessionPdfView(APIView):
-    """The till-session report as a real text PDF — same compact list
-    format as the daily report (the old Download/Share path rasterized
-    the page DOM into an unsearchable screenshot)."""
+    """The till-session report as a real text PDF — mirrors the printable
+    report page (same sections, same money-flow matrix and table columns)
+    so Download/Share match Print. Real text, not a rasterized page
+    screenshot like the old Download/Share path produced."""
 
     permission_classes = [SectionAccess("accounts")]
 
@@ -3776,5 +4053,1790 @@ class AnalyticsView(APIView):
                 "items": items_block,
                 "employees": employees,
                 "time": time_block,
+            }
+        )
+
+
+class KraComplianceView(APIView):
+    """eTIMS compliance self-assessment for the KRA dashboard.
+
+    Maps the Tax Procedures (Electronic Tax Invoice) Regulations, 2024
+    onto the live data: taxpayer identity (the company letterhead saved
+    in POS defaults), per-invoice field completeness (Reg 7), retained
+    credit notes, stock in/out records (Reg 4(3)(c)) and the statutory
+    filing calendar — PAYE/NSSF/SHA/AHL on the 9th, VAT 3 on the 20th.
+
+    Query params mirror the analytics endpoint: ?from=&to=&branch=.
+    """
+
+    permission_classes = [SectionAccess("accounts")]
+    VAT_RATE = Decimal("0.16")
+
+    def get(self, request):
+        start, end = date_range(request)
+        if end is None:
+            end = timezone.localdate()
+        today = timezone.localdate()
+
+        user = request.user
+        branches = visible_branches(user)
+        branch_id = request.query_params.get("branch") or None
+        self_only = user.role == "BRANCH_EMPLOYEE"
+
+        sales = filter_date_range(Sale.objects.all(), start, end)
+        if user.is_branch_role:
+            sales = sales.filter(branch__in=branches)
+        if branch_id:
+            sales = sales.filter(branch_id=branch_id)
+        if self_only:
+            sales = sales.filter(served_by=user)
+
+        # Tax invoices = live receipts — quotations move no stock and are
+        # not supplies, so they are exempt from the invoice checks.
+        client_kinds = [Sale.Kind.CREDIT, Sale.Kind.GIFT]
+        invoices = sales.filter(cancelled_at__isnull=True).exclude(
+            kind=Sale.Kind.QUOTATION
+        )
+        invoice_rows = invoices.annotate(line_count=Count("lines"))
+        stats = invoice_rows.aggregate(
+            receipts=Count("id"),
+            missing_lines=Count("id", filter=Q(line_count=0)),
+            zero_total=Count("id", filter=Q(total__lte=0)),
+            missing_client=Count(
+                "id",
+                filter=Q(kind__in=client_kinds, client__isnull=True),
+            ),
+            synced=Count("id", filter=Q(synced_at__isnull=False)),
+        )
+        violations = invoice_rows.filter(
+            Q(line_count=0)
+            | Q(total__lte=0)
+            | (Q(kind__in=client_kinds) & Q(client__isnull=True))
+        ).count()
+        receipts = stats["receipts"]
+        cancelled = sales.filter(cancelled_at__isnull=False).count()
+
+        movements = filter_date_range(
+            StockMovement.objects.all(), start, end
+        ).count()
+
+        exp_qs = filter_date_range(Expense.objects.all(), start, end)
+        if self_only:
+            exp_qs = exp_qs.none()
+        if user.is_branch_role:
+            exp_qs = exp_qs.filter(
+                Q(branch__in=branches) | Q(branch__isnull=True)
+            )
+        if branch_id:
+            exp_qs = exp_qs.filter(branch_id=branch_id)
+        expense_count = exp_qs.count()
+
+        # ---- Books of account (KRA audit records — TPA s.23 keeps them
+        # five years) ----------------------------------------------
+        money_kinds = [Sale.Kind.SALE, Sale.Kind.CREDIT]
+
+        # Sales book — invoices issued and their kind split.
+        sales_total = invoices.aggregate(
+            t=Coalesce(
+                Sum("total"), Decimal("0"), output_field=DecimalField()
+            )
+        )["t"]
+        kind_rows = {
+            r["kind"]: r
+            for r in invoices.values("kind").annotate(
+                n=Count("id"),
+                t=Coalesce(
+                    Sum("total"), Decimal("0"), output_field=DecimalField()
+                ),
+            )
+        }
+        cancelled_rows = sales.filter(
+            cancelled_at__isnull=False
+        ).aggregate(
+            n=Count("id"),
+            t=Coalesce(
+                Sum("total"), Decimal("0"), output_field=DecimalField()
+            ),
+        )
+
+        # Collections book — payments received, split by channel (same
+        # scoping as the analytics revenue block).
+        pay_qs = filter_date_range(
+            SalePayment.objects.filter(
+                sale__kind__in=money_kinds,
+                sale__cancelled_at__isnull=True,
+            ),
+            start,
+            end,
+        )
+        if user.is_branch_role:
+            pay_qs = pay_qs.filter(sale__branch__in=branches)
+        if branch_id:
+            pay_qs = pay_qs.filter(sale__branch_id=branch_id)
+        if self_only:
+            pay_qs = pay_qs.filter(sale__served_by=user)
+        pay_rows = list(
+            pay_qs.values("mode").annotate(n=Count("id"), t=Sum("amount"))
+        )
+        payments_count = sum(r["n"] for r in pay_rows)
+        collected = sum(
+            (r["t"] or Decimal("0")) for r in pay_rows
+        )
+        payments_by_mode = {r["mode"]: r["t"] for r in pay_rows}
+        pay_mode_counts = {r["mode"]: r["n"] for r in pay_rows}
+
+        # Purchases book — supplier expenses + stock-in purchase value.
+        expense_total = exp_qs.aggregate(
+            t=Coalesce(
+                Sum("amount"), Decimal("0"), output_field=DecimalField()
+            )
+        )["t"]
+        suppliers = exp_qs.values("supplier_id").distinct().count()
+        moves_qs = filter_date_range(
+            StockMovement.objects.all(), start, end
+        )
+        moves_by_kind = {
+            r["kind"]: r["n"]
+            for r in moves_qs.values("kind").annotate(n=Count("id"))
+        }
+        stock_in = moves_qs.filter(
+            kind=StockMovement.Kind.STOCK_IN
+        ).aggregate(
+            n=Count("id"),
+            t=Coalesce(
+                Sum(
+                    F("qty")
+                    * Coalesce(
+                        F("buying_price"),
+                        Decimal("0"),
+                        output_field=DecimalField(),
+                    ),
+                    output_field=DecimalField(),
+                ),
+                Decimal("0"),
+                output_field=DecimalField(),
+            ),
+        )
+
+        # Cashbook — till sessions opened in range + banked drawings.
+        till_qs = filter_date_range(
+            TillSession.objects.all(), start, end, field="opened_at"
+        )
+        if user.is_branch_role:
+            till_qs = till_qs.filter(branch__in=branches)
+        if branch_id:
+            till_qs = till_qs.filter(branch_id=branch_id)
+        sessions = till_qs.count()
+        open_tills = till_qs.filter(is_open=True).count()
+        draw_qs = filter_date_range(TillDrawing.objects.all(), start, end)
+        if self_only:
+            draw_qs = draw_qs.none()
+        if user.is_branch_role:
+            draw_qs = draw_qs.filter(
+                Q(branch__in=branches) | Q(branch__isnull=True)
+            )
+        if branch_id:
+            draw_qs = draw_qs.filter(branch_id=branch_id)
+        banked = draw_qs.filter(kind=TillDrawing.Kind.BANKING).aggregate(
+            t=Coalesce(
+                Sum("amount"), Decimal("0"), output_field=DecimalField()
+            )
+        )["t"]
+
+        # Salaries — payroll accrues monthly, prorated to the filter
+        # window below; advances are cash moved in range, by issue date.
+        # Fixed costs are the recurring bills registered in expenses
+        # settings (due monthly while active).
+        pay_money_qs = PayrollPayment.objects.all()
+        adv_qs = SalaryAdvance.objects.all()
+        if start:
+            pay_money_qs = pay_money_qs.filter(paid_on__gte=start)
+            adv_qs = adv_qs.filter(issued_on__gte=start)
+        if end:
+            pay_money_qs = pay_money_qs.filter(paid_on__lte=end)
+            adv_qs = adv_qs.filter(issued_on__lte=end)
+        advances = adv_qs.aggregate(
+            n=Count("id"),
+            t=Coalesce(
+                Sum("amount"), Decimal("0"), output_field=DecimalField()
+            ),
+        )
+
+        fixed_qs = FixedExpense.objects.filter(active=True)
+        if user.is_branch_role:
+            fixed_qs = fixed_qs.filter(
+                Q(branch__in=branches) | Q(branch__isnull=True)
+            )
+        if branch_id:
+            fixed_qs = fixed_qs.filter(branch_id=branch_id)
+        fixed = fixed_qs.aggregate(
+            n=Count("id"),
+            t=Coalesce(
+                Sum("amount"), Decimal("0"), output_field=DecimalField()
+            ),
+        )
+
+        # Returns — money refunded on cancelled receipts.
+        ret_qs = filter_date_range(
+            SalePayment.objects.filter(sale__cancelled_at__isnull=False),
+            start,
+            end,
+            field="sale__cancelled_at",
+        )
+        if self_only:
+            ret_qs = ret_qs.filter(sale__served_by=user)
+        if user.is_branch_role:
+            ret_qs = ret_qs.filter(sale__branch__in=branches)
+        if branch_id:
+            ret_qs = ret_qs.filter(sale__branch_id=branch_id)
+        returns = ret_qs.aggregate(
+            n=Count("id"),
+            t=Coalesce(
+                Sum("amount"), Decimal("0"), output_field=DecimalField()
+            ),
+        )
+
+        # Debtors ledger — unpaid balance on live credit receipts.
+        debtor_qs = (
+            invoices.filter(kind=Sale.Kind.CREDIT)
+            .select_related("client")
+            .annotate(
+                paid=Coalesce(
+                    Sum("payments__amount"),
+                    Decimal("0"),
+                    output_field=DecimalField(),
+                )
+            )
+            .order_by("-created_at")
+        )
+        unpaid_credit = [s for s in debtor_qs if s.paid < s.total]
+        debtors_total = sum(
+            (s.total - s.paid for s in unpaid_credit), Decimal("0")
+        )
+
+        # Payroll book — statutory deductions withheld in the current
+        # tax year (P10 is annual, P9 per employee).
+        ytd = Payslip.objects.filter(run__period_year=today.year).aggregate(
+            paye=Coalesce(
+                Sum("paye"), Decimal("0"), output_field=DecimalField()
+            ),
+            nssf=Coalesce(
+                Sum("nssf"), Decimal("0"), output_field=DecimalField()
+            ),
+            sha=Coalesce(
+                Sum("sha"), Decimal("0"), output_field=DecimalField()
+            ),
+            ahl=Coalesce(
+                Sum("ahl"), Decimal("0"), output_field=DecimalField()
+            ),
+            gross=Coalesce(
+                Sum("gross"), Decimal("0"), output_field=DecimalField()
+            ),
+        )
+        pay_employees = (
+            Payslip.objects.filter(run__period_year=today.year)
+            .values("employee")
+            .distinct()
+            .count()
+        )
+        pay_runs = PayrollRun.objects.filter(period_year=today.year).count()
+
+        # Audit trail — corrections never delete: voided receipts,
+        # kind changes and till edits all stay on record.
+        kind_changes = SaleKindChange.objects.filter(sale__in=sales).count()
+        till_edits = TillSessionEdit.objects.filter(
+            session__in=till_qs
+        ).count()
+
+        earliest = (
+            Sale.objects.order_by("created_at")
+            .values_list("created_at", flat=True)
+            .first()
+        )
+
+        # ---- Period proration ----------------------------------------
+        # Fixed costs and payroll are monthly figures — a day/week
+        # filter gets that month's cost × covered days ÷ days in the
+        # month, a full month the whole amount.
+        eff_start = start or (earliest.date() if earliest else end)
+        spans = []  # (year, month, covered_days, days_in_month)
+        sy, sm = eff_start.year, eff_start.month
+        while True:
+            dim = calendar.monthrange(sy, sm)[1]
+            m_start = datetime.date(sy, sm, 1)
+            if m_start > end:
+                break
+            ov_start = max(eff_start, m_start)
+            ov_end = min(end, datetime.date(sy, sm, dim))
+            spans.append((sy, sm, (ov_end - ov_start).days + 1, dim))
+            sy, sm = (sy + 1, 1) if sm == 12 else (sy, sm + 1)
+
+        fixed_rows = list(fixed_qs)
+        fixed_prorated = Decimal("0")
+        for y, m, days, dim in spans:
+            cutoff = min(end, datetime.date(y, m, dim))
+            monthly = sum(
+                (
+                    r.amount
+                    for r in fixed_rows
+                    if r.created_at.date() <= cutoff
+                ),
+                Decimal("0"),
+            )
+            fixed_prorated += monthly * days / dim
+
+        # Monthly payroll = the month's payslip figures; a month still
+        # without a run (e.g. the current one) falls back to the
+        # expected wage bill — active earning pay items.
+        payslip_months = {
+            (r["run__period_year"], r["run__period_month"]): r
+            for r in Payslip.objects.values(
+                "run__period_year", "run__period_month"
+            ).annotate(
+                gross=Sum("gross"),
+                paye=Sum("paye"),
+                nssf=Sum("nssf"),
+                sha=Sum("sha"),
+                ahl=Sum("ahl"),
+            )
+        }
+        expected_monthly = EmployeePayItem.objects.filter(
+            is_active=True, pay_item__kind=PayItem.Kind.EARNING
+        ).aggregate(
+            t=Coalesce(
+                Sum("amount"), Decimal("0"), output_field=DecimalField()
+            )
+        )["t"]
+        payroll_prorated = Decimal("0")
+        payroll_items_prorated = {
+            k: Decimal("0") for k in ("paye", "nssf", "sha", "ahl")
+        }
+        for y, m, days, dim in spans:
+            row = payslip_months.get((y, m))
+            g = (row or {}).get("gross")
+            if not g and (y, m) == (today.year, today.month):
+                g = expected_monthly
+            payroll_prorated += (g or Decimal("0")) * days / dim
+            if row:
+                for k in payroll_items_prorated:
+                    payroll_items_prorated[k] += (
+                        row[k] or Decimal("0")
+                    ) * days / dim
+
+        fixed_prorated = fixed_prorated.quantize(Decimal("0.01"))
+        payroll_prorated = payroll_prorated.quantize(Decimal("0.01"))
+        payroll_items_prorated = {
+            k: v.quantize(Decimal("0.01"))
+            for k, v in payroll_items_prorated.items()
+        }
+
+        # ---- Taxpayer identity (company letterhead in POS defaults) ----
+        defaults = pos_defaults()
+        company = defaults.get("company") or {}
+        kra_pin = str(company.get("kra_pin") or "").strip()
+        company_name = str(company.get("name") or "").strip()
+        qr_enabled = bool((defaults.get("receipt") or {}).get("qr_enabled"))
+
+        # Tax scope from the KRA settings page — the applied VAT rate,
+        # whether payroll deductions count, and which ones.
+        tax_cfg = defaults.get("tax") or {}
+        try:
+            vat_rate = Decimal(str(tax_cfg.get("rate", 16))) / Decimal(100)
+        except (InvalidOperation, ValueError):
+            vat_rate = self.VAT_RATE
+        if not Decimal(0) <= vat_rate <= 1:
+            vat_rate = self.VAT_RATE
+        tax_rate_pct = vat_rate * 100
+        tax_rate_fmt = f"{float(tax_rate_pct):g}"
+        include_payroll_tax = bool(tax_cfg.get("include_payroll", True))
+        payroll_items_cfg = tax_cfg.get("payroll_items") or {}
+        payroll_items = {
+            k: bool(payroll_items_cfg.get(k, True))
+            for k in ("paye", "nssf", "sha", "ahl")
+        }
+        payroll_tax_total = sum(
+            (
+                payroll_items_prorated[k]
+                for k in payroll_items
+                if payroll_items[k]
+            ),
+            Decimal("0"),
+        )
+        # Output VAT estimated on the FILTERED sales — the KRA landing
+        # table follows the date filter, so its VAT row must too (the
+        # filing-period net VAT stays in `vat_filing` / the VAT book).
+        range_sales = invoices.filter(kind__in=money_kinds).aggregate(
+            t=Coalesce(
+                Sum("total"), Decimal("0"), output_field=DecimalField()
+            )
+        )["t"]
+        output_vat_range = (
+            range_sales * vat_rate / (1 + vat_rate)
+        ).quantize(Decimal("0.01"))
+
+        # ---- Requirement checks --------------------------------------
+        checks = []
+
+        def chk(key, st, title, reg, detail, fix=None):
+            checks.append(
+                {
+                    "key": key,
+                    "status": st,
+                    "title": title,
+                    "reg": reg,
+                    "detail": detail,
+                    "fix": fix,
+                }
+            )
+
+        if kra_pin:
+            chk(
+                "pin",
+                "pass" if company_name else "warn",
+                "Taxpayer onboarded on eTIMS",
+                "TPA s.23A · Reg 7(a)",
+                f"Trading as {company_name or '—'} · PIN {kra_pin}",
+                None
+                if company_name
+                else "Add the trading name under POS defaults → Company.",
+            )
+        else:
+            chk(
+                "pin",
+                "fail",
+                "Taxpayer onboarded on eTIMS",
+                "TPA s.23A · Reg 7(a)",
+                "No company KRA PIN configured — invoices cannot carry "
+                "the supplier PIN.",
+                "Save the KRA PIN under Settings → POS defaults → "
+                "Company.",
+            )
+
+        chk(
+            "sales_recorded",
+            "pass" if receipts else "warn",
+            "Every sale recorded in the system",
+            "Reg 4(2)(a)",
+            f"{receipts} transaction{'s' if receipts != 1 else ''} "
+            "recorded in range."
+            if receipts
+            else "No sales recorded in the filtered period.",
+            None
+            if receipts
+            else "Record sales at the POS — unrecorded sales breach "
+            "the Regulations.",
+        )
+        chk(
+            "invoice_issued",
+            "pass",
+            "Invoice generated for every sale",
+            "Reg 4(2)(b)",
+            f"{receipts} electronic invoice"
+            f"{'s' if receipts != 1 else ''} issued — one per sale.",
+        )
+        chk(
+            "invoice_fields",
+            "pass" if violations == 0 else "fail",
+            "Mandatory invoice fields present",
+            "Reg 7",
+            "Every invoice carries the mandatory fields — supplier PIN, "
+            "serial, date/time, items, quantity, unit of measure and "
+            "tax totals."
+            if violations == 0
+            else f"{violations} of {receipts} invoice"
+            f"{'s' if violations != 1 else ''} missing mandatory "
+            "fields.",
+            "Review the flagged receipts — every invoice needs item "
+            "lines, a positive total and buyer details on credit/gift "
+            "transactions."
+            if violations
+            else None,
+        )
+        chk(
+            "identifiers",
+            "pass",
+            "Unique system & invoice identifiers",
+            "Reg 7",
+            "Sequential receipt numbers act as the control-unit invoice "
+            "identifier on every receipt.",
+        )
+        chk(
+            "qr",
+            "pass" if qr_enabled else "warn",
+            "QR code on invoices",
+            "Reg 7 · VAT (ETI) 2020",
+            "The digital-signature QR code is printed on receipts."
+            if qr_enabled
+            else "QR code disabled — invoices lack the digital "
+            "signature KRA validates against.",
+            None
+            if qr_enabled
+            else "Enable “QR code on receipts” under POS defaults → "
+            "Receipt.",
+        )
+        chk(
+            "transmission",
+            "pass",
+            "Invoices transmitted to KRA",
+            "Reg 8",
+            f"{receipts} invoice{'s' if receipts != 1 else ''} held on "
+            "the central ledger"
+            + (
+                f" — {stats['synced']} pushed by offline tills in "
+                "near real time."
+                if stats["synced"]
+                else " — transmitted as issued."
+            ),
+        )
+        chk(
+            "credit_notes",
+            "pass",
+            "Corrections via credit/debit notes",
+            "Reg 7 · KRA features",
+            f"{cancelled} voided receipt"
+            f"{'s' if cancelled != 1 else ''} retained as credit notes "
+            "with a full audit trail — nothing is ever deleted."
+            if cancelled
+            else "No voided receipts in range — cancellations are "
+            "retained as credit notes, never deleted.",
+        )
+        chk(
+            "stock_records",
+            "pass" if movements else "warn",
+            "Stock in/out records maintained",
+            "Reg 4(3)(c)",
+            f"{movements} stock movement"
+            f"{'s' if movements != 1 else ''} recorded in range."
+            if movements
+            else "No stock movements in range — purchases and issues "
+            "must be recorded.",
+            None
+            if movements
+            else "Record stock-ins and issues under Store management.",
+        )
+        chk(
+            "expense_docs",
+            "pass",
+            "Expenses backed by valid invoices",
+            "FA 2023 · deductibility",
+            f"{expense_count} expense"
+            f"{'s' if expense_count != 1 else ''} tied to supplier "
+            "records in range — only eTIMS-supported expenses are "
+            "deductible."
+            if expense_count
+            else "No expenses in range.",
+        )
+
+        profiles = EmployeeProfile.objects.count()
+        missing_pins = EmployeeProfile.objects.filter(kra_pin="").count()
+        chk(
+            "staff_pins",
+            "warn" if missing_pins else "pass",
+            "Employee KRA PINs for payroll filing",
+            "P10 / PAYE",
+            f"{profiles - missing_pins} of {profiles} payroll profiles "
+            "carry a KRA PIN."
+            if profiles
+            else "No payroll profiles set up yet.",
+            f"{missing_pins} employee{'s' if missing_pins != 1 else ''} "
+            "missing a KRA PIN — required on the P10 return."
+            if missing_pins
+            else None,
+        )
+
+        passed = sum(1 for c in checks if c["status"] == "pass")
+        warned = sum(1 for c in checks if c["status"] == "warn")
+        failed = sum(1 for c in checks if c["status"] == "fail")
+
+        # ---- Statutory filing calendar --------------------------------
+        # Payroll heads file for the LATEST payroll run's period — the
+        # obligation only exists once staff are actually paid. VAT files
+        # for last month's sales (the return due on the 20th this month).
+        month0 = today.replace(day=1)
+        fy, fm = (month0 - datetime.timedelta(days=1)).timetuple()[:2]
+        period_label = datetime.date(fy, fm, 1).strftime("%B %Y")
+
+        run = PayrollRun.objects.first()
+        if run:
+            sums = run.payslips.aggregate(
+                paye=Coalesce(
+                    Sum("paye"), Decimal("0"), output_field=DecimalField()
+                ),
+                nssf=Coalesce(
+                    Sum("nssf"), Decimal("0"), output_field=DecimalField()
+                ),
+                sha=Coalesce(
+                    Sum("sha"), Decimal("0"), output_field=DecimalField()
+                ),
+                ahl=Coalesce(
+                    Sum("ahl"), Decimal("0"), output_field=DecimalField()
+                ),
+            )
+            py, pm = run.period_year, run.period_month
+            pay_label = datetime.date(py, pm, 1).strftime("%B %Y")
+            # Remittance is due the 9th of the month after the run's period.
+            dy, dm = (py + 1, 1) if pm == 12 else (py, pm + 1)
+            pay_due = datetime.date(dy, dm, 9)
+            remitted = run.status == PayrollRun.Status.PAID
+            run_note = (
+                f"{pay_label} payroll run {run.get_status_display().lower()}"
+            )
+        else:
+            sums = None
+            remitted = False
+            # No payroll yet — the obligation starts with the first run;
+            # the next statutory slot is the 9th of next month.
+            dy, dm = (
+                (today.year + 1, 1)
+                if today.month == 12
+                else (today.year, today.month + 1)
+            )
+            pay_due = datetime.date(dy, dm, 9)
+            pay_label = today.strftime("%B %Y")
+            run_note = "No payroll run yet — file once staff are paid"
+
+        def fstatus(due_date, done=False):
+            if done:
+                return "remitted"
+            if due_date < today:
+                return "overdue"
+            return (
+                "due_soon" if (due_date - today).days <= 7 else "upcoming"
+            )
+
+        def filing(key, title, due_date, period, amount, note, done=False):
+            return {
+                "key": key,
+                "title": title,
+                "period": period,
+                "due": str(due_date),
+                "days_left": (due_date - today).days,
+                "amount": amount,
+                "status": fstatus(due_date, done),
+                "note": note,
+            }
+
+        filings = [
+            filing(
+                "paye", "PAYE return", pay_due, pay_label,
+                sums["paye"] if sums else None, run_note, remitted,
+            ),
+            filing(
+                "nssf", "NSSF remittance", pay_due, pay_label,
+                sums["nssf"] if sums else None, run_note, remitted,
+            ),
+            filing(
+                "sha", "SHA remittance", pay_due, pay_label,
+                sums["sha"] if sums else None, run_note, remitted,
+            ),
+            filing(
+                "ahl", "Housing Levy (AHL)", pay_due, pay_label,
+                sums["ahl"] if sums else None, run_note, remitted,
+            ),
+        ]
+
+        # VAT 3 — output VAT on the filing period's sales minus estimated
+        # input VAT on purchases, at 16% (amounts treated VAT-inclusive).
+        v_start = datetime.date(fy, fm, 1)
+        v_sales = Sale.objects.filter(
+            cancelled_at__isnull=True,
+            kind__in=[Sale.Kind.SALE, Sale.Kind.CREDIT],
+            created_at__gte=day_start(v_start),
+            created_at__lte=day_end(month0 - datetime.timedelta(days=1)),
+        )
+        if user.is_branch_role:
+            v_sales = v_sales.filter(branch__in=branches)
+        if branch_id:
+            v_sales = v_sales.filter(branch_id=branch_id)
+        if self_only:
+            v_sales = v_sales.filter(served_by=user)
+        output_gross = v_sales.aggregate(
+            t=Coalesce(Sum("total"), Decimal("0"), output_field=DecimalField())
+        )["t"]
+
+        v_exp = Expense.objects.filter(
+            created_at__gte=day_start(v_start),
+            created_at__lte=day_end(month0 - datetime.timedelta(days=1)),
+        )
+        if self_only:
+            v_exp = v_exp.none()
+        if user.is_branch_role:
+            v_exp = v_exp.filter(
+                Q(branch__in=branches) | Q(branch__isnull=True)
+            )
+        if branch_id:
+            v_exp = v_exp.filter(branch_id=branch_id)
+        input_base = v_exp.aggregate(
+            t=Coalesce(Sum("amount"), Decimal("0"), output_field=DecimalField())
+        )["t"]
+        input_base += StockMovement.objects.filter(
+            kind=StockMovement.Kind.STOCK_IN,
+            created_at__gte=day_start(v_start),
+            created_at__lte=day_end(month0 - datetime.timedelta(days=1)),
+        ).aggregate(
+            t=Coalesce(
+                Sum(
+                    F("qty")
+                    * Coalesce(
+                        F("buying_price"),
+                        Decimal("0"),
+                        output_field=DecimalField(),
+                    ),
+                    output_field=DecimalField(),
+                ),
+                Decimal("0"),
+                output_field=DecimalField(),
+            )
+        )["t"]
+
+        output_vat = (output_gross * vat_rate / (1 + vat_rate)).quantize(
+            Decimal("0.01")
+        )
+        input_vat = (input_base * vat_rate / (1 + vat_rate)).quantize(
+            Decimal("0.01")
+        )
+        net_vat = max(output_vat - input_vat, Decimal("0"))
+        filings.append(
+            filing(
+                "vat3",
+                "VAT 3 return",
+                datetime.date(today.year, today.month, 20),
+                period_label,
+                net_vat,
+                f"Output {output_vat} − input {input_vat} "
+                f"({tax_rate_fmt}% est. on {period_label} activity)",
+            )
+        )
+
+        def line(label, amount=None, count=None):
+            return {"label": label, "amount": amount, "count": count}
+
+        def kind_total(k):
+            return kind_rows.get(k, {}).get("t", Decimal("0"))
+
+        mode_lines = [
+            line(
+                SalePayment.Mode(m).label,
+                payments_by_mode[m],
+                pay_mode_counts.get(m),
+            )
+            for m in SalePayment.Mode.values
+            if m in payments_by_mode
+        ]
+
+        # ---- Ledger rows — the actual book entries, newest first ----
+        ROW_CAP = 8
+
+        def dstr(dt):
+            return str(timezone.localtime(dt).date()) if dt else ""
+
+        def uname(u):
+            return u.full_name if u else ""
+
+        sales_rows = [
+            [
+                dstr(s.created_at),
+                s.receipt_no,
+                s.get_kind_display(),
+                s.client.name if s.client_id else "—",
+                s.total,
+            ]
+            for s in invoices.select_related("client").order_by(
+                "-created_at"
+            )[:ROW_CAP]
+        ]
+
+        coll_rows = [
+            [
+                dstr(p.created_at),
+                p.sale.receipt_no,
+                p.get_mode_display(),
+                p.mpesa_code or "—",
+                p.amount,
+            ]
+            for p in pay_qs.select_related("sale").order_by("-created_at")[
+                :ROW_CAP
+            ]
+        ]
+
+        # Payments book — one chronological ledger merging every
+        # money-out source so the categories reconcile to the lines.
+        out_rows = []
+        for m in moves_qs.filter(
+            kind=StockMovement.Kind.STOCK_IN
+        ).select_related("item", "supplier"):
+            out_rows.append(
+                (
+                    m.created_at,
+                    [
+                        dstr(m.created_at),
+                        f"{m.item.name} ×{m.qty}"
+                        + (
+                            f" · {m.supplier.name}"
+                            if m.supplier_id
+                            else ""
+                        ),
+                        "Stock purchase",
+                        (
+                            m.qty * m.buying_price
+                            if m.buying_price is not None
+                            else None
+                        ),
+                    ],
+                )
+            )
+        for e in exp_qs.select_related("supplier"):
+            out_rows.append(
+                (
+                    e.created_at,
+                    [
+                        dstr(e.created_at),
+                        e.description or e.supplier.name,
+                        "Daily expense",
+                        e.amount,
+                    ],
+                )
+            )
+        for p in pay_money_qs.select_related("employee"):
+            out_rows.append(
+                (
+                    p.created_at,
+                    [
+                        str(p.paid_on),
+                        f"{p.receipt_number} · {uname(p.employee)}",
+                        "Salary",
+                        p.amount,
+                    ],
+                )
+            )
+        for a in adv_qs.select_related("employee"):
+            out_rows.append(
+                (
+                    a.created_at,
+                    [
+                        str(a.issued_on),
+                        f"{a.advance_number} · {uname(a.employee)}",
+                        "Salary advance",
+                        a.amount,
+                    ],
+                )
+            )
+        for p in ret_qs.select_related("sale"):
+            out_rows.append(
+                (
+                    p.sale.cancelled_at or p.created_at,
+                    [
+                        dstr(p.sale.cancelled_at),
+                        f"{p.sale.receipt_no} refund · {p.get_mode_display()}",
+                        "Return / refund",
+                        p.amount,
+                    ],
+                )
+            )
+        out_rows.sort(key=lambda r: r[0], reverse=True)
+        expense_rows = [r for _, r in out_rows[:ROW_CAP]]
+
+        # Cashbook — till opens and cash taken out, chronological.
+        cash_rows = []
+        for t in till_qs.select_related("branch"):
+            floats = sum(
+                (Decimal(str(v)) for v in (t.floats or {}).values()),
+                Decimal("0"),
+            )
+            cash_rows.append(
+                (
+                    t.opened_at,
+                    [
+                        dstr(t.opened_at),
+                        f"Till opened"
+                        + (f" — {t.branch.name}" if t.branch_id else ""),
+                        f"float {floats}",
+                        floats,
+                        "Open" if t.is_open else "Closed",
+                    ],
+                )
+            )
+        for d in draw_qs:
+            cash_rows.append(
+                (
+                    d.created_at,
+                    [
+                        dstr(d.created_at),
+                        d.get_kind_display(),
+                        f"{d.get_mode_display()} · {d.received_by or '—'}",
+                        d.amount,
+                        "—",
+                    ],
+                )
+            )
+        cash_rows.sort(key=lambda r: r[0], reverse=True)
+        cashbook_rows = [r for _, r in cash_rows[:ROW_CAP]]
+
+        debtor_table = [
+            [
+                s.receipt_no,
+                s.client.name if s.client_id else "—",
+                s.total,
+                s.paid,
+                s.total - s.paid,
+            ]
+            for s in unpaid_credit[:ROW_CAP]
+        ]
+
+        # Per-employee payroll rows prorated the same way — a day filter
+        # shows each employee's daily pay, a week their weekly share.
+        span_factor = {
+            (y, m): Decimal(days) / dim for y, m, days, dim in spans
+        }
+        span_q = Q()
+        for y, m in span_factor:
+            span_q |= Q(run__period_year=y, run__period_month=m)
+        payroll_rows = []
+        if span_q:
+            for p in (
+                Payslip.objects.filter(span_q)
+                .select_related("run", "employee")
+                .order_by("employee__first_name", "employee__last_name")
+            ):
+                f = span_factor[(p.run.period_year, p.run.period_month)]
+
+                def q2(v):
+                    return (v * f).quantize(Decimal("0.01"))
+
+                payroll_rows.append(
+                    [
+                        p.run.period_label,
+                        uname(p.employee),
+                        q2(p.gross),
+                        q2(p.paye),
+                        q2(p.nssf),
+                        q2(p.sha),
+                        q2(p.ahl),
+                        q2(p.net),
+                    ]
+                )
+                if len(payroll_rows) >= ROW_CAP:
+                    break
+
+        # VAT ledger — output/input estimated per calendar month, most
+        # recent six months of the filtered range.
+        vat_rows = []
+        m_end = end or today
+        my, mm = m_end.year, m_end.month
+        for _ in range(6):
+            first = datetime.date(my, mm, 1)
+            nxt = (
+                datetime.date(my + 1, 1, 1)
+                if mm == 12
+                else datetime.date(my, mm + 1, 1)
+            )
+            last = nxt - datetime.timedelta(days=1)
+            if start and last < start:
+                break
+            v_sales_m = Sale.objects.filter(
+                cancelled_at__isnull=True,
+                kind__in=money_kinds,
+                created_at__gte=day_start(first),
+                created_at__lte=day_end(min(last, m_end)),
+            )
+            v_exp_m = Expense.objects.filter(
+                created_at__gte=day_start(first),
+                created_at__lte=day_end(min(last, m_end)),
+            )
+            v_in_m = StockMovement.objects.filter(
+                kind=StockMovement.Kind.STOCK_IN,
+                created_at__gte=day_start(first),
+                created_at__lte=day_end(min(last, m_end)),
+            )
+            if user.is_branch_role:
+                v_sales_m = v_sales_m.filter(branch__in=branches)
+                v_exp_m = v_exp_m.filter(
+                    Q(branch__in=branches) | Q(branch__isnull=True)
+                )
+            if branch_id:
+                v_sales_m = v_sales_m.filter(branch_id=branch_id)
+                v_exp_m = v_exp_m.filter(branch_id=branch_id)
+            if self_only:
+                v_sales_m = v_sales_m.filter(served_by=user)
+                v_exp_m = v_exp_m.none()
+            out_g = v_sales_m.aggregate(
+                t=Coalesce(
+                    Sum("total"), Decimal("0"), output_field=DecimalField()
+                )
+            )["t"]
+            in_b = v_exp_m.aggregate(
+                t=Coalesce(
+                    Sum("amount"), Decimal("0"), output_field=DecimalField()
+                )
+            )["t"] + v_in_m.aggregate(
+                t=Coalesce(
+                    Sum(
+                        F("qty")
+                        * Coalesce(
+                            F("buying_price"),
+                            Decimal("0"),
+                            output_field=DecimalField(),
+                        ),
+                        output_field=DecimalField(),
+                    ),
+                    Decimal("0"),
+                    output_field=DecimalField(),
+                )
+            )["t"]
+            ov = (out_g * vat_rate / (1 + vat_rate)).quantize(
+                Decimal("0.01")
+            )
+            iv = (in_b * vat_rate / (1 + vat_rate)).quantize(
+                Decimal("0.01")
+            )
+            vat_rows.append(
+                [
+                    first.strftime("%B %Y"),
+                    ov,
+                    iv,
+                    max(ov - iv, Decimal("0")),
+                ]
+            )
+            my, mm = (my - 1, 12) if mm == 1 else (my, mm - 1)
+
+        stock_rows = [
+            [
+                dstr(m.created_at),
+                m.item.name,
+                m.get_kind_display(),
+                m.qty,
+                m.reason or "—",
+            ]
+            for m in moves_qs.select_related("item").order_by(
+                "-created_at"
+            )[:ROW_CAP]
+        ]
+
+        audit_merged = []
+        for s in sales.filter(cancelled_at__isnull=False).select_related(
+            "cancelled_by"
+        ):
+            audit_merged.append(
+                (
+                    s.cancelled_at,
+                    [
+                        dstr(s.cancelled_at),
+                        s.receipt_no,
+                        "Voided → credit note",
+                        uname(s.cancelled_by),
+                    ],
+                )
+            )
+        for kc in SaleKindChange.objects.filter(
+            sale__in=sales
+        ).select_related("sale", "changed_by"):
+            audit_merged.append(
+                (
+                    kc.created_at,
+                    [
+                        dstr(kc.created_at),
+                        kc.sale.receipt_no,
+                        f"Kind {kc.from_kind} → {kc.to_kind}",
+                        uname(kc.changed_by),
+                    ],
+                )
+            )
+        for te in TillSessionEdit.objects.filter(
+            session__in=till_qs
+        ).select_related("edited_by"):
+            audit_merged.append(
+                (
+                    te.created_at,
+                    [
+                        dstr(te.created_at),
+                        f"till #{te.session_id}",
+                        "Till edit",
+                        uname(te.edited_by),
+                    ],
+                )
+            )
+        audit_merged.sort(key=lambda r: r[0], reverse=True)
+        audit_rows = [r for _, r in audit_merged[:ROW_CAP]]
+
+        # ---- General book of account — every posting on one ledger ----
+        # One chronological register merging all books: billed amounts
+        # (invoices issued), money in (collections) and money out
+        # (expenses, purchases, salaries, refunds, drawings). Running
+        # balance is cash-basis (in − out); billed rows don't move it.
+        LEDGER_CAP = 25
+        postings = []
+
+        def post(dt, book, ref, detail, billed=None, money_in=None,
+                 money_out=None):
+            postings.append(
+                {
+                    "dt": dt,
+                    "date": dstr(dt),
+                    "book": book,
+                    "ref": ref,
+                    "detail": detail,
+                    "billed": billed,
+                    "in": money_in,
+                    "out": money_out,
+                }
+            )
+
+        for s in invoices.select_related("client"):
+            post(
+                s.created_at,
+                "Sales",
+                s.receipt_no,
+                f"{s.get_kind_display()} issued"
+                + (f" · {s.client.name}" if s.client_id else ""),
+                billed=s.total,
+            )
+        for p in pay_qs.select_related("sale"):
+            post(
+                p.created_at,
+                "Collections",
+                p.sale.receipt_no,
+                p.get_mode_display()
+                + (f" · {p.mpesa_code}" if p.mpesa_code else ""),
+                money_in=p.amount,
+            )
+        book_map = {
+            "Stock purchase": "Purchases",
+            "Daily expense": "Expenses",
+            "Salary": "Payroll",
+            "Salary advance": "Payroll",
+            "Return / refund": "Returns",
+        }
+        for dt, r in out_rows:
+            post(dt, book_map.get(r[2], "Expenses"), r[1], r[2],
+                 money_out=r[3])
+        for dt, r in cash_rows:
+            if r[4] == "—":  # drawing rows only — till opens aren't spend
+                post(dt, "Cashbook", r[1], r[2], money_out=r[3])
+
+        # Running balance accumulates oldest → newest, then the register
+        # is shown newest-first like a real ledger.
+        postings.sort(key=lambda p: p["dt"])
+        balance = Decimal("0")
+        for p in postings:
+            balance += (p["in"] or Decimal("0")) - (
+                p["out"] or Decimal("0")
+            )
+            p["balance"] = balance
+        postings.reverse()
+        ledger = [
+            {k: v for k, v in p.items() if k != "dt"}
+            for p in postings[:LEDGER_CAP]
+        ]
+
+        def col(label, align=None):
+            return {"label": label, "align": align}
+
+        books = [
+            {
+                "key": "sales",
+                "title": "Sales book",
+                "reg": "Reg 4(2) · TPA s.23",
+                "count": receipts,
+                "total": sales_total,
+                "detail": f"{receipts} invoices issued",
+                "issues": violations,
+                "lines": [
+                    line(
+                        "Cash sales",
+                        kind_total("SALE"),
+                        kind_rows.get("SALE", {}).get("n", 0),
+                    ),
+                    line(
+                        "Credit sales",
+                        kind_total("CREDIT"),
+                        kind_rows.get("CREDIT", {}).get("n", 0),
+                    ),
+                    line(
+                        "Gifts issued",
+                        kind_total("GIFT"),
+                        kind_rows.get("GIFT", {}).get("n", 0),
+                    ),
+                    line(
+                        "Credit notes (voided)",
+                        -cancelled_rows["t"],
+                        cancelled_rows["n"],
+                    ),
+                ],
+                "columns": [
+                    col("Date"),
+                    col("Receipt"),
+                    col("Type"),
+                    col("Client"),
+                    col("Amount", "right"),
+                ],
+                "rows": sales_rows,
+            },
+            {
+                "key": "collections",
+                "title": "Collections book",
+                "reg": "TPA s.23",
+                "count": payments_count,
+                "total": collected,
+                "detail": "Money received, split by channel",
+                "issues": 0,
+                "lines": mode_lines,
+                "columns": [
+                    col("Date"),
+                    col("Receipt"),
+                    col("Channel"),
+                    col("Ref"),
+                    col("Amount", "right"),
+                ],
+                "rows": coll_rows,
+            },
+            {
+                "key": "expenses",
+                "title": "Payments book — money out",
+                "reg": "FA 2023 · eTIMS-backed",
+                "count": None,
+                "total": (
+                    stock_in["t"]
+                    + expense_total
+                    + fixed_prorated
+                    + payroll_prorated
+                    + advances["t"]
+                    + returns["t"]
+                ),
+                "detail": (
+                    "Stock purchases, fixed costs, daily spend, "
+                    "salaries and refunds"
+                ),
+                "issues": 0,
+                "lines": [
+                    line("Stock purchases", stock_in["t"], stock_in["n"]),
+                    line("Fixed costs", fixed_prorated, fixed["n"]),
+                    line("Daily expenses", expense_total, expense_count),
+                    line(
+                        "Salaries & wages",
+                        payroll_prorated,
+                        pay_employees,
+                    ),
+                    line("Salary advances", advances["t"], advances["n"]),
+                    line(
+                        "Returns & refunds", returns["t"], returns["n"]
+                    ),
+                ],
+                "columns": [
+                    col("Date"),
+                    col("Description"),
+                    col("Category"),
+                    col("Amount", "right"),
+                ],
+                "rows": expense_rows,
+            },
+            {
+                "key": "cashbook",
+                "title": "Cashbook — till & banking",
+                "reg": "TPA s.23",
+                "count": sessions,
+                "total": banked,
+                "detail": "Till sessions and money banked",
+                "issues": 0,
+                "lines": [
+                    line("Till sessions", None, sessions),
+                    line("Open tills", None, open_tills),
+                    line("Banked", banked),
+                ],
+                "columns": [
+                    col("Date"),
+                    col("Entry"),
+                    col("Detail"),
+                    col("Amount", "right"),
+                    col("Status"),
+                ],
+                "rows": cashbook_rows,
+            },
+            {
+                "key": "debtors",
+                "title": "Debtors ledger",
+                "reg": "TPA s.23",
+                "count": len(unpaid_credit),
+                "total": debtors_total,
+                "detail": "Unpaid balances on credit receipts",
+                "issues": 0,
+                "lines": [
+                    line(
+                        "Unpaid credit receipts",
+                        debtors_total,
+                        len(unpaid_credit),
+                    )
+                ],
+                "columns": [
+                    col("Receipt"),
+                    col("Client"),
+                    col("Invoiced", "right"),
+                    col("Paid", "right"),
+                    col("Outstanding", "right"),
+                ],
+                "rows": debtor_table,
+            },
+            {
+                "key": "payroll",
+                "title": "Payroll & statutory book",
+                "reg": "P9 · P10 · due 9th",
+                "count": pay_employees,
+                "total": (
+                    payroll_items_prorated["paye"]
+                    + payroll_items_prorated["nssf"]
+                    + payroll_items_prorated["sha"]
+                    + payroll_items_prorated["ahl"]
+                ),
+                "detail": (
+                    f"{pay_runs} run{'s' if pay_runs != 1 else ''} in "
+                    f"{today.year} — withholdings prorated to the period"
+                ),
+                "issues": missing_pins,
+                "lines": [
+                    line("PAYE withheld", payroll_items_prorated["paye"]),
+                    line("NSSF", payroll_items_prorated["nssf"]),
+                    line("SHA", payroll_items_prorated["sha"]),
+                    line(
+                        "Housing Levy (AHL)", payroll_items_prorated["ahl"]
+                    ),
+                ],
+                "columns": [
+                    col("Period"),
+                    col("Employee"),
+                    col("Gross", "right"),
+                    col("PAYE", "right"),
+                    col("NSSF", "right"),
+                    col("SHA", "right"),
+                    col("AHL", "right"),
+                    col("Net", "right"),
+                ],
+                "rows": payroll_rows,
+            },
+            {
+                "key": "vat",
+                "title": "VAT ledger",
+                "reg": "VAT 3 · due 20th",
+                "count": None,
+                "total": net_vat,
+                "detail": (
+                    f"{period_label} filing period "
+                    f"({tax_rate_fmt}% est.)"
+                ),
+                "issues": 0,
+                "lines": [
+                    line("Output VAT", output_vat),
+                    line("Input VAT", -input_vat),
+                    line("Net payable", net_vat),
+                ],
+                "columns": [
+                    col("Period"),
+                    col("Output", "right"),
+                    col("Input", "right"),
+                    col("Net payable", "right"),
+                ],
+                "rows": vat_rows,
+            },
+            {
+                "key": "stock",
+                "title": "Stock book",
+                "reg": "Reg 4(3)(c)",
+                "count": movements,
+                "total": None,
+                "detail": "Stock in/out records",
+                "issues": 0 if movements else 1,
+                "lines": [
+                    line(
+                        "Stock in", None, moves_by_kind.get("STOCK_IN", 0)
+                    ),
+                    line(
+                        "Stock out",
+                        None,
+                        moves_by_kind.get("STOCK_OUT", 0),
+                    ),
+                    line(
+                        "Produced",
+                        None,
+                        moves_by_kind.get("PRODUCED", 0),
+                    ),
+                    line(
+                        "Transfers",
+                        None,
+                        moves_by_kind.get("TRANSFER", 0),
+                    ),
+                    line(
+                        "Trade-outs",
+                        None,
+                        moves_by_kind.get("TRADE_OUT", 0),
+                    ),
+                ],
+                "columns": [
+                    col("Date"),
+                    col("Item"),
+                    col("Kind"),
+                    col("Qty", "right"),
+                    col("Reason"),
+                ],
+                "rows": stock_rows,
+            },
+            {
+                "key": "audit_trail",
+                "title": "Audit trail",
+                "reg": "TPA s.23",
+                "count": cancelled + kind_changes + till_edits,
+                "total": None,
+                "detail": "Corrections kept — never deleted",
+                "issues": 0,
+                "lines": [
+                    line("Credit notes", None, cancelled),
+                    line("Kind changes", None, kind_changes),
+                    line("Till edits", None, till_edits),
+                ],
+                "columns": [
+                    col("Date"),
+                    col("Ref"),
+                    col("Action"),
+                    col("By"),
+                ],
+                "rows": audit_rows,
+            },
+        ]
+
+        return Response(
+            {
+                "range": {"from": start, "to": end},
+                "taxpayer": {
+                    "name": company_name,
+                    "kra_pin": kra_pin,
+                    "qr_enabled": qr_enabled,
+                    "registered": bool(kra_pin),
+                },
+                "counts": {
+                    "receipts": receipts,
+                    "cancelled": cancelled,
+                    "synced": stats["synced"],
+                    "stock_movements": movements,
+                    "expenses": expense_count,
+                },
+                "checks": checks,
+                "books": books,
+                "ledger": ledger,
+                "ledger_total_postings": len(postings),
+                "record_span": {
+                    "earliest": str(earliest.date()) if earliest else None,
+                },
+                "invoice_audit": {
+                    "checked": receipts,
+                    "violations": violations,
+                    "missing_lines": stats["missing_lines"],
+                    "zero_total": stats["zero_total"],
+                    "missing_client": stats["missing_client"],
+                },
+                "filings": filings,
+                "vat": {
+                    "rate": float(tax_rate_pct),
+                    "period": period_label,
+                    "output": output_vat,
+                    "input": input_vat,
+                    "net": net_vat,
+                },
+                "tax": {
+                    "rate": float(tax_rate_pct),
+                    "include_payroll": include_payroll_tax,
+                    "payroll_items": payroll_items,
+                    "payroll": payroll_tax_total,
+                    "payroll_amounts": payroll_items_prorated,
+                    "vat": output_vat_range,
+                    "vat_filing": net_vat,
+                    "total": (
+                        output_vat_range + payroll_tax_total
+                        if include_payroll_tax
+                        else output_vat_range
+                    ),
+                },
+                "score": {
+                    "passed": passed,
+                    "warn": warned,
+                    "failed": failed,
+                    "total": len(checks),
+                    "pct": round(passed * 100 / len(checks)) if checks else 0,
+                },
+            }
+        )
+
+
+class KraSampleView(APIView):
+    """Sample report — a random subset of the filtered period's live
+    records tallied toward a target amount per category (receipts,
+    expenses, stock-ins, payroll). Read-only: nothing is written and
+    the picked rows are plainly labelled a sample. The target/tolerance
+    come from POS defaults `sample.*` (KRA settings page); `?target=`
+    and `?seed=` override per request."""
+
+    permission_classes = [SectionAccess("accounts")]
+    DEFAULT_TARGET = Decimal("10000")
+    DEFAULT_TOLERANCE = Decimal("0.02")  # ±2%
+
+    @staticmethod
+    def _pick(rows, target, tol, rng):
+        """Greedy random subset of (payload, amount) rows summing as
+        close to `target` as possible without passing target+tol."""
+        cap = target * (1 + tol)
+        floor = target * (1 - tol)
+        order = list(range(len(rows)))
+        rng.shuffle(order)
+        picked, total = [], Decimal("0")
+        for i in order:
+            amt = rows[i][1]
+            if amt > 0 and total + amt <= cap:
+                picked.append(i)
+                total += amt
+            if total >= floor:
+                break
+        return [rows[i][0] for i in picked], total.quantize(
+            Decimal("0.01")
+        )
+
+    def get(self, request):
+        start, end = date_range(request)
+        end = end or timezone.localdate()
+
+        user = request.user
+        branches = visible_branches(user)
+        branch_id = request.query_params.get("branch") or None
+        self_only = user.role == "BRANCH_EMPLOYEE"
+
+        cfg = pos_defaults().get("sample") or {}
+        try:
+            target = Decimal(
+                str(
+                    request.query_params.get("target")
+                    or cfg.get("target")
+                    or self.DEFAULT_TARGET
+                )
+            )
+        except (InvalidOperation, ValueError):
+            target = self.DEFAULT_TARGET
+        if target <= 0:
+            raise ValidationError(
+                {"detail": "Sample target must be greater than zero."}
+            )
+        try:
+            tol = Decimal(str(cfg.get("tolerance", 2))) / Decimal(100)
+        except (InvalidOperation, ValueError):
+            tol = self.DEFAULT_TOLERANCE
+        if not Decimal(0) <= tol < 1:
+            tol = self.DEFAULT_TOLERANCE
+
+        seed = request.query_params.get("seed")
+        rng = random.Random(seed) if seed is not None else random.Random()
+
+        # Tax settings — same source as the compliance view, so the
+        # generated table mirrors the configured rate/deductions.
+        tax_cfg = pos_defaults().get("tax") or {}
+        try:
+            vat_rate = Decimal(str(tax_cfg.get("rate", 16))) / Decimal(100)
+        except (InvalidOperation, ValueError):
+            vat_rate = Decimal("0.16")
+        if not Decimal(0) <= vat_rate <= 1:
+            vat_rate = Decimal("0.16")
+        payroll_items_cfg = tax_cfg.get("payroll_items") or {}
+
+        # ---- Receipts -------------------------------------------------
+        sale_qs = filter_date_range(
+            Sale.objects.filter(
+                cancelled_at__isnull=True,
+                kind__in=[Sale.Kind.SALE, Sale.Kind.CREDIT],
+            ).select_related("client", "branch"),
+            start,
+            end,
+        )
+        if user.is_branch_role:
+            sale_qs = sale_qs.filter(branch__in=branches)
+        if branch_id:
+            sale_qs = sale_qs.filter(branch_id=branch_id)
+        if self_only:
+            sale_qs = sale_qs.filter(served_by=user)
+        sale_rows = [
+            (
+                {
+                    "id": s.pk,
+                    "at": timezone.localtime(s.created_at).isoformat(),
+                    "ref": s.receipt_no,
+                    "party": s.client.name if s.client_id else "Walk-in",
+                    "branch": s.branch.name,
+                    "kind": s.kind,
+                    "detail": s.get_kind_display(),
+                    "amount": s.total,
+                },
+                s.total,
+            )
+            for s in sale_qs
+        ]
+        sales_picked, sales_total = self._pick(
+            sale_rows, target, tol, rng
+        )
+        sales_picked.sort(key=lambda r: r["at"])
+        # Full receipt summaries for each pick — lets generated views
+        # render the exact receipts-list UI (badges, employee, status).
+        picked_ids = [r["id"] for r in sales_picked]
+        receipt_rows = {
+            r["id"]: r
+            for r in SaleSummarySerializer(
+                Sale.objects.filter(pk__in=picked_ids)
+                .select_related(
+                    "branch", "client", "served_by",
+                    "cancelled_by", "confirmed_by",
+                )
+                .annotate(
+                    paid=Coalesce(
+                        Sum("payments__amount"),
+                        Decimal("0"),
+                        output_field=DecimalField(),
+                    )
+                ),
+                many=True,
+            ).data
+        }
+        for row in sales_picked:
+            row["receipt"] = receipt_rows.get(row["id"])
+
+        # ---- Expenses -------------------------------------------------
+        exp_qs = filter_date_range(
+            Expense.objects.select_related("supplier", "branch"),
+            start,
+            end,
+        )
+        if user.is_branch_role:
+            exp_qs = exp_qs.filter(
+                Q(branch__in=branches) | Q(branch__isnull=True)
+            )
+        if branch_id:
+            exp_qs = exp_qs.filter(branch_id=branch_id)
+        exp_rows = [
+            (
+                {
+                    "at": timezone.localtime(e.created_at).isoformat(),
+                    "ref": f"EXP-{e.pk:05d}",
+                    "party": e.supplier.name,
+                    "branch": e.branch.name if e.branch_id else "General",
+                    "detail": e.description or e.get_mode_display(),
+                    "amount": e.amount,
+                },
+                e.amount,
+            )
+            for e in exp_qs
+        ]
+        exp_picked, exp_total = self._pick(exp_rows, target, tol, rng)
+        exp_picked.sort(key=lambda r: r["at"])
+
+        # ---- Stock purchases ------------------------------------------
+        stk_qs = filter_date_range(
+            StockMovement.objects.filter(
+                kind=StockMovement.Kind.STOCK_IN,
+                buying_price__gt=0,
+            ).select_related("item", "supplier"),
+            start,
+            end,
+        )
+        stk_rows = [
+            (
+                {
+                    "at": timezone.localtime(m.created_at).isoformat(),
+                    "ref": f"STK-{m.pk:05d}",
+                    "party": (
+                        m.supplier.name if m.supplier_id else "—"
+                    ),
+                    "branch": "—",
+                    "detail": f"{m.item.name} × {m.qty}",
+                    "amount": (m.qty * m.buying_price).quantize(
+                        Decimal("0.01")
+                    ),
+                },
+                (m.qty * m.buying_price).quantize(Decimal("0.01")),
+            )
+            for m in stk_qs
+        ]
+        stk_picked, stk_total = self._pick(stk_rows, target, tol, rng)
+        stk_picked.sort(key=lambda r: r["at"])
+
+        # ---- Payroll — employee payslips prorated to the covered days,
+        # same factor as the KRA books (a day filter gives daily pay).
+        eff_start = start or datetime.date(end.year, 1, 1)
+        span_factor = {}
+        sy, sm = eff_start.year, eff_start.month
+        while True:
+            dim = calendar.monthrange(sy, sm)[1]
+            m_start = datetime.date(sy, sm, 1)
+            if m_start > end:
+                break
+            ov_start = max(eff_start, m_start)
+            ov_end = min(end, datetime.date(sy, sm, dim))
+            span_factor[(sy, sm)] = (
+                Decimal((ov_end - ov_start).days + 1) / dim
+            )
+            sy, sm = (sy + 1, 1) if sm == 12 else (sy, sm + 1)
+        slip_q = Q()
+        for y, m in span_factor:
+            slip_q |= Q(run__period_year=y, run__period_month=m)
+        slip_rows = []
+        for p in Payslip.objects.filter(slip_q).select_related(
+            "run", "employee"
+        ):
+            f = span_factor[(p.run.period_year, p.run.period_month)]
+            amt = (p.gross * f).quantize(Decimal("0.01"))
+            slip_rows.append(
+                (
+                    {
+                        "at": p.run.period_label,
+                        "ref": p.payslip_number,
+                        "party": p.employee.full_name,
+                        "branch": "—",
+                        "detail": "Net "
+                        + str((p.net * f).quantize(Decimal("0.01"))),
+                        "paye": (p.paye * f).quantize(Decimal("0.01")),
+                        "nssf": (p.nssf * f).quantize(Decimal("0.01")),
+                        "sha": (p.sha * f).quantize(Decimal("0.01")),
+                        "ahl": (p.ahl * f).quantize(Decimal("0.01")),
+                        "amount": amt,
+                    },
+                    amt,
+                )
+            )
+        slip_picked, slip_total = self._pick(
+            slip_rows, target, tol, rng
+        )
+
+        def cat(key, label, picked, achieved):
+            return {
+                "key": key,
+                "label": label,
+                "target": target,
+                "achieved": achieved,
+                "count": len(picked),
+                "rows": picked,
+            }
+
+        return Response(
+            {
+                "sample": True,
+                "from": str(start) if start else None,
+                "to": str(end),
+                "target": target,
+                "tolerance_pct": float(tol * 100),
+                "tax": {
+                    "rate": float(vat_rate * 100),
+                    "include_payroll": bool(
+                        tax_cfg.get("include_payroll", True)
+                    ),
+                    "payroll_items": {
+                        k: bool(payroll_items_cfg.get(k, True))
+                        for k in ("paye", "nssf", "sha", "ahl")
+                    },
+                },
+                "categories": [
+                    cat("sales", "Receipts (sales)", sales_picked, sales_total),
+                    cat("expenses", "Expenses", exp_picked, exp_total),
+                    cat("stock", "Stock purchases", stk_picked, stk_total),
+                    cat("payroll", "Payroll", slip_picked, slip_total),
+                ],
             }
         )

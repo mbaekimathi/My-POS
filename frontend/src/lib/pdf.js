@@ -10,7 +10,7 @@ const REVOKE_DOWNLOAD_MS = 10_000;
 const PDF_CACHE_MS = 60_000;
 const pdfBlobCache = new Map(); // path -> { at, blob, promise }
 
-function fetchPdfBlob(path) {
+export function fetchPdfBlob(path) {
   const now = Date.now();
   const hit = pdfBlobCache.get(path);
   if (hit) {

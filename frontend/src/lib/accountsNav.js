@@ -22,6 +22,7 @@ export function accountsNav(base) {
     { icon: Users, label: "Clients", to: `${base}/accounts/clients` },
     { icon: Truck, label: "Suppliers", to: `${base}/accounts/suppliers` },
     { icon: CreditCard, label: "Credits", to: `${base}/accounts/credits` },
+    { icon: Wallet, label: "Expenses", to: `${base}/accounts/expenses` },
     { icon: Vault, label: "Till/Reports", to: `${base}/accounts/till` },
     { icon: Receipt, label: "KRA", to: `${base}/kra` },
   ];

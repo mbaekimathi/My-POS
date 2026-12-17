@@ -3,10 +3,13 @@ import {
   Boxes,
   Check,
   ChevronDown,
+  FileDown,
   Link2,
   Plus,
+  Printer,
   Search,
   Settings2,
+  Share2,
   ShoppingBasket,
   Trash2,
   X,
@@ -19,6 +22,7 @@ import { Badge, Button, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { api, roleBase } from "../lib/api";
+import { downloadPdf, printPdf, sharePdf } from "../lib/pdf";
 import { productionNav } from "../lib/storeNav";
 
 const fmtNum = (v) =>
@@ -85,6 +89,7 @@ export default function ProductionSettings() {
   const [adding, setAdding] = useState(false);
   const [busyNew, setBusyNew] = useState(null);
   const [formError, setFormError] = useState(null);
+  const [pdfBusy, setPdfBusy] = useState(null); // share | download | print
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -412,6 +417,24 @@ export default function ProductionSettings() {
         ? `${selectedItem.name} is produced from`
         : "";
 
+  /* ---------- requirements worksheet PDF ---------- */
+
+  const pdfPath = "/reports/production-requirements/pdf/";
+  const pdfName = "production-requirements-worksheet.pdf";
+  const pdfTitle = "Production Requirements Worksheet";
+
+  const runPdf = (key, fn, messages = {}) => async () => {
+    setPdfBusy(key);
+    try {
+      const msg = messages[await fn()];
+      if (msg) toast.success(msg);
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setPdfBusy(null);
+    }
+  };
+
   return (
     <DashboardLayout nav={nav} title="Production Settings">
       <div className="mx-auto max-w-5xl">
@@ -420,7 +443,51 @@ export default function ProductionSettings() {
           tone="amber"
           title="Production Settings"
           sub="Link shelf items to the counter items they produce. Changes made on one tab apply to the other automatically."
-        />
+        >
+          <Button
+            variant="secondary"
+            size="sm"
+            loading={pdfBusy === "share"}
+            onClick={runPdf(
+              "share",
+              () => sharePdf(pdfPath, pdfName, { title: pdfTitle }),
+              {
+                copied: "Worksheet details copied to clipboard.",
+                downloaded:
+                  "Sharing isn't available on this browser — the worksheet was downloaded instead.",
+              }
+            )}
+          >
+            <Share2 className="h-3.5 w-3.5" />
+            Share
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            loading={pdfBusy === "download"}
+            onClick={runPdf(
+              "download",
+              () => downloadPdf(pdfPath, pdfName),
+              { downloaded: "Worksheet downloaded." }
+            )}
+          >
+            <FileDown className="h-3.5 w-3.5" />
+            Download
+          </Button>
+          <Button
+            size="sm"
+            loading={pdfBusy === "print"}
+            onClick={runPdf("print", () => printPdf(pdfPath, pdfName), {
+              printed: "Worksheet sent to the printer.",
+              shared: "Use the share sheet to print or save the worksheet.",
+              downloaded:
+                "Printing isn't available on this browser — the worksheet was downloaded instead.",
+            })}
+          >
+            <Printer className="h-3.5 w-3.5" />
+            Print
+          </Button>
+        </PageHero>
 
         <div className="mb-5 inline-flex gap-1 rounded-xl border border-slate-200 p-1 dark:border-white/10">
           {TABS.map((t) => (

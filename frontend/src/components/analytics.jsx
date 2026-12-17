@@ -8,7 +8,10 @@ import { api, roleBase } from "../lib/api";
 import { useBranchPick } from "../lib/branchPick";
 import DashboardLayout from "./DashboardLayout";
 import DateFilter from "./DateFilter";
+import KraViewToggle from "./KraViewToggle";
+import SampleReport, { SampleBanner } from "./SampleReport";
 import { useDateRange } from "../lib/dateRange";
+import { useKraSample, useKraView } from "../lib/kraView";
 import { PAYMENT_MODES } from "./DrawingModal";
 import { Card, ErrorState, Spinner } from "./ui";
 
@@ -261,10 +264,14 @@ export function AnalyticsShell({
   tone = "from-indigo-600 to-violet-600 shadow-indigo-600/25",
   visual,
   raw,
+  nav: navProp = null,
+  filterPersistKey = null,
+  sampleView = false,
+  sampleKeys = null,
 }) {
   const { user } = useAuth();
   const toast = useToast();
-  const nav = analyticsNav(roleBase(user));
+  const nav = navProp ?? analyticsNav(roleBase(user));
 
   const [searchParams, setSearchParams] = useSearchParams();
   const tab = searchParams.get("tab") === "raw" ? "raw" : "visual";
@@ -280,9 +287,17 @@ export function AnalyticsShell({
     );
 
   const { range, onRange } = useDateRange();
+  const { view, selectView } = useKraView();
   const [branch, setBranch] = useBranchPick(user);
   const [status, setStatus] = useState("");
   const [branches, setBranches] = useState([]);
+  const sampleMode = sampleView && view === "sample";
+  const {
+    data: sample,
+    loading: sampleLoading,
+    error: sampleError,
+    reload: loadSample,
+  } = useKraSample(range, { branch, enabled: sampleMode });
 
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -309,8 +324,8 @@ export function AnalyticsShell({
   }, [range, branch, status, toast]);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    if (!sampleMode) load();
+  }, [sampleMode, load]);
 
   const dateCls =
     "rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium shadow-sm focus:outline-none focus:ring-4 focus:ring-indigo-500/15 focus:border-indigo-500 dark:bg-white/5 dark:border-white/10 dark:text-slate-200";
@@ -335,7 +350,11 @@ export function AnalyticsShell({
         </div>
 
         <Card className="mb-6 flex flex-wrap items-center gap-3 p-4">
-          <DateFilter onChange={onRange} />
+          <DateFilter onChange={onRange} persistKey={filterPersistKey} />
+          {sampleView && (
+            <KraViewToggle view={view} onChange={selectView} />
+          )}
+          {!sampleMode && (
           <div className="ml-auto flex flex-wrap items-center gap-3">
             <div className="flex rounded-xl bg-slate-100 p-1 dark:bg-white/5">
               {TABS.map((t) => (
@@ -377,9 +396,44 @@ export function AnalyticsShell({
               ))}
             </select>
           </div>
+          )}
+          {sampleMode && (
+            <div className="ml-auto flex flex-wrap items-center gap-3">
+              <select
+                value={branch}
+                onChange={(e) => setBranch(e.target.value)}
+                className={dateCls}
+              >
+                <option value="">All branches</option>
+                {branches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name} ({b.location})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </Card>
 
-        {loading ? (
+        {sampleMode ? (
+          <>
+            <SampleBanner />
+            {sampleLoading && !sample ? (
+              <div className="flex justify-center py-20">
+                <Spinner />
+              </div>
+            ) : sampleError && !sample ? (
+              <Card>
+                <ErrorState
+                  message={sampleError}
+                  onRetry={loadSample}
+                />
+              </Card>
+            ) : (
+              <SampleReport data={sample} keys={sampleKeys} />
+            )}
+          </>
+        ) : loading ? (
           <div className="flex justify-center py-20">
             <Spinner />
           </div>

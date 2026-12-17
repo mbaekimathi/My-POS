@@ -18,6 +18,7 @@ const Accounts = lazy(() => import("./pages/Accounts"));
 const AccountsClientDetail = lazy(() => import("./pages/AccountsClientDetail"));
 const AccountsClients = lazy(() => import("./pages/AccountsClients"));
 const AccountsCredits = lazy(() => import("./pages/AccountsCredits"));
+const AccountsExpenses = lazy(() => import("./pages/AccountsExpenses"));
 const AccountsReportDetail = lazy(() => import("./pages/AccountsReportDetail"));
 const AccountsReports = lazy(() => import("./pages/AccountsReports"));
 const AccountsSupplierDetail = lazy(() => import("./pages/AccountsSupplierDetail"));
@@ -40,11 +41,25 @@ const HrManagement = lazy(() => import("./pages/HrManagement"));
 const HrPermissions = lazy(() => import("./pages/HrPermissions"));
 const ItemManagement = lazy(() => import("./pages/ItemManagement"));
 const Kra = lazy(() => import("./pages/Kra"));
+const KraEmployees = lazy(() => import("./pages/KraEmployees"));
+const KraExpenses = lazy(() => import("./pages/KraExpenses"));
+const KraReceipts = lazy(() => import("./pages/KraReceipts"));
+const KraRevenue = lazy(() => import("./pages/KraRevenue"));
+const KraSales = lazy(() => import("./pages/KraSales"));
+const KraSample = lazy(() => import("./pages/KraSample"));
 const KraSettings = lazy(() => import("./pages/KraSettings"));
 const MyBranches = lazy(() => import("./pages/MyBranches"));
 const NotFound = lazy(() => import("./pages/NotFound"));
 const PurchaseReport = lazy(() => import("./pages/PurchaseReport"));
 const Pending = lazy(() => import("./pages/Pending"));
+const PayrollSettings = lazy(() => import("./pages/PayrollSettings"));
+const PayrollEmployees = lazy(() => import("./pages/PayrollEmployees"));
+const PayrollPayItems = lazy(() => import("./pages/PayrollPayItems"));
+const PayrollTax = lazy(() => import("./pages/PayrollTax"));
+const PayrollRuns = lazy(() => import("./pages/PayrollRuns"));
+const PayrollRunDetail = lazy(() => import("./pages/PayrollRunDetail"));
+const PayrollPortal = lazy(() => import("./pages/PayrollPortal"));
+const EmployeePayroll = lazy(() => import("./pages/EmployeePayroll"));
 const ReceiptDetail = lazy(() => import("./pages/ReceiptDetail"));
 const Receipts = lazy(() => import("./pages/Receipts"));
 const ProductionDetail = lazy(() => import("./pages/ProductionDetail"));
@@ -133,6 +148,38 @@ export default function App() {
         <Route
           path="hr-management/permissions/:userId"
           element={<EmployeePermissions />}
+        />
+        <Route
+          path="hr-management/payroll"
+          element={<PayrollSettings />}
+        />
+        <Route
+          path="hr-management/payroll/employees"
+          element={<PayrollEmployees />}
+        />
+        <Route
+          path="hr-management/payroll/pay-items"
+          element={<PayrollPayItems />}
+        />
+        <Route
+          path="hr-management/payroll/tax"
+          element={<PayrollTax />}
+        />
+        <Route
+          path="hr-management/payroll/runs"
+          element={<PayrollRuns />}
+        />
+        <Route
+          path="hr-management/payroll/runs/:runId"
+          element={<PayrollRunDetail />}
+        />
+        <Route
+          path="hr-management/payroll/portal"
+          element={<PayrollPortal />}
+        />
+        <Route
+          path="hr-management/payroll/portal/:userId"
+          element={<EmployeePayroll />}
         />
         <Route path="store-management" element={<StoreManagement />} />
         <Route
@@ -314,6 +361,7 @@ export default function App() {
           element={<AccountsSupplierDetail />}
         />
         <Route path="accounts/credits" element={<AccountsCredits />} />
+        <Route path="accounts/expenses" element={<AccountsExpenses />} />
         <Route path="accounts/reports" element={<AccountsReports />} />
         <Route
           path="accounts/reports/:date"
@@ -334,6 +382,12 @@ export default function App() {
           element={<AccountsTillSessionReport />}
         />
         <Route path="kra" element={<Kra />} />
+        <Route path="kra/employees" element={<KraEmployees />} />
+        <Route path="kra/expenses" element={<KraExpenses />} />
+        <Route path="kra/receipts" element={<KraReceipts />} />
+        <Route path="kra/revenue" element={<KraRevenue />} />
+        <Route path="kra/sales" element={<KraSales />} />
+        <Route path="kra/sample" element={<KraSample />} />
         <Route path="kra/settings" element={<KraSettings />} />
         <Route path="analytics" element={<Analytics />} />
         <Route path="analytics/sales" element={<AnalyticsSales />} />

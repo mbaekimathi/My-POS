@@ -340,6 +340,41 @@ class ItemsReportPdfView(APIView):
         return _pdf_response(filename, build)
 
 
+class ProductionRequirementsPdfView(APIView):
+    """Fill-in worksheet of the shelf → counter production links. Part A
+    lists each counter item with the shelf items it is produced from;
+    part B each shelf item with the counter items it feeds. Links on
+    record are pre-printed — blank rows collect the rest by hand."""
+
+    permission_classes = [SectionAccess("production", read=("store",))]
+
+    def get(self, request):
+        items = list(
+            StoreItem.objects.filter(is_suspended=False).select_related(
+                "category"
+            )
+        )
+        links = list(
+            ProductionLink.objects.select_related(
+                "shelf_item", "counter_item"
+            ).filter(
+                shelf_item__is_suspended=False,
+                counter_item__is_suspended=False,
+            )
+        )
+        counter_items = [i for i in items if i.section == Section.COUNTER]
+        shelf_items = [i for i in items if i.section == Section.SHELF]
+
+        def build():
+            from .pdf import build_production_requirements_pdf
+
+            return build_production_requirements_pdf(
+                counter_items, shelf_items, links
+            )
+
+        return _pdf_response("production-requirements-worksheet.pdf", build)
+
+
 class ItemCategoryListCreateView(generics.ListCreateAPIView):
     serializer_class = ItemCategorySerializer
     permission_classes = [SectionAccess("store")]

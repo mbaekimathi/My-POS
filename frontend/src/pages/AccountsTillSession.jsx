@@ -178,39 +178,36 @@ export default function AccountsTillSession() {
             {session && (
               <>
                 <span className="mx-0.5 hidden h-6 w-px bg-slate-200 sm:block dark:bg-white/10" />
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={openReport()}
-                  title="Open the printable report view"
+                {/* The four report actions as one joined pill group —
+                    tidier than four separate buttons. */}
+                <div
+                  role="group"
+                  aria-label="Till report actions"
+                  className="inline-flex divide-x divide-slate-200 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm dark:divide-white/10 dark:border-white/10 dark:bg-white/5"
                 >
-                  <ExternalLink className="h-3.5 w-3.5" />
-                  Open
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={openReport("share")}
-                >
-                  <Share2 className="h-3.5 w-3.5" />
-                  Share
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={openReport("pdf")}
-                >
-                  <FileDown className="h-3.5 w-3.5" />
-                  Download
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={openReport("print")}
-                >
-                  <Printer className="h-3.5 w-3.5" />
-                  Print
-                </Button>
+                  {[
+                    {
+                      icon: ExternalLink,
+                      label: "Open",
+                      act: null,
+                      tip: "Open the printable report view",
+                    },
+                    { icon: Share2, label: "Share", act: "share" },
+                    { icon: FileDown, label: "Download", act: "pdf" },
+                    { icon: Printer, label: "Print", act: "print" },
+                  ].map(({ icon: Icon, label, act, tip }) => (
+                    <button
+                      key={label}
+                      type="button"
+                      title={tip ?? label}
+                      onClick={openReport(act)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-semibold text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 active:bg-slate-100 dark:text-slate-300 dark:hover:bg-white/10 dark:hover:text-white"
+                    >
+                      <Icon className="h-4 w-4" />
+                      <span className="hidden sm:inline">{label}</span>
+                    </button>
+                  ))}
+                </div>
                 <span className="mx-0.5 hidden h-6 w-px bg-slate-200 sm:block dark:bg-white/10" />
               </>
             )}

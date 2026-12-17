@@ -99,6 +99,14 @@ const KINDS = [
   { id: "GIFT", label: "Gift", icon: Gift },
 ];
 
+// Transaction kind → the verified code's permission flag and the verb
+// used in blocked messages. QUOTATION moves no stock — ungated.
+const KIND_PERM = {
+  SALE: { flag: "can_sell", verb: "make sales" },
+  CREDIT: { flag: "can_credit", verb: "give credit" },
+  GIFT: { flag: "can_gift", verb: "give gifts" },
+};
+
 const PAY_METHODS = [
   { id: "CASH", label: "Cash" },
   { id: "MPESA", label: "M-Pesa" },
@@ -718,6 +726,9 @@ export default function BranchDashboard() {
                 status: "ok",
                 name: hit.name,
                 accountant: hit.accountant,
+                can_sell: hit.can_sell ?? true,
+                can_credit: hit.can_credit ?? true,
+                can_gift: hit.can_gift ?? true,
                 offline: true,
               }
             : { status: "unverified" }
@@ -739,6 +750,9 @@ export default function BranchDashboard() {
             status: "ok",
             name: d.name,
             accountant: d.can_record_payments ?? d.accountant,
+            can_sell: d.can_make_sales ?? true,
+            can_credit: d.can_give_credit ?? true,
+            can_gift: d.can_give_gifts ?? true,
           });
         }
       })
@@ -762,6 +776,9 @@ export default function BranchDashboard() {
                     status: "ok",
                     name: hit.name,
                     accountant: hit.accountant,
+                    can_sell: hit.can_sell ?? true,
+                    can_credit: hit.can_credit ?? true,
+                    can_gift: hit.can_gift ?? true,
                     offline: true,
                   }
                 : { status: "unverified" }
@@ -834,6 +851,15 @@ export default function BranchDashboard() {
     (codeState.status === "unverified" ||
       (codeState.status === "ok" && !codeState.accountant));
 
+  // Each kind has its own permission flag — a verified code completes
+  // only the kinds its user is allowed. Offline-unknown codes queue
+  // optimistically; the server re-checks the flag at sync.
+  const kindPerm = KIND_PERM[kind];
+  const saleBlocked =
+    codeState.status === "ok" &&
+    kindPerm &&
+    codeState[kindPerm.flag] === false;
+
   const setPayRow = (i, patch) =>
     setPayRows((rs) =>
       rs.map((r, j) => (j === i ? { ...r, ...patch } : r))
@@ -880,7 +906,12 @@ export default function BranchDashboard() {
   }, [kind, cfg.cart.kinds]);
 
   const checkoutReady =
-    cartValid && clientReady && paymentReady && !payBlocked && !completing;
+    cartValid &&
+    clientReady &&
+    paymentReady &&
+    !payBlocked &&
+    !saleBlocked &&
+    !completing;
 
   const complete = async () => {
     setCheckoutError(null);
@@ -1003,6 +1034,22 @@ export default function BranchDashboard() {
             "Untick 'Add payment' or enter an authorised code."
     );
   }, [payBlocked, codeState.status, toast]);
+
+  // Same for a verified employee who isn't permitted to make sales —
+  // quotations stay open, so steer them rather than just blocking.
+  const saleBlockNotified = useRef(false);
+  useEffect(() => {
+    if (!saleBlocked) {
+      saleBlockNotified.current = false;
+      return;
+    }
+    if (saleBlockNotified.current) return;
+    saleBlockNotified.current = true;
+    toast.error(
+      `${codeState.name} is not permitted to ${kindPerm.verb} — ` +
+        "pick another transaction type or use an authorised code."
+    );
+  }, [saleBlocked, codeState.name, kindPerm, toast]);
 
   // The code doubles as the signature: the sale endpoint verifies it
   // server-side anyway, so fire on the 6th digit without waiting for
@@ -1901,9 +1948,9 @@ export default function BranchDashboard() {
                     placeholder="••••••"
                     autoComplete="off"
                     className={`${inputCls} pl-10 text-center text-lg font-bold tracking-[0.4em] ${
-                      codeState.status === "ok"
+                      codeState.status === "ok" && !saleBlocked
                         ? "border-emerald-400 focus:border-emerald-500 focus:ring-emerald-500/15 dark:border-emerald-500"
-                        : codeState.status === "bad"
+                        : codeState.status === "bad" || saleBlocked
                           ? "border-rose-400 focus:border-rose-500 focus:ring-rose-500/15 dark:border-rose-500"
                           : ""
                     }`}
@@ -1911,9 +1958,12 @@ export default function BranchDashboard() {
                   {codeState.status === "checking" && (
                     <Loader2 className="absolute right-3.5 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-slate-400" />
                   )}
-                  {codeState.status === "ok" && (
-                    <BadgeCheck className="absolute right-3.5 top-1/2 h-4.5 w-4.5 -translate-y-1/2 text-emerald-500" />
-                  )}
+                  {codeState.status === "ok" &&
+                    (saleBlocked ? (
+                      <ShieldAlert className="absolute right-3.5 top-1/2 h-4.5 w-4.5 -translate-y-1/2 text-rose-500" />
+                    ) : (
+                      <BadgeCheck className="absolute right-3.5 top-1/2 h-4.5 w-4.5 -translate-y-1/2 text-emerald-500" />
+                    ))}
                 </div>
                 <div className="mt-1.5 text-xs font-semibold">
                   {completing ? (
@@ -1922,6 +1972,12 @@ export default function BranchDashboard() {
                       {cfg.pos.auto_print
                         ? "Completing & printing…"
                         : "Completing…"}
+                    </span>
+                  ) : saleBlocked ? (
+                    <span className="text-rose-500">
+                      {codeState.name} is not permitted to{" "}
+                      {kindPerm.verb} — pick another transaction type or
+                      use an authorised code.
                     </span>
                   ) : payBlocked ? (
                     <span className="text-rose-500">

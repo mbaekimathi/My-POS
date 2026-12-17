@@ -396,11 +396,19 @@ function SalesRaw({ sales, employees }) {
   );
 }
 
-export default function AnalyticsSales() {
+export default function AnalyticsSales({
+  nav,
+  filterPersistKey = null,
+  sampleView = false,
+}) {
   const { user } = useAuth();
   const selfOnly = user?.role === "BRANCH_EMPLOYEE";
   return (
     <AnalyticsShell
+      nav={nav}
+      filterPersistKey={filterPersistKey}
+      sampleView={sampleView}
+      sampleKeys={["sales"]}
       icon={ShoppingCart}
       title="Sales Analytics"
       blurb={

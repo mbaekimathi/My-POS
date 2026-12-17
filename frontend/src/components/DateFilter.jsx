@@ -33,15 +33,28 @@ export default function DateFilter({
   defaultDay = null,
   defaultFrom = null,
   defaultTo = null,
+  persistKey = null,
 }) {
   const [today] = useState(() => iso(new Date()));
-  const initial = defaultDay || today;
-  const [mode, setMode] = useState(defaultMode);
+  const [stored] = useState(() => {
+    if (!persistKey) return null;
+    try {
+      const s = JSON.parse(localStorage.getItem(persistKey));
+      if (s && MODES.some((m) => m.key === s.mode)) return s;
+    } catch {
+      /* unreadable/missing — use defaults */
+    }
+    return null;
+  });
+  const initial = stored?.day || defaultDay || today;
+  const [mode, setMode] = useState(stored?.mode ?? defaultMode);
   const [day, setDay] = useState(initial);
-  const [from, setFrom] = useState(defaultFrom || initial);
-  const [to, setTo] = useState(defaultTo || initial);
-  const [month, setMonth] = useState(initial.slice(0, 7));
-  const [year, setYear] = useState(initial.slice(0, 4));
+  const [from, setFrom] = useState(stored?.from ?? (defaultFrom || initial));
+  const [to, setTo] = useState(stored?.to ?? (defaultTo || initial));
+  const [month, setMonth] = useState(
+    stored?.month ?? initial.slice(0, 7)
+  );
+  const [year, setYear] = useState(stored?.year ?? initial.slice(0, 4));
 
   const range = useMemo(() => {
     switch (mode) {
@@ -71,6 +84,18 @@ export default function DateFilter({
   useEffect(() => {
     cb.current?.(range);
   }, [range]);
+
+  useEffect(() => {
+    if (!persistKey) return;
+    try {
+      localStorage.setItem(
+        persistKey,
+        JSON.stringify({ mode, day, from, to, month, year })
+      );
+    } catch {
+      /* storage unavailable — the filter still works per page */
+    }
+  }, [persistKey, mode, day, from, to, month, year]);
 
   return (
     <div className={`flex flex-wrap items-center gap-3 ${className}`}>

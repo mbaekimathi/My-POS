@@ -249,6 +249,42 @@ class Sale(models.Model):
         return f"{self.receipt_no} · {self.branch.name}"
 
 
+class SaleKindChange(models.Model):
+    """Audit record of one receipt-kind change (sale ↔ credit ↔ gift) —
+    the staff member who made it, the authorised employee whose 6-digit
+    code approved it, and the from/to kinds."""
+
+    sale = models.ForeignKey(
+        Sale, on_delete=models.CASCADE, related_name="kind_changes"
+    )
+    from_kind = models.CharField(max_length=10, choices=Sale.Kind.choices)
+    to_kind = models.CharField(max_length=10, choices=Sale.Kind.choices)
+    changed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="sale_kind_changes",
+    )
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="approved_sale_kind_changes",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return (
+            f"{self.sale.receipt_no}: "
+            f"{self.from_kind} → {self.to_kind}"
+        )
+
+
 class SalePayment(models.Model):
     """One payment installment against a sale or credit receipt."""
 
@@ -336,6 +372,46 @@ class Expense(models.Model):
 
     def __str__(self):
         return f"{self.supplier.name} · {self.amount}"
+
+
+class FixedExpense(models.Model):
+    """A recurring expense registered in the expenses settings —
+    rent, electricity, water, fuel, garbage… — with the day of the
+    month it falls due. Paying one is a normal `Expense` record."""
+
+    name = models.CharField(max_length=120)
+    supplier = models.ForeignKey(
+        "inventory.Supplier",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="fixed_expenses",
+    )
+    branch = models.ForeignKey(
+        Branch,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="fixed_expenses",
+    )
+    amount = models.DecimalField(max_digits=14, decimal_places=2)
+    due_day = models.PositiveSmallIntegerField()
+    note = models.CharField(max_length=255, blank=True, default="")
+    active = models.BooleanField(default=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="fixed_expenses",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["due_day", "name"]
+
+    def __str__(self):
+        return f"{self.name} · {self.amount} · day {self.due_day}"
 
 
 class CustomerPrepayment(models.Model):

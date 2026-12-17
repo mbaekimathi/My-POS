@@ -109,6 +109,11 @@ export const rememberCode = (code, info) =>
     // `accountant` now means "authorised to record payments"
     // (can_record_payments); the legacy flag name is kept for cached rows.
     accountant: Boolean(info.can_record_payments ?? info.accountant),
+    // Rows cached before these flags existed have no `can_*` keys — the
+    // flags default on, so a missing value means permitted.
+    can_sell: Boolean(info.can_make_sales ?? info.can_sell ?? true),
+    can_credit: Boolean(info.can_give_credit ?? info.can_credit ?? true),
+    can_gift: Boolean(info.can_give_gifts ?? info.can_gift ?? true),
   });
 
 export const lookupCode = (code) => idbGet("codes", String(code));

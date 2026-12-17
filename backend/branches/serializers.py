@@ -1,3 +1,5 @@
+import calendar
+from datetime import date
 from decimal import Decimal
 
 from django.db import IntegrityError, transaction
@@ -22,7 +24,9 @@ from .models import (
     Client,
     CustomerPrepayment,
     Expense,
+    FixedExpense,
     Sale,
+    SaleKindChange,
     SaleLine,
     SalePayment,
     TillDrawing,
@@ -279,6 +283,23 @@ class ExpenseCreateSerializer(serializers.Serializer):
     def validate_description(self, value):
         return value.strip().upper()
 
+    def validate(self, attrs):
+        # Money can only leave through an open till — the picked branch's
+        # till (or the general till for a no-branch expense) must be open.
+        branch = attrs.get("branch")
+        qs = TillSession.objects.filter(is_open=True)
+        qs = (
+            qs.filter(branch=branch)
+            if branch is not None
+            else qs.filter(branch__isnull=True)
+        )
+        if not qs.exists():
+            raise serializers.ValidationError(
+                "The till for this branch is closed — open it before "
+                "recording an expense."
+            )
+        return attrs
+
     def create(self, validated_data):
         supplier = _resolve_party(Supplier, validated_data["supplier"])
         if supplier is None:
@@ -293,6 +314,107 @@ class ExpenseCreateSerializer(serializers.Serializer):
             mode=validated_data["mode"],
             created_by=self.context["request"].user,
         )
+
+
+class FixedExpenseSerializer(serializers.ModelSerializer):
+    supplier_name = serializers.CharField(
+        source="supplier.name", read_only=True, default=None
+    )
+    supplier_contact = serializers.CharField(
+        source="supplier.contact", read_only=True, default=None
+    )
+    branch_name = serializers.CharField(
+        source="branch.name", read_only=True, default=None
+    )
+    created_by_name = serializers.CharField(
+        source="created_by.full_name", read_only=True, default=None
+    )
+    next_due = serializers.SerializerMethodField()
+
+    class Meta:
+        model = FixedExpense
+        fields = [
+            "id",
+            "name",
+            "supplier",
+            "supplier_name",
+            "supplier_contact",
+            "branch",
+            "branch_name",
+            "amount",
+            "due_day",
+            "note",
+            "active",
+            "next_due",
+            "created_by_name",
+            "created_at",
+        ]
+        read_only_fields = ["id", "created_at"]
+
+    def get_next_due(self, obj):
+        # Next occurrence of the due day — clamped for short months
+        # (a "31st" bill lands on the 28th/30th in shorter months).
+        today = timezone.localdate()
+        y, m = today.year, today.month
+        day = min(obj.due_day, calendar.monthrange(y, m)[1])
+        if date(y, m, day) < today:
+            y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+            day = min(obj.due_day, calendar.monthrange(y, m)[1])
+        return date(y, m, day).isoformat()
+
+
+class FixedExpenseWriteSerializer(serializers.Serializer):
+    name = serializers.CharField(max_length=120)
+    supplier = PartyInputSerializer(required=False, allow_null=True)
+    branch = serializers.PrimaryKeyRelatedField(
+        queryset=Branch.objects.all(), required=False, allow_null=True
+    )
+    amount = serializers.DecimalField(
+        max_digits=14, decimal_places=2, min_value=Decimal("0.01")
+    )
+    due_day = serializers.IntegerField(min_value=1, max_value=31)
+    note = serializers.CharField(
+        required=False, allow_blank=True, max_length=255
+    )
+    active = serializers.BooleanField(required=False, default=True)
+
+    def validate_name(self, value):
+        return value.strip().upper()
+
+    def validate_note(self, value):
+        return value.strip().upper()
+
+    def create(self, validated_data):
+        return FixedExpense.objects.create(
+            name=validated_data["name"],
+            supplier=_resolve_party(
+                Supplier, validated_data.get("supplier")
+            ),
+            branch=validated_data.get("branch"),
+            amount=validated_data["amount"],
+            due_day=validated_data["due_day"],
+            note=validated_data.get("note", ""),
+            active=validated_data.get("active", True),
+            created_by=self.context["request"].user,
+        )
+
+    def update(self, instance, validated_data):
+        if "supplier" in validated_data:
+            instance.supplier = _resolve_party(
+                Supplier, validated_data["supplier"]
+            )
+        for field in (
+            "name",
+            "branch",
+            "amount",
+            "due_day",
+            "note",
+            "active",
+        ):
+            if field in validated_data:
+                setattr(instance, field, validated_data[field])
+        instance.save()
+        return instance
 
 
 class CustomerPrepaymentSerializer(serializers.ModelSerializer):
@@ -380,6 +502,27 @@ class SalePaymentSerializer(serializers.ModelSerializer):
         ]
 
 
+class SaleKindChangeSerializer(serializers.ModelSerializer):
+    changed_by_name = serializers.CharField(
+        source="changed_by.full_name", read_only=True, default=None
+    )
+    approved_by_name = serializers.CharField(
+        source="approved_by.full_name", read_only=True, default=None
+    )
+
+    class Meta:
+        model = SaleKindChange
+        fields = [
+            "id",
+            "from_kind",
+            "to_kind",
+            "changed_by_name",
+            "approved_by_name",
+            "created_at",
+        ]
+        read_only_fields = ["id", "created_at"]
+
+
 class SaleSerializer(serializers.ModelSerializer):
     lines = SaleLineSerializer(many=True, read_only=True)
     payments = SalePaymentSerializer(many=True, read_only=True)
@@ -412,6 +555,7 @@ class SaleSerializer(serializers.ModelSerializer):
     )
     is_confirmed = serializers.BooleanField(read_only=True)
     verification_code = serializers.SerializerMethodField()
+    kind_changes = SaleKindChangeSerializer(many=True, read_only=True)
 
     def get_verification_code(self, sale):
         return receipt_token(sale)
@@ -440,6 +584,7 @@ class SaleSerializer(serializers.ModelSerializer):
             "confirmed_at",
             "confirmed_by_name",
             "verification_code",
+            "kind_changes",
             "lines",
             "payments",
             "client_ref",
@@ -583,6 +728,52 @@ class SalePaymentCreateSerializer(serializers.Serializer):
         return sale
 
 
+class ReceiptKindUpdateSerializer(serializers.Serializer):
+    """Change a receipt's kind — SALE ↔ CREDIT ↔ GIFT. The `code` of an
+    employee allowed to change receipt kinds authorises the change
+    (flag checked in the view). Quotations never join: they moved no
+    stock, so converting one would leave stock/finances inconsistent.
+    `client` is only needed when the target kind requires one and the
+    receipt has none yet."""
+
+    kind = serializers.ChoiceField(
+        choices=[Sale.Kind.SALE, Sale.Kind.CREDIT, Sale.Kind.GIFT]
+    )
+    code = serializers.CharField(max_length=6)
+    client = ClientInputSerializer(required=False, allow_null=True)
+
+    def validate(self, attrs):
+        sale = self.context["sale"]
+        kind = attrs["kind"]
+        if sale.is_cancelled:
+            raise serializers.ValidationError(
+                "A cancelled receipt cannot be changed."
+            )
+        if sale.kind == Sale.Kind.QUOTATION:
+            raise serializers.ValidationError(
+                "A quotation cannot be converted to a sale."
+            )
+        if kind == sale.kind:
+            raise serializers.ValidationError(
+                f"This receipt is already a "
+                f"{Sale.Kind(kind).label.lower()}."
+            )
+        if kind == Sale.Kind.GIFT and sale.amount_paid > 0:
+            raise serializers.ValidationError(
+                "This receipt has collected payments — a gift voucher "
+                "cannot have payments. Cancel the receipt instead."
+            )
+        if (
+            kind != Sale.Kind.SALE
+            and sale.client is None
+            and not attrs.get("client")
+        ):
+            raise serializers.ValidationError(
+                {"client": "Client details are required."}
+            )
+        return attrs
+
+
 class ClientCreditPaymentSerializer(serializers.Serializer):
     """One or more payment lines paid off a client's outstanding credit
     receipts — the view spreads them across receipts oldest-first."""
@@ -630,6 +821,22 @@ class SaleCreateSerializer(serializers.Serializer):
                 }
             )
         served_by = user_from_code(attrs["code"])
+        # Each transaction kind has its own per-user permission flag —
+        # QUOTATION moves no stock and stays open to everyone.
+        kind_perm = {
+            Sale.Kind.SALE: ("can_make_sales", "make sales"),
+            Sale.Kind.CREDIT: ("can_give_credit", "give credit"),
+            Sale.Kind.GIFT: ("can_give_gifts", "give gifts"),
+        }.get(kind)
+        if kind_perm and not getattr(served_by, kind_perm[0]):
+            raise serializers.ValidationError(
+                {
+                    "code": (
+                        f"{served_by.full_name} is not permitted to "
+                        f"{kind_perm[1]}."
+                    )
+                }
+            )
         if payments and not served_by.can_record_payments:
             raise serializers.ValidationError(
                 {

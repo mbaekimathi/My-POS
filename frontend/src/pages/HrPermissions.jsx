@@ -3,8 +3,10 @@ import {
   ReceiptText,
   RefreshCw,
   Search,
+  Settings2,
   ShieldCheck,
   UsersRound,
+  Wallet,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
@@ -46,6 +48,16 @@ export default function HrPermissions() {
       to: `${base}/hr-management`,
     },
     { icon: ShieldCheck, label: "Permissions", active: true },
+    {
+      icon: Wallet,
+      label: "Payroll",
+      to: `${base}/hr-management/payroll/portal`,
+    },
+    {
+      icon: Settings2,
+      label: "Payroll Settings",
+      to: `${base}/hr-management/payroll`,
+    },
   ];
 
   const load = useCallback(async () => {
@@ -148,6 +160,11 @@ export default function HrPermissions() {
                   >
                     {u.status}
                   </Badge>
+                  {!u.can_make_sales && <Badge tone="rose">No sales</Badge>}
+                  {!u.can_give_credit && (
+                    <Badge tone="rose">No credit</Badge>
+                  )}
+                  {!u.can_give_gifts && <Badge tone="rose">No gifts</Badge>}
                   {u.can_void_receipts ? (
                     <Badge tone="emerald">
                       <ReceiptText className="h-3 w-3" />

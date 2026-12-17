@@ -1,13 +1,19 @@
 import {
   ArrowLeft,
+  ArrowLeftRight,
   Building2,
+  CreditCard,
+  Gift,
   HandCoins,
   Loader2,
   Pencil,
   Printer,
   ReceiptText,
+  Settings2,
   ShieldCheck,
+  ShoppingBag,
   UsersRound,
+  Wallet,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
@@ -30,6 +36,33 @@ import {
 } from "../lib/api";
 
 const PERMISSIONS = [
+  {
+    key: "can_make_sales",
+    icon: ShoppingBag,
+    tone: "bg-teal-50 text-teal-500 dark:bg-teal-500/10 dark:text-teal-400",
+    label: "Make sales",
+    hint: "Their code may complete paid sales at the POS. Quotations are always allowed.",
+    on: (n) => `${n} can now make sales.`,
+    off: (n) => `${n} can no longer make sales.`,
+  },
+  {
+    key: "can_give_credit",
+    icon: CreditCard,
+    tone: "bg-orange-50 text-orange-500 dark:bg-orange-500/10 dark:text-orange-400",
+    label: "Give credit",
+    hint: "Their code may complete credit sales at the POS.",
+    on: (n) => `${n} can now give credit.`,
+    off: (n) => `${n} can no longer give credit.`,
+  },
+  {
+    key: "can_give_gifts",
+    icon: Gift,
+    tone: "bg-pink-50 text-pink-500 dark:bg-pink-500/10 dark:text-pink-400",
+    label: "Give gifts",
+    hint: "Their code may complete gift vouchers at the POS.",
+    on: (n) => `${n} can now give gifts.`,
+    off: (n) => `${n} can no longer give gifts.`,
+  },
   {
     key: "can_record_payments",
     icon: HandCoins,
@@ -65,6 +98,15 @@ const PERMISSIONS = [
     hint: "Their 6-digit code may authorise reprints from the branch receipts page. First prints at the POS are unaffected.",
     on: (n) => `${n} can now reprint receipts.`,
     off: (n) => `${n} can no longer reprint receipts.`,
+  },
+  {
+    key: "can_change_receipt_kind",
+    icon: ArrowLeftRight,
+    tone: "bg-rose-50 text-rose-500 dark:bg-rose-500/10 dark:text-rose-400",
+    label: "Change receipt type",
+    hint: "Their 6-digit code may authorise changing a receipt between sale, credit and gift in Accounts → Receipts. Quotations and cancelled receipts can't be changed.",
+    on: (n) => `${n} can now authorise receipt type changes.`,
+    off: (n) => `${n} can no longer authorise receipt type changes.`,
   },
 ];
 
@@ -148,6 +190,16 @@ export default function EmployeePermissions() {
       label: "Permissions",
       to: `${base}/hr-management/permissions`,
       active: true,
+    },
+    {
+      icon: Wallet,
+      label: "Payroll",
+      to: `${base}/hr-management/payroll/portal`,
+    },
+    {
+      icon: Settings2,
+      label: "Payroll Settings",
+      to: `${base}/hr-management/payroll`,
     },
   ];
 
@@ -272,7 +324,8 @@ export default function EmployeePermissions() {
                     What they can do
                   </h3>
                   <p className="text-xs text-slate-400 dark:text-slate-500">
-                    Everything else stays off until you switch it on.
+                    New employees start with everything on — switch off
+                    what they shouldn't do.
                   </p>
                 </div>
               </div>

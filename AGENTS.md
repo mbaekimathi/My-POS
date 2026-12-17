@@ -44,9 +44,116 @@ UI (`BRANCH_ROLES` in `frontend/src/lib/api.js`). Migration
 CASHIER→BRANCH_ACCOUNTANT, STORE_KEEPER→BRANCH_STORE_MANAGER.
 
 Pages: `dashboard`, `my-branches`, `hr-management`, `store-management`,
-`production-management`, `accounts`, `kra`, `kra/settings`, `analytics`,
-`profile`. Nav links are built with `roleBase(user)` — always use it rather
-than hardcoding paths.
+`production-management`, `accounts`, `kra`, `kra/sales`, `kra/receipts`,
+`kra/expenses`, `kra/employees`, `kra/settings`, `analytics`, `profile`.
+Nav links are built with `roleBase(user)` — always use it rather than
+hardcoding paths.
+The KRA section's sidebar comes from `kraNav(user)` (`lib/kraNav.js`) —
+`kra/sales` + `kra/receipts` render the `AnalyticsSales` / `Receipts`
+pages with the KRA nav (both accept an optional `nav` prop;
+`AnalyticsShell` defaults to `analyticsNav`), `kra/expenses` is the
+expense list (date-range + branch filter + search),
+`kra/employees` (paid payslips + deductions modal — the link is
+only rendered for ADMIN / IT_SUPPORT / BRANCH_MANAGER, the roles
+`IsAdminItSupportOrBranchManager` admits), `kra/sample` and
+`kra/settings`.
+**Every kra/* page shares one date filter**: `DateFilter` accepts a
+`persistKey` prop that reads/writes its full selection (mode +
+day/period/month/year inputs) in `localStorage` — all KRA pages pass
+`KRA_FILTER_KEY` (`lib/dateRange.js`), so a range picked on `/kra`
+follows to sales/revenue/receipts/expenses/employees with the same mode
+and inputs. Shared pages (`Receipts`, `AnalyticsShell`) take it as
+`filterPersistKey` — the accounts/analytics routes don't pass it and
+keep per-page filters. `kra/employees` has no date column — it keeps
+payslips whose payroll month overlaps the range.
+
+The `kra` landing page is an audit-ready **books-of-account** tracker fed
+by `GET /api/kra/compliance/` (`KraComplianceView`,
+`SectionAccess("accounts")`, same `?from/&to=&branch=` params as
+analytics). Its `books` list summarises every record KRA asks for under
+TPA s.23 — sales, collections (by mode), purchases/expenses (+ stock-ins),
+cashbook (till sessions + banked drawings), debtors (unpaid credit),
+payroll & statutory (current-year PAYE/NSSF/SHA/AHL from `Payslip`),
+VAT ledger, stock movements and the audit trail (credit notes, kind
+changes, till edits). Each book carries `lines` (per-category totals —
+the sales book splits cash/credit/gift/voided, the payments book splits
+stock purchases / fixed costs / daily expenses / salaries / advances /
+refunds) and
+`columns`+`rows` — the actual ledger postings (date, ref, party, amount),
+newest first, capped at 8 entries per book for the card tables;
+`BOOK_META` in `Kra.jsx` maps `key` → icon + route. It also returns
+`taxpayer` (KRA PIN + QR toggle from POS defaults `company`/`receipt`),
+`invoice_audit` (Reg 7 field violations: missing lines, zero totals,
+credit/gift without buyer), `checks` (pass/warn/fail + fix hints — only
+non-pass rows render, in "Fix before an audit"), `filings` (statutory
+calendar — PAYE/NSSF/SHA/AHL due the 9th after the latest `PayrollRun`'s
+period, `PAID` run = remitted; VAT 3 due the 20th for last month's sales
+at 16% VAT-inclusive estimate), `record_span` (earliest sale — the
+5-year retention marker) and `score` (feeds the audit-readiness banner).
+A `tax` block (`rate`, `include_payroll`, `payroll_items`, `payroll`,
+`vat`, `vat_filing`, `total`) reports the applied tax figure — all
+from POS defaults `tax.*`, set by the "Tax calculation" card on
+`kra/settings`: `rate` (the VAT %, default 16 — it feeds every VAT
+estimate in the view, invalid/0–100-out-of-range values fall back to
+16), `include_payroll` (tax rate only vs rate + payroll deductions)
+and `payroll_items` (`paye`/`nssf`/`sha`/`ahl` toggles — `tax.payroll`
+sums only the enabled ones — `tax.payroll_amounts` carries all four
+item totals for row display). `tax.vat` is the output-VAT estimate on the
+FILTERED sales (the landing table follows the date filter);
+`tax.vat_filing` keeps the filing-period net payable used by the VAT
+book/VAT 3 filing.
+**Monthly figures are prorated to the filter window** — every month the
+range overlaps contributes `monthly × covered_days ÷ days_in_month`:
+fixed costs (per `FixedExpense`, only once its `created_at` falls before
+the covered span), salaries (that month's `Payslip` gross — a month
+with no run, e.g. the current one, falls back to the expected wage bill
+= Σ active EARNING `EmployeePayItem`s) and the four statutory items.
+So a day filter shows ÷days-in-month, a week ×7/days, a month the full
+amount; advances stay cash-dated (money actually moved in range). With
+no `from`, the window starts at the earliest sale.
+`GET /api/kra/sample/` (`KraSampleView`, `SectionAccess("accounts")`,
+`?from=&to=&branch=&target=&seed=`) — a **labelled sample report**:
+greedy-random subsets of the filtered period's receipts, expenses,
+stock-ins and payslips, each category tallied toward a target amount
+(default `sample.target`/`sample.tolerance` from POS defaults —
+10,000 ±2% — set by the "Sample report" card on `kra/settings`; both
+are per-request overridable). Payroll rows are prorated like the books
+(daily pay under a day filter) so they can meet small targets; receipts
+keep their real timestamps so picks scatter across the day's hours.
+Sale rows carry `id`, `kind` and a nested `receipt` — the full
+`SaleSummarySerializer` row (`paid`-annotated) so generated views can
+render the exact receipts-list UI; payroll rows carry prorated
+`paye`/`nssf`/`sha`/`ahl`, and the response includes the `tax` block
+(rate + include_payroll + payroll_items) so views can mirror the
+books exactly. Read-only — nothing is written.
+
+Every KRA page has an **Actual data | Generated data** segmented toggle
+(`components/KraViewToggle.jsx`, state via `useKraView` in
+`lib/kraView.js`, persisted as `ma_kra_view`) — generated mode fetches
+the sample through `useKraSample` (same from/to/branch + shared filter).
+What it renders per page:
+
+- `/kra` — the **same Accounts table layout** as actual, built from
+  the sampled rows (sales/collections debits vs expenses/stock/payroll/
+  tax credits), under the SAMPLE banner.
+- `/kra/receipts` — `Receipts` `sampleView` renders the picked
+  receipts through the **same** list UI as actual (mobile cards +
+  desktop table, kind/status/conflict/search filters applied
+  client-side, `ReceiptDetailModal` on row click); only the SAMPLE
+  banner and hero sub-label differ.
+- `/kra/expenses` — `SampleReport keys=["expenses","stock"]`.
+- `/kra/sales` + `/kra/revenue` — `AnalyticsShell` `sampleView` +
+  `sampleKeys` props (`keys` filters which `SampleReport` categories
+  render); analytics routes don't pass them and never sample.
+
+`components/SampleReport.jsx` exports `SampleReport` + `SampleBanner`
+(the unavoidable "SAMPLE — not for filing" marker); `kra/sample` keeps
+the target-override input and Regenerate button.
+PATCH `/branches/pos-defaults/` — company staff only, branch roles see
+it disabled. The KRA landing page mirrors the selection: its "Taxes
+owed to KRA" group lists a "VAT on sales — <rate>%" row plus one row
+per enabled payroll deduction (untoggled deductions don't appear at
+all; rate-only mode shows just the VAT row).
 
 ### Per-role section access + branch scoping
 
@@ -95,14 +202,30 @@ the expense/prepayment/drawing/till-open modals (which also hide
 "General (no branch)" for `BRANCH_*` roles — `assert_branch_write`
 rejects null branches for them).
 
-### Per-user permissions (void / payments / till edits / reprints)
+### Per-user permissions (sales / credit / gifts / void / payments / till edits / reprints / kind changes)
 
-Four per-user flags (`can_void_receipts` is from `0007`,
+Eight per-user flags (`can_void_receipts` is from `0007`,
 `can_record_payments` + `can_edit_till` from `0008`,
-`can_reprint_receipts` from `0009`), exposed on `UserSerializer` +
+`can_reprint_receipts` from `0009`, `can_make_sales` from `0010`,
+`can_change_receipt_kind` from `0011`, `can_give_credit` +
+`can_give_gifts` from `0012`),
+exposed on `UserSerializer` +
 writable via `AdminUserUpdateSerializer` — only toggled-on users may do
-the action, regardless of role:
+the action, regardless of role. **All eight default ON** — `0013`
+flipped the defaults and switched every existing user on, so a new
+registration loads the permissions page fully enabled and admins opt
+out per user:
 
+- `can_make_sales` / `can_give_credit` / `can_give_gifts` — **default
+  ON**, one flag per transaction kind (paid sale / credit / gift).
+  `SaleCreateSerializer` rejects the kind whose flag is off for the
+  signature code; QUOTATION moves no stock and is not gated.
+  `verify-code` returns all three → the POS caches them as
+  `can_sell`/`can_credit`/`can_gift` (offline `rememberCode` rows from
+  before the flags are treated as permitted) and a verified-ok false
+  flag blocks checkout for that kind only (`KIND_PERM` map in
+  `BranchDashboard`); offline-unknown codes still queue optimistically
+  and fail at sync.
 - `can_void_receipts` — `ReceiptCancelView`
   (`POST /api/receipts/<id>/cancel/`) 403s when
   `request.user.can_void_receipts` is false, and `BranchSaleCancelView`
@@ -135,11 +258,30 @@ the action, regardless of role:
   props — when set, the print button opens a `CodePromptModal` that
   POSTs the code there first (used by `BranchReceipts` for reprints;
   queued/offline receipts skip the gate — no server to verify against).
+- `can_change_receipt_kind` — `ReceiptKindChangeView`
+  (`POST /api/receipts/<id>/kind/`, body `{kind, code, client?}`)
+  changes a receipt between SALE ↔ CREDIT ↔ GIFT; the 6-digit code of
+  a toggled user authorises it (any accounts user may request). Rules:
+  cancelled receipts and QUOTATIONs can't be changed (a quotation
+  moved no stock — converting would corrupt stock/finances); a
+  receipt with recorded payments can't become GIFT (gift payments are
+  skipped by the money flow — the cash would vanish from reports);
+  non-SALE targets need a client (the receipt's own or the `client`
+  payload, resolved like POS client input). The `POS <kind> <no>`
+  stock-out movement reasons are rewritten to the new receipt number
+  so `_cancel_sale` still matches them; payment rows are untouched and
+  re-bucket under the new kind in reports. Every change writes a
+  `SaleKindChange` audit row (`changed_by` + `approved_by`), exposed
+  as `kind_changes` on `SaleSerializer` (prefetched by
+  `receipt_queryset`). Same seed roles as reprints. Frontend:
+  `ReceiptDetailModal` "Change type" → kind pick + optional client
+  fields → `CodePromptModal` for the authorising code, and a "Type
+  changes" history card when `kind_changes` exist.
 
 Frontend: `/{role}/hr-management` has a **Permissions** link →
 `hr-management/permissions` lists employees →
-`hr-management/permissions/:userId` is the per-employee portal with the
-four toggles (editable only by ADMIN/IT_SUPPORT; the detail page
+`hr-management/permissions/:userId` is the per-employee portal with a
+toggle per flag (editable only by ADMIN/IT_SUPPORT; the detail page
 resolves the employee from `/api/admin/users/` since the detail GET is
 admin-only). `ReceiptDetailModal` always shows the Confirm-payment
 card on unpaid payable receipts (any accounts user may confirm a
@@ -208,8 +350,9 @@ Branch-token endpoints (all under
 `/api/branches/<id>/`, same `IsBranchToken` auth as items):
 
 - `GET clients/?q=` — live client suggestions (name/phone icontains).
-- `POST verify-code/` — `{code}` → `{name, accountant}` for the live
-  signature check.
+- `POST verify-code/` — `{code}` → `{name, accountant,
+  can_record_payments, can_make_sales, can_give_credit,
+  can_give_gifts}` for the live signature check.
 - `GET|POST sales/` — paged sale list (filters: `?kind=`, `?date=YYYY-MM-DD`,
   `?q=` client name/phone or receipt number digits, `?offset=`; page size 100)
   / complete a sale. The list returns slim `SaleSummarySerializer` rows
@@ -639,9 +782,9 @@ with the items and gates each field (`show*`/`required`);
 ### PDF reports — share / download / print / open
 
 Every PDF is built by reportlab in `inventory/pdf.py` (the till-session
-report included — `build_till_session_pdf`, plain `PLAIN_THEME` list
-format like the daily report, fed by `branches/views.py`'s
-`_till_session_payload`). Reports share a
+report included — `build_till_session_pdf`, `PLAIN_THEME` chrome but
+laid out like the printable till-session page, fed by
+`branches/views.py`'s `_till_session_payload`). Reports share a
 theme engine (`THEMES` + `_mk_theme`) — each report family has its own
 colour identity + monogram mark (requisition doc = indigo "RQ",
 requisitions list = violet, purchases = amber/procurement "PU",
@@ -688,7 +831,22 @@ recorded this day: …" line instead of heading + note.
 `Requisitions`, `Suppliers` and `ItemManagement` — the item catalogue
 report is `GET /api/reports/items/pdf/?section=&q=` (`ItemsReportPdfView`
 + `build_items_report_pdf`, teal "IT" theme, grouped by category with
-tracking/status flags; `?q=` mirrors the page search box). They return a result code (`opened`/`downloaded`/
+tracking/status flags; `?q=` mirrors the page search box). The
+production data-collection form is `GET
+/api/reports/production-requirements/pdf/`
+(`ProductionRequirementsPdfView` +
+`build_production_requirements_pdf`, orange "PR" theme, buttons on
+`ProductionSettings.jsx`) — a fill-in worksheet listing every counter
+item's shelf requirements (Part A) and every shelf item's counter
+contributions (Part B), pre-printed with existing `ProductionLink`s +
+blank write-in rows, so staff can fill it by hand and key the results
+back under Production Settings. Its `_form_table` keeps each item's
+name in a column-0 SPAN (blocks are chunked at 20 rows — reportlab
+can't split a rowspan) and the part titles are table rows repeated via
+`repeatRows=2`, so headings never orphan at a page bottom — do NOT
+rebuild it as heading + `_report_table` per item (a `keepWithNext`
+heading glued to a >page table jumps to a fresh page and strands a
+mostly-empty page). They return a result code (`opened`/`downloaded`/
 `printed`/`shared`/`copied`/`aborted`) that callers map to toasts via a
 `messages` arg. Gotchas the implementation works around: `window.open`
 must run synchronously inside the click handler (`openPdf` pre-opens a
@@ -710,10 +868,25 @@ dies mid-response → the browser reports "Cannot reach the server".
 `branches` app also holds `Expense` (supplier FK, optional branch FK,
 description, amount, `mode`) and `CustomerPrepayment` (client FK, optional
 branch FK, note, amount, `mode`). Staff endpoints:
-`GET|POST /api/expenses/`, `GET|POST /api/prepayments/` (supplier/client
+`GET|POST /api/expenses/` (GET takes `?from=`/`?to=` + `?branch=`, first
+200 rows — feeds `/{role}/kra/expenses`), `GET|POST /api/prepayments/`
+(supplier/client
 resolved by name like `_resolve_party` / POS client logic — new accounts
 auto-created), and `GET /api/clients/?q=` for staff-side client
 suggestions (the branch-token one is under `/api/branches/<id>/clients/`).
+POST `/api/expenses/` requires an open till for the expense's branch
+(the general till when `branch` is null) — `ExpenseCreateSerializer`
+400s otherwise. `/{role}/accounts/expenses` (`AccountsExpenses.jsx`)
+is the expenses workspace: a "Fixed expenses" settings card backed by
+`FixedExpense` (name, optional supplier/payee, optional branch, amount,
+`due_day` 1–31, note, `active`; serializer `next_due` clamps to the
+month's last day) with add/edit/delete, and an "Other expenses"
+breakdown of `Expense` rows — Record expense is enabled only when a
+matching till is open (`GET /api/till/sessions/?open=1`; the backend
+gate re-checks regardless). Fixed-expense endpoints:
+`GET|POST /api/fixed-expenses/` (scoped + `?branch=` like expenses)
+and `PATCH|DELETE /api/fixed-expenses/<id>/` — both
+`SectionAccess("accounts")`.
 
 Till: `TillSession` (branch FK nullable, `floats` JSON `{MODE: amount}`,
 `opening_float` property = total, `expected_amounts` + `closing_counts`
@@ -884,17 +1057,28 @@ own components so the on-screen view matches the data behind the PDF
 (letterhead from `pos-defaults` `company`, honours the page's active
 `?from`/`?to` filter, forced light theme while mounted, responsive on
 any device). `?act=print|pdf|share` auto-runs an action once data loads
-(the param is then stripped). Print/Share/Download all fetch
+(the param is then stripped). Print runs `window.print()` on the
+`.till-report` DOM (`@page till-report` + `@media print` rules in
+index.css); Share/Download fetch
 `GET /api/till/sessions/<id>/pdf/` (`TillSessionPdfView`, same
 `SectionAccess("accounts")` + `?from`/`?to` + branch scoping as the
 detail view) via `lib/pdf.js` — `build_till_session_pdf()` in
 `inventory/pdf.py` renders the session payload (`_till_session_payload()`
-shared with `TillSessionDetailView`) in the daily report's plain
-list format: meta strip, money-flow/reconciliation blocks, numbered
-itemized sections, shelf stock appended when
-`section_allowed(user, "store")` (reuses `stock_report_rows()`, the
-extracted `StockReportView` core). Earlier versions rasterized the page
-DOM into a screenshot-style PDF — don't bring that back. The shared
+shared with `TillSessionDetailView`) in the **same format the page
+prints**: session title + status/edited badges + meta line, the Daily
+target block (progress bar + employee performance), the money-flow
+matrix (one column per channel + still-to-collect/gifts/total,
+money-in/out groups, expected/should-end-up rows, sold-on-paper check,
+counted/difference rows), then the itemized light-header tables with
+the page's exact columns (pending/credit receipts incl. Money +
+Collections cells and per-till footers, gifts, cancelled, banking,
+items sold + combos, collected-for-other-tills, shelf stock when
+`section_allowed(user, "store")` — reuses `stock_report_rows()`, the
+extracted `StockReportView` core) — plus the shared `_signoff_row`.
+Helper: `_till_table()` + `_TT_*` styles + `_badge()`; empty sections
+print their "No … in this window." note like the page. Earlier versions
+rasterized the page DOM into a screenshot-style PDF — don't bring that
+back. The shared
 view pieces (SectionCard/ListSection/TillSessionTitle/TillSessionBody,
 fmt helpers, MONEY_IN/OUT, INFO_ROWS) live in
 `components/TillSession.jsx`. Editing: an "Edit till" header button opens
@@ -907,10 +1091,12 @@ the sessions table and the session header — clicking it opens
 per-field from → to diff. The daily report's "Till sessions opened"
 section offers the same per-row Edit link (fetches the session detail
 for `modes`) and EDITED pill. The entry modals (`ExpenseModal` /
-`PrepaymentModal` / `DrawingModal`) are reachable ONLY from the till
+`PrepaymentModal` / `DrawingModal`) open from the till
 session page sidebar — `tillActionsNav({onExpense, onPrepayment,
 onDrawing, locked})` (`locked` greys + disables them with a lock icon on
-closed tills; `lockedBranch` pins each modal's branch to the till's).
+closed tills; `lockedBranch` pins each modal's branch to the till's) —
+and `ExpenseModal` also opens from `/{role}/accounts/expenses`, which
+gates its Record-expense button on an open till for the picked branch.
 "Clients" → `/{role}/accounts/clients` (`AccountsClients` — full client
 list w/ totals) → `accounts/clients/:id` (`AccountsClientDetail` — portal:
 stat header, receipts [click → `ReceiptDetailModal`], payments,
@@ -1167,3 +1353,78 @@ Bump the `VERSION` const in `sw.js` when changing precached assets.
   `api()`/`apiBlob()` share a single in-flight token refresh.
 - **Prod ceiling**: one Python worker ≈10 req/s (GIL + serializer CPU
   cost) — deploy with `--workers 4`+ on MySQL; see DEPLOYMENT.md.
+
+## Payroll (Dec 2026)
+
+`payroll` Django app — full payroll module under the HR section.
+Sidebar: `/{role}/hr-management` nav gets **Payroll** (→
+`hr-management/payroll/portal`, the per-employee portal list) and
+**Payroll Settings** (→ `hr-management/payroll`, the hub,
+`PayrollSettings.jsx`) links. All payroll routes live under
+`hr-management/payroll/…`:
+
+- `portal` + `portal/:userId` → `PayrollPortal.jsx` /
+  `EmployeePayroll.jsx` — per-employee payroll portal: read-only
+  profile snapshot, pay items and payslip history with PDF downloads
+  (`EmployeePayroll` links back to Employee setup for managers).
+- `employees` → `PayrollEmployees.jsx` — two-pane per-employee setup
+  (profile: KRA PIN / NSSF / SHA / contract status + start/end dates /
+  bank for EFT / M-Pesa for B2C; plus assigned pay items with amounts).
+- `pay-items` → `PayrollPayItems.jsx` — reusable pay-item catalogue
+  (kind EARNING/DEDUCTION × category BASIC/ALLOWANCE/OVERTIME/LOAN/SACCO/
+  OTHER, `taxable` flag on earnings).
+- `tax` → `PayrollTax.jsx` — PAYE bands table + statutory params editor
+  (PERSONAL_RELIEF, NSSF `{rate,lel,uel}`, SHA `{rate,min}`, AHL
+  `{employee_rate,employer_rate}`); PUT saves a new `effective_from`
+  revision.
+- `runs` + `runs/:runId` → `PayrollRuns.jsx` / `PayrollRunDetail.jsx` —
+  Draft → Approved → Paid workflow; payslips table with per-slip PDF,
+  recalculate/delete while DRAFT, and 4 CSV exports (EFT bulk, M-Pesa
+  B2C, KRA P10, P9).
+
+Backend (`backend/payroll/`): `EmployeeProfile` (1:1 User — the opt-in to
+payroll; only profiled employees get payslips), `PayItem` +
+`EmployeePayItem` (per-employee amount), `PayeBand` + `StatutoryRate`
+(versioned by `effective_from` — rates are DB-driven, never hardcoded;
+`0002` seeds PAYE bands Jul-2023, personal relief 2,400, NSSF y3
+`{6%, LEL 8000, UEL 72000}` Feb-2025, SHA `{2.75%, min 300}` Oct-2024,
+AHL `{1.5%/1.5%}` Mar-2024), `PayrollRun` (unique per year+month) and
+`Payslip` (`PS-YYYYMM-NNNN` numbers locked on approval; `breakdown` JSON
+holds the full computation snapshot so later edits never alter history).
+`engine.py`: NSSF Tier I/II, taxable = taxable earnings − NSSF, PAYE
+marginal bands − personal relief, SHA/AHL on gross; contract
+start/end prorates BASIC+ALLOWANCE items for mid-month hires/exits
+(`recalculate` in DRAFT keeps existing payslip numbers). `pdf.py` renders
+payslips via the `inventory.pdf` chrome (`_themed_doc`/`_report_table`,
+emerald theme "PS"). Permission: `PayrollAccess` — safe methods for
+anyone with the `hr` section (incl. BRANCH_MANAGER read-only), writes
+need ADMIN/IT_SUPPORT/COMPANY_MANAGER/COMPANY_ACCOUNTANT; the frontend
+gates editing controls with the same role list. Endpoints under
+`/api/payroll/`: `employees/<uid>/` (GET/PATCH profile+items),
+`employees/<uid>/items/`, `employee-items/<id>/`, `pay-items/`,
+`tax-config/` (GET/PUT), `runs/` + `runs/<id>/` (DELETE draft-only),
+`runs/<id>/{approve,pay,recalculate}/`, `runs/<id>/export/<eft|mpesa|p10|p9>/`,
+`payslips/<id>/pdf/` (the employee themselves may fetch their own
+slip — `PayslipPdfView` checks `slip.employee_id` before PayrollAccess).
+`employees/<uid>/` payload also carries a `payslips` summary list
+(`PayslipSummarySerializer` — `paid`/`balance` annotated from payments),
+plus `payments` and `advances` lists. Run creates → `generate_payslips()`
+at save.
+
+Payments & advances (migration `0003`): `PayrollPayment` (receipt
+`PAY-NNNNN`, FK payslip nullable — partial payments allowed, capped at
+the slip's outstanding balance; `employees/<uid>/payments/` POST stamps
+`paid_by`; `payments/<id>/pdf/` receipt) and `SalaryAdvance` (`ADV-NNNNN`,
+`employees/<uid>/advances/` POST stamps `issued_by`; `monthly_recovery`
+caps the per-run installment, 0 = recover in full; `advances/<id>/pdf/`
+voucher). The engine auto-recovers advances issued on/before the period
+end, oldest first, as `category: "ADVANCE"` deduction lines capped so net
+never goes below zero; `AdvanceRecovery` rows are rebuilt on every DRAFT
+recalculate and `resync_advance_recoveries()` (engine.py) rewrites
+`recovered` after recalcs and draft-run deletes. Receipt/voucher PDFs
+share the payslip access rule (employee self or PayrollAccess). The
+portal page shows a Pay button per approved/paid payslip with a balance
+(records the payment and auto-downloads its receipt), a Payments history
+card and a Salary advances card with an Issue-advance modal.
+The dev API runs under **waitress** (`serve.py`) — it does NOT
+auto-reload; restart it after backend changes.

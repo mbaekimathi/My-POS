@@ -25,6 +25,7 @@ INSTALLED_APPS = [
     "accounts",
     "inventory",
     "branches",
+    "payroll",
 ]
 
 MIDDLEWARE = [

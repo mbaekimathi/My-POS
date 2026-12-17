@@ -2,10 +2,12 @@ import {
   Building2,
   Pencil,
   RefreshCw,
+  Settings2,
   ShieldOff,
   ShieldCheck,
   UserCheck,
   UsersRound,
+  Wallet,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
@@ -55,6 +57,16 @@ export default function HrManagement() {
       icon: ShieldCheck,
       label: "Permissions",
       to: `${base}/hr-management/permissions`,
+    },
+    {
+      icon: Wallet,
+      label: "Payroll",
+      to: `${base}/hr-management/payroll/portal`,
+    },
+    {
+      icon: Settings2,
+      label: "Payroll Settings",
+      to: `${base}/hr-management/payroll`,
     },
     ...(canManage
       ? [

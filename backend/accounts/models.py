@@ -45,20 +45,36 @@ class User(AbstractUser):
         "branches.Branch", blank=True, related_name="members"
     )
     can_void_receipts = models.BooleanField(
-        default=False,
+        default=True,
         help_text="May void (cancel) receipts at the POS and in accounts.",
     )
     can_record_payments = models.BooleanField(
-        default=False,
+        default=True,
         help_text="May record payments on receipts and client credit balances.",
     )
     can_edit_till = models.BooleanField(
-        default=False,
+        default=True,
         help_text="May edit till sessions (floats, notes, counted amounts).",
     )
     can_reprint_receipts = models.BooleanField(
-        default=False,
+        default=True,
         help_text="May authorise receipt reprints at the POS.",
+    )
+    can_change_receipt_kind = models.BooleanField(
+        default=True,
+        help_text="May authorise changing a receipt's kind (sale/credit/gift).",
+    )
+    can_make_sales = models.BooleanField(
+        default=True,
+        help_text="May authorise sales at the POS.",
+    )
+    can_give_credit = models.BooleanField(
+        default=True,
+        help_text="May authorise credit sales at the POS.",
+    )
+    can_give_gifts = models.BooleanField(
+        default=True,
+        help_text="May authorise gift vouchers at the POS.",
     )
 
     USERNAME_FIELD = "login_code"

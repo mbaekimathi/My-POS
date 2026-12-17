@@ -1,44 +1,27 @@
-import {
-  CreditCard,
-  Receipt,
-  Truck,
-  Users,
-} from "lucide-react";
+import { ArrowRight, Receipt } from "lucide-react";
 import { Link } from "react-router-dom";
 import DashboardLayout from "../components/DashboardLayout";
 import PageHero from "../components/PageHero";
+import { Card } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { accountsNav } from "../lib/accountsNav";
 import { roleBase } from "../lib/api";
 
-const SECTIONS = [
-  {
-    icon: Users,
-    label: "Clients",
-    to: "clients",
-    blurb: "Every client account — receipts, payments and prepayments.",
-    tone: "from-indigo-600 to-violet-600 shadow-indigo-600/25",
-  },
-  {
-    icon: Truck,
-    label: "Suppliers",
-    to: "suppliers",
-    blurb: "Supplier accounts — expenses paid and stock delivered.",
-    tone: "from-amber-500 to-orange-600 shadow-amber-600/25",
-  },
-  {
-    icon: CreditCard,
-    label: "Credits",
-    to: "credits",
-    blurb: "Clients buying on credit and their outstanding balances.",
-    tone: "from-emerald-600 to-teal-600 shadow-emerald-600/25",
-  },
-];
+const BLURBS = {
+  Receipts: "Every issued receipt — sales, credits, gifts and quotations.",
+  Clients: "Client accounts, outstanding balances and payments.",
+  Suppliers: "Supplier accounts, expenses paid and items delivered.",
+  Credits: "Credit sales awaiting payment.",
+  Expenses: "Fixed expenses, due dates and other costs against the till.",
+  "Till/Reports": "Till sessions, floats, drawings and daily reports.",
+  KRA: "Compliance, eTIMS readiness and tax summaries.",
+};
 
 export default function Accounts() {
   const { user } = useAuth();
   const base = roleBase(user);
   const nav = accountsNav(base);
+  const links = nav.filter((item) => item.to && item.to !== `${base}/accounts`);
 
   return (
     <DashboardLayout nav={nav} title="Accounts">
@@ -49,29 +32,24 @@ export default function Accounts() {
           sub="Till sessions, daily reports, expenses and prepayments."
         />
 
-        <div className="grid gap-4 sm:grid-cols-3">
-          {SECTIONS.map((s) => (
-            <Link
-              key={s.to}
-              to={`${base}/accounts/${s.to}`}
-              className="group rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm shadow-slate-900/[0.03] transition-all duration-300 hover:-translate-y-1 hover:shadow-xl hover:shadow-slate-900/[0.07] dark:border-white/10 dark:bg-white/[0.04] dark:shadow-none dark:hover:bg-white/[0.06]"
-            >
-              <span
-                className={`inline-flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br text-white shadow-md transition-transform duration-300 group-hover:scale-110 ${s.tone}`}
-              >
-                <s.icon className="h-5 w-5" />
-              </span>
-              <p className="mt-3 font-display font-bold">{s.label}</p>
-              <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                {s.blurb}
-              </p>
+        <div className="grid gap-3 sm:grid-cols-2">
+          {links.map(({ icon: Icon, label, to }) => (
+            <Link key={to} to={to} className="group">
+              <Card className="flex items-center gap-3.5 px-5 py-4 transition-all hover:-translate-y-0.5 hover:border-indigo-300 hover:shadow-md dark:hover:border-indigo-500/40">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-500 transition-colors group-hover:bg-indigo-100 group-hover:text-indigo-600 dark:bg-white/5 dark:text-slate-400 dark:group-hover:bg-indigo-500/15 dark:group-hover:text-indigo-400">
+                  <Icon className="h-4.5 w-4.5" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="font-display font-semibold">{label}</p>
+                  <p className="truncate text-xs text-slate-500 dark:text-slate-400">
+                    {BLURBS[label] ?? ""}
+                  </p>
+                </div>
+                <ArrowRight className="h-4 w-4 shrink-0 text-slate-300 transition-all group-hover:translate-x-0.5 group-hover:text-indigo-500 dark:text-slate-600" />
+              </Card>
             </Link>
           ))}
         </div>
-
-        <p className="mt-6 text-sm text-slate-500 dark:text-slate-400">
-          Use the sidebar to browse receipts or the till & reports.
-        </p>
       </div>
     </DashboardLayout>
   );

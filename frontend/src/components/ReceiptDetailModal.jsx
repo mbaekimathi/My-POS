@@ -1,4 +1,6 @@
 import {
+  ArrowLeftRight,
+  ArrowRight,
   Ban,
   Banknote,
   Building2,
@@ -31,7 +33,9 @@ import {
 import { QRCodeSVG } from "qrcode.react";
 import { KIND_TITLES } from "./ReceiptModal";
 import Barcode from "./Barcode";
-import { PAYABLE_KINDS } from "./receiptMeta";
+import CodePromptModal from "./CodePromptModal";
+import LiveSuggestInput from "./LiveSuggestInput";
+import { KIND_TONES, PAYABLE_KINDS } from "./receiptMeta";
 import {
   Badge,
   Button,
@@ -59,6 +63,15 @@ const fmtDT = (v) =>
     hour: "2-digit",
     minute: "2-digit",
   });
+
+const inputCls =
+  "w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 shadow-sm transition-all placeholder:text-slate-400 hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-4 focus:ring-indigo-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:placeholder:text-slate-500 dark:hover:border-white/20 dark:focus:border-indigo-400";
+
+const CHANGE_KINDS = [
+  { key: "SALE", label: "Sale" },
+  { key: "CREDIT", label: "Credit" },
+  { key: "GIFT", label: "Gift" },
+];
 
 const MODES = [
   { key: "CASH", label: "Cash", icon: Banknote },
@@ -120,6 +133,14 @@ export default function ReceiptDetailModal({ saleId, onClose, onChanged }) {
   const [formError, setFormError] = useState(null);
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  const [kindOpen, setKindOpen] = useState(false);
+  const [targetKind, setTargetKind] = useState(null);
+  const [kindPrompt, setKindPrompt] = useState(false);
+  const [kindClient, setKindClient] = useState({
+    id: null,
+    name: "",
+    phone: "",
+  });
 
   const applySale = useCallback((s) => {
     setSale(s);
@@ -129,6 +150,10 @@ export default function ReceiptDetailModal({ saleId, onClose, onChanged }) {
     setSplitCodes(EMPTY_CODES);
     setFormError(null);
     setConfirmCancel(false);
+    setKindOpen(false);
+    setTargetKind(null);
+    setKindPrompt(false);
+    setKindClient({ id: null, name: "", phone: "" });
   }, []);
 
   const load = useCallback(async () => {
@@ -167,6 +192,15 @@ export default function ReceiptDetailModal({ saleId, onClose, onChanged }) {
 
   const payable = sale && PAYABLE_KINDS.has(sale.kind);
   const balance = sale ? Number(sale.balance) : 0;
+  const changeable =
+    sale && !sale.is_cancelled && sale.kind !== "QUOTATION";
+  const needsClient =
+    targetKind && targetKind !== "SALE" && sale && !sale.client;
+  const kindReady =
+    targetKind &&
+    (!needsClient ||
+      kindClient.id ||
+      (kindClient.name.trim() && kindClient.phone.trim()));
 
   // Per-branch POS settings: receipt layout + enabled payment methods.
   const bcfg = posSettingsOf(branch);
@@ -800,6 +834,158 @@ export default function ReceiptDetailModal({ saleId, onClose, onChanged }) {
                     </Card>
                   )}
 
+                {sale.kind_changes?.length > 0 && (
+                  <Card className="p-4">
+                    <p className="text-xs font-bold uppercase tracking-wide text-slate-400">
+                      Type changes
+                    </p>
+                    <ul className="mt-2 space-y-1.5">
+                      {sale.kind_changes.map((c) => (
+                        <li key={c.id}>
+                          <div className="flex items-center gap-1.5">
+                            <Badge tone={KIND_TONES[c.from_kind] ?? "slate"}>
+                              {c.from_kind}
+                            </Badge>
+                            <ArrowRight className="h-3 w-3 text-slate-400" />
+                            <Badge tone={KIND_TONES[c.to_kind] ?? "slate"}>
+                              {c.to_kind}
+                            </Badge>
+                            <span className="ml-auto text-[11px] text-slate-400">
+                              {fmtDT(c.created_at)}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 text-[11px] text-slate-400">
+                            Approved by {c.approved_by_name ?? "—"}
+                            {c.changed_by_name &&
+                            c.changed_by_name !== c.approved_by_name
+                              ? ` · changed by ${c.changed_by_name}`
+                              : ""}
+                          </p>
+                        </li>
+                      ))}
+                    </ul>
+                  </Card>
+                )}
+
+                {changeable &&
+                  (kindOpen ? (
+                    <Card className="border-indigo-200 p-4 dark:border-indigo-500/20">
+                      <p className="text-sm font-semibold text-indigo-700 dark:text-indigo-300">
+                        Change receipt type
+                      </p>
+                      <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                        Pick the new type — an authorised employee's
+                        6-digit code approves the change.
+                      </p>
+                      <div className="mt-3 grid grid-cols-2 gap-1.5">
+                        {CHANGE_KINDS.filter(
+                          (k) => k.key !== sale.kind
+                        ).map((k) => {
+                          const blocked =
+                            k.key === "GIFT" &&
+                            Number(sale.amount_paid) > 0;
+                          return (
+                            <button
+                              key={k.key}
+                              type="button"
+                              disabled={blocked}
+                              title={
+                                blocked
+                                  ? "This receipt has collected payments — cancel it instead."
+                                  : undefined
+                              }
+                              onClick={() => setTargetKind(k.key)}
+                              className={`rounded-xl border px-3 py-2 text-xs font-bold transition-all disabled:cursor-not-allowed disabled:opacity-40 ${
+                                targetKind === k.key
+                                  ? "border-indigo-500 bg-indigo-50 text-indigo-700 ring-2 ring-indigo-500/20 dark:border-indigo-400 dark:bg-indigo-500/10 dark:text-indigo-300"
+                                  : "border-slate-200 text-slate-500 hover:border-slate-300 hover:text-slate-700 dark:border-white/15 dark:bg-white/5 dark:text-slate-300 dark:hover:border-white/25 dark:hover:bg-white/10 dark:hover:text-slate-100"
+                              }`}
+                            >
+                              {k.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {needsClient && (
+                        <div className="mt-3 space-y-2.5">
+                          <LiveSuggestInput
+                            endpoint="/clients/"
+                            value={kindClient.phone}
+                            onChange={(v) =>
+                              setKindClient((c) => ({
+                                ...c,
+                                id: null,
+                                phone: v,
+                              }))
+                            }
+                            onPick={(s) =>
+                              setKindClient({
+                                id: s.id,
+                                name: s.name,
+                                phone: s.phone,
+                              })
+                            }
+                            pickValue={(s) => s.phone}
+                            placeholder="PHONE NUMBER"
+                            inputCls={`${inputCls} uppercase`}
+                          />
+                          <LiveSuggestInput
+                            endpoint="/clients/"
+                            value={kindClient.name}
+                            onChange={(v) =>
+                              setKindClient((c) => ({ ...c, name: v }))
+                            }
+                            onPick={(s) =>
+                              setKindClient({
+                                id: s.id,
+                                name: s.name,
+                                phone: s.phone,
+                              })
+                            }
+                            pickValue={(s) => s.name}
+                            placeholder="CLIENT NAME"
+                            inputCls={`${inputCls} uppercase`}
+                          />
+                        </div>
+                      )}
+                      <div className="mt-3 flex gap-2">
+                        <Button
+                          size="sm"
+                          className="flex-1"
+                          disabled={!kindReady}
+                          onClick={() => setKindPrompt(true)}
+                        >
+                          Authorise &amp; change
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          className="flex-1"
+                          onClick={() => {
+                            setKindOpen(false);
+                            setTargetKind(null);
+                            setKindClient({
+                              id: null,
+                              name: "",
+                              phone: "",
+                            });
+                          }}
+                        >
+                          Keep as is
+                        </Button>
+                      </div>
+                    </Card>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setKindOpen(true)}
+                      className="mx-auto flex items-center gap-1.5 text-xs font-semibold text-slate-400 transition-colors hover:text-indigo-500"
+                    >
+                      <ArrowLeftRight className="h-3.5 w-3.5" />
+                      Change type
+                    </button>
+                  ))}
+
                 {!sale.is_cancelled &&
                   me?.can_void_receipts &&
                   (confirmCancel ? (
@@ -844,6 +1030,37 @@ export default function ReceiptDetailModal({ saleId, onClose, onChanged }) {
                     </button>
                   ))}
               </div>
+
+              <CodePromptModal
+                open={kindPrompt}
+                title="Authorise type change"
+                hint={`Change ${sale.receipt_no} from ${sale.kind} to ${targetKind}. Enter the 6-digit code of an employee allowed to change receipt types.`}
+                endpoint={`/receipts/${saleId}/kind/`}
+                extraBody={{
+                  kind: targetKind,
+                  ...(needsClient
+                    ? {
+                        client: kindClient.id
+                          ? { id: kindClient.id }
+                          : {
+                              name: kindClient.name,
+                              phone: kindClient.phone,
+                            },
+                      }
+                    : {}),
+                }}
+                submitLabel="Change type"
+                onClose={() => setKindPrompt(false)}
+                onDone={(updated) => {
+                  setKindPrompt(false);
+                  const from = sale.kind;
+                  applySale(updated);
+                  onChanged?.();
+                  toast.success(
+                    `Receipt changed from ${from} to ${updated.kind}.`
+                  );
+                }}
+              />
             </>
           ) : null}
         </div>

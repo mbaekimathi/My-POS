@@ -7,6 +7,7 @@ from .views import (
     ProductionLinkDetailView,
     ProductionLinkListCreateView,
     ProductionReportView,
+    ProductionRequirementsPdfView,
     ProductionRunView,
     ProductionStockInView,
     PurchaseReportPdfView,
@@ -113,6 +114,11 @@ urlpatterns = [
         "reports/items/pdf/",
         ItemsReportPdfView.as_view(),
         name="items_report_pdf",
+    ),
+    path(
+        "reports/production-requirements/pdf/",
+        ProductionRequirementsPdfView.as_view(),
+        name="production_requirements_pdf",
     ),
     path(
         "requisitions/",

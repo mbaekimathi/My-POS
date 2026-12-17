@@ -24,7 +24,8 @@ import { posSettingsOf } from "../lib/posSettings";
 // uses, so what is on screen is the printout. Print goes through
 // window.print() on the .till-report DOM (@page till-report +
 // @media print rules in index.css); Share / Download fetch the
-// server-side reportlab PDF (`/till/sessions/<id>/pdf/`). Always
+// server-side reportlab PDF (`/till/sessions/<id>/pdf/`), which is
+// built to mirror this page's layout. Always
 // rendered light; `?act=print|pdf|share` runs an action as soon as
 // the data is ready.
 export default function AccountsTillSessionReport() {
@@ -93,9 +94,9 @@ export default function AccountsTillSessionReport() {
     : iso(new Date());
   const filename = `till-session-${id}-${day}.pdf`;
   const title = `Till session #${id}`;
-  // The downloadable/printable PDF is generated server-side (reportlab)
-  // — same compact list format as the daily report, with real text
-  // instead of a rasterized screenshot of this page.
+  // The downloadable/shareable PDF is generated server-side (reportlab)
+  // and mirrors this page's print layout — same sections, same tables —
+  // with real text instead of a rasterized screenshot.
   const pdfPath = () => {
     const qs = new URLSearchParams();
     if (from) qs.set("from", from);

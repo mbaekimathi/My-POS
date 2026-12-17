@@ -225,11 +225,19 @@ function RevenueRaw({ revenue }) {
   );
 }
 
-export default function AnalyticsRevenue() {
+export default function AnalyticsRevenue({
+  nav,
+  filterPersistKey = null,
+  sampleView = false,
+}) {
   const { user } = useAuth();
   const selfOnly = user?.role === "BRANCH_EMPLOYEE";
   return (
     <AnalyticsShell
+      nav={nav}
+      filterPersistKey={filterPersistKey}
+      sampleView={sampleView}
+      sampleKeys={["sales", "expenses", "stock", "payroll"]}
       icon={HandCoins}
       title="Revenue Analytics"
       blurb={

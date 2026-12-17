@@ -12,7 +12,10 @@ import {
 import { useCallback, useEffect, useState } from "react";
 import DashboardLayout from "../components/DashboardLayout";
 import DateFilter from "../components/DateFilter";
+import KraViewToggle from "../components/KraViewToggle";
+import { SampleBanner } from "../components/SampleReport";
 import { useDateRange, withRange } from "../lib/dateRange";
+import { useKraSample, useKraView } from "../lib/kraView";
 import PageHero from "../components/PageHero";
 import ReceiptDetailModal from "../components/ReceiptDetailModal";
 import ScanConfirmModal from "../components/ScanConfirmModal";
@@ -58,12 +61,16 @@ export {
   STATUS_TONES,
 } from "../components/receiptMeta";
 
-export default function Receipts() {
+export default function Receipts({
+  nav: navProp,
+  filterPersistKey = null,
+  sampleView = false,
+}) {
   const { user } = useAuth();
   const toast = useToast();
   const base = roleBase(user);
 
-  const nav = accountsNav(base);
+  const nav = navProp ?? accountsNav(base);
 
   const [receipts, setReceipts] = useState([]);
   const [selected, setSelected] = useState(null);
@@ -77,6 +84,14 @@ export default function Receipts() {
   const [q, setQ] = useState("");
   const [qLive, setQLive] = useState("");
   const { range, onRange } = useDateRange();
+  const { view, selectView } = useKraView();
+  const sampleMode = sampleView && view === "sample";
+  const {
+    data: sample,
+    loading: sampleLoading,
+    error: sampleError,
+    reload: loadSample,
+  } = useKraSample(range, { branch, enabled: sampleMode });
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
   const [scanOpen, setScanOpen] = useState(false);
@@ -114,16 +129,37 @@ export default function Receipts() {
   }, [branch, kind, conflictOnly, qLive, range, toast]);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    if (!sampleMode) load();
+  }, [sampleMode, load]);
+
+  const sampleReceipts = (
+    sample?.categories.find((c) => c.key === "sales")?.rows ?? []
+  )
+    .map((r) => r.receipt)
+    .filter(Boolean);
 
   const statusFilterable = !kind || PAYABLE_KINDS.has(kind);
-  const visible =
-    status && statusFilterable
-      ? receipts.filter(
-          (r) => !r.is_cancelled && r.payment_status === status
-        )
-      : receipts;
+  let visible = sampleMode ? sampleReceipts : receipts;
+  if (sampleMode) {
+    if (kind) visible = visible.filter((r) => r.kind === kind);
+    if (conflictOnly)
+      visible = visible.filter((r) => r.stock_conflict);
+    if (qLive) {
+      const needle = qLive.toLowerCase();
+      visible = visible.filter(
+        (r) =>
+          (r.receipt_no ?? "").toLowerCase().includes(needle) ||
+          (r.client_name ?? "").toLowerCase().includes(needle)
+      );
+    }
+  }
+  if (status && statusFilterable)
+    visible = visible.filter(
+      (r) => !r.is_cancelled && r.payment_status === status
+    );
+  const busy = sampleMode ? sampleLoading : loading;
+  const err = sampleMode ? sampleError : loadError;
+  const retry = sampleMode ? loadSample : load;
 
   return (
     <DashboardLayout nav={nav} title="Receipts">
@@ -131,7 +167,11 @@ export default function Receipts() {
         <PageHero
           icon={ReceiptText}
           title="Receipts"
-          sub="Every point-of-sale receipt — click one to confirm its payment."
+          sub={
+            sampleMode
+              ? "Generated receipts for the period — sample data, not part of the books."
+              : "Every point-of-sale receipt — click one to confirm its payment."
+          }
         >
           <div className="relative w-full sm:w-72">
             <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -180,9 +220,16 @@ export default function Receipts() {
           </select>
         </PageHero>
 
-        <div className="mb-4">
-          <DateFilter onChange={onRange} />
+        <div className="mb-4 flex flex-wrap items-center gap-3">
+          <DateFilter onChange={onRange} persistKey={filterPersistKey} />
+          {sampleView && (
+            <div className="ml-auto">
+              <KraViewToggle view={view} onChange={selectView} />
+            </div>
+          )}
         </div>
+
+        {sampleMode && <SampleBanner />}
 
         <div className="mb-6 flex flex-wrap gap-1.5">
           {KIND_TABS.map((t) => {
@@ -218,13 +265,13 @@ export default function Receipts() {
           </button>
         </div>
 
-        {loading && receipts.length === 0 ? (
+        {busy && visible.length === 0 ? (
           <div className="flex justify-center py-16">
             <Spinner />
           </div>
-        ) : loadError && receipts.length === 0 ? (
+        ) : err && visible.length === 0 ? (
           <Card>
-            <ErrorState message={loadError} onRetry={load} />
+            <ErrorState message={err} onRetry={retry} />
           </Card>
         ) : visible.length === 0 ? (
           <Card className="flex flex-col items-center gap-2 px-6 py-16 text-center">
@@ -375,7 +422,7 @@ export default function Receipts() {
       <ReceiptDetailModal
         saleId={selected}
         onClose={() => setSelected(null)}
-        onChanged={load}
+        onChanged={sampleMode ? loadSample : load}
       />
     </DashboardLayout>
   );

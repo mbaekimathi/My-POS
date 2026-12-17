@@ -7,6 +7,10 @@ export const iso = (d) =>
 
 export const EMPTY_RANGE = { from: "", to: "" };
 
+/** localStorage key the KRA pages' DateFilters share — picking a range
+ *  on /kra carries the same selection to every kra/* page. */
+export const KRA_FILTER_KEY = "ma_kra_filter";
+
 /** Writes the active range's ?from/&to= params (YYYY-MM-DD) into a
  *  URLSearchParams. All-time ranges contribute nothing. */
 export function withRange(range, params = new URLSearchParams()) {
