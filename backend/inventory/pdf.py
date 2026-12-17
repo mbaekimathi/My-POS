@@ -558,72 +558,25 @@ def _draw_edge(c, theme):
     c.restoreState()
 
 
-def _draw_masthead(c, theme, heading, right=None, company=None):
+def _draw_masthead(c, theme, heading, right=None, company=None,
+                   company_top=False):
     """Full-bleed dark masthead: monogram tile, big title, tinted subtitle,
     accent strip along the base and a white tag/status pill on the right.
-    A light company letterhead strip sits directly underneath."""
+    A light company letterhead strip sits directly underneath.
+    `company_top` instead prints the letterhead as the band's first row —
+    company name left, contacts right — and keeps only the tagline/address
+    in the pale strip."""
+    company = company or {}
     band_y = PAGE_H - MAST_H
     mid = band_y + MAST_H / 2
+    rx = PAGE_W - MARGIN
     c.saveState()
     c.setFillColor(INK)
     c.rect(0, band_y, PAGE_W, MAST_H, stroke=0, fill=1)
     c.setFillColor(theme.primary)
     c.rect(0, band_y - 1.6 * mm, PAGE_W, 1.6 * mm, stroke=0, fill=1)
 
-    ts = 9.5 * mm
-    tx, ty = MARGIN, mid - ts / 2
-    c.roundRect(tx, ty, ts, ts, 2 * mm, stroke=0, fill=1)
-    c.setFillColor(colors.white)
-    c.setFont("Helvetica-Bold", 9)
-    c.drawCentredString(tx + ts / 2, ty + ts / 2 - 3.1, theme.mark)
-
-    x = tx + ts + 4.5 * mm
-    c.setFont("Helvetica-Bold", 16.5)
-    c.drawString(x, mid + 0.8 * mm, heading)
-    c.setFont("Helvetica", 7)
-    c.setFillColor(theme.on_band)
-    c.drawString(x, mid - 3.6 * mm, f"MY-ACCOUNTANT · {theme.blurb}")
-
-    rx = PAGE_W - MARGIN
-    if right and right.get("big"):
-        c.setFillColor(colors.white)
-        c.setFont("Helvetica-Bold", 14)
-        c.drawRightString(rx, mid + 2.4 * mm, right["big"])
-        pill_y = mid - 4.8 * mm
-    else:
-        pill_y = mid - 3.4 * mm
-    tag = (right or {}).get("pill") or (right or {}).get("tag") or "REPORT"
-    tag_color = (right or {}).get("pill_color") or theme.deep
-    pw, ph = 26 * mm, 6.8 * mm
-    c.setFillColor(colors.white)
-    c.roundRect(rx - pw, pill_y, pw, ph, 3 * mm, stroke=0, fill=1)
-    c.setFillColor(tag_color)
-    c.setFont("Helvetica-Bold", 8)
-    c.drawCentredString(rx - pw / 2, pill_y + ph / 2 - 2.8, str(tag))
-
-    # ---- Company letterhead strip ----
-    company = company or {}
-    strip_top = band_y - 1.6 * mm
-    strip_bot = strip_top - STRIP_H
-    c.setFillColor(theme.light)
-    c.rect(0, strip_bot, PAGE_W, STRIP_H, stroke=0, fill=1)
-    c.setStrokeColor(theme.line)
-    c.setLineWidth(0.5)
-    c.line(0, strip_bot, PAGE_W, strip_bot)
-
     name = (company.get("name") or "").strip() or "MY-ACCOUNTANT"
-    sub = " · ".join(
-        (company.get(k) or "").strip()
-        for k in ("tagline", "address")
-        if (company.get(k) or "").strip()
-    )
-    c.setFillColor(theme.deep)
-    c.setFont("Helvetica-Bold", 8.5)
-    c.drawString(MARGIN, strip_bot + 4.7 * mm, name.upper())
-    if sub:
-        c.setFillColor(SLATE)
-        c.setFont("Helvetica", 6.3)
-        c.drawString(MARGIN, strip_bot + 1.5 * mm, sub)
     bits = [
         (company.get("phone") or "").strip(),
         (company.get("email") or "").strip(),
@@ -635,19 +588,105 @@ def _draw_masthead(c, theme, heading, right=None, company=None):
         (company.get("website") or "").strip(),
     ]
     bits = [b for b in bits if b]
-    if bits:
-        c.setFillColor(SLATE)
-        c.setFont("Helvetica", 6.3)
-        half = (len(bits) + 1) // 2
-        c.drawRightString(
-            PAGE_W - MARGIN, strip_bot + 4.7 * mm, " · ".join(bits[:half])
-        )
-        if bits[half:]:
+
+    tmid = mid
+    if company_top:
+        # Letterhead row across the top of the dark band.
+        top_y = band_y + MAST_H - 6.4 * mm
+        c.setFillColor(colors.white)
+        c.setFont("Helvetica-Bold", 9)
+        c.drawString(MARGIN, top_y, name.upper())
+        if bits:
+            c.setFillColor(theme.on_band)
+            c.setFont("Helvetica", 6.2)
+            c.drawRightString(rx, top_y, " · ".join(bits))
+        c.setStrokeColor(colors.white)
+        c.setLineWidth(0.3)
+        c.setStrokeAlpha(0.25)
+        c.line(MARGIN, top_y - 2.6 * mm, rx, top_y - 2.6 * mm)
+        c.setStrokeAlpha(1)
+        tmid = mid - 3.6 * mm
+
+    ts = 9.5 * mm if not company_top else 8.2 * mm
+    tx, ty = MARGIN, tmid - ts / 2
+    c.setFillColor(theme.primary)
+    c.roundRect(tx, ty, ts, ts, 2 * mm, stroke=0, fill=1)
+    c.setFillColor(colors.white)
+    c.setFont("Helvetica-Bold", 9)
+    c.drawCentredString(tx + ts / 2, ty + ts / 2 - 3.1, theme.mark)
+
+    x = tx + ts + 4.5 * mm
+    c.setFillColor(colors.white)
+    c.setFont("Helvetica-Bold", 16.5 if not company_top else 14.5)
+    c.drawString(x, tmid + 0.8 * mm, heading)
+    c.setFont("Helvetica", 7)
+    c.setFillColor(theme.on_band)
+    c.drawString(
+        x,
+        tmid - 3.4 * mm,
+        theme.blurb if company_top else f"MY-ACCOUNTANT · {theme.blurb}",
+    )
+
+    if right and right.get("big"):
+        c.setFillColor(colors.white)
+        c.setFont("Helvetica-Bold", 14)
+        c.drawRightString(rx, tmid + 2.4 * mm, right["big"])
+        pill_y = tmid - 4.8 * mm
+    else:
+        pill_y = tmid - 3.4 * mm
+    tag = (right or {}).get("pill") or (right or {}).get("tag") or "REPORT"
+    tag_color = (right or {}).get("pill_color") or theme.deep
+    pw, ph = 26 * mm, 6.8 * mm
+    c.setFillColor(colors.white)
+    c.roundRect(rx - pw, pill_y, pw, ph, 3 * mm, stroke=0, fill=1)
+    c.setFillColor(tag_color)
+    c.setFont("Helvetica-Bold", 8)
+    c.drawCentredString(rx - pw / 2, pill_y + ph / 2 - 2.8, str(tag))
+
+    # ---- Company letterhead strip ----
+    strip_top = band_y - 1.6 * mm
+    strip_bot = strip_top - STRIP_H
+    c.setFillColor(theme.light)
+    c.rect(0, strip_bot, PAGE_W, STRIP_H, stroke=0, fill=1)
+    c.setStrokeColor(theme.line)
+    c.setLineWidth(0.5)
+    c.line(0, strip_bot, PAGE_W, strip_bot)
+
+    sub = " · ".join(
+        (company.get(k) or "").strip()
+        for k in ("tagline", "address")
+        if (company.get(k) or "").strip()
+    )
+    if company_top:
+        # Identity + contacts moved into the band — the strip keeps just
+        # the tagline/address, centred.
+        if sub:
+            c.setFillColor(SLATE)
+            c.setFont("Helvetica", 6.4)
+            c.drawCentredString(PAGE_W / 2, strip_bot + 2.6 * mm, sub)
+    else:
+        c.setFillColor(theme.deep)
+        c.setFont("Helvetica-Bold", 8.5)
+        c.drawString(MARGIN, strip_bot + 4.7 * mm, name.upper())
+        if sub:
+            c.setFillColor(SLATE)
+            c.setFont("Helvetica", 6.3)
+            c.drawString(MARGIN, strip_bot + 1.5 * mm, sub)
+        if bits:
+            c.setFillColor(SLATE)
+            c.setFont("Helvetica", 6.3)
+            half = (len(bits) + 1) // 2
             c.drawRightString(
                 PAGE_W - MARGIN,
-                strip_bot + 1.5 * mm,
-                " · ".join(bits[half:]),
+                strip_bot + 4.7 * mm,
+                " · ".join(bits[:half]),
             )
+            if bits[half:]:
+                c.drawRightString(
+                    PAGE_W - MARGIN,
+                    strip_bot + 1.5 * mm,
+                    " · ".join(bits[half:]),
+                )
     c.restoreState()
 
 
@@ -822,7 +861,8 @@ def _signature_canvas_maker(total_pages, theme, right):
             page = self._pageNumber
             if page == 1:
                 _draw_masthead(
-                    self, theme, "STORE REQUISITION", right, company
+                    self, theme, "STORE REQUISITION", right, company,
+                    company_top=True,
                 )
             else:
                 _draw_running_header(self, theme, "STORE REQUISITION")
