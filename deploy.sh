@@ -25,9 +25,31 @@ else
 fi
 
 echo "==> Updating frontend docroot..."
-# The subdomain's cPanel docroot has a doubled path (it was created with
-# the relative path "home3/baunilaw/..." which resolves under $HOME).
-DOCROOT="${DOCROOT:-$HOME/home3/baunilaw/raya-hotel.baunilawgroup.com}"
+# Resolve the subdomain's docroot from cPanel userdata (each domain file
+# has a "documentroot: <path>" line; relative paths resolve under $HOME).
+# Prefer the docroot already serving this app (index.html or assets/),
+# else the first non-public_html docroot, else ~/public_html.
+# DOCROOT=<path> env var still overrides.
+if [ -z "$DOCROOT" ]; then
+  ROOTS="$(grep -h '^documentroot:' /var/cpanel/userdata/"$(whoami)"/* 2>/dev/null | awk '{print $2}' | sort -u)"
+  for d in $ROOTS; do
+    case "$d" in /*) ;; *) d="$HOME/$d" ;; esac
+    if [ -f "$d/index.html" ] || [ -d "$d/assets" ]; then DOCROOT="$d"; break; fi
+  done
+  if [ -z "$DOCROOT" ]; then
+    for d in $ROOTS; do
+      case "$d" in
+        /*) ;;
+        *) d="$HOME/$d" ;;
+      esac
+      case "$d" in */public_html) continue ;; esac
+      [ -d "$d" ] && { DOCROOT="$d"; break; }
+    done
+  fi
+  DOCROOT="${DOCROOT:-$HOME/public_html}"
+fi
+echo "    docroot: $DOCROOT"
+mkdir -p "$DOCROOT"
 unzip -o frontend/dist.zip -d "$DOCROOT"
 
 echo "==> Restarting backend (Passenger)..."
