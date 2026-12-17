@@ -53,17 +53,53 @@ const STATUS_TONES = {
 const reqNo = (id) => `REQ-${String(id).padStart(4, "0")}`;
 const reqTotal = (req) =>
   req.lines.reduce((s, l) => s + Number(l.line_total ?? 0), 0);
+const reqShort = (line) =>
+  line.item != null &&
+  line.in_stock != null &&
+  Number(line.in_stock) < Number(line.qty);
 
-function SigBlock({ label, name, at }) {
+const LINE_GRID =
+  "sm:grid-cols-[2rem_minmax(0,1fr)_4.5rem_4.5rem_4.5rem_5rem_6rem]";
+
+const STAMP_TONES = {
+  indigo:
+    "border-indigo-600/80 text-indigo-700 bg-indigo-50/50 dark:border-indigo-400/70 dark:text-indigo-300 dark:bg-indigo-500/10",
+  emerald:
+    "border-emerald-600/80 text-emerald-700 bg-emerald-50/50 dark:border-emerald-400/70 dark:text-emerald-300 dark:bg-emerald-500/10",
+  violet:
+    "border-violet-600/80 text-violet-700 bg-violet-50/50 dark:border-violet-400/70 dark:text-violet-300 dark:bg-violet-500/10",
+};
+
+function SigBlock({ label, name, at, tone, tilt }) {
+  const signed = Boolean(name);
   return (
-    <div className="flex-1 border-t border-slate-300 pt-2 dark:border-white/15">
-      <p className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
-        {label}
-      </p>
-      <p className="mt-1 truncate text-sm font-semibold">{name ?? "—"}</p>
-      <p className="text-[11px] tabular-nums text-slate-400">
-        {at ? fmtDT(at) : ""}
-      </p>
+    <div className={`flex-1 ${signed ? tilt : ""}`}>
+      <div
+        className={`h-full rounded-lg px-3 py-2.5 text-center ${
+          signed
+            ? `border-[3px] border-double ${STAMP_TONES[tone]}`
+            : "border border-dashed border-slate-300 text-slate-400 dark:border-white/15 dark:text-slate-500"
+        }`}
+      >
+        <p className="text-[9px] font-bold uppercase tracking-[0.22em] opacity-80">
+          {label}
+        </p>
+        <div className="mx-auto my-1.5 h-px w-3/4 bg-current opacity-40" />
+        {signed ? (
+          <>
+            <p className="truncate font-display text-sm font-bold uppercase tracking-wide">
+              {name}
+            </p>
+            <p className="mt-0.5 text-[10px] tabular-nums opacity-80">
+              {at ? fmtDT(at) : ""}
+            </p>
+          </>
+        ) : (
+          <p className="py-1.5 text-[10px] font-semibold uppercase tracking-[0.2em]">
+            Awaiting signature
+          </p>
+        )}
+      </div>
     </div>
   );
 }
@@ -281,11 +317,12 @@ export default function Requisitions() {
           {/* Lines */}
           <div className="px-4 py-4 sm:px-6">
             <div className="overflow-hidden rounded-xl border border-slate-200 dark:border-white/10">
-              <div className="hidden grid-cols-[2rem_minmax(0,1fr)_4.5rem_5rem_5.5rem_6rem] gap-2 bg-gradient-to-r from-indigo-600 to-violet-600 px-3 py-2 text-[10px] font-bold uppercase tracking-wide text-white sm:grid">
+              <div className={`hidden ${LINE_GRID} gap-2 bg-gradient-to-r from-indigo-600 to-violet-600 px-3 py-2 text-[10px] font-bold uppercase tracking-wide text-white sm:grid`}>
                 <span>#</span>
                 <span>Item</span>
                 <span className="text-center">UOM</span>
                 <span className="text-right">Qty</span>
+                <span className="text-right">Stock</span>
                 <span className="text-right">Price</span>
                 <span className="text-right">Total</span>
               </div>
@@ -313,10 +350,22 @@ export default function Requisitions() {
                       <p className="mt-0.5 text-xs tabular-nums text-slate-400">
                         {fmtNum(line.qty)} {line.unit_of_measure || "—"} ×{" "}
                         {fmtNum(line.buying_price ?? 0)}
+                        {" · Stock "}
+                        <span
+                          className={
+                            reqShort(line)
+                              ? "font-semibold text-rose-500"
+                              : undefined
+                          }
+                        >
+                          {line.in_stock == null
+                            ? "—"
+                            : fmtNum(line.in_stock)}
+                        </span>
                       </p>
                     </div>
                     {/* sm+: table row */}
-                    <div className="hidden grid-cols-[2rem_minmax(0,1fr)_4.5rem_5rem_5.5rem_6rem] items-center gap-2 text-sm sm:grid">
+                    <div className={`hidden ${LINE_GRID} items-center gap-2 text-sm sm:grid`}>
                       <span className="text-xs text-slate-400">{i + 1}</span>
                       <span className="min-w-0 truncate font-semibold">
                         {line.item_name}
@@ -331,6 +380,15 @@ export default function Requisitions() {
                       </span>
                       <span className="text-right tabular-nums">
                         {fmtNum(line.qty)}
+                      </span>
+                      <span
+                        className={`text-right tabular-nums ${
+                          reqShort(line)
+                            ? "font-semibold text-rose-500"
+                            : "text-slate-500 dark:text-slate-400"
+                        }`}
+                      >
+                        {line.in_stock == null ? "—" : fmtNum(line.in_stock)}
                       </span>
                       <span className="text-right tabular-nums">
                         {fmtNum(line.buying_price ?? 0)}
@@ -364,22 +422,33 @@ export default function Requisitions() {
             )}
 
             {/* Signatures */}
-            <div className="mt-6 flex flex-col gap-4 border-t border-slate-200/80 pt-5 sm:flex-row sm:gap-6 dark:border-white/5">
-              <SigBlock
-                label="Requested / Generated by"
-                name={req.requested_by_name}
-                at={req.created_at}
-              />
-              <SigBlock
-                label="Approved by"
-                name={req.approved_by_name}
-                at={req.approved_at}
-              />
-              <SigBlock
-                label="Issued by"
-                name={req.issued_by_name}
-                at={req.issued_at}
-              />
+            <div className="mt-6 border-t border-slate-200/80 pt-5 dark:border-white/5">
+              <p className="mb-3 text-[10px] font-bold uppercase tracking-wide text-slate-400">
+                Authorised signatures
+              </p>
+              <div className="flex flex-col gap-4 sm:flex-row sm:gap-5">
+                <SigBlock
+                  label="Requested / Generated by"
+                  name={req.requested_by_name}
+                  at={req.created_at}
+                  tone="indigo"
+                  tilt="-rotate-[0.8deg]"
+                />
+                <SigBlock
+                  label="Approved by"
+                  name={req.approved_by_name}
+                  at={req.approved_at}
+                  tone="emerald"
+                  tilt="rotate-[0.6deg]"
+                />
+                <SigBlock
+                  label="Issued by"
+                  name={req.issued_by_name}
+                  at={req.issued_at}
+                  tone="violet"
+                  tilt="-rotate-[0.5deg]"
+                />
+              </div>
             </div>
           </div>
         </Card>

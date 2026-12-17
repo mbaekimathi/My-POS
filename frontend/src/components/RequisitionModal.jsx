@@ -82,6 +82,7 @@ export default function RequisitionModal({
         name: l.item_name,
         unit: l.unit_of_measure ?? "",
         qty: String(l.qty),
+        stock: l.in_stock,
         buying_price: l.buying_price ?? "",
         custom: !l.item,
       }))
@@ -120,6 +121,7 @@ export default function RequisitionModal({
             qty: String(
               Math.max(Number((info.level - info.qty).toFixed(2)), 1)
             ),
+            stock: i.stock_qty,
             buying_price: i.last_buying_price ?? "",
             lowStock: info,
           }));
@@ -169,14 +171,15 @@ export default function RequisitionModal({
 
   const addLine = (item) => {
     setLines((prev) => [
-      ...prev,
       {
         item: item.id,
         name: item.name,
         unit: item.unit_of_measure,
         qty: "1",
+        stock: item.stock_qty,
         buying_price: item.last_buying_price ?? "",
       },
+      ...prev,
     ]);
     setSearch("");
   };
@@ -184,7 +187,6 @@ export default function RequisitionModal({
   const addCustomLine = () => {
     if (!canAddCustom) return;
     setLines((prev) => [
-      ...prev,
       {
         item: null,
         name: query,
@@ -193,6 +195,7 @@ export default function RequisitionModal({
         buying_price: "",
         custom: true,
       },
+      ...prev,
     ]);
     setSearch("");
   };
@@ -548,6 +551,24 @@ export default function RequisitionModal({
                                   ? "OUT OF STOCK"
                                   : `LOW · ${fmtNum(line.lowStock.qty)} LEFT`}
                               </Badge>
+                            )}
+                            {line.item != null && (
+                              <p
+                                className={`w-full text-[10px] tabular-nums ${
+                                  line.stock != null &&
+                                  Number(line.qty) > Number(line.stock)
+                                    ? "font-semibold text-rose-500"
+                                    : "text-slate-400"
+                                }`}
+                              >
+                                In stock{" "}
+                                {line.stock == null
+                                  ? "—"
+                                  : fmtNum(line.stock)}
+                                {line.stock != null &&
+                                  Number(line.qty) > Number(line.stock) &&
+                                  " · qty exceeds stock"}
+                              </p>
                             )}
                           </div>
                           <button

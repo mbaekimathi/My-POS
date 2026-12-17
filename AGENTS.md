@@ -825,6 +825,27 @@ theme)`; the daily report builds its own `section()` helper over
 `_list_table` — empty sections fold into a trailing "No activity
 recorded this day: …" line instead of heading + note.
 
+The signed requisition (`build_requisition_pdf`, indigo "RQ") layers
+more doc furniture on top: `_req_tracker` opens the story — a 3-step
+REQUESTED → APPROVED → ISSUED stepper card (accent rule per step,
+signer + timestamp, REJECTED renders step 2 in rose; step marks are
+WinAnsi `•`/`×`/`—` — ZapfDingbats glyphs rasterise as squares in some
+viewers, don't use them). The items table carries an IN STOCK column
+(`_stock_cell` — green "AVAILABLE" when stock covers the qty, rose
+"SHORT n" when it doesn't, "—" for custom/untracked lines), and totals
+live in a right-aligned summary card (lines / total units / lines
+short / GRAND TOTAL on theme.deep). A rose STOCK SHORTFALL callout
+lists each under-stocked line when any exist. The canvas adds a faint
+diagonal status watermark (`setFillAlpha(0.035)`, STATUS_COLORS) on
+every page and draws the signature area as a rounded zebra card
+holding per-role rubber-stamp marks (`stamp()` — double-bordered,
+tinted-ink, slightly rotated; pending slots are dashed "PENDING
+SIGNATURE" outlines; the web `SigBlock` mirrors them via
+`border-double` + `STAMP_TONES`). `RequisitionLineSerializer` exposes `in_stock`
+(`item.stock_qty`) — the Requisitions detail table + the modal's line
+rows show it (rose when qty > stock); custom/non-tracked items get
+"—" / nothing.
+
 `lib/pdf.js` (`openPdf`/`downloadPdf`/`printPdf`/`sharePdf`, all on
 `apiBlob`) backs the Open/Share/Download/Print buttons on `PdfReport`
 (Stock Movement + Purchase reports), `RequisitionsReport`,

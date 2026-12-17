@@ -26,6 +26,7 @@ from reportlab.platypus import (
 )
 
 INDIGO = colors.HexColor("#4f46e5")
+VIOLET = colors.HexColor("#7c3aed")
 SLATE = colors.HexColor("#334155")
 SLATE_LIGHT = colors.HexColor("#94a3b8")
 ROSE = colors.HexColor("#e11d48")
@@ -170,9 +171,106 @@ def _fmt_d(v):
     return v.strftime("%d %b %Y")
 
 
+def _step_mark(done, failed):
+    """Step status mark for the fulfilment tracker — WinAnsi-safe glyphs
+    (• reached, × rejected, — pending)."""
+    if done:
+        return f'<font color="{_h(EMERALD)}" size="8"><b>•</b></font>'
+    if failed:
+        return f'<font color="{_h(ROSE)}" size="8"><b>×</b></font>'
+    return f'<font color="{_h(SLATE_LIGHT)}" size="8">—</font>'
+
+
+def _req_tracker(req, theme):
+    """Fulfilment tracker — REQUESTED → APPROVED → ISSUED stepper with the
+    signing officer + timestamp under each reached step."""
+    rejected = req.status == "REJECTED"
+    steps = [
+        ("REQUESTED", req.requested_by, req.created_at, True, False),
+        (
+            "REJECTED" if rejected else "APPROVED",
+            req.approved_by,
+            req.approved_at,
+            bool(req.approved_by or req.approved_at),
+            rejected,
+        ),
+        (
+            "ISSUED",
+            req.issued_by,
+            req.issued_at,
+            req.status == "ISSUED",
+            False,
+        ),
+    ]
+    cells = []
+    style = [
+        ("BACKGROUND", (0, 0), (-1, -1), theme.zebra),
+        ("ROUNDEDCORNERS", [4, 4, 4, 4]),
+        ("LEFTPADDING", (0, 0), (-1, -1), 9),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 9),
+        ("TOPPADDING", (0, 0), (-1, -1), 8),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+    ]
+    for i, (label, user, when, done, failed) in enumerate(steps):
+        accent = (
+            ROSE if failed else (theme.primary if done else SLATE_LIGHT)
+        )
+        mark = _step_mark(done, failed)
+        head = Paragraph(
+            f'{mark} <font color="{_h(accent)}"><b>{label}</b></font>',
+            LABEL,
+        )
+        name = Paragraph(
+            _esc(user.full_name) if user else "Awaiting sign-off",
+            ParagraphStyle(
+                "tracker_name",
+                parent=BODY,
+                fontName="Helvetica-Bold",
+                fontSize=8.5,
+                textColor=INK if user else SLATE_LIGHT,
+            ),
+        )
+        det = Paragraph(
+            _fmt_dt(when) if when else "Step not reached",
+            FOOT,
+        )
+        cells.append([head, name, det])
+        style.append(("LINEABOVE", (i, 0), (i, 0), 2.4, accent))
+    tbl = Table(
+        [[cells[0][r], cells[1][r], cells[2][r]] for r in range(3)],
+        colWidths=[CONTENT_W / 3.0] * 3,
+    )
+    tbl.setStyle(TableStyle(style))
+    return tbl
+
+
+def _stock_cell(stock, qty):
+    """IN STOCK column cell — plain count when the store can cover the line,
+    a rose 'SHORT' flag when it can't."""
+    if stock is None:
+        return "—"
+    stock = float(stock)
+    if stock >= float(qty):
+        return Paragraph(
+            f"{_fmt_num(stock)}"
+            f'<br/><font size="6" color="{_h(EMERALD)}">AVAILABLE</font>',
+            ParagraphStyle("stock_ok", parent=BODY, alignment=2, leading=9),
+        )
+    return Paragraph(
+        f'<font color="{_h(ROSE)}"><b>{_fmt_num(stock)}</b>'
+        f'<br/><font size="6">SHORT {_fmt_num(float(qty) - stock)}</font></font>',
+        ParagraphStyle("stock_short", parent=BODY, alignment=2, leading=9),
+    )
+
+
 def _story(req):
     story = []
     theme = THEMES["requisition"]
+
+    # ---- Fulfilment tracker ----
+    story.append(_req_tracker(req, theme))
+    story.append(Spacer(1, 4 * mm))
 
     # ---- Stat cards ----
     meta = [
@@ -187,18 +285,33 @@ def _story(req):
         ),
     ]
     story.append(_meta_strip(meta, theme))
-    story.append(Spacer(1, 6 * mm))
+    story.append(Spacer(1, 5 * mm))
 
     # ---- Items table ----
-    rows = [["S/NO", "ITEM DESCRIPTION", "UOM", "QTY", "BUYING PRICE", "AMOUNT"]]
+    headers = [
+        _head_para(h, a)
+        for h, a in zip(
+            ["#", "ITEM DESCRIPTION", "UOM", "QTY", "IN STOCK",
+             "UNIT PRICE", "AMOUNT"],
+            ["CENTER", "LEFT", "CENTER", "RIGHT", "RIGHT", "RIGHT", "RIGHT"],
+        )
+    ]
+    rows = [headers]
     total = 0.0
+    total_units = 0.0
+    has_custom = False
+    short_lines = []
     lines = list(req.lines.all())
     for i, line in enumerate(lines, 1):
         custom = line.item_id is None
+        has_custom = has_custom or custom
         name = line.custom_name if custom else line.item.name
         uom = line.unit_of_measure or (
             line.item.unit_of_measure if line.item else "—"
         )
+        stock = line.item.stock_qty if line.item_id else None
+        if stock is not None and float(stock) < float(line.qty):
+            short_lines.append((name, uom, float(line.qty), float(stock)))
         lt = (
             float(line.qty) * float(line.buying_price)
             if line.buying_price is not None
@@ -206,6 +319,7 @@ def _story(req):
         )
         if lt is not None:
             total += lt
+        total_units += float(line.qty or 0)
         label = (
             f'{_esc(name)}<font color="#d97706" size="7">  · CUSTOM</font>'
             if custom
@@ -217,44 +331,35 @@ def _story(req):
                 Paragraph(label, BODY),
                 uom,
                 _fmt_num(line.qty),
+                _stock_cell(stock, line.qty),
                 _fmt_num(line.buying_price),
                 _fmt_num(lt),
             ]
         )
-    rows.append(
-        ["", "", "", "", "GRAND TOTAL", _fmt_num(total)]
-    )
 
     tbl = Table(
         rows,
         colWidths=[
-            CONTENT_W * 0.06,
-            CONTENT_W * 0.47,
-            CONTENT_W * 0.09,
-            CONTENT_W * 0.10,
-            CONTENT_W * 0.14,
-            CONTENT_W * 0.14,
+            CONTENT_W * 0.05,
+            CONTENT_W * 0.40,
+            CONTENT_W * 0.07,
+            CONTENT_W * 0.08,
+            CONTENT_W * 0.11,
+            CONTENT_W * 0.13,
+            CONTENT_W * 0.16,
         ],
         repeatRows=1,
     )
     style = [
         ("BACKGROUND", (0, 0), (-1, 0), theme.deep),
-        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-        ("FONTSIZE", (0, 0), (-1, 0), 7.5),
-        ("FONTNAME", (0, 1), (-1, -2), "Helvetica"),
+        ("LINEBELOW", (0, 0), (-1, 0), 1.1, theme.primary),
+        ("FONTNAME", (0, 1), (-1, -1), "Helvetica"),
         ("FONTSIZE", (0, 1), (-1, -1), 8.5),
-        ("TEXTCOLOR", (0, 1), (-1, -2), SLATE),
+        ("TEXTCOLOR", (0, 1), (-1, -1), SLATE),
         ("ALIGN", (2, 0), (2, -1), "CENTER"),
         ("ALIGN", (3, 0), (-1, -1), "RIGHT"),
         ("ALIGN", (0, 0), (0, -1), "CENTER"),
-        ("BACKGROUND", (0, -1), (-1, -1), theme.light),
-        ("FONTNAME", (4, -1), (-1, -1), "Helvetica-Bold"),
-        ("TEXTCOLOR", (4, -1), (-1, -1), theme.deep),
-        ("FONTSIZE", (4, -1), (-1, -1), 9),
-        ("LINEABOVE", (0, -1), (-1, -1), 0.9, theme.primary),
-        ("LINEBELOW", (0, 0), (-1, 0), 1.1, theme.primary),
-        ("LINEBELOW", (0, 1), (-1, -2), 0.4, theme.line),
+        ("LINEBELOW", (0, 1), (-1, -1), 0.4, theme.line),
         ("LEFTPADDING", (0, 0), (-1, -1), 7),
         ("RIGHTPADDING", (0, 0), (-1, -1), 7),
         ("TOPPADDING", (0, 0), (-1, 0), 6),
@@ -263,20 +368,129 @@ def _story(req):
         ("BOTTOMPADDING", (0, 1), (-1, -1), 5),
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
     ]
-    for r in range(1, len(rows) - 1):
+    for r in range(1, len(rows)):
         if r % 2 == 0:
             style.append(("BACKGROUND", (0, r), (-1, r), theme.zebra))
     tbl.setStyle(TableStyle(style))
     story.append(tbl)
-    story.append(Spacer(1, 1.5 * mm))
-    story.append(
-        Paragraph(
+
+    notes = ["Stock on hand as at document generation."]
+    if has_custom:
+        notes.insert(
+            0,
             "*  Item not registered in the store system (custom requisition "
             "line).",
-            FOOT,
+        )
+    story.append(Spacer(1, 1.5 * mm))
+    story.append(Paragraph("  ·  ".join(notes), FOOT))
+    story.append(Spacer(1, 4 * mm))
+
+    # ---- Totals panel (right aligned) ----
+    right_b = ParagraphStyle(
+        "tot_v", parent=BODY, alignment=2, fontName="Helvetica-Bold",
+        textColor=INK,
+    )
+    sum_rows = [
+        [
+            Paragraph("REQUESTED LINES", LABEL),
+            Paragraph(str(len(lines)), right_b),
+        ],
+        [
+            Paragraph("TOTAL UNITS", LABEL),
+            Paragraph(_fmt_num(total_units), right_b),
+        ],
+    ]
+    if short_lines:
+        sum_rows.append(
+            [
+                Paragraph(
+                    f'<font color="{_h(ROSE)}">LINES SHORT OF STOCK</font>',
+                    LABEL,
+                ),
+                Paragraph(
+                    f'<font color="{_h(ROSE)}">{len(short_lines)}</font>',
+                    right_b,
+                ),
+            ]
+        )
+    sum_rows.append(
+        [
+            Paragraph(
+                '<font color="#ffffff">GRAND TOTAL</font>', LABEL
+            ),
+            Paragraph(
+                _fmt_num(total),
+                ParagraphStyle(
+                    "tot_g",
+                    parent=right_b,
+                    fontSize=12,
+                    textColor=colors.white,
+                ),
+            ),
+        ]
+    )
+    sum_style = [
+        ("LEFTPADDING", (0, 0), (-1, -1), 8),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+        ("TOPPADDING", (0, 0), (-1, -1), 4.5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4.5),
+        ("BOX", (0, 0), (-1, -1), 0.6, theme.line),
+        ("ROUNDEDCORNERS", [4, 4, 4, 4]),
+        ("LINEBELOW", (0, 0), (-1, -2), 0.4, theme.line),
+        ("BACKGROUND", (0, -1), (-1, -1), theme.deep),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+    ]
+    story.append(
+        Table(
+            sum_rows,
+            colWidths=[40 * mm, 26 * mm],
+            hAlign="RIGHT",
+            style=TableStyle(sum_style),
         )
     )
-    story.append(Spacer(1, 5 * mm))
+    story.append(Spacer(1, 4 * mm))
+
+    # ---- Stock shortfall callout ----
+    if short_lines:
+        short_rows = [
+            [Paragraph("STOCK SHORTFALL — CANNOT FULFIL IN FULL", LABEL)],
+        ]
+        for name, uom, qty, stock in short_lines:
+            short_rows.append(
+                [
+                    Paragraph(
+                        f"<b>{_esc(name)}</b> — requested {_fmt_num(qty)} "
+                        f"{_esc(uom)}, in stock {_fmt_num(stock)} "
+                        f"(short {_fmt_num(qty - stock)})",
+                        BODY,
+                    )
+                ]
+            )
+        story.append(
+            Table(
+                short_rows,
+                colWidths=[CONTENT_W],
+                style=TableStyle(
+                    [
+                        ("BACKGROUND", (0, 0), (-1, -1),
+                         colors.HexColor("#fff1f2")),
+                        ("BOX", (0, 0), (-1, -1), 0.6,
+                         colors.HexColor("#fecdd3")),
+                        ("LINEBEFORE", (0, 0), (0, -1), 2.5, ROSE),
+                        ("LEFTPADDING", (0, 0), (-1, -1), 9),
+                        ("RIGHTPADDING", (0, 0), (-1, -1), 9),
+                        ("TOPPADDING", (0, 0), (-1, 0), 6),
+                        ("TOPPADDING", (0, 1), (-1, -1), 2),
+                        ("BOTTOMPADDING", (0, -1), (-1, -1), 6),
+                        ("BOTTOMPADDING", (0, 1), (-1, -2), 2),
+                        ("ROUNDEDCORNERS", [4, 4, 4, 4]),
+                    ]
+                ),
+            )
+        )
+        story.append(Spacer(1, 4 * mm))
+    else:
+        story.append(Spacer(1, 1 * mm))
 
     if req.notes:
         notes_tbl = Table(
@@ -613,6 +827,7 @@ def _signature_canvas_maker(total_pages, theme, right):
             else:
                 _draw_running_header(self, theme, "STORE REQUISITION")
             _draw_edge(self, theme)
+            self._draw_watermark()
             _draw_footer(
                 self,
                 theme,
@@ -624,6 +839,21 @@ def _signature_canvas_maker(total_pages, theme, right):
             if page == total_pages:
                 self._draw_signatures()
 
+        def _draw_watermark(self):
+            """Faint diagonal status mark across the page body."""
+            c = self
+            status = self._req.status
+            if not status:
+                return
+            c.saveState()
+            c.setFillAlpha(0.035)
+            c.setFillColor(STATUS_COLORS.get(status, SLATE))
+            c.translate(PAGE_W / 2, PAGE_H / 2)
+            c.rotate(32)
+            c.setFont("Helvetica-Bold", 92)
+            c.drawCentredString(0, -30, status)
+            c.restoreState()
+
         def _draw_signatures(self):
             c = self
             req = self._req
@@ -631,9 +861,18 @@ def _signature_canvas_maker(total_pages, theme, right):
             col_w = CONTENT_W / 3.0
 
             c.saveState()
+            # Panel backdrop — a quiet tinted card so the sign-off area
+            # reads as a distinct block at the foot of the document.
+            c.setFillColor(theme.zebra)
+            c.setStrokeColor(theme.line)
+            c.setLineWidth(0.6)
+            c.roundRect(
+                MARGIN, y0, CONTENT_W, SIG_AREA_H, 2.5 * mm,
+                stroke=1, fill=1,
+            )
             c.setFillColor(theme.primary)
             c.rect(
-                MARGIN,
+                MARGIN + 4 * mm,
                 y0 + SIG_AREA_H - 6.9 * mm,
                 2.1 * mm,
                 2.1 * mm,
@@ -643,58 +882,129 @@ def _signature_canvas_maker(total_pages, theme, right):
             c.setFont("Helvetica-Bold", 7)
             c.setFillColor(theme.deep)
             c.drawString(
-                MARGIN + 3.6 * mm,
+                MARGIN + 7.6 * mm,
                 y0 + SIG_AREA_H - 6.2 * mm,
                 "AUTHORISED SIGNATURES",
             )
             c.setStrokeColor(theme.line)
             c.setLineWidth(0.5)
             c.line(
-                MARGIN + 42 * mm,
+                MARGIN + 46 * mm,
                 y0 + SIG_AREA_H - 5.6 * mm,
-                PAGE_W - MARGIN,
+                PAGE_W - MARGIN - 4 * mm,
                 y0 + SIG_AREA_H - 5.6 * mm,
             )
+
+            def stamp(cx, cy, w, h, color, label, name, sub, rot):
+                """Rubber-stamp mark — double border, tinted ink, slight
+                tilt for a hand-stamped feel."""
+                c.saveState()
+                c.translate(cx, cy)
+                c.rotate(rot)
+                c.setStrokeColor(color)
+                c.setLineWidth(1.4)
+                c.roundRect(
+                    -w / 2, -h / 2, w, h, 1.6 * mm, stroke=1, fill=0
+                )
+                c.setLineWidth(0.45)
+                c.roundRect(
+                    -w / 2 + 1.4 * mm,
+                    -h / 2 + 1.4 * mm,
+                    w - 2.8 * mm,
+                    h - 2.8 * mm,
+                    1.1 * mm,
+                    stroke=1,
+                    fill=0,
+                )
+                c.setFillColor(color)
+                c.setFont("Helvetica-Bold", 6.2)
+                c.drawCentredString(0, h / 2 - 5.8 * mm, label)
+                c.setLineWidth(0.5)
+                c.line(
+                    -w / 2 + 5 * mm,
+                    h / 2 - 7.4 * mm,
+                    w / 2 - 5 * mm,
+                    h / 2 - 7.4 * mm,
+                )
+                text = (name or "—").upper()
+                fs = 9.0
+                while (
+                    c.stringWidth(text, "Helvetica-Bold", fs) > w - 9 * mm
+                    and fs > 5.5
+                ):
+                    fs -= 0.5
+                c.setFont("Helvetica-Bold", fs)
+                c.drawCentredString(0, -1.4 * mm, text)
+                c.setFont("Helvetica", 5.8)
+                c.drawCentredString(0, -5.6 * mm, sub)
+                c.restoreState()
+
+            def pending_stamp(cx, cy, w, h, label):
+                c.saveState()
+                c.translate(cx, cy)
+                c.setStrokeColor(SLATE_LIGHT)
+                c.setLineWidth(0.8)
+                c.setDash(2.5, 2.5)
+                c.roundRect(
+                    -w / 2, -h / 2, w, h, 1.6 * mm, stroke=1, fill=0
+                )
+                c.setDash()
+                c.setFillColor(SLATE_LIGHT)
+                c.setFont("Helvetica-Bold", 6.2)
+                c.drawCentredString(0, h / 2 - 5.8 * mm, label)
+                c.setLineWidth(0.4)
+                c.line(
+                    -w / 2 + 5 * mm,
+                    h / 2 - 7.4 * mm,
+                    w / 2 - 5 * mm,
+                    h / 2 - 7.4 * mm,
+                )
+                c.setFont("Helvetica", 6.5)
+                c.drawCentredString(0, -1.6 * mm, "PENDING SIGNATURE")
+                c.restoreState()
 
             slots = [
                 (
                     "REQUESTED / GENERATED BY",
                     req.requested_by,
                     req.created_at,
+                    theme.primary,
+                    -1.1,
                 ),
-                ("APPROVED BY", req.approved_by, req.approved_at),
-                ("ISSUED BY", req.issued_by, req.issued_at),
+                (
+                    "APPROVED BY",
+                    req.approved_by,
+                    req.approved_at,
+                    EMERALD,
+                    0.7,
+                ),
+                (
+                    "ISSUED BY",
+                    req.issued_by,
+                    req.issued_at,
+                    VIOLET,
+                    -0.5,
+                ),
             ]
-            line_y = y0 + 8 * mm
-            for i, (label, user, when) in enumerate(slots):
-                x = MARGIN + i * col_w + 4 * mm
-                w = col_w - 10 * mm
-                c.setFont("Helvetica", 6.3)
-                c.setFillColor(SLATE_LIGHT)
-                c.drawString(x, y0 + SIG_AREA_H - 12 * mm, label)
+            stamp_w = col_w - 10 * mm
+            stamp_h = 19 * mm
+            cy = y0 + 13.2 * mm
+            for i, (label, user, when, ink, rot) in enumerate(slots):
+                cx = MARGIN + i * col_w + col_w / 2
                 if user:
-                    c.setStrokeColor(SLATE)
-                    c.setLineWidth(0.9)
-                    c.line(x, line_y, x + w, line_y)
-                    c.setFont("Helvetica-Bold", 9)
-                    c.setFillColor(SLATE)
-                    c.drawString(x, line_y - 4.5 * mm, user.full_name or "—")
-                    c.setFont("Helvetica", 6.8)
-                    c.setFillColor(SLATE_LIGHT)
-                    c.drawString(
-                        x,
-                        line_y - 9 * mm,
+                    stamp(
+                        cx,
+                        cy,
+                        stamp_w,
+                        stamp_h,
+                        ink,
+                        label,
+                        user.full_name,
                         f"CODE {user.login_code}   ·   {_fmt_dt(when)}",
+                        rot,
                     )
                 else:
-                    c.setStrokeColor(SLATE_LIGHT)
-                    c.setLineWidth(0.6)
-                    c.setDash(2, 2)
-                    c.line(x, line_y, x + w, line_y)
-                    c.setDash()
-                    c.setFont("Helvetica", 7)
-                    c.setFillColor(SLATE_LIGHT)
-                    c.drawString(x, line_y - 4.5 * mm, "Pending signature")
+                    pending_stamp(cx, cy, stamp_w, stamp_h, label)
             c.restoreState()
 
     return SignedCanvas

@@ -460,6 +460,12 @@ class RequisitionLineSerializer(serializers.ModelSerializer):
         max_digits=12, decimal_places=2, required=True
     )
     line_total = serializers.SerializerMethodField()
+    in_stock = serializers.DecimalField(
+        source="item.stock_qty",
+        max_digits=12,
+        decimal_places=2,
+        read_only=True,
+    )
 
     class Meta:
         model = RequisitionLine
@@ -470,6 +476,7 @@ class RequisitionLineSerializer(serializers.ModelSerializer):
             "custom_name",
             "unit_of_measure",
             "qty",
+            "in_stock",
             "buying_price",
             "line_total",
         ]
