@@ -1,10 +1,21 @@
-// Prefer the configured API URL; otherwise assume the API is on the
+// The same bundle is unzipped into more than one cPanel docroot, each
+// with its own API subdomain — resolve the API by the serving host so
+// neither deployment calls the other's backend. VITE_API_URL is the
+// fallback for unmapped hosts; last resort assumes the API is on the
 // same host that served the app — a till opened via the LAN address
 // (http://192.168.x.x:5173) then reaches the right backend instead of
-// its own localhost. In production VITE_API_URL always wins.
+// its own localhost.
+const HOST_APIS = {
+  "raya-hotel.baunilawgroup.com": "https://raya-api.baunilawgroup.com/api",
+  "raya-hotel.gngrestaurant.com": "https://api.raya-hotel.gngrestaurant.com/api",
+};
+
+const pageHost =
+  typeof window === "undefined" ? "" : window.location.hostname;
 const BASE =
+  HOST_APIS[pageHost] ??
   import.meta.env.VITE_API_URL ??
-  `http://${typeof window === "undefined" ? "127.0.0.1" : window.location.hostname}:8000/api`;
+  `http://${pageHost || "127.0.0.1"}:8000/api`;
 
 // A hung connection can take minutes for fetch() to reject on its own —
 // a timeout turns it into a fast network error so cache/queue
