@@ -154,6 +154,61 @@ class TradeParty(models.Model):
         return self.name
 
 
+class ProductionBatch(models.Model):
+    """One production/stock-in session. Groups the shelf deduction and the
+    PRODUCED movements it generated (movements carry the `batch` FK), and
+    records the utilisation maths: `accounted_qty` is the shelf-unit
+    equivalent of the declared output (Σ declared ÷ link yield) and
+    `waste_qty` is `qty_used − accounted_qty` (negative = over-yield).
+    `deducted_qty` is how much of `qty_used` this batch actually deducted
+    from shelf stock now — the rest (`qty_used − deducted_qty`) was
+    covered by earlier unaccounted trades (e.g. an approved store
+    request), so it is not deducted again. Batches with no
+    `shelf_item`/`qty_used` are plain product stock-ins."""
+
+    shelf_item = models.ForeignKey(
+        "StoreItem",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="production_batches",
+    )
+    qty_used = models.DecimalField(
+        max_digits=12, decimal_places=2, null=True, blank=True
+    )
+    accounted_qty = models.DecimalField(
+        max_digits=12, decimal_places=2, null=True, blank=True
+    )
+    waste_qty = models.DecimalField(
+        max_digits=12, decimal_places=2, null=True, blank=True
+    )
+    deducted_qty = models.DecimalField(
+        max_digits=12, decimal_places=2, null=True, blank=True
+    )
+    waste_reason = models.CharField(max_length=255, blank=True, default="")
+    note = models.CharField(max_length=200, blank=True, default="")
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="production_batches",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        verbose_name_plural = "production batches"
+
+    def __str__(self):
+        if self.shelf_item_id:
+            return (
+                f"Batch #{self.pk}: {self.qty_used} "
+                f"{self.shelf_item.unit_of_measure} {self.shelf_item.name}"
+            )
+        return f"Batch #{self.pk}: product stock in"
+
+
 class StockMovement(models.Model):
     class Kind(models.TextChoices):
         STOCK_IN = "STOCK_IN", "Stock In"
@@ -212,6 +267,13 @@ class StockMovement(models.Model):
         related_name="edited_stock_movements",
     )
     edited_at = models.DateTimeField(null=True, blank=True)
+    batch = models.ForeignKey(
+        ProductionBatch,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="movements",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     # Reason prefixes stamped automatically by the POS lifecycle — sale

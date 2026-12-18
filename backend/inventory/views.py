@@ -27,6 +27,7 @@ from .combo import comp_parts, effective_components
 from .models import (
     ItemCategory,
     ItemSerial,
+    ProductionBatch,
     ProductionLink,
     Requisition,
     RequisitionLine,
@@ -44,6 +45,7 @@ from .models import (
 )
 from .serializers import (
     ItemCategorySerializer,
+    ProductionBatchSerializer,
     ProductionLinkSerializer,
     RequisitionSerializer,
     StockMovementBatchSerializer,
@@ -510,6 +512,22 @@ class ProductionLinkDetailView(generics.RetrieveUpdateDestroyAPIView):
 
 
 class ProductionRunView(APIView):
+    """Deducts shelf stock and credits produced portions to counter items.
+
+    Each line is `{shelf_item, qty, deduct?, produces?, waste_reason?}`.
+    `produces` is an optional explicit allocation — `[{item, qty}]`
+    naming linked counter items and the portions this batch became.
+    Without it the run keeps the legacy behaviour of producing
+    `qty × yield_qty` into EVERY linked counter item. `deduct` is how
+    much of `qty` to take from shelf stock NOW (0…qty, default `qty`) —
+    when earlier trades (e.g. an approved store request) already issued
+    the stock, the covered part isn't deducted again. Every line is
+    recorded as a `ProductionBatch` holding the utilisation maths:
+    `accounted_qty` (shelf-unit equivalent of the declared output,
+    Σ produced ÷ yield) and `waste_qty` (`qty − accounted_qty`;
+    negative = over-yield, allowed). An optional `code` (6-digit)
+    records the run under that user instead of the session user."""
+
     permission_classes = [SectionAccess("production")]
 
     @transaction.atomic
@@ -520,6 +538,10 @@ class ProductionRunView(APIView):
                 {"lines": "Enter a quantity for at least one shelf item."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+
+        code = str(request.data.get("code") or "").strip()
+        actor = user_from_code(code) if code else request.user
+        note = str(request.data.get("note") or "").strip().upper()[:200]
 
         lines = []
         seen = set()
@@ -541,14 +563,35 @@ class ProductionRunView(APIView):
                 errors.append(f'"{item.name}" appears more than once.')
                 continue
             seen.add(item.pk)
-            links = []
+            # deduct = shelf units to take from stock now (default all of
+            # qty); the rest is assumed already issued by earlier trades.
+            try:
+                deduct = (
+                    qty
+                    if entry.get("deduct") is None
+                    else Decimal(str(entry.get("deduct")))
+                )
+            except (TypeError, ValueError, InvalidOperation):
+                errors.append(
+                    f'"{item.name}": deduct must be a quantity.'
+                )
+                continue
+            if deduct < 0 or deduct > qty:
+                errors.append(
+                    f'"{item.name}": deduct must be between 0 and {qty}.'
+                )
+                continue
+            # produced = [(counter_item, qty)] resolved for this line.
+            produced = None
             if item.section != Section.SHELF:
                 errors.append(f'"{item.name}" is not a shelf item.')
             elif item.track_serials:
                 errors.append(f'"{item.name}" cannot be used in production.')
             elif item.is_suspended:
                 errors.append(f'"{item.name}" is suspended.')
-            elif item.track_stock and qty > (item.stock_qty or Decimal("0")):
+            elif item.track_stock and deduct > (
+                item.stock_qty or Decimal("0")
+            ):
                 errors.append(
                     f'Not enough stock for "{item.name}" '
                     f"(available {item.stock_qty or 0})."
@@ -563,53 +606,223 @@ class ProductionRunView(APIView):
                         "Set them up in Production Settings."
                     )
                 else:
-                    for link in links:
-                        ci = link.counter_item
-                        if ci.track_serials or ci.is_suspended:
-                            errors.append(
-                                f'Linked counter item "{ci.name}" cannot '
-                                "receive produced stock."
-                            )
-            lines.append((item, qty, links))
+                    produced = self._resolve_produces(
+                        item, qty, links, entry.get("produces"), errors
+                    )
+            waste_reason = str(
+                entry.get("waste_reason") or ""
+            ).strip().upper()[:255]
+            lines.append((item, qty, deduct, produced, waste_reason))
         if errors:
             return Response(
                 {"lines": errors}, status=status.HTTP_400_BAD_REQUEST
             )
 
+        cent = Decimal("0.01")
         movements = []
-        for item, qty, links in lines:
+        batches = []
+        for item, qty, deduct, produced, waste_reason in lines:
             # track_stock only gates the not-enough-stock check above —
             # every item keeps a running balance, even into the negative.
-            item.stock_qty = (item.stock_qty or Decimal("0")) - qty
-            item.save(update_fields=["stock_qty"])
-            movements.append(
-                StockMovement.objects.create(
-                    item=item,
-                    kind=StockMovement.Kind.TRADE_OUT,
-                    qty=qty,
-                    trade_reason=StockMovement.TradeReason.PRODUCTION,
-                    created_by=request.user,
-                )
+            # Only `deduct` is taken from shelf stock; the rest of `qty`
+            # was already issued by earlier unaccounted trades.
+            if deduct > 0:
+                item.stock_qty = (item.stock_qty or Decimal("0")) - deduct
+                item.save(update_fields=["stock_qty"])
+            accounted = sum(
+                (pqty / y for _, pqty, y in produced if y),
+                Decimal("0"),
+            ).quantize(cent, rounding=ROUND_HALF_UP)
+            batch = ProductionBatch.objects.create(
+                shelf_item=item,
+                qty_used=qty,
+                accounted_qty=accounted,
+                waste_qty=(qty - accounted).quantize(
+                    cent, rounding=ROUND_HALF_UP
+                ),
+                deducted_qty=deduct.quantize(
+                    cent, rounding=ROUND_HALF_UP
+                ),
+                waste_reason=waste_reason,
+                note=note,
+                created_by=actor,
             )
-            for link in links:
-                ci = link.counter_item
-                produced = (qty * link.yield_qty).quantize(
-                    Decimal("0.01"), rounding=ROUND_HALF_UP
+            batches.append(batch)
+            if deduct > 0:
+                movements.append(
+                    StockMovement.objects.create(
+                        item=item,
+                        kind=StockMovement.Kind.TRADE_OUT,
+                        qty=deduct,
+                        trade_reason=StockMovement.TradeReason.PRODUCTION,
+                        batch=batch,
+                        created_by=actor,
+                    )
                 )
-                ci.stock_qty = (ci.stock_qty or Decimal("0")) + produced
+            for ci, pqty, _yield in produced:
+                ci.stock_qty = (ci.stock_qty or Decimal("0")) + pqty
                 ci.save(update_fields=["stock_qty"])
                 movements.append(
                     StockMovement.objects.create(
                         item=ci,
                         kind=StockMovement.Kind.PRODUCED,
-                        qty=produced,
+                        qty=pqty,
                         reason=f"PRODUCED FROM {item.name}",
-                        created_by=request.user,
+                        batch=batch,
+                        created_by=actor,
                     )
                 )
         return Response(
-            StockMovementSerializer(movements, many=True).data,
+            {
+                "movements": StockMovementSerializer(
+                    movements, many=True
+                ).data,
+                "batches": ProductionBatchSerializer(batches, many=True).data,
+            },
             status=status.HTTP_201_CREATED,
+        )
+
+    @staticmethod
+    def _resolve_produces(item, qty, links, raw, errors):
+        """Resolve a line's produced output to [(counter_item, qty, yield)].
+
+        `raw` absent → legacy behaviour: qty × yield into every link.
+        `raw` a list → explicit per-link allocation; each entry must name
+        a counter item linked to this shelf item. Returns [] when the
+        caller explicitly allocates nothing (all-waste batch)."""
+        cent = Decimal("0.01")
+        if raw is None:
+            produced = []
+            for link in links:
+                ci = link.counter_item
+                if ci.track_serials or ci.is_suspended:
+                    errors.append(
+                        f'Linked counter item "{ci.name}" cannot '
+                        "receive produced stock."
+                    )
+                    continue
+                produced.append(
+                    (
+                        ci,
+                        (qty * link.yield_qty).quantize(
+                            cent, rounding=ROUND_HALF_UP
+                        ),
+                        link.yield_qty,
+                    )
+                )
+            return produced
+        if not isinstance(raw, list):
+            errors.append('"produces" must be a list of {item, qty}.')
+            return []
+        by_counter = {link.counter_item_id: link for link in links}
+        produced = []
+        seen = set()
+        for p in raw:
+            try:
+                cid = int(p.get("item") or p.get("counter_item"))
+                pqty = Decimal(str(p.get("qty")))
+            except AttributeError:
+                errors.append(
+                    "Each produced line needs an item and a quantity."
+                )
+                continue
+            except (TypeError, ValueError, InvalidOperation):
+                errors.append(
+                    "Each produced line needs an item and a quantity."
+                )
+                continue
+            if pqty <= 0:
+                continue
+            link = by_counter.get(cid)
+            if link is None:
+                other = StoreItem.objects.filter(pk=cid).first()
+                errors.append(
+                    f'"{other.name if other else cid}" is not linked to '
+                    f'"{item.name}". Set it up in Production Settings.'
+                )
+                continue
+            if cid in seen:
+                errors.append(
+                    f'"{link.counter_item.name}" appears more than once.'
+                )
+                continue
+            seen.add(cid)
+            ci = link.counter_item
+            if ci.track_serials or ci.is_suspended:
+                errors.append(
+                    f'Linked counter item "{ci.name}" cannot receive '
+                    "produced stock."
+                )
+                continue
+            produced.append(
+                (
+                    ci,
+                    pqty.quantize(cent, rounding=ROUND_HALF_UP),
+                    link.yield_qty,
+                )
+            )
+        return produced
+
+
+class ProductionUsageView(APIView):
+    """Unaccounted shelf trades for a shelf item — how much was issued to
+    production but not yet accounted for in a batch. Trades are
+    TRADE_OUT(PRODUCTION) movements not tied to a batch (store-request
+    issues, pre-batch runs); consumption is the part of each batch's
+    `qty_used` it did NOT deduct itself (`qty_used − deducted_qty`).
+    `suggested` = max(0, traded − consumed) — the amount the product
+    stock-in "units used" input should prefill with."""
+
+    permission_classes = [SectionAccess("production")]
+
+    def get(self, request):
+        try:
+            item = StoreItem.objects.get(
+                pk=int(request.query_params.get("shelf_item") or 0)
+            )
+        except (StoreItem.DoesNotExist, TypeError, ValueError):
+            return Response(
+                {"shelf_item": "Select a shelf item."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if item.section != Section.SHELF:
+            return Response(
+                {"shelf_item": f'"{item.name}" is not a shelf item.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        start, end = date_range(request)
+        traded = (
+            filter_date_range(
+                StockMovement.objects.filter(
+                    item=item,
+                    kind=StockMovement.Kind.TRADE_OUT,
+                    trade_reason=StockMovement.TradeReason.PRODUCTION,
+                    batch__isnull=True,
+                ),
+                start,
+                end,
+            ).aggregate(t=Coalesce(Sum("qty"), Value(Decimal("0"))))["t"]
+        )
+        covered = Decimal("0")
+        for b in filter_date_range(
+            ProductionBatch.objects.filter(shelf_item=item),
+            start,
+            end,
+        ).values("qty_used", "deducted_qty"):
+            covered += (b["qty_used"] or Decimal("0")) - (
+                b["deducted_qty"] or Decimal("0")
+            )
+        suggested = max(Decimal("0"), traded - covered)
+        return Response(
+            {
+                "shelf_item": item.pk,
+                "unit": item.unit_of_measure,
+                "in_stock": item.stock_qty,
+                "traded_out": traded,
+                "covered": covered,
+                "suggested": suggested,
+            }
         )
 
 
@@ -667,6 +880,9 @@ class ProductionStockInView(APIView):
             )
 
         reason = "PRODUCTION STOCK IN" + (f" — {note}" if note else "")
+        # One batch per submission — no shelf source, so only the note and
+        # the grouped movements are recorded.
+        batch = ProductionBatch.objects.create(note=note, created_by=actor)
         movements = []
         for item, qty in lines:
             item.stock_qty = (item.stock_qty or Decimal("0")) + qty
@@ -677,11 +893,17 @@ class ProductionStockInView(APIView):
                     kind=StockMovement.Kind.PRODUCED,
                     qty=qty,
                     reason=reason,
+                    batch=batch,
                     created_by=actor,
                 )
             )
         return Response(
-            StockMovementSerializer(movements, many=True).data,
+            {
+                "movements": StockMovementSerializer(
+                    movements, many=True
+                ).data,
+                "batches": [ProductionBatchSerializer(batch).data],
+            },
             status=status.HTTP_201_CREATED,
         )
 

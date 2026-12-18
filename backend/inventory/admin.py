@@ -4,6 +4,7 @@ from .models import (
     ItemCategory,
     ItemComponent,
     ItemSerial,
+    ProductionBatch,
     Requisition,
     RequisitionLine,
     StockMovement,
@@ -81,3 +82,17 @@ class StockMovementAdmin(admin.ModelAdmin):
         "trade_party__name",
         "reason",
     )
+
+
+@admin.register(ProductionBatch)
+class ProductionBatchAdmin(admin.ModelAdmin):
+    list_display = (
+        "id",
+        "shelf_item",
+        "qty_used",
+        "accounted_qty",
+        "waste_qty",
+        "created_by",
+        "created_at",
+    )
+    search_fields = ("shelf_item__name", "waste_reason", "note")

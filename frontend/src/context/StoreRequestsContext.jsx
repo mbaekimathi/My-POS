@@ -69,19 +69,29 @@ export function StoreRequestsProvider({ children }) {
       const fresh = known ? list.filter((r) => !known.has(r.id)) : [];
       knownIds.current = new Set(list.map((r) => r.id));
       setPending(list);
-      if (fresh.length > 0) {
+      // First poll of the session: a pre-existing backlog still deserves one
+      // alert — otherwise a manager signing in after requests arrived gets no
+      // chime/toast at all (only the quiet bell badge).
+      const backlog = known === null && list.length > 0;
+      if (fresh.length > 0 || backlog) {
         setRinging(true);
         clearTimeout(ringTimer.current);
         ringTimer.current = setTimeout(() => setRinging(false), RING_MS);
         chime();
         toast.info(
-          fresh.length === 1
-            ? `New store request ${reqNo(fresh[0].id)} from ${
-                fresh[0].requested_by_name ?? "production"
-              }.`
-            : `${fresh.length} new store requests received (${fresh
-                .map((r) => reqNo(r.id))
-                .join(", ")}).`,
+          backlog
+            ? list.length === 1
+              ? `Store request ${reqNo(list[0].id)} from ${
+                  list[0].requested_by_name ?? "production"
+                } is waiting for approval.`
+              : `${list.length} store requests are waiting for approval.`
+            : fresh.length === 1
+              ? `New store request ${reqNo(fresh[0].id)} from ${
+                  fresh[0].requested_by_name ?? "production"
+                }.`
+              : `${fresh.length} new store requests received (${fresh
+                  .map((r) => reqNo(r.id))
+                  .join(", ")}).`,
           { title: "Store request", duration: 8000 }
         );
       }

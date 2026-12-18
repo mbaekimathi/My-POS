@@ -1,6 +1,7 @@
 import {
   Boxes,
   Package,
+  PackageCheck,
   Search,
   ShoppingBasket,
   Tag,
@@ -60,6 +61,11 @@ export default function StoreManagement() {
       icon: Truck,
       label: "General Suppliers",
       to: `${base}/store-management/suppliers`,
+    },
+    {
+      icon: PackageCheck,
+      label: "Store Requests",
+      to: `${base}/store-management/requests`,
     },
   ];
 

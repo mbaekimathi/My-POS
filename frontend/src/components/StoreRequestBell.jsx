@@ -2,14 +2,18 @@ import { Bell } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { useStoreRequests } from "../context/StoreRequestsContext";
-import { roleBase } from "../lib/api";
+import { canAccessSection, roleBase } from "../lib/api";
 
 export default function StoreRequestBell() {
   const { user } = useAuth();
   const ctx = useStoreRequests();
   const navigate = useNavigate();
 
-  if (!user || !ctx) return null;
+  // Hide for roles that can't open the store section — the bell would
+  // navigate to a guard redirect and could never show a count.
+  if (!user || !ctx || !canAccessSection(user, "store-management")) {
+    return null;
+  }
 
   const { count, ringing } = ctx;
 

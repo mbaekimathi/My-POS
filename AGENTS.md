@@ -659,18 +659,61 @@ approve/reject.
 
 ### Product stock in (production → counter)
 
-`POST /api/production-stock-in/` (`ProductionStockInView`,
-`SectionAccess("production")`) is the manual counterpart of a production
-run — it stocks produced portions straight into counter items without
-consuming shelf stock. Body `{code, note?, lines:[{item, qty}]}`: `code`
-is verified by `user_from_code` (recorded as `created_by`), each line's
-item must be a non-serial, non-suspended `COUNTER` item;
-`stock_qty` is incremented and a `PRODUCED`
-`StockMovement` is logged with reason `PRODUCTION STOCK IN[ — NOTE]`.
+Two endpoints feed produced portions into counter stock, and both wrap
+each submission in a `ProductionBatch` (`inventory/models.py`, migration
+`0021`) that groups its movements via `StockMovement.batch` and records
+the utilisation maths — `qty_used`, `accounted_qty` (shelf-unit
+equivalent of the declared output, Σ produced ÷ link `yield_qty`),
+`waste_qty` (`qty_used − accounted_qty`; negative = over-yield,
+allowed), `deducted_qty` (how much of `qty_used` was actually taken
+from shelf stock now — see the `deduct` line param), `waste_reason`,
+`note`, `created_by`:
+
+- `POST /api/production-runs/` (`ProductionRunView`) — deducts a shelf
+  item and credits counter items. Line
+  `{shelf_item, qty, deduct?, produces?, waste_reason?}`: `produces` is
+  an optional explicit allocation `[{item, qty}]` restricted to that
+  shelf item's `ProductionLink`s (a subset is allowed → partial
+  utilisation, over-yield allowed freely); when absent the run keeps
+  the legacy behaviour of producing `qty × yield_qty` into EVERY
+  linked item. `deduct` (0…qty, default `qty`) is how much to take from
+  shelf stock NOW — when an earlier trade (approved store request,
+  pre-batch run) already issued the stock, the covered part isn't
+  deducted again; it's recorded as `batch.deducted_qty` so
+  `qty_used − deducted_qty` counts as consumed prior trades. An
+  optional top-level `code` records the run under that 6-digit-code
+  user instead of the session user. Response `{movements, batches}`.
+- `GET /api/production-usage/?shelf_item=<id>[&from=&to=]`
+  (`ProductionUsageView`) — unaccounted shelf trades for the stock-in
+  suggestion: TRADE_OUT(PRODUCTION) movements with `batch IS NULL`
+  (store-request issues, pre-batch runs) minus each batch's
+  `qty_used − deducted_qty`. Returns
+  `{traded_out, covered, suggested=max(0, traded−covered), in_stock}`.
+- `POST /api/production-stock-in/` (`ProductionStockInView`) — the
+  manual counterpart: `{code, note?, lines:[{item, qty}]}`, no shelf
+  consumed; `code` is required (`user_from_code` → `created_by`), each
+  line's item must be a non-serial, non-suspended `COUNTER` item.
+  `stock_qty` is incremented and a `PRODUCED` `StockMovement` is logged
+  with reason `PRODUCTION STOCK IN[ — NOTE]`; all lines share one
+  source-less batch (shelf_item/qty_used NULL).
+
 Frontend: `/{role}/production-management/product-stock-in`
-(`ProductionStockIn.jsx`, link in `productionNav`) — counter item grid +
-qty inputs → `CodePromptModal` for the code; the history table lists
-`/stock-movements/?kind=PRODUCED` filtered by the reason prefix.
+(`ProductionStockIn.jsx`, link in `productionNav`) — a source picker
+offers GENERAL STOCK-IN (the free-form counter grid →
+`/production-stock-in/`) or any shelf item that has production links.
+Picking a shelf item calls `/production-usage/` and prefills "units
+used" with the unaccounted traded qty (editable) → each linked counter
+item prefills at `used × yield_qty` (hand edits stick, "Reset to
+yield" restores), a line under the input shows how much was already
+traded vs how much more will be deducted (`deduct = max(0, used −
+suggested)`), and a utilisation bar compares shelf-equivalent
+accounted vs used (unaccounted → amber wastage warning + optional
+reason input; over is allowed), then `CodePromptModal` signs the
+`/production-runs/` call. The history card groups `kind=PRODUCED`
+movements by `batch` — a run block shows the source item,
+used/accounted/waste figures, "deducted X now" when the batch only
+partially deducted, and signer; plain stock-ins show the note; legacy
+unbatched rows render flat.
 
 ### Production detail pages
 
@@ -685,7 +728,10 @@ inputs — the portions to produce are derived: `max(0, sold today −
 stock_qty)`, split evenly across the linked shelf items and converted to
 shelf units via `÷ yield_qty`, so a run produces exactly the needed
 portions. "Sold today" comes from `GET /api/branches/sales-summary/`,
-which accepts optional `?from=&to=` (YYYY-MM-DD) date filtering.
+which accepts optional `?from=&to=` (YYYY-MM-DD) date filtering. Every
+run line is recorded as a `ProductionBatch` (see Product stock in) —
+these pages send no `produces`, so they keep the all-links behaviour
+and record full utilisation per link.
 
 ### Stock movements
 

@@ -8,6 +8,7 @@ from .models import (
     ItemCategory,
     ItemComponent,
     ItemSerial,
+    ProductionBatch,
     ProductionLink,
     Requisition,
     RequisitionLine,
@@ -542,7 +543,38 @@ class TradePartySerializer(_PartySerializer):
         read_only_fields = ["id", "created_at"]
 
 
+class ProductionBatchSerializer(serializers.ModelSerializer):
+    shelf_item_name = serializers.CharField(
+        source="shelf_item.name", read_only=True
+    )
+    shelf_unit = serializers.CharField(
+        source="shelf_item.unit_of_measure", read_only=True
+    )
+    created_by_name = serializers.CharField(
+        source="created_by.full_name", read_only=True
+    )
+
+    class Meta:
+        model = ProductionBatch
+        fields = [
+            "id",
+            "shelf_item",
+            "shelf_item_name",
+            "shelf_unit",
+            "qty_used",
+            "accounted_qty",
+            "waste_qty",
+            "deducted_qty",
+            "waste_reason",
+            "note",
+            "created_by_name",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
 class StockMovementSerializer(serializers.ModelSerializer):
+    batch = ProductionBatchSerializer(read_only=True)
     item_name = serializers.CharField(source="item.name", read_only=True)
     section = serializers.CharField(source="item.section", read_only=True)
     unit_of_measure = serializers.CharField(
@@ -601,6 +633,7 @@ class StockMovementSerializer(serializers.ModelSerializer):
             "edited_by_name",
             "edited_at",
             "is_edited",
+            "batch",
             "created_at",
         ]
 
