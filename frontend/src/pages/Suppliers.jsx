@@ -19,6 +19,7 @@ import {
   useMemo,
   useState,
 } from "react";
+import { useSearchParams } from "react-router-dom";
 import CodePromptModal from "../components/CodePromptModal";
 import DashboardLayout from "../components/DashboardLayout";
 import PageHero from "../components/PageHero";
@@ -134,6 +135,7 @@ function DeliveryLines({
   onToggle,
   onToggleAll,
   onPay,
+  allocations,
 }) {
   const payable = moves.filter(isPayable);
   const allSelected =
@@ -162,53 +164,80 @@ function DeliveryLines({
           <th className="px-3 py-1.5 text-right font-semibold">Qty</th>
           <th className="px-3 py-1.5 text-right font-semibold">Price</th>
           <th className="px-3 py-1.5 text-right font-semibold">Total</th>
+          <th
+            className="px-3 py-1.5 text-right font-semibold"
+            title="Units of this delivery already issued — allocated to outflows FIFO"
+          >
+            Issued
+          </th>
+          <th
+            className="px-3 py-1.5 text-right font-semibold"
+            title="What the supplier should be paid for this unpaid delivery — the FIFO cost of its issued units"
+          >
+            To pay
+          </th>
           <th className="px-3 py-1.5 text-center font-semibold">Paid</th>
           <th className="py-1.5 pl-3 font-semibold">Received by</th>
         </tr>
       </thead>
       <tbody className="divide-y divide-slate-100 dark:divide-white/5">
-        {moves.map((m) => (
-          <tr key={m.id}>
-            <td className="py-1.5 pr-1">
-              {isPayable(m) && (
-                <input
-                  type="checkbox"
-                  checked={selected.has(m.id)}
-                  onChange={() => onToggle(m.id)}
-                  aria-label={`Select delivery ${fmtDT(m.created_at)}`}
-                  className="h-3.5 w-3.5 accent-indigo-600"
-                />
-              )}
-            </td>
-            <td className="whitespace-nowrap py-1.5 pr-3 tabular-nums text-slate-500 dark:text-slate-400">
-              {fmtDT(m.created_at)}
-            </td>
-            <td className="whitespace-nowrap px-3 py-1.5 text-right tabular-nums">
-              {fmtNum(m.qty)}
-            </td>
-            <td className="whitespace-nowrap px-3 py-1.5 text-right tabular-nums">
-              {m.buying_price != null ? fmtMoney(m.buying_price) : "—"}
-            </td>
-            <td className="whitespace-nowrap px-3 py-1.5 text-right font-semibold tabular-nums">
-              {fmtMoney(Number(m.qty) * Number(m.buying_price ?? 0))}
-            </td>
-            <td className="whitespace-nowrap px-3 py-1.5 text-center">
-              <PaidBadge paid={m.paid} />
-              {isPayable(m) && (
-                <button
-                  type="button"
-                  onClick={() => onPay([m.id])}
-                  className="ml-1.5 rounded-md bg-emerald-600/10 px-1.5 py-0.5 align-middle text-[10px] font-bold text-emerald-700 transition-colors hover:bg-emerald-600/20 dark:text-emerald-400"
-                >
-                  PAY
-                </button>
-              )}
-            </td>
-            <td className="max-w-40 truncate py-1.5 pl-3 text-slate-500 dark:text-slate-400">
-              {m.created_by_name ?? "—"}
-            </td>
-          </tr>
-        ))}
+        {moves.map((m) => {
+          const alloc = allocations?.[m.id];
+          return (
+            <tr key={m.id}>
+              <td className="py-1.5 pr-1">
+                {isPayable(m) && (
+                  <input
+                    type="checkbox"
+                    checked={selected.has(m.id)}
+                    onChange={() => onToggle(m.id)}
+                    aria-label={`Select delivery ${fmtDT(m.created_at)}`}
+                    className="h-3.5 w-3.5 accent-indigo-600"
+                  />
+                )}
+              </td>
+              <td className="whitespace-nowrap py-1.5 pr-3 tabular-nums text-slate-500 dark:text-slate-400">
+                {fmtDT(m.created_at)}
+              </td>
+              <td className="whitespace-nowrap px-3 py-1.5 text-right tabular-nums">
+                {fmtNum(m.qty)}
+              </td>
+              <td className="whitespace-nowrap px-3 py-1.5 text-right tabular-nums">
+                {m.buying_price != null ? fmtMoney(m.buying_price) : "—"}
+              </td>
+              <td className="whitespace-nowrap px-3 py-1.5 text-right font-semibold tabular-nums">
+                {fmtMoney(Number(m.qty) * Number(m.buying_price ?? 0))}
+              </td>
+              <td className="whitespace-nowrap px-3 py-1.5 text-right tabular-nums">
+                {alloc ? fmtNum(alloc.qty) : "—"}
+              </td>
+              <td
+                className={`whitespace-nowrap px-3 py-1.5 text-right tabular-nums ${
+                  alloc && Number(alloc.cost) > 0
+                    ? "font-semibold text-rose-600 dark:text-rose-400"
+                    : "text-slate-400 dark:text-slate-500"
+                }`}
+              >
+                {alloc ? fmtMoney(alloc.cost) : "—"}
+              </td>
+              <td className="whitespace-nowrap px-3 py-1.5 text-center">
+                <PaidBadge paid={m.paid} />
+                {isPayable(m) && (
+                  <button
+                    type="button"
+                    onClick={() => onPay([m.id])}
+                    className="ml-1.5 rounded-md bg-emerald-600/10 px-1.5 py-0.5 align-middle text-[10px] font-bold text-emerald-700 transition-colors hover:bg-emerald-600/20 dark:text-emerald-400"
+                  >
+                    PAY
+                  </button>
+                )}
+              </td>
+              <td className="max-w-40 truncate py-1.5 pl-3 text-slate-500 dark:text-slate-400">
+                {m.created_by_name ?? "—"}
+              </td>
+            </tr>
+          );
+        })}
       </tbody>
     </table>
   );
@@ -227,9 +256,11 @@ export default function Suppliers({
 
   const [suppliers, setSuppliers] = useState([]);
   const [movements, setMovements] = useState([]);
+  const [payables, setPayables] = useState({ suppliers: {}, items: {} });
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
-  const [view, setView] = useState("SUPPLIERS");
+  const [view, setView] = useState("ITEMS");
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [account, setAccount] = useState(null); // {kind: "supplier"|"item", id, name, contact}
@@ -244,12 +275,18 @@ export default function Suppliers({
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [sups, movs] = await Promise.all([
+      const [sups, movs, pay] = await Promise.all([
         api("/suppliers/"),
         api(`/stock-movements/?kind=STOCK_IN${sectionQ}`),
+        api(
+          `/supplier-payables/${
+            section === "ALL" ? "" : `?section=${section}`
+          }`
+        ),
       ]);
       setSuppliers(sups);
       setMovements(movs);
+      setPayables(pay);
       setLoadError(null);
     } catch (err) {
       setLoadError(err.message);
@@ -257,11 +294,25 @@ export default function Suppliers({
     } finally {
       setLoading(false);
     }
-  }, [sectionQ, toast]);
+  }, [section, sectionQ, toast]);
 
   useEffect(() => {
     load();
   }, [load]);
+
+  const supplierEntry = useCallback(
+    (id) => payables?.suppliers?.[id] ?? null,
+    [payables]
+  );
+  const itemPayable = useCallback(
+    (id) => {
+      const sups = payables?.items?.[id]?.suppliers;
+      return sups
+        ? Object.values(sups).reduce((s, v) => s + Number(v), 0)
+        : 0;
+    },
+    [payables]
+  );
 
   const supplierStats = useMemo(() => {
     const map = new Map();
@@ -335,27 +386,51 @@ export default function Suppliers({
     return [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
   }, [movements]);
 
-  const openAccount = async (kind, id, name, contact) => {
-    setAccount({ kind, id, name, contact });
-    setAccountMoves([]);
-    setExpanded({});
-    setSelected(new Set());
-    setPayIds(null);
-    setAccountLoading(true);
-    setAccountError(null);
-    try {
-      const key = kind === "supplier" ? "supplier" : "item";
-      setAccountMoves(
-        await api(
-          `/stock-movements/?kind=STOCK_IN&${key}=${id}${sectionQ}`
-        )
-      );
-    } catch (err) {
-      setAccountError(err.message);
-    } finally {
-      setAccountLoading(false);
-    }
-  };
+  const openAccount = useCallback(
+    async (kind, id, name, contact) => {
+      setAccount({ kind, id, name, contact });
+      setAccountMoves([]);
+      setExpanded({});
+      setSelected(new Set());
+      setPayIds(null);
+      setAccountLoading(true);
+      setAccountError(null);
+      try {
+        const key = kind === "supplier" ? "supplier" : "item";
+        setAccountMoves(
+          await api(
+            `/stock-movements/?kind=STOCK_IN&${key}=${id}${sectionQ}`
+          )
+        );
+      } catch (err) {
+        setAccountError(err.message);
+      } finally {
+        setAccountLoading(false);
+      }
+    },
+    [sectionQ]
+  );
+
+  // Deep-link (e.g. the shelf-stock report's payable eye): ?item=<id>
+  // [&name=...] opens that item's supplier-account view once loaded.
+  useEffect(() => {
+    const itemId = searchParams.get("item");
+    if (loading || account || !itemId) return;
+    const mv = movements.find((m) => m.item === Number(itemId));
+    openAccount(
+      "item",
+      Number(itemId),
+      searchParams.get("name") || mv?.item_name || ""
+    );
+    setSearchParams({}, { replace: true });
+  }, [
+    loading,
+    account,
+    movements,
+    searchParams,
+    setSearchParams,
+    openAccount,
+  ]);
 
   /* ---------- payment ---------- */
 
@@ -384,6 +459,15 @@ export default function Suppliers({
     const byId = new Map(list.map((m) => [m.id, m]));
     setMovements((prev) => prev.map((m) => byId.get(m.id) ?? m));
     setAccountMoves((prev) => prev.map((m) => byId.get(m.id) ?? m));
+    // Balances, payables and allocations all change once a delivery is
+    // settled — refresh them so nothing keeps showing as owed.
+    api(
+      `/supplier-payables/${
+        section === "ALL" ? "" : `?section=${section}`
+      }`
+    )
+      .then(setPayables)
+      .catch(() => {});
     setSelected(new Set());
     setPayIds(null);
     toast.success(
@@ -403,6 +487,7 @@ export default function Suppliers({
     onToggle: toggleMove,
     onToggleAll: toggleMoves,
     onPay: setPayIds,
+    allocations: payables?.allocations,
   };
 
   const renderPayBar = () =>
@@ -490,7 +575,7 @@ export default function Suppliers({
     const credits = accountMoves.filter((m) => m.paid === false).length;
 
     return (
-      <div className="mx-auto max-w-4xl space-y-5">
+      <div className="mx-auto max-w-6xl space-y-5">
         <Button variant="secondary" size="sm" onClick={() => setAccount(null)}>
           <ArrowLeft className="h-3.5 w-3.5" />
           All suppliers
@@ -513,12 +598,20 @@ export default function Suppliers({
               SUPPLIER ACCOUNT
             </Badge>
           </div>
-          <div className="grid grid-cols-2 gap-x-6 gap-y-3 px-6 py-4 sm:grid-cols-4">
+          <div className="grid grid-cols-2 gap-x-6 gap-y-3 px-6 py-4 sm:grid-cols-3 lg:grid-cols-6">
             {[
               ["Deliveries", accountMoves.length],
               ["Items supplied", rows.length],
               ["Total qty", fmtNum(totalQty)],
               ["Total value", fmtMoney(totalValue)],
+              [
+                "Unpaid balance",
+                fmtMoney(supplierEntry(account.id)?.balance ?? 0),
+              ],
+              [
+                "To pay — issued",
+                fmtMoney(supplierEntry(account.id)?.payable ?? 0),
+              ],
             ].map(([label, value]) => (
               <div key={label}>
                 <p className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
@@ -581,6 +674,12 @@ export default function Suppliers({
                     <th className="px-4 py-3 text-right font-semibold">
                       Total value
                     </th>
+                    <th
+                      className="px-4 py-3 text-right font-semibold"
+                      title="FIFO cost of this item's issued stock drawn from this supplier's unpaid deliveries"
+                    >
+                      To pay — issued
+                    </th>
                     <th className="px-4 py-3 text-right font-semibold">
                       Last supplied
                     </th>
@@ -619,6 +718,25 @@ export default function Suppliers({
                           <td className="px-4 py-3 text-right font-semibold tabular-nums">
                             {fmtMoney(r.value)}
                           </td>
+                          <td
+                            className={`px-4 py-3 text-right font-semibold tabular-nums ${
+                              (payables?.items?.[r.id]?.suppliers?.[
+                                account.id
+                              ] ?? 0) > 0
+                                ? "text-rose-600 dark:text-rose-400"
+                                : ""
+                            }`}
+                          >
+                            {payables?.items?.[r.id]?.suppliers?.[
+                              account.id
+                            ] != null
+                              ? fmtMoney(
+                                  payables.items[r.id].suppliers[
+                                    account.id
+                                  ]
+                                )
+                              : "—"}
+                          </td>
                           <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-slate-500 dark:text-slate-400">
                             {fmtD(r.last)}
                           </td>
@@ -632,7 +750,7 @@ export default function Suppliers({
                         </tr>
                         {open && (
                           <tr className="bg-slate-50/60 dark:bg-white/[0.02]">
-                            <td colSpan={6} className="px-5 pb-3 pt-1">
+                            <td colSpan={9} className="px-5 pb-3 pt-1">
                               <DeliveryLines
                                 moves={r.moves}
                                 {...deliveryProps}
@@ -709,7 +827,7 @@ export default function Suppliers({
     );
 
     return (
-      <div className="mx-auto max-w-4xl space-y-5">
+      <div className="mx-auto max-w-6xl space-y-5">
         <Button variant="secondary" size="sm" onClick={() => setAccount(null)}>
           <ArrowLeft className="h-3.5 w-3.5" />
           Items supplied
@@ -733,12 +851,17 @@ export default function Suppliers({
               ITEM SUPPLY RECORD
             </Badge>
           </div>
-          <div className="grid grid-cols-2 gap-x-6 gap-y-3 px-6 py-4 sm:grid-cols-4">
+          <div className="grid grid-cols-2 gap-x-6 gap-y-3 px-6 py-4 sm:grid-cols-3 lg:grid-cols-6">
             {[
               ["Deliveries", accountMoves.length],
               ["Supplier accounts", supplierCount],
               ["Total qty", fmtNum(totalQty)],
               ["Total value", fmtMoney(totalValue)],
+              [
+                "Unpaid balance",
+                fmtMoney(payables?.items?.[account.id]?.balance ?? 0),
+              ],
+              ["To pay — issued", fmtMoney(itemPayable(account.id))],
             ].map(([label, value]) => (
               <div key={label}>
                 <p className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
@@ -784,6 +907,12 @@ export default function Suppliers({
                     <th className="px-4 py-3 text-right font-semibold">
                       Total value
                     </th>
+                    <th
+                      className="px-4 py-3 text-right font-semibold"
+                      title="FIFO cost of this item's issued stock drawn from the supplier's unpaid deliveries"
+                    >
+                      To pay — issued
+                    </th>
                     <th className="px-4 py-3 text-right font-semibold">
                       Last supplied
                     </th>
@@ -824,6 +953,26 @@ export default function Suppliers({
                           <td className="px-4 py-3 text-right font-semibold tabular-nums">
                             {fmtMoney(r.value)}
                           </td>
+                          <td
+                            className={`px-4 py-3 text-right font-semibold tabular-nums ${
+                              (payables?.items?.[account.id]?.suppliers?.[
+                                r.id
+                              ] ?? 0) > 0
+                                ? "text-rose-600 dark:text-rose-400"
+                                : ""
+                            }`}
+                          >
+                            {r.id !== "__none__" &&
+                            payables?.items?.[account.id]?.suppliers?.[
+                              r.id
+                            ] != null
+                              ? fmtMoney(
+                                  payables.items[account.id].suppliers[
+                                    r.id
+                                  ]
+                                )
+                              : "—"}
+                          </td>
                           <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-slate-500 dark:text-slate-400">
                             {fmtD(r.last)}
                           </td>
@@ -837,7 +986,7 @@ export default function Suppliers({
                         </tr>
                         {open && (
                           <tr className="bg-slate-50/60 dark:bg-white/[0.02]">
-                            <td colSpan={6} className="px-5 pb-3 pt-1">
+                            <td colSpan={9} className="px-5 pb-3 pt-1">
                               <DeliveryLines
                                 moves={r.moves}
                                 {...deliveryProps}
@@ -958,7 +1107,7 @@ export default function Suppliers({
     view === "SUPPLIERS" ? supplierRows.length === 0 : itemRows.length === 0;
 
   const renderList = () => (
-    <div className="mx-auto max-w-4xl">
+    <div className="mx-auto max-w-6xl">
       <PageHero icon={TitleIcon} title={title} sub={blurb}>
         {reportActions}
       </PageHero>
@@ -1013,7 +1162,11 @@ export default function Suppliers({
             {/* Mobile: compact cards */}
             <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
               {supplierRows.map((s) => {
-                const bal = s.stats?.creditValue ?? null;
+                const entry = supplierEntry(s.id);
+                const bal =
+                  entry?.balance ??
+                  (s.stats ? s.stats.creditValue : null);
+                const due = entry?.payable ?? 0;
                 return (
                   <li key={s.id}>
                     <button
@@ -1029,7 +1182,7 @@ export default function Suppliers({
                           <p className="truncate text-sm font-semibold">
                             {s.name}
                           </p>
-                          {s.stats?.credit > 0 && (
+                          {(entry?.unpaid ?? 0) > 0 && (
                             <Badge tone="amber">CREDIT</Badge>
                           )}
                         </div>
@@ -1042,7 +1195,7 @@ export default function Suppliers({
                       </div>
                       <div className="shrink-0 text-right">
                         <p className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
-                          Balance
+                          To pay
                         </p>
                         <p
                           className={`text-sm font-semibold tabular-nums ${
@@ -1053,6 +1206,11 @@ export default function Suppliers({
                         >
                           {bal != null ? fmtMoney(bal) : "—"}
                         </p>
+                        {due > 0 && (
+                          <p className="text-[10px] tabular-nums text-slate-400">
+                            issued {fmtMoney(due)}
+                          </p>
+                        )}
                       </div>
                       <PaidMeter stats={s.stats} />
                     </button>
@@ -1063,7 +1221,7 @@ export default function Suppliers({
 
             {/* Tablet / desktop: table */}
             <div className="hidden overflow-x-auto scroll-slim sm:block">
-              <table className="w-full min-w-[44rem] text-left text-sm">
+              <table className="w-full min-w-[52rem] text-left text-sm">
                 <thead>
                   <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
                     <th className="px-5 py-3.5 font-semibold">Supplier</th>
@@ -1076,6 +1234,12 @@ export default function Suppliers({
                     <th className="px-4 py-3.5 text-right font-semibold">
                       Balance
                     </th>
+                    <th
+                      className="px-4 py-3.5 text-right font-semibold"
+                      title="FIFO cost of issued stock drawn from the supplier's unpaid deliveries"
+                    >
+                      To pay — issued
+                    </th>
                     <th className="px-4 py-3.5 font-semibold">Paid</th>
                     <th className="px-5 py-3.5 text-right font-semibold">
                       Last supply
@@ -1085,7 +1249,12 @@ export default function Suppliers({
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-white/5">
                   {supplierRows.map((s) => {
-                    const bal = s.stats?.creditValue ?? null;
+                    const entry = supplierEntry(s.id);
+                    const bal =
+                      entry?.balance ??
+                      (s.stats ? s.stats.creditValue : null);
+                    const due =
+                      entry?.payable ?? (s.stats ? 0 : null);
                     return (
                       <tr
                         key={s.id}
@@ -1102,7 +1271,7 @@ export default function Suppliers({
                                 <p className="max-w-44 truncate font-semibold">
                                   {s.name}
                                 </p>
-                                {s.stats?.credit > 0 && (
+                                {(entry?.unpaid ?? 0) > 0 && (
                                   <Badge tone="amber">CREDIT</Badge>
                                 )}
                               </div>
@@ -1126,6 +1295,15 @@ export default function Suppliers({
                           }`}
                         >
                           {bal != null ? fmtMoney(bal) : "—"}
+                        </td>
+                        <td
+                          className={`px-4 py-3.5 text-right font-semibold tabular-nums ${
+                            due > 0
+                              ? "text-rose-600 dark:text-rose-400"
+                              : ""
+                          }`}
+                        >
+                          {due != null ? fmtMoney(due) : "—"}
                         </td>
                         <td className="px-4 py-3.5">
                           <PaidMeter stats={s.stats} />
@@ -1167,22 +1345,23 @@ export default function Suppliers({
                         )}
                       </div>
                       <p className="truncate text-xs text-slate-400">
-                        {[...r.suppliers.values()].join(" · ") || "—"} ·{" "}
-                        {fmtNum(r.qty)} {r.uom}
+                        {[...r.suppliers.values()].join(" · ") || "—"}
                       </p>
                     </div>
                     <div className="shrink-0 text-right">
                       <p className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
-                        Balance
+                        To pay
                       </p>
                       <p
                         className={`text-sm font-semibold tabular-nums ${
-                          r.creditValue > 0
+                          itemPayable(r.id) > 0
                             ? "text-rose-600 dark:text-rose-400"
                             : "text-slate-500 dark:text-slate-400"
                         }`}
                       >
-                        {fmtMoney(r.creditValue)}
+                        {itemPayable(r.id) > 0
+                          ? fmtMoney(itemPayable(r.id))
+                          : "—"}
                       </p>
                     </div>
                     <PaidMeter stats={r} />
@@ -1194,21 +1373,15 @@ export default function Suppliers({
 
             {/* Tablet / desktop: table */}
             <div className="hidden overflow-x-auto scroll-slim sm:block">
-              <table className="w-full min-w-[46rem] text-left text-sm">
+              <table className="w-full text-left text-sm">
                 <thead>
                   <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
                     <th className="px-5 py-3.5 font-semibold">Item</th>
-                    <th className="px-4 py-3.5 text-right font-semibold">
-                      Suppliers
-                    </th>
-                    <th className="px-4 py-3.5 text-right font-semibold">
-                      Deliveries
-                    </th>
-                    <th className="px-4 py-3.5 text-right font-semibold">
-                      Total qty
-                    </th>
-                    <th className="px-4 py-3.5 text-right font-semibold">
-                      Balance
+                    <th
+                      className="px-4 py-3.5 text-right font-semibold"
+                      title="FIFO cost of this item's issued stock drawn from unpaid supplier deliveries"
+                    >
+                      To pay — issued
                     </th>
                     <th className="px-4 py-3.5 font-semibold">Paid</th>
                     <th className="px-5 py-3.5 text-right font-semibold">
@@ -1246,23 +1419,14 @@ export default function Suppliers({
                           </div>
                         </div>
                       </td>
-                      <td className="px-4 py-3.5 text-right tabular-nums">
-                        {r.suppliers.size}
-                      </td>
-                      <td className="px-4 py-3.5 text-right tabular-nums">
-                        {r.deliveries}
-                      </td>
-                      <td className="px-4 py-3.5 text-right tabular-nums">
-                        {fmtNum(r.qty)} {r.uom}
-                      </td>
                       <td
                         className={`px-4 py-3.5 text-right font-semibold tabular-nums ${
-                          r.creditValue > 0
+                          itemPayable(r.id) > 0
                             ? "text-rose-600 dark:text-rose-400"
                             : ""
                         }`}
                       >
-                        {fmtMoney(r.creditValue)}
+                        {fmtMoney(itemPayable(r.id))}
                       </td>
                       <td className="px-4 py-3.5">
                         <PaidMeter stats={r} />
@@ -1298,7 +1462,7 @@ export default function Suppliers({
             <Spinner />
           </div>
         ) : accountError ? (
-          <div className="mx-auto max-w-4xl">
+          <div className="mx-auto max-w-6xl">
             <Card>
               <ErrorState
                 message={accountError}

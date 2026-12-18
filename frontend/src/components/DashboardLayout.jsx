@@ -44,16 +44,21 @@ const navItemCls = (active, danger) =>
   }`;
 
 function NavEntries({ nav, onNavigate }) {
-  const pendingStoreRequests = useStoreRequests()?.count ?? 0;
+  const ctx = useStoreRequests();
+  const pendingRequests = ctx?.pending?.length ?? 0;
+  const pendingReturns = ctx?.pendingReturns?.length ?? 0;
   return nav.map(
     ({ to, icon: Icon, label, end, active, danger, onClick, locked }) => {
-      const showReqBadge =
-        pendingStoreRequests > 0 &&
-        (to?.endsWith("/store-management") ||
-          to?.endsWith("/store-management/requests"));
-      const badge = showReqBadge && (
+      const badgeCount = to?.endsWith("/store-management/requests")
+        ? pendingRequests
+        : to?.endsWith("/store-management/returns")
+          ? pendingReturns
+          : to?.endsWith("/store-management")
+            ? pendingRequests + pendingReturns
+            : 0;
+      const badge = badgeCount > 0 && (
         <span className="ml-auto flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-rose-600 px-1.5 font-display text-[10px] font-bold leading-none text-white shadow-sm">
-          {pendingStoreRequests > 99 ? "99+" : pendingStoreRequests}
+          {badgeCount > 99 ? "99+" : badgeCount}
         </span>
       );
       return to ? (

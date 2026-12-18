@@ -19,10 +19,23 @@ const reqNo = (id) => `STR-${String(id).padStart(4, "0")}`;
 const STATUS_TONES = {
   PENDING: "amber",
   APPROVED: "emerald",
+  RECEIVED: "emerald",
   REJECTED: "rose",
 };
 
-export default function StoreRequestItemsModal({ request, onClose }) {
+const STATUS_VERBS = {
+  APPROVED: "Approved",
+  RECEIVED: "Received",
+};
+
+export default function StoreRequestItemsModal({
+  request,
+  onClose,
+  refNo = reqNo,
+  byLabel = "requested by",
+  byName = null,
+  highlightOver = true,
+}) {
   useEffect(() => {
     if (!request) return;
     const onKey = (e) => {
@@ -48,16 +61,16 @@ export default function StoreRequestItemsModal({ request, onClose }) {
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
               <h2 className="font-display text-lg font-bold leading-tight">
-                {reqNo(request.id)}
+                {refNo(request.id)}
               </h2>
               <Badge tone={STATUS_TONES[request.status] ?? "slate"}>
                 {request.status}
               </Badge>
             </div>
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-              {fmtDT(request.created_at)} · requested by{" "}
+              {fmtDT(request.created_at)} · {byLabel}{" "}
               <span className="font-semibold text-slate-600 dark:text-slate-300">
-                {request.requested_by_name ?? "—"}
+                {byName ?? request.requested_by_name ?? "—"}
               </span>
             </p>
           </div>
@@ -74,7 +87,9 @@ export default function StoreRequestItemsModal({ request, onClose }) {
         <ul className="scroll-slim max-h-72 divide-y divide-slate-100 overflow-y-auto dark:divide-white/5">
           {request.lines.map((l) => {
             const over =
-              l.in_stock != null && Number(l.qty) > Number(l.in_stock);
+              highlightOver &&
+              l.in_stock != null &&
+              Number(l.qty) > Number(l.in_stock);
             return (
               <li key={l.id} className="flex items-center gap-4 px-5 py-2.5">
                 <div className="min-w-0 flex-1">
@@ -110,7 +125,7 @@ export default function StoreRequestItemsModal({ request, onClose }) {
 
         {request.decided_at && (
           <div className="border-t border-slate-200/80 bg-slate-50/60 px-5 py-3 text-xs text-slate-500 dark:border-white/5 dark:bg-white/[0.02] dark:text-slate-400">
-            {request.status === "APPROVED" ? "Approved" : "Decided"}{" "}
+            {STATUS_VERBS[request.status] ?? "Decided"}{" "}
             {fmtDT(request.decided_at)}
             {request.decided_by_name ? ` · ${request.decided_by_name}` : ""}
           </div>

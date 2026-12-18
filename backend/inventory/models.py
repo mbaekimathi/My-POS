@@ -214,6 +214,7 @@ class StockMovement(models.Model):
         STOCK_IN = "STOCK_IN", "Stock In"
         STOCK_OUT = "STOCK_OUT", "Stock Out"
         TRADE_OUT = "TRADE_OUT", "Trade Out"
+        TRADE_IN = "TRADE_IN", "Trade In"
         TRANSFER = "TRANSFER", "Transfer"
         PRODUCED = "PRODUCED", "Produced"
 
@@ -278,13 +279,16 @@ class StockMovement(models.Model):
 
     # Reason prefixes stamped automatically by the POS lifecycle — sale
     # stock-outs ("POS <kind> <receipt>") and receipt-cancellation
-    # reversals ("CANCELLED <receipt>"). These are receipt records.
-    SYSTEM_REASON_PREFIXES = ("POS ", "CANCELLED ")
+    # reversals ("CANCELLED <receipt>") — and by store returns received
+    # from production ("STORE RETURN <return>"). These are records of
+    # another document, not standalone movements.
+    SYSTEM_REASON_PREFIXES = ("POS ", "CANCELLED ", "STORE RETURN ")
 
     @property
     def is_system(self):
-        """Auto-recorded by a sale or receipt cancellation — the row
-        belongs to its receipt and must not be edited by hand."""
+        """Auto-recorded by a sale, receipt cancellation or store return
+        — the row belongs to its document and must not be edited by
+        hand."""
         return self.reason.startswith(self.SYSTEM_REASON_PREFIXES)
 
     @property
@@ -341,9 +345,9 @@ class ProductionLink(models.Model):
 
 class Requisition(models.Model):
     class Status(models.TextChoices):
+        DRAFT = "DRAFT", "Draft"
         PENDING = "PENDING", "Pending"
         APPROVED = "APPROVED", "Approved"
-        ISSUED = "ISSUED", "Issued"
         REJECTED = "REJECTED", "Rejected"
 
     status = models.CharField(
@@ -367,14 +371,6 @@ class Requisition(models.Model):
         related_name="requisitions_approved",
     )
     approved_at = models.DateTimeField(null=True, blank=True)
-    issued_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL,
-        on_delete=models.SET_NULL,
-        null=True,
-        blank=True,
-        related_name="requisitions_issued",
-    )
-    issued_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -468,6 +464,69 @@ class StoreRequestLine(models.Model):
         constraints = [
             models.UniqueConstraint(
                 fields=["request", "item"], name="unique_item_per_store_request"
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.item.name} x {self.qty}"
+
+
+class StoreReturn(models.Model):
+    """Production sending items back to the store — the mirror of
+    StoreRequest. The store receives (stocks the items back in) or
+    rejects."""
+
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "Pending"
+        RECEIVED = "RECEIVED", "Received"
+        REJECTED = "REJECTED", "Rejected"
+
+    status = models.CharField(
+        max_length=10, choices=Status.choices, default=Status.PENDING
+    )
+    notes = models.TextField(blank=True)
+    returned_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="store_returns",
+    )
+    decided_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="store_returns_decided",
+    )
+    decided_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["-created_at"]),
+            # The pending-returns poll on every store-management session.
+            models.Index(fields=["status", "-created_at"]),
+        ]
+
+    def __str__(self):
+        return f"RTN-{self.pk:04d}"
+
+
+class StoreReturnLine(models.Model):
+    ret = models.ForeignKey(
+        StoreReturn, on_delete=models.CASCADE, related_name="lines"
+    )
+    item = models.ForeignKey(
+        StoreItem, on_delete=models.PROTECT, related_name="store_return_lines"
+    )
+    qty = models.DecimalField(max_digits=12, decimal_places=2)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["ret", "item"], name="unique_item_per_store_return"
             )
         ]
 

@@ -13,6 +13,7 @@ import DashboardLayout from "../components/DashboardLayout";
 import PageHero from "../components/PageHero";
 import { Badge, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
+import { useStockFeed } from "../context/StockFeedContext";
 import { useToast } from "../context/ToastContext";
 import { api, roleBase } from "../lib/api";
 import { LAST_STORE_SECTION_KEY } from "../lib/storeNav";
@@ -69,22 +70,30 @@ export default function StoreManagement() {
     },
   ];
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      setItems(await api("/items/"));
-      setLoadError(null);
-    } catch (err) {
-      setLoadError(err.message);
-      toast.error(err.message);
-    } finally {
-      setLoading(false);
-    }
-  }, [toast]);
+  const load = useCallback(
+    async ({ silent = false } = {}) => {
+      if (!silent) setLoading(true);
+      try {
+        setItems(await api("/items/"));
+        setLoadError(null);
+      } catch (err) {
+        setLoadError(err.message);
+        if (!silent) toast.error(err.message);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [toast]
+  );
 
   useEffect(() => {
     load();
   }, [load]);
+
+  const feed = useStockFeed();
+  useEffect(() => {
+    if (feed?.version != null) load({ silent: true });
+  }, [feed?.version, load]);
 
   useEffect(() => {
     sessionStorage.setItem(LAST_STORE_SECTION_KEY, section);

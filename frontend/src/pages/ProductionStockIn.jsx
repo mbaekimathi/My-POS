@@ -12,6 +12,7 @@ import {
   useMemo,
   useState,
 } from "react";
+import { Link } from "react-router-dom";
 import CodePromptModal from "../components/CodePromptModal";
 import DashboardLayout from "../components/DashboardLayout";
 import DateFilter from "../components/DateFilter";
@@ -19,6 +20,7 @@ import { iso, useDateRange, withRange } from "../lib/dateRange";
 import PageHero from "../components/PageHero";
 import { Badge, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
+import { useStockFeed } from "../context/StockFeedContext";
 import { useToast } from "../context/ToastContext";
 import { api, roleBase } from "../lib/api";
 import { productionNav } from "../lib/storeNav";
@@ -115,36 +117,44 @@ export default function ProductionStockIn() {
   const today = iso(new Date());
   const { range, onRange } = useDateRange({ from: today, to: today });
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const qs = withRange(range).toString();
-      const [itemData, linkData, moveData] = await Promise.all([
-        api("/items/"),
-        api("/production-links/"),
-        api(
-          `/stock-movements/?kind=PRODUCED&limit=200${qs ? `&${qs}` : ""}`
-        ),
-      ]);
-      setItems(itemData);
-      setLinks(linkData);
-      setHistory(
-        moveData.filter(
-          (m) => m.batch || (m.reason ?? "").startsWith(REASON_PREFIX)
-        )
-      );
-      setLoadError(null);
-    } catch (err) {
-      setLoadError(err.message);
-      toast.error(err.message);
-    } finally {
-      setLoading(false);
-    }
-  }, [range, toast]);
+  const load = useCallback(
+    async ({ silent = false } = {}) => {
+      if (!silent) setLoading(true);
+      try {
+        const qs = withRange(range).toString();
+        const [itemData, linkData, moveData] = await Promise.all([
+          api("/items/"),
+          api("/production-links/"),
+          api(
+            `/stock-movements/?kind=PRODUCED&limit=200${qs ? `&${qs}` : ""}`
+          ),
+        ]);
+        setItems(itemData);
+        setLinks(linkData);
+        setHistory(
+          moveData.filter(
+            (m) => m.batch || (m.reason ?? "").startsWith(REASON_PREFIX)
+          )
+        );
+        setLoadError(null);
+      } catch (err) {
+        setLoadError(err.message);
+        if (!silent) toast.error(err.message);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [range, toast]
+  );
 
   useEffect(() => {
     load();
   }, [load]);
+
+  const feed = useStockFeed();
+  useEffect(() => {
+    if (feed?.version != null) load({ silent: true });
+  }, [feed?.version, load]);
 
   const itemsById = useMemo(
     () => Object.fromEntries(items.map((i) => [i.id, i])),
@@ -160,13 +170,15 @@ export default function ProductionStockIn() {
     [links, source]
   );
 
-  // Shelf items that can drive a linked stock-in (have counter links).
-  const shelfSources = useMemo(() => {
-    const ids = new Set(links.map((l) => l.shelf_item));
-    return items.filter(
-      (i) => i.section === "SHELF" && ids.has(i.id) && !i.is_suspended
-    );
-  }, [items, links]);
+  // Every non-suspended shelf item is a selectable source — picking one
+  // with no links shows the setup hint instead of hiding it entirely.
+  const shelfSources = useMemo(
+    () =>
+      items.filter(
+        (i) => i.section === "SHELF" && !i.is_suspended
+      ),
+    [items]
+  );
 
   const pickSource = async (value) => {
     setSourceId(value);
@@ -448,9 +460,20 @@ export default function ProductionStockIn() {
               <ErrorState message={loadError} onRetry={load} />
             ) : visible.length === 0 ? (
               <p className="px-6 py-16 text-center text-sm text-slate-400">
-                {source
-                  ? `No linked counter items for ${source.name}. Set them up in Production Settings.`
-                  : "No items found."}
+                {source ? (
+                  <>
+                    No counter items are linked to {source.name} yet.{" "}
+                    <Link
+                      to={`${base}/production-management/settings`}
+                      className="font-semibold text-emerald-600 underline-offset-2 hover:underline dark:text-emerald-400"
+                    >
+                      Set them up in Production Settings
+                    </Link>
+                    .
+                  </>
+                ) : (
+                  "No items found."
+                )}
               </p>
             ) : (
               <>
@@ -476,17 +499,18 @@ export default function ProductionStockIn() {
                               )}
                             </div>
                             <p className="truncate text-xs text-slate-400">
-                              {item.category?.name ?? "UNCATEGORIZED"} ·{" "}
-                              {item.unit_of_measure}
-                              {link &&
-                                ` · ${fmtNum(link.yield_qty)} per ${link.shelf_unit}`}
+                              {link
+                                ? `${fmtNum(link.yield_qty)} ${item.unit_of_measure} per ${link.shelf_unit}`
+                                : `${item.category?.name ?? "UNCATEGORIZED"} · ${item.unit_of_measure}`}
                             </p>
-                            <div className="mt-1 flex items-center gap-1.5">
-                              <Badge tone={st.tone}>{st.label}</Badge>
-                              <span className="text-[11px] tabular-nums text-slate-400">
-                                {`${fmtNum(item.stock_qty)} in stock`}
-                              </span>
-                            </div>
+                            {!link && (
+                              <div className="mt-1 flex items-center gap-1.5">
+                                <Badge tone={st.tone}>{st.label}</Badge>
+                                <span className="text-[11px] tabular-nums text-slate-400">
+                                  {`${fmtNum(item.stock_qty)} in stock`}
+                                </span>
+                              </div>
+                            )}
                           </div>
                           <div className="w-20 shrink-0">
                             {renderQtyCell({ item, link })}
@@ -503,16 +527,20 @@ export default function ProductionStockIn() {
                     <thead>
                       <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
                         <th className="px-5 py-3 font-semibold">Item</th>
-                        <th className="px-3 py-3 text-right font-semibold">
-                          In stock
-                        </th>
-                        <th className="px-3 py-3 text-center font-semibold">
-                          Status
-                        </th>
+                        {!source && (
+                          <>
+                            <th className="px-3 py-3 text-right font-semibold">
+                              In stock
+                            </th>
+                            <th className="px-3 py-3 text-center font-semibold">
+                              Status
+                            </th>
+                          </>
+                        )}
                         <th className="w-28 px-3 py-3 text-right font-semibold">
                           Qty made
                         </th>
-                        <th className="w-12 px-3 py-3" />
+                        {!source && <th className="w-12 px-3 py-3" />}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-white/5">
@@ -535,22 +563,25 @@ export default function ProductionStockIn() {
                                 )}
                               </div>
                               <p className="truncate text-xs text-slate-400">
-                                {item.category?.name ?? "UNCATEGORIZED"} ·{" "}
-                                {item.unit_of_measure}
-                                {link &&
-                                  ` · ${fmtNum(link.yield_qty)} per ${link.shelf_unit}`}
+                                {link
+                                  ? `${fmtNum(link.yield_qty)} ${item.unit_of_measure} per ${link.shelf_unit}`
+                                  : `${item.category?.name ?? "UNCATEGORIZED"} · ${item.unit_of_measure}`}
                               </p>
                             </td>
-                            <td className="px-3 py-2.5 text-right font-display font-bold tabular-nums">
-                              {fmtNum(item.stock_qty)}
-                            </td>
-                            <td className="px-3 py-2.5 text-center">
-                              <Badge tone={st.tone}>{st.label}</Badge>
-                            </td>
+                            {!source && (
+                              <>
+                                <td className="px-3 py-2.5 text-right font-display font-bold tabular-nums">
+                                  {fmtNum(item.stock_qty)}
+                                </td>
+                                <td className="px-3 py-2.5 text-center">
+                                  <Badge tone={st.tone}>{st.label}</Badge>
+                                </td>
+                              </>
+                            )}
                             <td className="px-3 py-2.5">
                               {renderQtyCell({ item, link })}
                             </td>
-                            <td className="px-3 py-2.5" />
+                            {!source && <td className="px-3 py-2.5" />}
                           </tr>
                         );
                       })}
@@ -744,6 +775,7 @@ export default function ProductionStockIn() {
               : u
           );
           await load();
+          feed?.refresh();
         }}
       />
     </DashboardLayout>

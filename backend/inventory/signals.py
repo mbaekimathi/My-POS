@@ -17,11 +17,16 @@ from .models import ItemComponent, ItemSerial, Section, StoreItem
 POS_ITEMS_CACHE_KEY = "pos-items-data"
 
 
-def staff_items_cache_key(section):
-    return f"staff-items:{section or 'ALL'}"
+def staff_items_cache_key(section, include_suspended=False):
+    key = f"staff-items:{section or 'ALL'}"
+    return f"{key}:with-suspended" if include_suspended else key
 
 
-STAFF_ITEMS_KEYS = [staff_items_cache_key(s) for s in Section.values]
+STAFF_ITEMS_KEYS = [
+    staff_items_cache_key(s, inc)
+    for s in Section.values
+    for inc in (False, True)
+]
 
 
 @receiver(post_save, sender=StoreItem)

@@ -1,4 +1,5 @@
 import logging
+from collections import deque
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.core.cache import cache
@@ -17,12 +18,18 @@ from django.db.models.functions import Coalesce
 from django.http import Http404, HttpResponse
 from django.utils import timezone
 from rest_framework import generics, status
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts.permissions import SectionAccess
 from .signals import staff_items_cache_key
-from accounts.utils import date_range, filter_date_range
+from accounts.utils import (
+    date_range,
+    day_end,
+    day_start,
+    filter_date_range,
+)
 from .combo import comp_parts, effective_components
 from .models import (
     ItemCategory,
@@ -39,6 +46,7 @@ from .models import (
     StockTake,
     StoreItem,
     StoreRequest,
+    StoreReturn,
     Supplier,
     TradeParty,
     stock_settings,
@@ -55,6 +63,7 @@ from .serializers import (
     StockTakeSerializer,
     StoreItemSerializer,
     StoreRequestSerializer,
+    StoreReturnSerializer,
     SupplierSerializer,
     TradePartySerializer,
     user_from_code,
@@ -133,22 +142,14 @@ class RequisitionApproveView(RequisitionActionView):
     time_field = "approved_at"
 
 
-class RequisitionIssueView(RequisitionActionView):
-    action = "issue"
-    required_status = Requisition.Status.APPROVED
-    target_status = Requisition.Status.ISSUED
-    actor_field = "issued_by"
-    time_field = "issued_at"
-
-
 class RequisitionPdfView(APIView):
-    permission_classes = [SectionAccess("store")]
+    permission_classes = [SectionAccess("store", read=("production",))]
 
     def get(self, request, pk):
         try:
             req = (
                 Requisition.objects.select_related(
-                    "requested_by", "approved_by", "issued_by"
+                    "requested_by", "approved_by"
                 )
                 .prefetch_related("lines__item")
                 .get(pk=pk)
@@ -168,9 +169,11 @@ class RequisitionsReportPdfView(APIView):
     permission_classes = [SectionAccess("store")]
 
     def get(self, request):
-        reqs = Requisition.objects.select_related(
-            "requested_by"
-        ).prefetch_related("lines")
+        reqs = (
+            Requisition.objects.select_related("requested_by")
+            .prefetch_related("lines")
+            .exclude(status=Requisition.Status.DRAFT)
+        )
         start, end = date_range(request)
         reqs = filter_date_range(reqs, start, end)
 
@@ -393,12 +396,21 @@ class StoreItemListCreateView(generics.ListCreateAPIView):
     serializer_class = StoreItemSerializer
     permission_classes = [SectionAccess("store", read=("production",))]
 
+    def _include_suspended(self):
+        # Suspended items only appear on the item-management pages,
+        # which pass ?include_suspended=1 — every other consumer of
+        # /items/ (stock/production/requisition pickers, the store
+        # overview, stock take) gets active items only.
+        return str(
+            self.request.query_params.get("include_suspended") or ""
+        ).strip().lower() in ("1", "true")
+
     def list(self, request, *args, **kwargs):
         # Serializing ~200 items costs ~0.4 s of pure Python — cache per
         # section (same invalidation as the POS items cache: any
         # item/serial/component save drops it; 30 s TTL backstop).
         section = (request.query_params.get("section") or "").upper()
-        key = staff_items_cache_key(section)
+        key = staff_items_cache_key(section, self._include_suspended())
         data = cache.get(key)
         if data is None:
             data = self.get_serializer(
@@ -413,6 +425,8 @@ class StoreItemListCreateView(generics.ListCreateAPIView):
         ).prefetch_related(
             "serials", "components__item"
         )
+        if not self._include_suspended():
+            qs = qs.filter(is_suspended=False)
         section = self.request.query_params.get("section")
         if section:
             qs = qs.filter(section=section.upper())
@@ -489,8 +503,13 @@ class ProductionLinkListCreateView(generics.ListCreateAPIView):
     permission_classes = [SectionAccess("production")]
 
     def get_queryset(self):
+        # Links touching a suspended item are hidden everywhere —
+        # same rule as the requirements worksheet PDF.
         qs = ProductionLink.objects.select_related(
             "shelf_item", "counter_item"
+        ).filter(
+            shelf_item__is_suspended=False,
+            counter_item__is_suspended=False,
         )
         shelf_item = self.request.query_params.get("shelf_item")
         if shelf_item:
@@ -597,9 +616,16 @@ class ProductionRunView(APIView):
                     f"(available {item.stock_qty or 0})."
                 )
             else:
-                links = list(
-                    item.production_links.select_related("counter_item")
-                )
+                # Links to suspended counter items are hidden app-wide —
+                # a run ignores them rather than blocking on an item the
+                # user can no longer see.
+                links = [
+                    l
+                    for l in item.production_links.select_related(
+                        "counter_item"
+                    )
+                    if not l.counter_item.is_suspended
+                ]
                 if not links:
                     errors.append(
                         f'"{item.name}" has no linked counter items. '
@@ -813,17 +839,67 @@ class ProductionUsageView(APIView):
             covered += (b["qty_used"] or Decimal("0")) - (
                 b["deducted_qty"] or Decimal("0")
             )
-        suggested = max(Decimal("0"), traded - covered)
+        # Store returns put issued stock back — they shrink the pool of
+        # trades production still has to account for.
+        returned = (
+            filter_date_range(
+                StockMovement.objects.filter(
+                    item=item,
+                    kind=StockMovement.Kind.TRADE_IN,
+                    trade_reason=StockMovement.TradeReason.PRODUCTION,
+                ),
+                start,
+                end,
+            ).aggregate(t=Coalesce(Sum("qty"), Value(Decimal("0"))))["t"]
+        )
+        suggested = max(Decimal("0"), traded - covered - returned)
         return Response(
             {
                 "shelf_item": item.pk,
                 "unit": item.unit_of_measure,
                 "in_stock": item.stock_qty,
                 "traded_out": traded,
+                "returned": returned,
                 "covered": covered,
                 "suggested": suggested,
             }
         )
+
+
+class ProductionBatchListView(APIView):
+    """Batches in the window, newest first, each with its PRODUCED lines —
+    feeds the per-shelf-item production drill-down on the report page."""
+
+    permission_classes = [SectionAccess("production")]
+
+    def get(self, request):
+        start, end = date_range(request)
+        batches = filter_date_range(
+            ProductionBatch.objects.select_related(
+                "shelf_item", "created_by"
+            ).prefetch_related("movements__item"),
+            start,
+            end,
+        )
+        data = []
+        for b in batches:
+            produced = [
+                {
+                    "item": m.item_id,
+                    "item_name": m.item.name,
+                    "unit_of_measure": m.item.unit_of_measure,
+                    "qty": m.qty,
+                }
+                for m in b.movements.all()
+                if m.kind == StockMovement.Kind.PRODUCED
+            ]
+            data.append(
+                {
+                    **ProductionBatchSerializer(b).data,
+                    "produced": produced,
+                }
+            )
+        return Response(data)
 
 
 class ProductionStockInView(APIView):
@@ -932,7 +1008,13 @@ class ProductionReportView(APIView):
                 ).values("item_id")
                 .annotate(
                     traded_in=Sum(
-                        "qty", filter=Q(kind=StockMovement.Kind.STOCK_IN)
+                        "qty",
+                        filter=Q(
+                            kind__in=[
+                                StockMovement.Kind.STOCK_IN,
+                                StockMovement.Kind.TRADE_IN,
+                            ]
+                        ),
                     ),
                     produced=Sum(
                         "qty", filter=Q(kind=StockMovement.Kind.PRODUCED)
@@ -979,6 +1061,7 @@ class ProductionReportView(APIView):
                         filter=Q(
                             kind__in=[
                                 StockMovement.Kind.STOCK_IN,
+                                StockMovement.Kind.TRADE_IN,
                                 StockMovement.Kind.PRODUCED,
                             ]
                         ),
@@ -1035,9 +1118,10 @@ class ProductionReportView(APIView):
         # of the usage/variation maths.
         portions = {}
         sold_equiv = {}
-        for link in ProductionLink.objects.values(
-            "shelf_item", "counter_item", "yield_qty"
-        ):
+        for link in ProductionLink.objects.filter(
+            shelf_item__is_suspended=False,
+            counter_item__is_suspended=False,
+        ).values("shelf_item", "counter_item", "yield_qty"):
             qty_sold = sold.get(link["counter_item"])
             if not qty_sold:
                 continue
@@ -1051,16 +1135,19 @@ class ProductionReportView(APIView):
 
         # Production-link counts per item (either side of the link).
         linked = {}
-        for row in ProductionLink.objects.values(
-            "shelf_item", "counter_item"
-        ):
+        for row in ProductionLink.objects.filter(
+            shelf_item__is_suspended=False,
+            counter_item__is_suspended=False,
+        ).values("shelf_item", "counter_item"):
             linked[row["shelf_item"]] = linked.get(row["shelf_item"], 0) + 1
             linked[row["counter_item"]] = (
                 linked.get(row["counter_item"], 0) + 1
             )
 
-        items = StoreItem.objects.select_related("category").order_by(
-            "section", "category__name", "name"
+        items = (
+            StoreItem.objects.filter(is_suspended=False)
+            .select_related("category")
+            .order_by("section", "category__name", "name")
         )
         zero = Decimal("0")
         data = []
@@ -1224,6 +1311,32 @@ class StockMovementListCreateView(APIView):
         )
 
 
+class StockVersionView(APIView):
+    """Lightweight change marker polled by the frontend. Every stock
+    change leaves a StockMovement (sale stock-outs, stock-ins/outs,
+    trades, production runs, receipt-cancellation reversals) and edits
+    update edited_at — so latest id + count + max(edited_at) bumps on
+    any stock submission, from any device, without a heavy refetch."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        agg = StockMovement.objects.aggregate(
+            latest=Max("id"),
+            total=Count("id"),
+            edited=Max("edited_at"),
+        )
+        return Response(
+            {
+                "version": "{}-{}-{}".format(
+                    agg["latest"] or 0,
+                    agg["total"],
+                    agg["edited"].isoformat() if agg["edited"] else "0",
+                )
+            }
+        )
+
+
 class StockMovementDetailView(APIView):
     """Retrieve or edit a single movement. Edits require the 6-digit
     code of an approved user (see StockMovementUpdateSerializer)."""
@@ -1304,6 +1417,133 @@ class StockMovementPayView(APIView):
         return Response(StockMovementSerializer(moves, many=True).data)
 
 
+# Movement kinds that add stock (push a FIFO cost layer) and that remove
+# it (drain the oldest layers first).
+_FIFO_IN_KINDS = frozenset(
+    {
+        StockMovement.Kind.STOCK_IN,
+        StockMovement.Kind.TRADE_IN,
+        StockMovement.Kind.PRODUCED,
+    }
+)
+_FIFO_OUT_KINDS = frozenset(
+    {
+        StockMovement.Kind.STOCK_OUT,
+        StockMovement.Kind.TRADE_OUT,
+        StockMovement.Kind.TRANSFER,
+    }
+)
+
+
+def fifo_issued_costs(start, end):
+    """Replay every item's movement ledger, pricing outflows FIFO.
+
+    Inflow movements stack cost layers — each layer keeps the delivery's
+    buying price (unpriced rows fall back to the item's last buying
+    price), supplier and paid flag — and outflows drain the oldest
+    layers first. Returns ``{item_id: {"value", "payable", "suppliers",
+    "allocations"}}`` where ``value`` is the FIFO cost of units issued
+    inside the window, while ``payable`` and ``suppliers`` keep only the
+    share drawn from supplier deliveries on credit (``paid`` false) —
+    the money still owed for stock already issued. ``allocations``
+    breaks that payable down per delivery: ``{movement_id: [qty,
+    cost]}``.
+    """
+    zero = Decimal("0")
+    lower = day_start(start) if start else None
+    upper = day_end(end) if end else None
+    last_price = dict(
+        StoreItem.objects.values_list("id", "last_buying_price")
+    )
+    layers = {}
+    out = {}
+    moves = (
+        StockMovement.objects.order_by("created_at", "id")
+        .values(
+            "id",
+            "item_id",
+            "kind",
+            "qty",
+            "buying_price",
+            "supplier_id",
+            "paid",
+            "created_at",
+        )
+        .iterator()
+    )
+    for mv in moves:
+        iid = mv["item_id"]
+        if mv["kind"] in _FIFO_IN_KINDS:
+            price = mv["buying_price"]
+            if price is None:
+                price = last_price.get(iid) or zero
+            layers.setdefault(iid, deque()).append(
+                [
+                    mv["qty"],
+                    price,
+                    mv["supplier_id"],
+                    mv["paid"] is False,
+                    mv["id"],
+                ]
+            )
+        elif mv["kind"] in _FIFO_OUT_KINDS:
+            remaining = mv["qty"]
+            value = zero
+            payable = zero
+            by_supplier = {}
+            by_movement = {}
+            stack = layers.get(iid)
+            while remaining > 0 and stack:
+                layer = stack[0]
+                take = min(remaining, layer[0])
+                cost = take * layer[1]
+                value += cost
+                if layer[2] is not None and layer[3]:
+                    payable += cost
+                    by_supplier[layer[2]] = (
+                        by_supplier.get(layer[2], zero) + cost
+                    )
+                    alloc = by_movement.get(layer[4])
+                    if alloc is None:
+                        by_movement[layer[4]] = [take, cost]
+                    else:
+                        alloc[0] += take
+                        alloc[1] += cost
+                layer[0] -= take
+                remaining -= take
+                if layer[0] <= 0:
+                    stack.popleft()
+            # Units issued beyond what the ledger can price (untracked /
+            # negative stock) have no supplier to owe — they add nothing.
+            ts = mv["created_at"]
+            if (lower is None or ts >= lower) and (
+                upper is None or ts <= upper
+            ):
+                rec = out.setdefault(
+                    iid,
+                    {
+                        "value": zero,
+                        "payable": zero,
+                        "suppliers": {},
+                        "allocations": {},
+                    },
+                )
+                rec["value"] += value
+                rec["payable"] += payable
+                for sid, amount in by_supplier.items():
+                    rec["suppliers"][sid] = (
+                        rec["suppliers"].get(sid, zero) + amount
+                    )
+                for mid, alloc in by_movement.items():
+                    prev = rec["allocations"].get(mid)
+                    if prev is None:
+                        rec["allocations"][mid] = alloc
+                    else:
+                        prev[0] += alloc[0]
+                        prev[1] += alloc[1]
+    return out
+
+
 def stock_report_rows(start, end):
     """Per-item stock ledger for a window — the StockReportView payload,
     also reused by the till-session PDF's shelf section."""
@@ -1331,7 +1571,9 @@ def stock_report_rows(start, end):
     requested = {
         row["item_id"]: row["total"]
         for row in filter_date_range(
-            RequisitionLine.objects.filter(item__isnull=False),
+            RequisitionLine.objects.filter(item__isnull=False).exclude(
+                requisition__status=Requisition.Status.DRAFT
+            ),
             start,
             end,
             "requisition__created_at",
@@ -1340,23 +1582,50 @@ def stock_report_rows(start, end):
         .annotate(total=Sum("qty"))
     }
 
-    items = StoreItem.objects.select_related("category").order_by(
-        "section", "category__name", "name"
+    # Returns to stock are STOCK_IN rows stamped "CANCELLED <receipt>" by
+    # the receipt-cancellation reversal (the "RETURN" movement type) —
+    # every other stock-in counts as a purchase. TRADE_IN rows (store
+    # returns received from production) add to the traded-in bucket.
+    returned = {
+        row["item_id"]: row["total"]
+        for row in filter_date_range(
+            movements.filter(
+                kind=StockMovement.Kind.STOCK_IN,
+                reason__startswith="CANCELLED ",
+            ),
+            start,
+            end,
+        )
+        .values("item_id")
+        .annotate(total=Sum("qty"))
+    }
+
+    issued_costs = fifo_issued_costs(start, end)
+
+    items = (
+        StoreItem.objects.filter(is_suspended=False)
+        .select_related("category")
+        .order_by("section", "category__name", "name")
     )
     zero = Decimal("0")
     data = []
     for item in items:
         m = totals.get(item.id, {})
         a = after.get(item.id, {})
-        stocked_in = m.get(StockMovement.Kind.STOCK_IN, zero)
+        traded_in = returned.get(item.id, zero) + m.get(
+            StockMovement.Kind.TRADE_IN, zero
+        )
+        stocked_in = m.get(StockMovement.Kind.STOCK_IN, zero) - returned.get(
+            item.id, zero
+        )
         stocked_out = m.get(StockMovement.Kind.STOCK_OUT, zero)
-        traded_in = zero
         traded_out = m.get(StockMovement.Kind.TRADE_OUT, zero)
         transferred_in = zero
         transferred_out = m.get(StockMovement.Kind.TRANSFER, zero)
         produced_in = m.get(StockMovement.Kind.PRODUCED, zero)
         closing = (item.stock_qty or zero) - (
             a.get(StockMovement.Kind.STOCK_IN, zero)
+            + a.get(StockMovement.Kind.TRADE_IN, zero)
             + a.get(StockMovement.Kind.PRODUCED, zero)
             - a.get(StockMovement.Kind.STOCK_OUT, zero)
             - a.get(StockMovement.Kind.TRADE_OUT, zero)
@@ -1372,6 +1641,7 @@ def stock_report_rows(start, end):
             + transferred_out
             + traded_out
         )
+        issued = issued_costs.get(item.id)
         data.append(
             {
                 "id": item.id,
@@ -1396,6 +1666,8 @@ def stock_report_rows(start, end):
                 "produced_in": produced_in,
                 "stocked_out": stocked_out,
                 "closing": closing,
+                "issued_value": issued["value"] if issued else zero,
+                "supplier_payable": issued["payable"] if issued else zero,
             }
         )
     return data
@@ -1409,9 +1681,101 @@ class StockReportView(APIView):
         return Response(stock_report_rows(start, end))
 
 
+class SupplierPayablesView(APIView):
+    """What each supplier is still owed: `balance` is the value of their
+    deliveries on credit (paid false — the same convention as the
+    suppliers report PDF), `payable` is the FIFO cost of already-issued
+    stock drawn from those unpaid deliveries. `items` breaks the
+    payable down per item for the item-account view, and `allocations`
+    per delivery — `{movement_id: {qty, cost}}`, the issued units each
+    unpaid delivery contributed and what the supplier should be paid
+    for them. Optional `?from=`/`?to=`/`?section=` filters."""
+
+    permission_classes = [SectionAccess("store", "accounts")]
+
+    def get(self, request):
+        start, end = date_range(request)
+        section = (request.query_params.get("section") or "").upper()
+        zero = Decimal("0")
+
+        amount = F("qty") * Coalesce(
+            F("buying_price"),
+            Value(
+                0,
+                output_field=DecimalField(max_digits=12, decimal_places=2),
+            ),
+        )
+        qs = StockMovement.objects.filter(
+            kind=StockMovement.Kind.STOCK_IN, supplier__isnull=False
+        )
+        if section:
+            qs = qs.filter(item__section=section)
+        qs = filter_date_range(qs, start, end)
+
+        suppliers = {}
+        for row in qs.values("supplier_id").annotate(
+            balance=Sum(
+                amount, filter=Q(paid=False), output_field=DecimalField()
+            ),
+            unpaid=Count("id", filter=Q(paid=False)),
+        ):
+            suppliers[str(row["supplier_id"])] = {
+                "payable": zero,
+                "balance": row["balance"] or zero,
+                "unpaid": row["unpaid"],
+            }
+        items = {}
+        for row in qs.values("item_id").annotate(
+            balance=Sum(
+                amount, filter=Q(paid=False), output_field=DecimalField()
+            )
+        ):
+            items[str(row["item_id"])] = {
+                "balance": row["balance"] or zero,
+                "suppliers": {},
+            }
+
+        item_sections = dict(
+            StoreItem.objects.values_list("id", "section")
+        )
+        allocations = {}
+        for iid, rec in fifo_issued_costs(start, end).items():
+            if section and item_sections.get(iid) != section:
+                continue
+            if not rec["suppliers"]:
+                continue
+            ikey = str(iid)
+            entry = items.setdefault(
+                ikey, {"balance": zero, "suppliers": {}}
+            )
+            for sid, val in rec["suppliers"].items():
+                skey = str(sid)
+                sup = suppliers.setdefault(
+                    skey, {"payable": zero, "balance": zero, "unpaid": 0}
+                )
+                sup["payable"] += val
+                entry["suppliers"][skey] = (
+                    entry["suppliers"].get(skey, zero) + val
+                )
+            for mid, (qty, cost) in rec["allocations"].items():
+                alloc = allocations.get(str(mid))
+                if alloc is None:
+                    allocations[str(mid)] = {"qty": qty, "cost": cost}
+                else:
+                    alloc["qty"] += qty
+                    alloc["cost"] += cost
+        return Response(
+            {
+                "suppliers": suppliers,
+                "items": items,
+                "allocations": allocations,
+            }
+        )
+
+
 class RequisitionListCreateView(generics.ListCreateAPIView):
     serializer_class = RequisitionSerializer
-    permission_classes = [SectionAccess("store")]
+    permission_classes = [SectionAccess("store", "production")]
 
     def get_queryset(self):
         return filter_date_range(
@@ -1422,16 +1786,19 @@ class RequisitionListCreateView(generics.ListCreateAPIView):
 
 class RequisitionDetailView(generics.RetrieveUpdateAPIView):
     serializer_class = RequisitionSerializer
-    permission_classes = [SectionAccess("store")]
+    permission_classes = [SectionAccess("store", "production")]
 
     def get_queryset(self):
         return Requisition.objects.prefetch_related("lines__item")
 
     def update(self, request, *args, **kwargs):
         req = self.get_object()
-        if req.status != Requisition.Status.PENDING:
+        if req.status not in (
+            Requisition.Status.DRAFT,
+            Requisition.Status.PENDING,
+        ):
             return Response(
-                {"detail": "Only pending requisitions can be edited."},
+                {"detail": "Only draft or pending requisitions can be edited."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         return super().update(request, *args, **kwargs)
@@ -1526,6 +1893,80 @@ class StoreRequestRejectView(_StoreRequestActionView):
 
     def decide(self, request, req):
         return self.finish(request, req)
+
+
+class StoreReturnListCreateView(generics.ListCreateAPIView):
+    serializer_class = StoreReturnSerializer
+    permission_classes = [SectionAccess("store", "production")]
+
+    def get_queryset(self):
+        qs = (
+            StoreReturn.objects.select_related("returned_by", "decided_by")
+            .prefetch_related("lines__item")
+        )
+        ret_status = self.request.query_params.get("status")
+        if ret_status:
+            qs = qs.filter(status=ret_status.upper())
+        return filter_date_range(qs, *date_range(self.request))
+
+
+class _StoreReturnActionView(APIView):
+    permission_classes = [SectionAccess("store")]
+    target_status = None
+
+    def get_return(self, pk):
+        try:
+            return (
+                StoreReturn.objects.prefetch_related("lines__item")
+                .get(pk=pk)
+            )
+        except StoreReturn.DoesNotExist:
+            raise Http404
+
+    def post(self, request, pk):
+        ret = self.get_return(pk)
+        if ret.status != StoreReturn.Status.PENDING:
+            return Response(
+                {"detail": f"Return is already {ret.status.lower()}."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return self.decide(request, ret)
+
+    def finish(self, request, ret):
+        ret.decided_by = request.user
+        ret.decided_at = timezone.now()
+        ret.status = self.target_status
+        ret.save(update_fields=["decided_by", "decided_at", "status"])
+        return Response(StoreReturnSerializer(ret).data)
+
+
+class StoreReturnReceiveView(_StoreReturnActionView):
+    target_status = StoreReturn.Status.RECEIVED
+
+    @transaction.atomic
+    def decide(self, request, ret):
+        # Receiving always succeeds — the items physically came back, so
+        # stock_qty just goes up (no availability check like issuing).
+        for line in ret.lines.all():
+            item = line.item
+            item.stock_qty = (item.stock_qty or Decimal("0")) + line.qty
+            item.save(update_fields=["stock_qty"])
+            StockMovement.objects.create(
+                item=item,
+                kind=StockMovement.Kind.TRADE_IN,
+                qty=line.qty,
+                trade_reason=StockMovement.TradeReason.PRODUCTION,
+                reason=f"STORE RETURN {ret}",
+                created_by=request.user,
+            )
+        return self.finish(request, ret)
+
+
+class StoreReturnRejectView(_StoreReturnActionView):
+    target_status = StoreReturn.Status.REJECTED
+
+    def decide(self, request, ret):
+        return self.finish(request, ret)
 
 
 class StockTakeListCreateView(APIView):

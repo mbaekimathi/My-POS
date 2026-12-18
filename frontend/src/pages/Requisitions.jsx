@@ -5,7 +5,6 @@ import {
   ClipboardList,
   ClipboardPlus,
   FileDown,
-  PackageCheck,
   Pencil,
   Printer,
   Share2,
@@ -44,9 +43,9 @@ const fmtD = (v) =>
     : "—";
 
 const STATUS_TONES = {
+  DRAFT: "slate",
   PENDING: "amber",
   APPROVED: "emerald",
-  ISSUED: "indigo",
   REJECTED: "rose",
 };
 
@@ -104,65 +103,7 @@ function SigBlock({ label, name, at, tone, tilt, className = "flex-1" }) {
   );
 }
 
-function ComboHalf({ label, name, at }) {
-  return (
-    <div className="min-w-0 px-2">
-      <p className="text-[8px] font-bold uppercase tracking-[0.18em] opacity-70">
-        {label}
-      </p>
-      {name ? (
-        <>
-          <p className="mt-0.5 truncate font-display text-[13px] font-bold uppercase tracking-wide">
-            {name}
-          </p>
-          <p className="text-[9.5px] tabular-nums opacity-80">
-            {at ? fmtDT(at) : ""}
-          </p>
-        </>
-      ) : (
-        <p className="mt-1.5 text-[9px] font-semibold uppercase tracking-[0.18em] opacity-60">
-          Pending
-        </p>
-      )}
-    </div>
-  );
-}
-
-function ComboSigBlock({ approver, approvedAt, issuer, issuedAt, tilt }) {
-  const signed = Boolean(approver || issuer);
-  return (
-    <div className={`flex-[1.7] ${signed ? tilt : ""}`}>
-      <div
-        className={`h-full rounded-lg px-3 py-2.5 text-center ${
-          signed
-            ? `border-[3px] border-double ${STAMP_TONES.emerald}`
-            : "border border-dashed border-slate-300 text-slate-400 dark:border-white/15 dark:text-slate-500"
-        }`}
-      >
-        <p className="text-[9px] font-bold uppercase tracking-[0.22em] opacity-80">
-          Approved / Issued by
-        </p>
-        <div className="mx-auto my-1.5 h-px w-3/4 bg-current opacity-40" />
-        {signed ? (
-          <div className="grid grid-cols-2 divide-x divide-emerald-600/30 dark:divide-emerald-400/30">
-            <ComboHalf
-              label="Approved"
-              name={approver}
-              at={approvedAt}
-            />
-            <ComboHalf label="Issued" name={issuer} at={issuedAt} />
-          </div>
-        ) : (
-          <p className="py-1.5 text-[10px] font-semibold uppercase tracking-[0.2em]">
-            Awaiting signatures
-          </p>
-        )}
-      </div>
-    </div>
-  );
-}
-
-export default function Requisitions() {
+export default function Requisitions({ production = false }) {
   const toast = useToast();
   const [requisitions, setRequisitions] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -172,11 +113,14 @@ export default function Requisitions() {
   const [selected, setSelected] = useState(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState(null);
-  const [prompt, setPrompt] = useState(null); // {action, req}
+  const [prompt, setPrompt] = useState(null); // requisition awaiting approval
   const [pdfAction, setPdfAction] = useState(null); // download | print | share
 
-  const section =
-    sessionStorage.getItem(LAST_STORE_SECTION_KEY) ?? "COUNTER";
+  // Production requisitions draw on shelf (raw-material) items; the store
+  // page follows the last-used store section.
+  const section = production
+    ? "SHELF"
+    : sessionStorage.getItem(LAST_STORE_SECTION_KEY) ?? "COUNTER";
 
   const nav = [
     {
@@ -275,7 +219,7 @@ export default function Requisitions() {
             All requisitions
           </Button>
           <div className="ml-auto flex flex-wrap items-center gap-2">
-            {req.status === "PENDING" && (
+            {(req.status === "PENDING" || req.status === "DRAFT") && (
               <Button
                 variant="secondary"
                 size="sm"
@@ -316,21 +260,9 @@ export default function Requisitions() {
               Print
             </Button>
             {req.status === "PENDING" && (
-              <Button
-                size="sm"
-                onClick={() => setPrompt({ action: "approve", req })}
-              >
+              <Button size="sm" onClick={() => setPrompt(req)}>
                 <BadgeCheck className="h-3.5 w-3.5" />
                 Approve
-              </Button>
-            )}
-            {req.status === "APPROVED" && (
-              <Button
-                size="sm"
-                onClick={() => setPrompt({ action: "issue", req })}
-              >
-                <PackageCheck className="h-3.5 w-3.5" />
-                Issue
               </Button>
             )}
           </div>
@@ -492,11 +424,11 @@ export default function Requisitions() {
                   tone="indigo"
                   tilt="-rotate-[0.8deg]"
                 />
-                <ComboSigBlock
-                  approver={req.approved_by_name}
-                  approvedAt={req.approved_at}
-                  issuer={req.issued_by_name}
-                  issuedAt={req.issued_at}
+                <SigBlock
+                  label="Approved by"
+                  name={req.approved_by_name}
+                  at={req.approved_at}
+                  tone="emerald"
                   tilt="rotate-[0.6deg]"
                 />
               </div>
@@ -513,7 +445,7 @@ export default function Requisitions() {
     <div className="mx-auto max-w-4xl">
       <PageHero
         icon={ClipboardList}
-        title="Requisitions"
+        title={production ? "Production Requisition" : "Requisitions"}
         sub="Signed item requests — click a requisition to view, edit, share, download or print it."
       />
 
@@ -643,9 +575,17 @@ export default function Requisitions() {
           setModalOpen(false);
           if (editing) {
             patchLocal(saved);
-            toast.success(`${reqNo(saved.id)} updated successfully.`);
+            toast.success(
+              saved.status === "DRAFT"
+                ? `${reqNo(saved.id)} saved as draft.`
+                : `${reqNo(saved.id)} updated successfully.`
+            );
           } else {
-            toast.success("Requisition submitted and signed successfully.");
+            toast.success(
+              saved.status === "DRAFT"
+                ? `${reqNo(saved.id)} saved as draft — submit it when ready.`
+                : "Requisition submitted and signed successfully."
+            );
             await load();
           }
           setEditing(null);
@@ -653,29 +593,15 @@ export default function Requisitions() {
       />
       <CodePromptModal
         open={!!prompt}
-        title={
-          prompt?.action === "approve"
-            ? `Approve ${reqNo(prompt?.req.id)}`
-            : `Issue ${reqNo(prompt?.req.id)}`
-        }
-        hint={
-          prompt?.action === "approve"
-            ? "Enter your 6-digit code to sign the approval. The approver must be different from the requester."
-            : "Enter your 6-digit code to sign the issuance."
-        }
-        endpoint={
-          prompt
-            ? `/requisitions/${prompt.req.id}/${prompt.action}/`
-            : "/"
-        }
+        title={`Approve ${reqNo(prompt?.id)}`}
+        hint="Enter your 6-digit code to sign the approval. The approver must be different from the requester."
+        endpoint={prompt ? `/requisitions/${prompt.id}/approve/` : "/"}
         onClose={() => setPrompt(null)}
         onDone={(updated) => {
           setPrompt(null);
           patchLocal(updated);
           toast.success(
-            prompt.action === "approve"
-              ? `${reqNo(updated.id)} approved by ${updated.approved_by_name}.`
-              : `${reqNo(updated.id)} issued by ${updated.issued_by_name}.`
+            `${reqNo(updated.id)} approved by ${updated.approved_by_name}.`
           );
         }}
       />

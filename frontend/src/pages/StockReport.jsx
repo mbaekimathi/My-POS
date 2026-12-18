@@ -3,17 +3,20 @@ import {
   Ban,
   ChartColumn,
   CircleOff,
+  Eye,
   Package,
   PackageCheck,
   Wallet,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import DashboardLayout from "../components/DashboardLayout";
 import DateFilter from "../components/DateFilter";
 import { useDateRange, withRange } from "../lib/dateRange";
 import PageHero from "../components/PageHero";
 import { Badge, Card, ErrorState, Spinner, StatCard } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
+import { useStockFeed } from "../context/StockFeedContext";
 import { useToast } from "../context/ToastContext";
 import { api, roleBase } from "../lib/api";
 import { LAST_STORE_SECTION_KEY, reportNav } from "../lib/storeNav";
@@ -40,6 +43,27 @@ const MOVEMENT_COLUMNS = [
   { key: "closing", label: "Closing Balance" },
 ];
 
+// Shelf items only move through purchases (stock-in), issues (trade
+// out, stock out, transfers) and returns — so the shelf report boils
+// the ledger down to those four buckets between opening and closing.
+const SHELF_COLUMNS = [
+  { key: "opening", label: "Opening" },
+  { key: "stocked_in", label: "Purchase" },
+  {
+    key: "issued",
+    label: "Trade Out (Issue)",
+    get: (i) =>
+      Number(i.traded_out ?? 0) +
+      Number(i.stocked_out ?? 0) +
+      Number(i.transferred_out ?? 0),
+  },
+  { key: "traded_in", label: "Trade In (Return)" },
+  { key: "closing", label: "Closing" },
+];
+
+const colValue = (col, item) =>
+  col.get ? col.get(item) : Number(item[col.key] ?? 0);
+
 function stockStatus(item) {
   const q = Number(item.closing ?? 0);
   const level = item.low_stock_alert
@@ -53,6 +77,7 @@ function stockStatus(item) {
 export default function StockReport({ section = "COUNTER" }) {
   const { user } = useAuth();
   const toast = useToast();
+  const navigate = useNavigate();
   const base = roleBase(user);
   const sectionName = section === "SHELF" ? "Shelf" : "Counter";
   const nav = reportNav(base);
@@ -61,28 +86,37 @@ export default function StockReport({ section = "COUNTER" }) {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const qs = withRange(range).toString();
-      setItems(await api(`/stock-report/${qs ? `?${qs}` : ""}`));
-      setLoadError(null);
-    } catch (err) {
-      setLoadError(err.message);
-      toast.error(err.message);
-    } finally {
-      setLoading(false);
-    }
-  }, [range, toast]);
+  const load = useCallback(
+    async ({ silent = false } = {}) => {
+      if (!silent) setLoading(true);
+      try {
+        const qs = withRange(range).toString();
+        setItems(await api(`/stock-report/${qs ? `?${qs}` : ""}`));
+        setLoadError(null);
+      } catch (err) {
+        setLoadError(err.message);
+        if (!silent) toast.error(err.message);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [range, toast]
+  );
 
   useEffect(() => {
     load();
   }, [load]);
 
+  const feed = useStockFeed();
+  useEffect(() => {
+    if (feed?.version != null) load({ silent: true });
+  }, [feed?.version, load]);
+
   useEffect(() => {
     sessionStorage.setItem(LAST_STORE_SECTION_KEY, section);
   }, [section]);
 
+  const columns = section === "SHELF" ? SHELF_COLUMNS : MOVEMENT_COLUMNS;
   const visible = items.filter((i) => i.section === section);
   const inStock = visible.filter((i) => stockStatus(i) === "IN STOCK");
   const lowStock = visible.filter((i) => stockStatus(i) === "LOW STOCK");
@@ -97,10 +131,14 @@ export default function StockReport({ section = "COUNTER" }) {
     0
   );
 
-  const totals = MOVEMENT_COLUMNS.reduce((acc, col) => {
-    acc[col.key] = visible.reduce((s, i) => s + Number(i[col.key] ?? 0), 0);
+  const totals = columns.reduce((acc, col) => {
+    acc[col.key] = visible.reduce((s, i) => s + colValue(col, i), 0);
     return acc;
   }, {});
+  const totalPayable = visible.reduce(
+    (s, i) => s + Number(i.supplier_payable ?? 0),
+    0
+  );
 
   return (
     <DashboardLayout nav={nav} title={`${sectionName}-Stock Report`}>
@@ -108,7 +146,11 @@ export default function StockReport({ section = "COUNTER" }) {
         <PageHero
           icon={ChartColumn}
           title={`${sectionName}-Stock Report`}
-          sub={`Opening, movement and closing balances for ${sectionName.toLowerCase()} items.`}
+          sub={
+            section === "SHELF"
+              ? "Opening, purchases, issues, returns and closing balances for shelf items."
+              : "Opening, movement and closing balances for counter items."
+          }
         />
 
         <DateFilter onChange={onRange} className="mb-6" />
@@ -174,22 +216,34 @@ export default function StockReport({ section = "COUNTER" }) {
                 </p>
               ) : (
                 <div className="overflow-x-auto scroll-slim">
-                  <table className="w-full min-w-[76rem] text-left text-sm">
+                  <table
+                    className={`w-full text-left text-sm ${
+                      section === "SHELF"
+                        ? "min-w-[56rem]"
+                        : "min-w-[76rem]"
+                    }`}
+                  >
                     <thead>
                       <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
                         <th className="px-5 py-3.5 font-semibold">Item</th>
-                        {MOVEMENT_COLUMNS.map((col, i) => (
+                        {columns.map((col, i) => (
                           <th
                             key={col.key}
                             className={`py-3.5 text-right font-semibold ${
-                              i === MOVEMENT_COLUMNS.length - 1
-                                ? "px-5"
-                                : "px-3"
+                              i === columns.length - 1 ? "px-5" : "px-3"
                             }`}
                           >
                             {col.label}
                           </th>
                         ))}
+                        {section === "SHELF" && (
+                          <th
+                            className="px-5 py-3.5 text-right font-semibold"
+                            title="FIFO cost of issued stock drawn from unpaid supplier deliveries"
+                          >
+                            Supplier Payable
+                          </th>
+                        )}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-white/5">
@@ -217,36 +271,61 @@ export default function StockReport({ section = "COUNTER" }) {
                               {item.section} · {item.unit_of_measure}
                             </p>
                           </td>
-                          {MOVEMENT_COLUMNS.map((col, i) => (
+                          {columns.map((col, i) => (
                             <td
                               key={col.key}
                               className={`py-3 text-right tabular-nums ${
-                                i === MOVEMENT_COLUMNS.length - 1
+                                i === columns.length - 1
                                   ? "px-5 font-display font-bold"
                                   : "px-3"
                               }`}
                             >
-                              {fmtNum(item[col.key])}
+                              {fmtNum(colValue(col, item))}
                             </td>
                           ))}
+                          {section === "SHELF" && (
+                            <td className="px-5 py-3 text-right">
+                              <div className="flex items-center justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    navigate(
+                                      `${base}/store-management/shelf-suppliers?item=${item.id}&name=${encodeURIComponent(item.name)}`
+                                    )
+                                  }
+                                  title="View supplier payables"
+                                  aria-label={`View supplier payables for ${item.name}`}
+                                  className="rounded-md p-1 text-slate-400 transition-colors hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-indigo-500/10 dark:hover:text-indigo-400"
+                                >
+                                  <Eye className="h-4 w-4" />
+                                </button>
+                                <span className="font-display font-bold tabular-nums">
+                                  {fmtMoney(item.supplier_payable ?? 0)}
+                                </span>
+                              </div>
+                            </td>
+                          )}
                         </tr>
                       ))}
                     </tbody>
                     <tfoot>
                       <tr className="border-t border-slate-200/80 bg-slate-50/60 font-semibold dark:border-white/5 dark:bg-white/[0.02]">
                         <td className="px-5 py-3.5">Total</td>
-                        {MOVEMENT_COLUMNS.map((col, i) => (
+                        {columns.map((col, i) => (
                           <td
                             key={col.key}
                             className={`py-3.5 text-right tabular-nums ${
-                              i === MOVEMENT_COLUMNS.length - 1
-                                ? "px-5"
-                                : "px-3"
+                              i === columns.length - 1 ? "px-5" : "px-3"
                             }`}
                           >
                             {fmtNum(totals[col.key])}
                           </td>
                         ))}
+                        {section === "SHELF" && (
+                          <td className="px-5 py-3.5 text-right font-display font-bold tabular-nums">
+                            {fmtMoney(totalPayable)}
+                          </td>
+                        )}
                       </tr>
                     </tfoot>
                   </table>

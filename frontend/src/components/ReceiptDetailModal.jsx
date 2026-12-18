@@ -10,14 +10,16 @@ import {
   ReceiptText,
   Smartphone,
   Split,
+  Vault,
   Wallet,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
+import { Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
-import { api } from "../lib/api";
+import { api, roleBase } from "../lib/api";
 import {
   paymentDetailText,
   payThroughLines,
@@ -353,6 +355,37 @@ export default function ReceiptDetailModal({ saleId, onClose, onChanged }) {
                   <h3 className="font-display text-sm font-semibold">
                     Confirm payment
                   </h3>
+                  {sale.till_open === false ? (
+                    <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50/60 px-4 py-3 dark:border-amber-500/20 dark:bg-amber-500/5">
+                      <div className="flex items-start gap-2.5">
+                        <Vault className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-amber-700 dark:text-amber-300">
+                            Till closed
+                          </p>
+                          <p className="mt-0.5 text-xs text-amber-700/90 dark:text-amber-300/80">
+                            The till for this branch is closed — open it
+                            before recording a payment.
+                          </p>
+                          <div className="mt-2.5 flex items-center gap-2">
+                            <Link to={`${roleBase(me)}/accounts/till`}>
+                              <Button variant="secondary" size="sm">
+                                <Vault className="h-3.5 w-3.5" />
+                                Open the till
+                              </Button>
+                            </Link>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={load}
+                            >
+                              Recheck
+                            </Button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
                   <form onSubmit={submit} className="mt-3 space-y-3">
                     <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
                       {modes.map(({ key, label, icon: Icon }) => (
@@ -499,6 +532,7 @@ export default function ReceiptDetailModal({ saleId, onClose, onChanged }) {
                       Record payment
                     </Button>
                   </form>
+                  )}
                 </Card>
               )}
 

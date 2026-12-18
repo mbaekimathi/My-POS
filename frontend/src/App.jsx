@@ -66,6 +66,7 @@ const ProductionDetail = lazy(() => import("./pages/ProductionDetail"));
 const ProductionManagement = lazy(() => import("./pages/ProductionManagement"));
 const ProductionReport = lazy(() => import("./pages/ProductionReport"));
 const ProductionRequests = lazy(() => import("./pages/ProductionRequests"));
+const ProductionReturns = lazy(() => import("./pages/ProductionReturns"));
 const ProductionStockIn = lazy(() => import("./pages/ProductionStockIn"));
 const ProductionSettings = lazy(() => import("./pages/ProductionSettings"));
 const Profile = lazy(() => import("./pages/Profile"));
@@ -79,6 +80,7 @@ const StockSettings = lazy(() => import("./pages/StockSettings"));
 const StockTake = lazy(() => import("./pages/StockTake"));
 const StoreManagement = lazy(() => import("./pages/StoreManagement"));
 const StoreRequests = lazy(() => import("./pages/StoreRequests"));
+const StoreReturns = lazy(() => import("./pages/StoreReturns"));
 const Suppliers = lazy(() => import("./pages/Suppliers"));
 const VerifyReceipt = lazy(() => import("./pages/VerifyReceipt"));
 
@@ -200,6 +202,10 @@ export default function App() {
         <Route
           path="store-management/requests"
           element={<StoreRequests />}
+        />
+        <Route
+          path="store-management/returns"
+          element={<StoreReturns />}
         />
         <Route
           path="store-management/stock"
@@ -329,6 +335,14 @@ export default function App() {
         <Route
           path="production-management/requests"
           element={<ProductionRequests />}
+        />
+        <Route
+          path="production-management/returns"
+          element={<ProductionReturns />}
+        />
+        <Route
+          path="production-management/requisitions"
+          element={<Requisitions production />}
         />
         <Route
           path="production-management/product-stock-in"

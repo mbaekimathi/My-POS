@@ -1436,8 +1436,15 @@ class ReceiptDetailView(APIView):
         except Sale.DoesNotExist:
             raise Http404
 
+    def _data(self, sale):
+        data = SaleSerializer(sale).data
+        data["till_open"] = TillSession.objects.filter(
+            is_open=True, branch_id=sale.branch_id
+        ).exists()
+        return data
+
     def get(self, request, pk):
-        return Response(SaleSerializer(self.get_sale(pk)).data)
+        return Response(self._data(self.get_sale(pk)))
 
     def post(self, request, pk):
         sale = self.get_sale(pk)
@@ -1447,7 +1454,7 @@ class ReceiptDetailView(APIView):
         serializer.is_valid(raise_exception=True)
         retry_on_db_lock(serializer.save)
         return Response(
-            SaleSerializer(self.get_sale(pk)).data,
+            self._data(self.get_sale(pk)),
             status=status.HTTP_201_CREATED,
         )
 
@@ -1557,6 +1564,16 @@ class ReceiptScanConfirmView(APIView):
             raise Http404
         already = sale.is_confirmed
         if not already:
+            if not TillSession.objects.filter(
+                is_open=True, branch_id=sale.branch_id
+            ).exists():
+                return Response(
+                    {
+                        "detail": "The till for this branch is closed — "
+                        "open it before confirming receipts."
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
             sale.confirmed_at = timezone.now()
             sale.confirmed_by = request.user
             sale.save(update_fields=["confirmed_at", "confirmed_by"])
@@ -2330,7 +2347,11 @@ def _session_flow(session, end=None, start=None, rows_only=False):
     # net movement inside the window. Stock is global (movements carry
     # no branch), matching the production report.
     item_ids = list(tally)
-    in_kinds = [StockMovement.Kind.STOCK_IN, StockMovement.Kind.PRODUCED]
+    in_kinds = [
+        StockMovement.Kind.STOCK_IN,
+        StockMovement.Kind.TRADE_IN,
+        StockMovement.Kind.PRODUCED,
+    ]
     out_kinds = [
         StockMovement.Kind.STOCK_OUT,
         StockMovement.Kind.TRADE_OUT,
@@ -5466,6 +5487,11 @@ class KraComplianceView(APIView):
                         "Trade-outs",
                         None,
                         moves_by_kind.get("TRADE_OUT", 0),
+                    ),
+                    line(
+                        "Trade-ins",
+                        None,
+                        moves_by_kind.get("TRADE_IN", 0),
                     ),
                 ],
                 "columns": [

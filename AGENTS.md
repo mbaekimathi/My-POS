@@ -657,6 +657,74 @@ whose `to` ends with `/store-management` or `/store-management/requests`
 when the context's pending id-set changes and calls `ctx.refresh()` after
 approve/reject.
 
+### Store returns (production → store)
+
+`StoreReturn` + `StoreReturnLine` in `inventory/models.py` — the mirror of
+`StoreRequest`: production sends stock back. `GET|POST /api/store-returns/`
+(same access + `?status=` filter as store-requests),
+`POST /api/store-returns/<id>/receive/` and `.../reject/`. Receiving adds
+`stock_qty` back (no availability check — the goods physically arrived)
+and logs a `TRADE_IN` `StockMovement` with `trade_reason=PRODUCTION`,
+reason `STORE RETURN RTN-####` — a system reason prefix, so the row is
+`is_system` and locked from editing. Statuses are PENDING / RECEIVED /
+REJECTED; only serial-tracked items can't be returned (suspended items
+can). `TRADE_IN` counts as "Traded In" in `stock_report_rows`, shrinks
+the unaccounted-trade pool in `ProductionUsageView` (`returned` field,
+netted into `suggested`), and shows as "RETURNED" in the production
+activity feeds (where it also nets the "used" figure).
+Frontend: `/{role}/production-management/returns` (`ProductionReturns`,
+send form + history, link in `productionNav`) and
+`/{role}/store-management/returns` (`StoreReturns`, receive/reject +
+decisions, link in `storeNav`). `StoreRequestsContext` polls
+`/store-returns/?status=PENDING` alongside requests — same chime/toast/
+popup (`returns` prop on `StoreRequestPopup`, per-group review buttons),
+and `NavEntries` badges the returns link with the pending-returns count.
+`StoreRequestItemsModal` is reused with `refNo`/`byLabel`/`byName`/
+`highlightOver` props.
+
+### Requisitions
+
+`Requisition` + `RequisitionLine` (`inventory/models.py`) are signed item
+requests from a department, created from the New Requisition popup
+(`components/RequisitionModal.jsx`, opened from the `Requisitions.jsx`
+sidebar). The same page serves both `/store-management/requisitions`
+(section = last-used store section) and
+`/production-management/requisitions` (`<Requisitions production />` —
+section forced to SHELF, since production requisitions draw on
+raw-material items; page title becomes "Production Requisition").
+
+Statuses: DRAFT → PENDING → APPROVED (REJECTED exists
+in choices; approval is the final authorised state — an approved
+requisition is authorised to be issued, so there is no separate
+ISSUED step. Migration `0025` folded old ISSUED rows into APPROVED
+and dropped `issued_by`/`issued_at`). The popup footer has three actions: **Clear requisition**
+(wipes the form + the local draft), **Save draft** (POST/PATCH with
+`status:"DRAFT"` — needs lines + the 6-digit code only; department and
+supply date stay optional until submit) and **Submit requisition**
+(`status:"PENDING"` — full validation: department, supply date, code).
+`status` is a writable serializer field restricted to DRAFT/PENDING —
+`validate_status` blocks PENDING→DRAFT, and `validate()` requires a
+department for anything submitted. PATCH (`RequisitionDetailView`)
+accepts DRAFT and PENDING requisitions, so a draft can be edited then
+submitted (DRAFT→PENDING). Drafts are excluded from the requisitions
+report PDF and the stock report's "requested" totals, and can't be
+approved (approve still requires PENDING).
+
+The popup opens EMPTY — low-stock items are only added when the user
+clicks the **Prefill low stock (n)** button in the Requisition items
+header (`prefillLowStock` — out-of-stock first, alphabetical within,
+suggested qty = low-stock level − on-hand, min 1; only items not already
+in the lines are added). Restored/edited lines have their stock figures
+re-fetched on open.
+
+Unsaved form state survives the popup closing: for a NEW requisition the
+modal persists `{lines, department, supplyDate, signCode, notes}` to
+`localStorage` as `ma_req_draft_<section>` on every change — closing via
+X/Escape/backdrop loses nothing, and reopening restores it. The key is
+only removed on a successful save/submit, via Clear requisition, or when
+the form is fully emptied. Editing an existing requisition never touches
+the draft key.
+
 ### Product stock in (production → counter)
 
 Two endpoints feed produced portions into counter stock, and both wrap
@@ -733,6 +801,29 @@ run line is recorded as a `ProductionBatch` (see Product stock in) —
 these pages send no `produces`, so they keep the all-links behaviour
 and record full utilisation per link.
 
+### Production report
+
+`/{role}/production-management/report` (`ProductionReport.jsx`) has
+two top-level tabs. **General** is the flat per-item report — a shelf
+table (opening/traded in/usage/portions sold/variation/closing) and a
+counter table (opening/traded in/produced/usage/sold/variation/closing)
+from `GET /api/production-report/`, with per-table totals; shelf rows
+still tap through to the drill-down. **Shelf items** is the two-level
+drill-down: level 1 lists shelf items (traded in /
+used / portions sold via links / batch count) plus a "Stock-ins with no
+source" card for source-less batches; tapping a row opens level 2 — a
+single **produced vs sold** table per linked counter item: Used
+(shelf units = day's produced ÷ yield, shown with the shelf item's
+name), opening, produced, available (opening + traded in + produced),
+sold, closing, totals row, and a "{name} LEFT (WITHOUT PRODUCTION)"
+footer = item `usage` in window − Σ linked items' produced ÷ yield.
+Batch rows come from `GET /api/production-batches/[?from=&to=]`
+(`ProductionBatchListView`) — the `ProductionBatchSerializer` fields
+plus a nested `produced` array of the batch's PRODUCED movements
+`[{item, item_name, unit_of_measure, qty}]`; per-item sold figures are
+joined from `/production-report/` by item id (sold can exceed produced
+since stocked portions are fungible).
+
 ### Stock movements
 
 `track_stock` on `StoreItem` is an enforcement toggle, not a counting
@@ -791,6 +882,70 @@ line only when the sale actually deducted it (matched by the `POS
 back + `STOCK_IN` movement `CANCELLED
 <receipt>`) and any amount already paid counts as a return in the day's
 money flow. Pending receipts deduct nothing when cancelled.
+
+Suspended items (`StoreItem.is_suspended`) only appear on the two
+item-management pages: `GET /api/items/` filters them out by default —
+`StoreItemListCreateView` only returns them with `?include_suspended=1`,
+which `ItemManagement.jsx` passes (`staff_items_cache_key` takes the
+flag, so both variants cache separately). Every other consumer — the
+store-management overview, stock in/out/trade/take pickers,
+requisitions, store/production requests, production settings/detail —
+sees active items only. The same rule is applied inside the per-item
+reports (`stock_report_rows`, `ProductionReportView`) and
+`/api/production-links/` (links touching a suspended item are hidden,
+and `ProductionRunView` ignores them when resolving `produces` — a run
+produces into the remaining active links instead of erroring on an item
+the user can no longer see). Transaction ledgers keep suspended item
+names: stock movements, receipts, requisitions, store requests, stock
+takes, supplier history and sales/item analytics are records of what
+happened, not item listings. The items-report PDF
+(`ItemsReportPdfView`) is the printout of the item-management page, so
+it keeps suspended rows marked SUSPENDED.
+
+`fifo_issued_costs(start, end)` (`inventory/views.py`) replays every
+item's movement ledger and prices outflows FIFO: STOCK_IN / TRADE_IN /
+PRODUCED stack cost layers (buying price — unpriced rows fall back to
+`last_buying_price` — plus supplier and paid flag) and STOCK_OUT /
+TRADE_OUT / TRANSFER drain the oldest layers first. It returns
+`{item_id: {value, payable, suppliers, allocations}}` — `value` is the
+FIFO cost of units issued inside the window; `payable`/`suppliers` keep
+only the share drawn from supplier deliveries on credit (`paid` false —
+same "owed" convention as the suppliers report PDF, so payable ⊆
+balance) and `allocations` breaks that payable down per delivery
+(`{movement_id: [qty, cost]}`).
+`stock_report_rows` adds `issued_value` + `supplier_payable` per item;
+the SHELF report (`StockReport.jsx`) shows `supplier_payable` as a last
+"Supplier Payable" column whose eye icon deep-links to
+`{base}/store-management/shelf-suppliers?item=<id>&name=<name>` (the
+`?item=` param auto-opens that item's supplier-account view).
+`GET /api/supplier-payables/` (`SupplierPayablesView`,
+`SectionAccess("store", "accounts")`, `?from=&to=&section=`) aggregates
+it per supplier: `{suppliers: {id: {payable, balance, unpaid}},
+items: {id: {balance, suppliers: {id: amt}}}, allocations: {movement_id:
+{qty, cost}}}` — `balance`/`unpaid` are the unsettled-delivery totals
+(Sum qty×buying_price over `paid=False` STOCK_INs); `allocations` is the
+per-delivery share of the payable (issued units drawn from each unpaid
+delivery + their FIFO cost). `Suppliers.jsx` renders both figures
+("Balance" + "To pay — issued") on the supplier and item lists and
+inside both account detail views, and `DeliveryLines` adds per-row
+"Issued" + "To pay" columns from `allocations` so each unpaid delivery
+shows what the supplier should be paid for its issued units.
+
+### Live stock updates
+
+`GET /api/stock-version/` (`StockVersionView`, `IsAuthenticated`) returns
+`{version}` = `latest_movement_id-count-max(edited_at)` — a cheap marker
+that bumps on any stock submission, sale, cancellation, movement edit or
+pay-mark. `context/StockFeedContext.jsx` (mounted in `main.jsx`) polls it
+every 10s while a staff user is logged in (skips hidden tabs, refreshes on
+visibilitychange); first poll is the baseline. `useStockFeed()` gives
+`{version, refresh}` — pages watch `version` and call their loader with
+`{silent:true}` (no spinner/toast on background refetch); after a local
+submission they also call `feed.refresh()` to re-baseline. Wired into
+Stock, StoreManagement, ItemManagement, ProductionManagement,
+ProductionDetail, ProductionStockIn, ProductionReport, StockReport,
+StockTake, and StockMovementReport (bumps `PdfReport`'s `refreshKey`).
+BranchDashboard is excluded — it already polls `/branches/<id>/items/`.
 
 ### Stock settings (per-section)
 
@@ -872,21 +1027,25 @@ theme)`; the daily report builds its own `section()` helper over
 recorded this day: …" line instead of heading + note.
 
 The signed requisition (`build_requisition_pdf`, indigo "RQ") layers
-more doc furniture on top. The items table carries an IN STOCK column
-(`_stock_cell` — green "AVAILABLE" when stock covers the qty, rose
-"SHORT n" when it doesn't, "—" for custom/untracked lines), and totals
-live in a right-aligned summary card (lines / total units / lines
-short / GRAND TOTAL on theme.deep). A rose STOCK SHORTFALL callout
+more doc furniture on top. The items table leads with a title row
+("Requested items · N lines" + grand total right) and a two-level
+grouped header — ITEM / STOCK POSITION / COSTING band (theme.deep)
+over light per-column labels — repeated on every page. Columns run
+CURRENT STOCK (`_stock_cell` — green "AVAILABLE" when stock covers
+the qty, rose "SHORT n" when it doesn't, "—" for custom/untracked
+lines) then REQUESTED, so stock on hand reads before the ask;
+under-stocked rows get a rose tint + left accent bar. Totals live in
+a full-width summary strip (lines / total units / lines short /
+ESTIMATED VALUE on theme.deep). A rose STOCK SHORTFALL callout
 lists each under-stocked line when any exist. The canvas stamps a
 round tilted status seal (`_draw_status_stamp` — double ring, company
 name + status + date, STATUS_COLORS ink) top-right of page 1, and
 draws the signature area as a rounded zebra card
-holding two rubber-stamp marks (`stamp()`/`combo_stamp()` —
+holding two rubber-stamp marks (`stamp()` —
 double-bordered, tinted-ink, slightly rotated): REQUESTED BY in indigo
-and a single wider APPROVED / ISSUED BY in emerald split into
-APPROVED | ISSUED halves (no login codes anywhere; pending slots are
-dashed "PENDING SIGNATURE" outlines; the web `SigBlock`/`ComboSigBlock`
-mirror them via `border-double` + `STAMP_TONES`). `RequisitionLineSerializer` exposes `in_stock`
+and APPROVED BY in emerald (no login codes anywhere; pending slots are
+dashed "PENDING SIGNATURE" outlines; the web `SigBlock`
+mirrors them via `border-double` + `STAMP_TONES`). `RequisitionLineSerializer` exposes `in_stock`
 (`item.stock_qty`) — the Requisitions detail table + the modal's line
 rows show it (rose when qty > stock); custom/non-tracked items get
 "—" / nothing.

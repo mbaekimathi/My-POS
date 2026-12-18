@@ -14,6 +14,7 @@ import { iso, useDateRange, withRange } from "../lib/dateRange";
 import PageHero from "../components/PageHero";
 import { Badge, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
+import { useStockFeed } from "../context/StockFeedContext";
 import { useToast } from "../context/ToastContext";
 import { api, roleBase } from "../lib/api";
 import { productionNav } from "../lib/storeNav";
@@ -25,6 +26,14 @@ const TABS = [
   { key: "COUNTER", label: "Counter Items", icon: ShoppingBasket },
   { key: "SHELF", label: "Shelf Items", icon: Boxes },
 ];
+
+const MOVE_META = {
+  PRODUCED: { label: "PRODUCED", tone: "emerald" },
+  TRADE_IN: { label: "RETURNED", tone: "sky" },
+  TRADE_OUT: { label: "USED", tone: "amber" },
+};
+
+const moveMeta = (m) => MOVE_META[m.kind] ?? MOVE_META.TRADE_OUT;
 
 const fieldCls =
   "w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 shadow-sm transition-all placeholder:text-slate-400 hover:border-slate-300 focus:outline-none focus:ring-4 focus:border-amber-500 focus:ring-amber-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:placeholder:text-slate-500 dark:hover:border-white/20 dark:focus:border-amber-400";
@@ -49,52 +58,70 @@ export default function ProductionManagement() {
   const today = iso(new Date());
   const { range, onRange } = useDateRange({ from: today, to: today });
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const qs = withRange(range).toString();
-      const [itemData, linkData, traded, produced, sales] =
-        await Promise.all([
-          api("/items/"),
-          api("/production-links/"),
-          api(
-            `/stock-movements/?kind=TRADE_OUT&trade_reason=PRODUCTION${
-              qs ? `&${qs}` : ""
-            }`
-          ),
-          api(`/stock-movements/?kind=PRODUCED${qs ? `&${qs}` : ""}`),
-          api(`/branches/sales-summary/${qs ? `?${qs}` : ""}`),
-        ]);
-      setItems(itemData);
-      setLinks(linkData);
-      setMoves(
-        [...traded, ...produced]
-          .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
-          .slice(0, 100)
-      );
-      const sumByItem = (list) => {
-        const m = {};
-        for (const mv of list) {
-          m[mv.item] = (m[mv.item] ?? 0) + Number(mv.qty);
+  const load = useCallback(
+    async ({ silent = false } = {}) => {
+      if (!silent) setLoading(true);
+      try {
+        const qs = withRange(range).toString();
+        const [itemData, linkData, traded, returned, produced, sales] =
+          await Promise.all([
+            api("/items/"),
+            api("/production-links/"),
+            api(
+              `/stock-movements/?kind=TRADE_OUT&trade_reason=PRODUCTION${
+                qs ? `&${qs}` : ""
+              }`
+            ),
+            api(
+              `/stock-movements/?kind=TRADE_IN&trade_reason=PRODUCTION${
+                qs ? `&${qs}` : ""
+              }`
+            ),
+            api(`/stock-movements/?kind=PRODUCED${qs ? `&${qs}` : ""}`),
+            api(`/branches/sales-summary/${qs ? `?${qs}` : ""}`),
+          ]);
+        setItems(itemData);
+        setLinks(linkData);
+        setMoves(
+          [...traded, ...returned, ...produced]
+            .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
+            .slice(0, 100)
+        );
+        const sumByItem = (list) => {
+          const m = {};
+          for (const mv of list) {
+            m[mv.item] = (m[mv.item] ?? 0) + Number(mv.qty);
+          }
+          return m;
+        };
+        // "Used" is the stock production still holds — returns shrink it.
+        const used = sumByItem(traded);
+        for (const [k, v] of Object.entries(sumByItem(returned))) {
+          used[k] = (used[k] ?? 0) - v;
         }
-        return m;
-      };
-      setMoveSums({ used: sumByItem(traded), produced: sumByItem(produced) });
-      setSoldMap(
-        Object.fromEntries(sales.map((r) => [r.item, Number(r.qty)]))
-      );
-      setLoadError(null);
-    } catch (err) {
-      setLoadError(err.message);
-      toast.error(err.message);
-    } finally {
-      setLoading(false);
-    }
-  }, [range, toast]);
+        setMoveSums({ used, produced: sumByItem(produced) });
+        setSoldMap(
+          Object.fromEntries(sales.map((r) => [r.item, Number(r.qty)]))
+        );
+        setLoadError(null);
+      } catch (err) {
+        setLoadError(err.message);
+        if (!silent) toast.error(err.message);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [range, toast]
+  );
 
   useEffect(() => {
     load();
   }, [load]);
+
+  const feed = useStockFeed();
+  useEffect(() => {
+    if (feed?.version != null) load({ silent: true });
+  }, [feed?.version, load]);
 
   // Per shelf item: shelf units implied by sold portions of linked counter
   // items (each sold portion consumed 1/yield shelf units).
@@ -254,7 +281,7 @@ export default function ProductionManagement() {
               </h3>
               <p className="mt-0.5 text-xs text-slate-400">
                 Each cell is the portions of the counter item produced from 1
-                unit of the shelf source.
+                unit of the shelf source. Live stock refreshes automatically.
               </p>
               <p className="mt-1 text-[11px] font-medium text-slate-400 sm:hidden">
                 Tap the arrow for the linked-item breakdown
@@ -382,6 +409,9 @@ export default function ProductionManagement() {
                     <th className="sticky left-0 top-0 z-30 min-w-40 border-b border-slate-200/80 bg-slate-50 px-3 py-3 font-semibold sm:min-w-52 sm:px-5 dark:border-white/5 dark:bg-[#0a0f1e]">
                       {isShelf ? "Shelf item" : "Counter item"}
                     </th>
+                    <th className="sticky top-0 z-20 min-w-20 border-b border-slate-200/80 bg-slate-50 px-3 py-3 text-right font-semibold dark:border-white/5 dark:bg-[#0a0f1e]">
+                      Live stock
+                    </th>
                     <th className="sticky top-0 z-20 min-w-16 border-b border-slate-200/80 bg-slate-50 px-3 py-3 text-right font-semibold dark:border-white/5 dark:bg-[#0a0f1e]">
                       {isShelf ? "Used" : "Sold"}
                     </th>
@@ -427,10 +457,23 @@ export default function ProductionManagement() {
                               {r.item.name}
                             </p>
                             <p className="truncate text-xs font-normal normal-case tracking-normal text-slate-400">
-                              {r.item.category?.name ?? "UNCATEGORIZED"} ·{" "}
-                              {`${fmtNum(r.stock)} ${r.item.unit_of_measure} in stock`}
+                              {r.item.category?.name ?? "UNCATEGORIZED"}
                             </p>
                           </Link>
+                        </td>
+                        <td className="px-3 py-3 text-right">
+                          <span
+                            className={`font-display font-bold tabular-nums ${
+                              r.stock <= 0
+                                ? "text-rose-600 dark:text-rose-400"
+                                : "text-sky-600 dark:text-sky-400"
+                            }`}
+                          >
+                            {fmtNum(r.stock)}
+                          </span>
+                          <span className="ml-1 text-[10px] font-semibold uppercase text-slate-400">
+                            {r.item.unit_of_measure}
+                          </span>
                         </td>
                         <td
                           className={`px-3 py-3 text-right font-display font-bold tabular-nums ${
@@ -483,6 +526,9 @@ export default function ProductionManagement() {
                       <p className="text-xs font-normal text-slate-400">
                         {rows.length} item{rows.length === 1 ? "" : "s"}
                       </p>
+                    </td>
+                    <td className="px-3 py-3 text-right font-display font-bold tabular-nums text-sky-600 dark:text-sky-400">
+                      {fmtNum(totals.stock)}
                     </td>
                     <td
                       className={`px-3 py-3 text-right font-display font-bold tabular-nums ${
@@ -598,7 +644,7 @@ export default function ProductionManagement() {
                     <div className="mt-2.5 grid grid-cols-3 gap-1.5">
                       {(isShelf
                         ? [
-                            ["Stock", r.stock],
+                            ["Live stock", r.stock],
                             [
                               "Used",
                               r.used,
@@ -612,7 +658,7 @@ export default function ProductionManagement() {
                             ["Linked", r.linked, "font-semibold"],
                           ]
                         : [
-                            ["Stock", r.stock],
+                            ["Live stock", r.stock],
                             [
                               "Sold",
                               r.sold,
@@ -659,7 +705,7 @@ export default function ProductionManagement() {
               <div className="mt-2 grid grid-cols-3 gap-1.5">
                 {(isShelf
                   ? [
-                      ["Stock", totals.stock],
+                      ["Live stock", totals.stock],
                       [
                         "Used",
                         totals.used,
@@ -673,7 +719,7 @@ export default function ProductionManagement() {
                       ["Linked", totals.linked, "font-semibold"],
                     ]
                   : [
-                      ["Stock", totals.stock],
+                      ["Live stock", totals.stock],
                       [
                         "Sold",
                         totals.sold,
@@ -721,7 +767,7 @@ export default function ProductionManagement() {
                       Unit
                     </th>
                     <th className="sticky top-0 z-20 border-b border-slate-200/80 bg-slate-50 px-3 py-3.5 text-right font-semibold dark:border-white/5 dark:bg-[#0a0f1e]">
-                      Stock
+                      Live stock
                     </th>
                     {isShelf ? (
                       <>
@@ -893,15 +939,13 @@ export default function ProductionManagement() {
                         <p className="truncate text-sm font-semibold">
                           {m.item_name}
                         </p>
-                        <Badge
-                          tone={m.kind === "PRODUCED" ? "emerald" : "amber"}
-                        >
-                          {m.kind === "PRODUCED" ? "PRODUCED" : "USED"}
+                        <Badge tone={moveMeta(m).tone}>
+                          {moveMeta(m).label}
                         </Badge>
                       </div>
                       <p className="truncate text-xs text-slate-400">
                         {m.section}
-                        {m.kind === "PRODUCED"
+                        {m.kind === "PRODUCED" || m.kind === "TRADE_IN"
                           ? ` · ${m.reason}`
                           : m.trade_party_name
                             ? ` · ${m.trade_party_name}`
@@ -954,10 +998,8 @@ export default function ProductionManagement() {
                         })}
                       </td>
                       <td className="px-4 py-3.5">
-                        <Badge
-                          tone={m.kind === "PRODUCED" ? "emerald" : "amber"}
-                        >
-                          {m.kind === "PRODUCED" ? "PRODUCED" : "USED"}
+                        <Badge tone={moveMeta(m).tone}>
+                          {moveMeta(m).label}
                         </Badge>
                       </td>
                       <td className="px-4 py-3.5">
@@ -973,7 +1015,7 @@ export default function ProductionManagement() {
                         </span>
                       </td>
                       <td className="px-4 py-3.5 text-slate-500 dark:text-slate-400">
-                        {m.kind === "PRODUCED" ? (
+                        {m.kind === "PRODUCED" || m.kind === "TRADE_IN" ? (
                           <span className="text-xs">{m.reason}</span>
                         ) : m.trade_party_name ? (
                           <p className="truncate text-xs font-medium">

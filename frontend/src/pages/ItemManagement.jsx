@@ -2,7 +2,6 @@ import {
   BellRing,
   CirclePause,
   CirclePlay,
-  ClipboardPlus,
   FileDown,
   Layers,
   Package,
@@ -21,10 +20,10 @@ import ComboFormModal from "../components/ComboFormModal";
 import DashboardLayout from "../components/DashboardLayout";
 import ItemFormModal from "../components/ItemFormModal";
 import PageHero from "../components/PageHero";
-import RequisitionModal from "../components/RequisitionModal";
 import StockSettingsModal from "../components/StockSettingsModal";
 import { Badge, Button, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
+import { useStockFeed } from "../context/StockFeedContext";
 import { useToast } from "../context/ToastContext";
 import { api, roleBase } from "../lib/api";
 import { downloadPdf, printPdf, sharePdf } from "../lib/pdf";
@@ -65,28 +64,37 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
   const [editing, setEditing] = useState(null);
   const [comboOpen, setComboOpen] = useState(false);
   const [editingCombo, setEditingCombo] = useState(null);
-  const [reqOpen, setReqOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [codeAction, setCodeAction] = useState(null);
   const [search, setSearch] = useState("");
   const [busy, setBusy] = useState(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      setItems(await api(`/items/?section=${section}`));
-      setLoadError(null);
-    } catch (err) {
-      setLoadError(err.message);
-      toast.error(err.message);
-    } finally {
-      setLoading(false);
-    }
-  }, [section, toast]);
+  const load = useCallback(
+    async ({ silent = false } = {}) => {
+      if (!silent) setLoading(true);
+      try {
+        setItems(
+          await api(`/items/?section=${section}&include_suspended=1`)
+        );
+        setLoadError(null);
+      } catch (err) {
+        setLoadError(err.message);
+        if (!silent) toast.error(err.message);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [section, toast]
+  );
 
   useEffect(() => {
     load();
   }, [load]);
+
+  const feed = useStockFeed();
+  useEffect(() => {
+    if (feed?.version != null) load({ silent: true });
+  }, [feed?.version, load]);
 
   useEffect(() => {
     sessionStorage.setItem(LAST_STORE_SECTION_KEY, section);
@@ -271,35 +279,10 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
     </div>
   );
 
-  const nav = [
-    ...storeNav(base, section, {
-      open: settingsOpen,
-      onOpen: () => setSettingsOpen(true),
-    }),
-    ...(section === "COUNTER"
-      ? [
-          {
-            icon: Layers,
-            label: "New Combination",
-            active: comboOpen && !editingCombo,
-            onClick: openCombo,
-          },
-        ]
-      : [
-          {
-            icon: ClipboardPlus,
-            label: "New Requisition",
-            active: reqOpen,
-            onClick: () => setReqOpen(true),
-          },
-        ]),
-    {
-      icon: PackagePlus,
-      label: `Register ${itemLabel}`,
-      active: modalOpen && !editing,
-      onClick: openRegister,
-    },
-  ];
+  const nav = storeNav(base, section, {
+    open: settingsOpen,
+    onOpen: () => setSettingsOpen(true),
+  });
 
   const lowStockBadge = (item) =>
     item.low_stock_alert ? (
@@ -410,6 +393,16 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
     <DashboardLayout nav={nav} title={title}>
       <div className="mx-auto max-w-4xl">
         <PageHero icon={TitleIcon} title={title} sub={blurb}>
+          <Button size="sm" onClick={openRegister}>
+            <PackagePlus className="h-3.5 w-3.5" />
+            Register {itemLabel}
+          </Button>
+          {section === "COUNTER" && (
+            <Button variant="secondary" size="sm" onClick={openCombo}>
+              <Layers className="h-3.5 w-3.5" />
+              New Combination
+            </Button>
+          )}
           {reportActions}
         </PageHero>
 
@@ -466,8 +459,8 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
                 No items registered yet.
               </p>
               <p className="text-xs text-slate-400 dark:text-slate-500">
-                Use “Register {itemLabel}” in the sidebar to add the first item
-                in this section.
+                Use “Register {itemLabel}” above to add the first item in this
+                section.
               </p>
             </div>
           ) : visible.length === 0 ? (
@@ -715,16 +708,6 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
         open={settingsOpen}
         readOnly={!!user?.role?.startsWith("BRANCH_")}
         onClose={() => setSettingsOpen(false)}
-      />
-      <RequisitionModal
-        section={section}
-        open={reqOpen}
-        onClose={() => setReqOpen(false)}
-        onCreated={() => {
-          setReqOpen(false);
-          toast.success("Requisition submitted successfully.");
-        }}
-        onItemRegistered={load}
       />
       <CodePromptModal
         open={!!codeAction}

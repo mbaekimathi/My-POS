@@ -7,6 +7,7 @@ import {
   FileText,
   Package,
   PackageCheck,
+  PackageMinus,
   PackagePlus,
   PackageSearch,
   ReceiptText,
@@ -34,6 +35,16 @@ export function productionNav(base) {
       icon: PackageSearch,
       label: "Request from Store",
       to: `${base}/production-management/requests`,
+    },
+    {
+      icon: PackageMinus,
+      label: "Return to Store",
+      to: `${base}/production-management/returns`,
+    },
+    {
+      icon: ClipboardList,
+      label: "Production Requisition",
+      to: `${base}/production-management/requisitions`,
     },
     {
       icon: PackagePlus,
@@ -98,9 +109,27 @@ export function storeNav(base, section = "COUNTER", stockSettings = null) {
             to: `${base}/store-management/suppliers`,
           };
 
+  const stockReportLink =
+    section === "SHELF"
+      ? {
+          icon: ChartColumn,
+          label: "Shelf-Stock Report",
+          to: `${base}/store-management/shelf-stock-report`,
+        }
+      : section === "COUNTER"
+        ? {
+            icon: ChartColumn,
+            label: "Counter-Stock Report",
+            to: `${base}/store-management/counter-stock-report`,
+          }
+        : {
+            icon: ChartColumn,
+            label: "Stock Report",
+            to: `${base}/store-management/stock-report`,
+          };
+
   return [
     itemLink,
-    supplierLink,
     {
       icon: ClipboardList,
       label: "Requisitions",
@@ -112,10 +141,17 @@ export function storeNav(base, section = "COUNTER", stockSettings = null) {
       to: `${base}/store-management/requests`,
     },
     {
+      icon: PackageMinus,
+      label: "Store Returns",
+      to: `${base}/store-management/returns`,
+    },
+    {
       icon: Package,
       label: "Stock",
       to: `${base}/store-management/stock`,
     },
+    supplierLink,
+    stockReportLink,
     settingsLink,
   ];
 }

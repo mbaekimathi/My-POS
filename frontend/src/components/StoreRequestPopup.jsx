@@ -3,7 +3,7 @@ import { useEffect } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
-import { reqNo } from "../context/StoreRequestsContext";
+import { reqNo, rtnNo } from "../context/StoreRequestsContext";
 import { roleBase } from "../lib/api";
 import { Badge, Button } from "./ui";
 
@@ -18,7 +18,12 @@ const fmtDT = (v) =>
     minute: "2-digit",
   });
 
-export default function StoreRequestPopup({ open, requests, onClose }) {
+export default function StoreRequestPopup({
+  open,
+  requests,
+  returns = [],
+  onClose,
+}) {
   const { user } = useAuth();
   const navigate = useNavigate();
 
@@ -33,9 +38,54 @@ export default function StoreRequestPopup({ open, requests, onClose }) {
 
   if (!open) return null;
 
-  const review = () => {
+  const total = requests.length + returns.length;
+
+  const review = (path) => {
     onClose();
-    navigate(`${roleBase(user)}/store-management/requests`);
+    navigate(`${roleBase(user)}/store-management/${path}`);
+  };
+
+  const title =
+    requests.length > 0 && returns.length > 0
+      ? "Store requests & returns waiting"
+      : returns.length > 0
+        ? `Store return${returns.length === 1 ? "" : "s"} waiting`
+        : `Store request${requests.length === 1 ? "" : "s"} waiting`;
+
+  const sub =
+    returns.length > 0 && requests.length === 0
+      ? "Production sent items back — receive them to stock them in."
+      : requests.length > 0 && returns.length > 0
+        ? "Production is waiting for stock to be traded out and returns to be received."
+        : "Production is waiting for the store to trade these items out.";
+
+  const entry = (r, no, actor, byLabel) => {
+    const totalQty = r.lines.reduce((s, l) => s + Number(l.qty), 0);
+    const names = r.lines.map((l) => l.item_name);
+    return (
+      <li
+        key={`${no}-${r.id}`}
+        className="rounded-xl border border-slate-200/80 px-4 py-3 dark:border-white/10"
+      >
+        <div className="flex items-center gap-2">
+          <p className="font-display text-sm font-bold">{no(r.id)}</p>
+          <span className="ml-auto text-[11px] tabular-nums text-slate-400">
+            {fmtDT(r.created_at)}
+          </span>
+        </div>
+        <p className="mt-1 truncate text-xs text-slate-500 dark:text-slate-400">
+          {names.slice(0, 3).join(", ")}
+          {names.length > 3 ? ` +${names.length - 3} more` : ""} ·{" "}
+          {fmtNum(totalQty)} qty total
+        </p>
+        <p className="mt-0.5 text-[11px] text-slate-400 dark:text-slate-500">
+          {byLabel}{" "}
+          <span className="font-semibold text-slate-500 dark:text-slate-300">
+            {actor ?? "—"}
+          </span>
+        </p>
+      </li>
+    );
   };
 
   return createPortal(
@@ -52,13 +102,13 @@ export default function StoreRequestPopup({ open, requests, onClose }) {
           </span>
           <div className="min-w-0 flex-1">
             <h2 className="font-display text-lg font-bold leading-tight">
-              Store request{requests.length === 1 ? "" : "s"} waiting
+              {title}
             </h2>
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-              Production is waiting for the store to trade these items out.
+              {sub}
             </p>
           </div>
-          <Badge tone="amber">{requests.length} pending</Badge>
+          <Badge tone="amber">{total} pending</Badge>
           <button
             type="button"
             onClick={onClose}
@@ -70,45 +120,28 @@ export default function StoreRequestPopup({ open, requests, onClose }) {
         </div>
 
         <ul className="scroll-slim max-h-72 space-y-2.5 overflow-y-auto px-5 py-4">
-          {requests.map((r) => {
-            const totalQty = r.lines.reduce((s, l) => s + Number(l.qty), 0);
-            const names = r.lines.map((l) => l.item_name);
-            return (
-              <li
-                key={r.id}
-                className="rounded-xl border border-slate-200/80 px-4 py-3 dark:border-white/10"
-              >
-                <div className="flex items-center gap-2">
-                  <p className="font-display text-sm font-bold">
-                    {reqNo(r.id)}
-                  </p>
-                  <span className="ml-auto text-[11px] tabular-nums text-slate-400">
-                    {fmtDT(r.created_at)}
-                  </span>
-                </div>
-                <p className="mt-1 truncate text-xs text-slate-500 dark:text-slate-400">
-                  {names.slice(0, 3).join(", ")}
-                  {names.length > 3 ? ` +${names.length - 3} more` : ""} ·{" "}
-                  {fmtNum(totalQty)} qty total
-                </p>
-                <p className="mt-0.5 text-[11px] text-slate-400 dark:text-slate-500">
-                  requested by{" "}
-                  <span className="font-semibold text-slate-500 dark:text-slate-300">
-                    {r.requested_by_name ?? "—"}
-                  </span>
-                </p>
-              </li>
-            );
-          })}
+          {requests.map((r) =>
+            entry(r, reqNo, r.requested_by_name, "requested by")
+          )}
+          {returns.map((r) =>
+            entry(r, rtnNo, r.returned_by_name, "returned by")
+          )}
         </ul>
 
         <div className="flex items-center justify-end gap-2 border-t border-slate-200/80 bg-slate-50/60 px-5 py-3.5 dark:border-white/5 dark:bg-white/[0.02]">
           <Button variant="ghost" size="sm" onClick={onClose}>
             Later
           </Button>
-          <Button size="sm" onClick={review}>
-            Review requests
-          </Button>
+          {returns.length > 0 && (
+            <Button size="sm" onClick={() => review("returns")}>
+              Review returns
+            </Button>
+          )}
+          {requests.length > 0 && (
+            <Button size="sm" onClick={() => review("requests")}>
+              Review requests
+            </Button>
+          )}
         </div>
       </div>
     </div>,

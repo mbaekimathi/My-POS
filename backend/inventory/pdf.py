@@ -36,7 +36,6 @@ SKY = colors.HexColor("#0284c7")
 STATUS_COLORS = {
     "PENDING": AMBER,
     "APPROVED": EMERALD,
-    "ISSUED": INDIGO,
     "REJECTED": ROSE,
 }
 
@@ -204,23 +203,24 @@ def _story(req):
         ),
     ]
     story.append(_meta_strip(meta, theme))
-    story.append(Spacer(1, 5 * mm))
+    story.append(Spacer(1, 4 * mm))
 
-    # ---- Items table ----
-    headers = [
-        _head_para(h, a)
-        for h, a in zip(
-            ["#", "ITEM DESCRIPTION", "UOM", "QTY", "IN STOCK",
-             "UNIT PRICE", "AMOUNT"],
-            ["CENTER", "LEFT", "CENTER", "RIGHT", "RIGHT", "RIGHT", "RIGHT"],
-        )
-    ]
-    rows = [headers]
+    # ---- Build line rows first — the heading needs the totals ----
+    lines = list(req.lines.all())
     total = 0.0
     total_units = 0.0
     has_custom = False
+    short_idx = set()
     short_lines = []
-    lines = list(req.lines.all())
+    qty_req = ParagraphStyle(
+        "qty_req", parent=BODY, fontName="Helvetica-Bold",
+        textColor=theme.deep, alignment=2,
+    )
+    amt_b = ParagraphStyle(
+        "amt", parent=BODY, fontName="Helvetica-Bold",
+        textColor=INK, alignment=2,
+    )
+    body = []
     for i, line in enumerate(lines, 1):
         custom = line.item_id is None
         has_custom = has_custom or custom
@@ -230,6 +230,7 @@ def _story(req):
         )
         stock = line.item.stock_qty if line.item_id else None
         if stock is not None and float(stock) < float(line.qty):
+            short_idx.add(i)
             short_lines.append((name, uom, float(line.qty), float(stock)))
         lt = (
             float(line.qty) * float(line.buying_price)
@@ -244,52 +245,123 @@ def _story(req):
             if custom
             else _esc(name)
         )
-        rows.append(
+        body.append(
             [
                 str(i),
                 Paragraph(label, BODY),
                 uom,
-                _fmt_num(line.qty),
                 _stock_cell(stock, line.qty),
+                Paragraph(_fmt_num(line.qty), qty_req),
                 _fmt_num(line.buying_price),
-                _fmt_num(lt),
+                Paragraph(_fmt_num(lt), amt_b),
             ]
         )
 
+    # ---- Items table — in-table title row + grouped header ----
+    group_lbl = ParagraphStyle(
+        "grp", fontName="Helvetica-Bold", fontSize=6.4,
+        textColor=colors.white, leading=8, alignment=1,
+    )
+    title_lbl = ParagraphStyle(
+        "tbl_title", fontName="Helvetica-Bold", fontSize=10.5,
+        textColor=theme.deep, leading=13,
+    )
+    rows = [
+        [
+            Paragraph(
+                f"Requested items"
+                f'  <font size="8" color="#94a3b8">'
+                f"· {len(lines)} lines</font>",
+                title_lbl,
+            ),
+            "",
+            "",
+            "",
+            "",
+            "",
+            Paragraph(_fmt_num(total), _SECTION_TOTAL),
+        ],
+        [
+            "",
+            Paragraph("ITEM", group_lbl),
+            "",
+            Paragraph("STOCK POSITION", group_lbl),
+            "",
+            Paragraph("COSTING", group_lbl),
+            "",
+        ],
+        [
+            _head_para("#", "CENTER", theme.deep),
+            _head_para("ITEM DESCRIPTION", "LEFT", theme.deep),
+            _head_para("UOM", "CENTER", theme.deep),
+            _head_para("CURRENT STOCK", "RIGHT", theme.deep),
+            _head_para("REQUESTED", "RIGHT", theme.deep),
+            _head_para("UNIT PRICE", "RIGHT", theme.deep),
+            _head_para("AMOUNT", "RIGHT", theme.deep),
+        ],
+        *body,
+    ]
     tbl = Table(
         rows,
         colWidths=[
             CONTENT_W * 0.05,
-            CONTENT_W * 0.40,
+            CONTENT_W * 0.34,
             CONTENT_W * 0.07,
-            CONTENT_W * 0.08,
-            CONTENT_W * 0.11,
+            CONTENT_W * 0.14,
             CONTENT_W * 0.13,
+            CONTENT_W * 0.11,
             CONTENT_W * 0.16,
         ],
-        repeatRows=1,
+        repeatRows=3,
     )
     style = [
-        ("BACKGROUND", (0, 0), (-1, 0), theme.deep),
-        ("LINEBELOW", (0, 0), (-1, 0), 1.1, theme.primary),
-        ("FONTNAME", (0, 1), (-1, -1), "Helvetica"),
-        ("FONTSIZE", (0, 1), (-1, -1), 8.5),
-        ("TEXTCOLOR", (0, 1), (-1, -1), SLATE),
-        ("ALIGN", (2, 0), (2, -1), "CENTER"),
-        ("ALIGN", (3, 0), (-1, -1), "RIGHT"),
-        ("ALIGN", (0, 0), (0, -1), "CENTER"),
-        ("LINEBELOW", (0, 1), (-1, -1), 0.4, theme.line),
+        ("SPAN", (0, 0), (4, 0)),
+        ("SPAN", (5, 0), (6, 0)),
+        ("SPAN", (0, 1), (0, 2)),
+        ("SPAN", (1, 1), (2, 1)),
+        ("SPAN", (3, 1), (4, 1)),
+        ("SPAN", (5, 1), (6, 1)),
+        ("LINEBELOW", (0, 0), (-1, 0), 0.4, theme.line),
+        ("BACKGROUND", (0, 1), (-1, 1), theme.deep),
+        ("BACKGROUND", (0, 2), (-1, 2), theme.light),
+        ("LINEBEFORE", (3, 1), (3, 1), 0.4, theme.on_band),
+        ("LINEBEFORE", (5, 1), (5, 1), 0.4, theme.on_band),
+        ("LINEBELOW", (0, 2), (-1, 2), 1.1, theme.primary),
+        ("FONTNAME", (0, 3), (-1, -1), "Helvetica"),
+        ("FONTSIZE", (0, 3), (-1, -1), 8.5),
+        ("TEXTCOLOR", (0, 3), (-1, -1), SLATE),
+        ("ALIGN", (2, 2), (2, -1), "CENTER"),
+        ("ALIGN", (3, 2), (-1, -1), "RIGHT"),
+        ("ALIGN", (0, 2), (0, -1), "CENTER"),
+        ("LINEAFTER", (2, 2), (2, -1), 0.4, theme.line),
+        ("LINEAFTER", (4, 2), (4, -1), 0.4, theme.line),
         ("LEFTPADDING", (0, 0), (-1, -1), 7),
         ("RIGHTPADDING", (0, 0), (-1, -1), 7),
-        ("TOPPADDING", (0, 0), (-1, 0), 6),
-        ("BOTTOMPADDING", (0, 0), (-1, 0), 6),
-        ("TOPPADDING", (0, 1), (-1, -1), 5),
-        ("BOTTOMPADDING", (0, 1), (-1, -1), 5),
+        ("TOPPADDING", (0, 0), (-1, 0), 2),
+        ("BOTTOMPADDING", (0, 0), (-1, 0), 4),
+        ("TOPPADDING", (0, 1), (-1, 1), 4.5),
+        ("BOTTOMPADDING", (0, 1), (-1, 1), 2.5),
+        ("TOPPADDING", (0, 2), (-1, 2), 3),
+        ("BOTTOMPADDING", (0, 2), (-1, 2), 5),
+        ("TOPPADDING", (0, 3), (-1, -1), 5),
+        ("BOTTOMPADDING", (0, 3), (-1, -1), 5),
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
     ]
-    for r in range(1, len(rows)):
-        if r % 2 == 0:
+    for r in range(3, len(rows)):
+        i = r - 2  # 1-based line index
+        if i in short_idx:
+            style.append(
+                (
+                    "BACKGROUND",
+                    (0, r),
+                    (-1, r),
+                    colors.HexColor("#fff1f2"),
+                )
+            )
+            style.append(("LINEBEFORE", (0, r), (0, r), 2, ROSE))
+        elif i % 2 == 0:
             style.append(("BACKGROUND", (0, r), (-1, r), theme.zebra))
+        style.append(("LINEBELOW", (0, r), (-1, r), 0.4, theme.line))
     tbl.setStyle(TableStyle(style))
     story.append(tbl)
 
@@ -304,67 +376,46 @@ def _story(req):
     story.append(Paragraph("  ·  ".join(notes), FOOT))
     story.append(Spacer(1, 4 * mm))
 
-    # ---- Totals panel (right aligned) ----
-    right_b = ParagraphStyle(
-        "tot_v", parent=BODY, alignment=2, fontName="Helvetica-Bold",
-        textColor=INK,
-    )
-    sum_rows = [
-        [
-            Paragraph("REQUESTED LINES", LABEL),
-            Paragraph(str(len(lines)), right_b),
-        ],
-        [
-            Paragraph("TOTAL UNITS", LABEL),
-            Paragraph(_fmt_num(total_units), right_b),
-        ],
-    ]
-    if short_lines:
-        sum_rows.append(
-            [
-                Paragraph(
-                    f'<font color="{_h(ROSE)}">LINES SHORT OF STOCK</font>',
-                    LABEL,
-                ),
-                Paragraph(
-                    f'<font color="{_h(ROSE)}">{len(short_lines)}</font>',
-                    right_b,
-                ),
-            ]
+    # ---- Summary strip (full width) ----
+    def _sum_cell(label, value, value_color=INK):
+        return Paragraph(
+            f'<font size="6.8" color="{_h(SLATE_LIGHT)}">{label}</font>'
+            f'<br/><font size="11" color="{_h(value_color)}">'
+            f"<b>{_esc(value)}</b></font>",
+            ParagraphStyle("sum", parent=BODY, leading=13.5),
         )
-    sum_rows.append(
-        [
-            Paragraph(
-                '<font color="#ffffff">GRAND TOTAL</font>', LABEL
-            ),
-            Paragraph(
-                _fmt_num(total),
-                ParagraphStyle(
-                    "tot_g",
-                    parent=right_b,
-                    fontSize=12,
-                    textColor=colors.white,
-                ),
-            ),
-        ]
-    )
-    sum_style = [
-        ("LEFTPADDING", (0, 0), (-1, -1), 8),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 8),
-        ("TOPPADDING", (0, 0), (-1, -1), 4.5),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 4.5),
-        ("BOX", (0, 0), (-1, -1), 0.6, theme.line),
-        ("ROUNDEDCORNERS", [4, 4, 4, 4]),
-        ("LINEBELOW", (0, 0), (-1, -2), 0.4, theme.line),
-        ("BACKGROUND", (0, -1), (-1, -1), theme.deep),
-        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-    ]
+
     story.append(
         Table(
-            sum_rows,
-            colWidths=[40 * mm, 26 * mm],
-            hAlign="RIGHT",
-            style=TableStyle(sum_style),
+            [
+                [
+                    _sum_cell("REQUESTED LINES", str(len(lines))),
+                    _sum_cell("TOTAL UNITS", _fmt_num(total_units)),
+                    _sum_cell(
+                        "LINES SHORT OF STOCK",
+                        str(len(short_lines)),
+                        ROSE if short_lines else SLATE_LIGHT,
+                    ),
+                    _sum_cell(
+                        '<font color="#c7d2fe">ESTIMATED VALUE</font>',
+                        _fmt_num(total),
+                        colors.white,
+                    ),
+                ]
+            ],
+            colWidths=[CONTENT_W * 0.25] * 4,
+            style=TableStyle(
+                [
+                    ("BOX", (0, 0), (-1, -1), 0.6, theme.line),
+                    ("BACKGROUND", (3, 0), (3, 0), theme.deep),
+                    ("LINEAFTER", (0, 0), (2, 0), 0.4, theme.line),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 9),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 7),
+                    ("TOPPADDING", (0, 0), (-1, -1), 5.5),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 5.5),
+                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ]
+            ),
         )
     )
     story.append(Spacer(1, 4 * mm))
@@ -837,7 +888,6 @@ def _signature_canvas_maker(total_pages, theme, right):
             c.drawCentredString(0, -1.4 * mm, status)
             when = {
                 "APPROVED": req.approved_at,
-                "ISSUED": req.issued_at,
                 "REJECTED": req.approved_at,
             }.get(status) or req.created_at
             c.setFont("Helvetica", 4.8)
@@ -954,66 +1004,6 @@ def _signature_canvas_maker(total_pages, theme, right):
                 c.drawCentredString(0, -1.6 * mm, "PENDING SIGNATURE")
                 c.restoreState()
 
-            def combo_stamp(cx, cy, w, h, color, approved, issued, rot):
-                """One stamp covering both fulfilment signatures — left
-                half APPROVED, right half ISSUED, split by a divider."""
-                c.saveState()
-                c.translate(cx, cy)
-                c.rotate(rot)
-                c.setStrokeColor(color)
-                c.setLineWidth(1.4)
-                c.roundRect(
-                    -w / 2, -h / 2, w, h, 1.6 * mm, stroke=1, fill=0
-                )
-                c.setLineWidth(0.45)
-                c.roundRect(
-                    -w / 2 + 1.4 * mm,
-                    -h / 2 + 1.4 * mm,
-                    w - 2.8 * mm,
-                    h - 2.8 * mm,
-                    1.1 * mm,
-                    stroke=1,
-                    fill=0,
-                )
-                c.setFillColor(color)
-                c.setFont("Helvetica-Bold", 6.2)
-                c.drawCentredString(0, h / 2 - 5.6 * mm,
-                                  "APPROVED / ISSUED BY")
-                c.setLineWidth(0.5)
-                c.line(
-                    -w / 2 + 6 * mm,
-                    h / 2 - 7.2 * mm,
-                    w / 2 - 6 * mm,
-                    h / 2 - 7.2 * mm,
-                )
-                c.line(0, -h / 2 + 2.4 * mm, 0, h / 2 - 8 * mm)
-                half_w = w / 2
-                for hx, (sub_lbl, (user, when)) in zip(
-                    (-half_w / 2, half_w / 2),
-                    (("APPROVED", approved), ("ISSUED", issued)),
-                ):
-                    c.setFont("Helvetica-Bold", 4.4)
-                    c.drawCentredString(hx, 0.2 * mm, sub_lbl)
-                    if user:
-                        name = (user.full_name or "—").upper()
-                        fs = 7.6
-                        while (
-                            c.stringWidth(name, "Helvetica-Bold", fs)
-                            > half_w - 9 * mm
-                            and fs > 5
-                        ):
-                            fs -= 0.4
-                        c.setFont("Helvetica-Bold", fs)
-                        c.drawCentredString(hx, -3.2 * mm, name)
-                        c.setFont("Helvetica", 4.8)
-                        c.drawCentredString(hx, -6.8 * mm, _fmt_dt(when))
-                    else:
-                        c.setFont("Helvetica", 5.4)
-                        c.setFillColor(SLATE_LIGHT)
-                        c.drawCentredString(hx, -4.4 * mm, "— PENDING —")
-                        c.setFillColor(color)
-                c.restoreState()
-
             cy = y0 + 13.4 * mm
             stamp_h = 20 * mm
             req_cx = MARGIN + 33 * mm
@@ -1033,22 +1023,22 @@ def _signature_canvas_maker(total_pages, theme, right):
                 pending_stamp(
                     req_cx, cy, 58 * mm, stamp_h, "REQUESTED BY"
                 )
-            combo_w = 100 * mm
-            combo_cx = PAGE_W - MARGIN - combo_w / 2 - 3 * mm
-            if req.approved_by or req.issued_by:
-                combo_stamp(
-                    combo_cx,
+            app_cx = PAGE_W - MARGIN - 58 * mm / 2 - 3 * mm
+            if req.approved_by:
+                stamp(
+                    app_cx,
                     cy,
-                    combo_w,
+                    58 * mm,
                     stamp_h,
                     EMERALD,
-                    (req.approved_by, req.approved_at),
-                    (req.issued_by, req.issued_at),
+                    "APPROVED BY",
+                    req.approved_by.full_name,
+                    _fmt_dt(req.approved_at),
                     0.7,
                 )
             else:
                 pending_stamp(
-                    combo_cx, cy, combo_w, stamp_h, "APPROVED / ISSUED BY"
+                    app_cx, cy, 58 * mm, stamp_h, "APPROVED BY"
                 )
             c.restoreState()
 
@@ -1131,14 +1121,14 @@ def _meta_strip(pairs, theme, compact=False):
 _HEAD_ALIGN = {"LEFT": 0, "CENTER": 1, "RIGHT": 2}
 
 
-def _head_para(text, align):
+def _head_para(text, align, color=colors.white):
     return Paragraph(
         _esc(text),
         ParagraphStyle(
             "hcell",
             fontName="Helvetica-Bold",
             fontSize=7.5,
-            textColor=colors.white,
+            textColor=color,
             leading=9,
             alignment=_HEAD_ALIGN.get(align, 0),
         ),
@@ -1468,6 +1458,7 @@ def build_movement_report_pdf(movements, mv_type=None, start=None, end=None):
         "SALE": ("SALE", SKY),
         "RETURN": ("RETURN", SLATE),
         "TRADE_OUT": ("TRADE OUT", AMBER),
+        "TRADE_IN": ("TRADE IN", EMERALD),
         "TRANSFER": ("TRANSFER", INDIGO),
         "PRODUCED": ("PRODUCED", INDIGO),
     }
@@ -1476,7 +1467,7 @@ def build_movement_report_pdf(movements, mv_type=None, start=None, end=None):
     total_out = 0.0
     for m in movements:
         label, color = kind_meta.get(m.type, (m.type, SLATE))
-        is_in = m.kind == "STOCK_IN"
+        is_in = m.kind in ("STOCK_IN", "TRADE_IN")
         if is_in:
             total_in += float(m.qty)
         else:
@@ -1493,6 +1484,10 @@ def build_movement_report_pdf(movements, mv_type=None, start=None, end=None):
             details = m.get_trade_reason_display() or "—"
             if m.trade_party:
                 details += f" · {m.trade_party.name}"
+        elif m.kind == "TRADE_IN":
+            details = m.get_trade_reason_display() or "—"
+            if m.reason:
+                details += f" · {m.reason}"
         else:
             details = "—"
         rows.append(

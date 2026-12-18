@@ -1,7 +1,8 @@
 import { ArrowLeftRight, Lock, Pencil } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import MovementEditModal from "../components/MovementEditModal";
 import { Badge } from "../components/ui";
+import { useStockFeed } from "../context/StockFeedContext";
 import { useToast } from "../context/ToastContext";
 import PdfReport from "./PdfReport";
 
@@ -22,6 +23,7 @@ const TYPE_META = {
   SALE: { label: "SALE", tone: "sky", dir: "out" },
   RETURN: { label: "RETURN", tone: "slate", dir: "in" },
   TRADE_OUT: { label: "TRADE OUT", tone: "amber", dir: "out" },
+  TRADE_IN: { label: "TRADE IN", tone: "emerald", dir: "in" },
   TRANSFER: { label: "TRANSFER", tone: "indigo", dir: "out" },
   PRODUCED: { label: "PRODUCED", tone: "violet", dir: "out" },
 };
@@ -38,6 +40,7 @@ const TYPE_OPTIONS = [
   { key: "STOCK_OUT", label: "Stock out" },
   { key: "RETURN", label: "Return" },
   { key: "TRADE_OUT", label: "Trade out" },
+  { key: "TRADE_IN", label: "Trade in" },
   { key: "TRANSFER", label: "Transfer" },
   { key: "PRODUCED", label: "Produced" },
 ];
@@ -60,6 +63,11 @@ function details(m) {
   if (m.kind === "TRADE_OUT") {
     let d = TRADE_REASONS[m.trade_reason] ?? m.trade_reason ?? "—";
     if (m.trade_party_name) d += ` · ${m.trade_party_name}`;
+    if (m.reason) d += ` · ${m.reason}`;
+    return d;
+  }
+  if (m.kind === "TRADE_IN") {
+    let d = TRADE_REASONS[m.trade_reason] ?? m.trade_reason ?? "—";
     if (m.reason) d += ` · ${m.reason}`;
     return d;
   }
@@ -159,8 +167,13 @@ const totals = (rows) => {
 
 export default function StockMovementReport() {
   const toast = useToast();
+  const feed = useStockFeed();
   const [editing, setEditing] = useState(null);
   const [refreshKey, setRefreshKey] = useState(0);
+
+  useEffect(() => {
+    if (feed?.version != null) setRefreshKey((k) => k + 1);
+  }, [feed?.version]);
 
   return (
     <>
@@ -188,6 +201,7 @@ export default function StockMovementReport() {
           setEditing(null);
           toast.success(`Movement for "${saved.item_name}" updated.`);
           setRefreshKey((k) => k + 1);
+          feed?.refresh();
         }}
       />
     </>

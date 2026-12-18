@@ -712,6 +712,15 @@ class SalePaymentCreateSerializer(serializers.Serializer):
             raise serializers.ValidationError(
                 "Payments apply to sales and credits only."
             )
+        # Money can only move through an open till — the receipt's
+        # branch till must be open before a payment is confirmed.
+        if not TillSession.objects.filter(
+            is_open=True, branch_id=sale.branch_id
+        ).exists():
+            raise serializers.ValidationError(
+                "The till for this branch is closed — open it before "
+                "confirming a payment."
+            )
         total_new = sum(p["amount"] for p in attrs["payments"])
         if total_new > sale.balance:
             raise serializers.ValidationError(

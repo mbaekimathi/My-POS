@@ -15,6 +15,7 @@ import DashboardLayout from "../components/DashboardLayout";
 import PageHero from "../components/PageHero";
 import { Badge, Card, ErrorState, Spinner, StatCard } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
+import { useStockFeed } from "../context/StockFeedContext";
 import { useToast } from "../context/ToastContext";
 import { api, roleBase } from "../lib/api";
 import { LAST_STORE_SECTION_KEY } from "../lib/storeNav";
@@ -93,27 +94,35 @@ export default function StockTake({ section = "COUNTER" }) {
     },
   ];
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [itemData, takeData] = await Promise.all([
-        api("/items/"),
-        api(`/stock-takes/?section=${section}`),
-      ]);
-      setItems(itemData);
-      setTakes(takeData);
-      setLoadError(null);
-    } catch (err) {
-      setLoadError(err.message);
-      toast.error(err.message);
-    } finally {
-      setLoading(false);
-    }
-  }, [section, toast]);
+  const load = useCallback(
+    async ({ silent = false } = {}) => {
+      if (!silent) setLoading(true);
+      try {
+        const [itemData, takeData] = await Promise.all([
+          api("/items/"),
+          api(`/stock-takes/?section=${section}`),
+        ]);
+        setItems(itemData);
+        setTakes(takeData);
+        setLoadError(null);
+      } catch (err) {
+        setLoadError(err.message);
+        if (!silent) toast.error(err.message);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [section, toast]
+  );
 
   useEffect(() => {
     load();
   }, [load]);
+
+  const feed = useStockFeed();
+  useEffect(() => {
+    if (feed?.version != null) load({ silent: true });
+  }, [feed?.version, load]);
 
   useEffect(() => {
     sessionStorage.setItem(LAST_STORE_SECTION_KEY, section);

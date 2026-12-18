@@ -42,7 +42,6 @@ const fmtD = (v) =>
 const STATUS_TONES = {
   PENDING: "amber",
   APPROVED: "emerald",
-  ISSUED: "indigo",
   REJECTED: "rose",
 };
 

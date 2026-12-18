@@ -1,9 +1,12 @@
 import {
   ClipboardPlus,
+  Eraser,
   PackagePlus,
   PackageSearch,
   Plus,
+  Save,
   Search,
+  Send,
   Trash2,
   X,
 } from "lucide-react";
@@ -67,35 +70,47 @@ export default function RequisitionModal({
   const [signCode, setSignCode] = useState("");
   const [generatedDate, setGeneratedDate] = useState("");
   const [notes, setNotes] = useState("");
-  const [submitting, setSubmitting] = useState(false);
+  const [busy, setBusy] = useState(null); // "draft" | "submit" | null
   const [formError, setFormError] = useState(null);
   const [registerOpen, setRegisterOpen] = useState(false);
   const [registerName, setRegisterName] = useState("");
   const [selectedKeys, setSelectedKeys] = useState(new Set());
 
+  const draftKey = `ma_req_draft_${section}`;
+
   useEffect(() => {
     if (!open) return;
     setSearch("");
+    const draft = editing
+      ? null
+      : (() => {
+          try {
+            return JSON.parse(localStorage.getItem(draftKey));
+          } catch {
+            return null;
+          }
+        })();
     setLines(
-      (editing?.lines ?? []).map((l) => ({
-        item: l.item,
-        name: l.item_name,
-        unit: l.unit_of_measure ?? "",
-        qty: String(l.qty),
-        stock: l.in_stock,
-        buying_price: l.buying_price ?? "",
-        custom: !l.item,
-      }))
+      draft?.lines ??
+        (editing?.lines ?? []).map((l) => ({
+          item: l.item,
+          name: l.item_name,
+          unit: l.unit_of_measure ?? "",
+          qty: String(l.qty),
+          stock: l.in_stock,
+          buying_price: l.buying_price ?? "",
+          custom: !l.item,
+        }))
     );
-    setDepartment(editing?.department ?? "");
-    setSupplyDate(editing?.supply_date ?? "");
-    setSignCode("");
+    setDepartment(draft?.department ?? editing?.department ?? "");
+    setSupplyDate(draft?.supplyDate ?? editing?.supply_date ?? "");
+    setSignCode(draft?.signCode ?? "");
     setGeneratedDate(
       new Date(editing?.created_at ?? Date.now()).toLocaleDateString("en-CA")
     );
-    setNotes(editing?.notes ?? "");
+    setNotes(draft?.notes ?? editing?.notes ?? "");
     setFormError(null);
-    setSubmitting(false);
+    setBusy(null);
     setRegisterOpen(false);
     setSelectedKeys(new Set());
     setItemsLoading(true);
@@ -103,36 +118,58 @@ export default function RequisitionModal({
       .then((list) => {
         const available = list.filter((i) => !i.is_suspended);
         setItems(available);
-        if (editing) return;
-        const autoLines = available
-          .map((i) => ({ i, info: lowStockInfo(i) }))
-          .filter((e) => e.info)
-          .sort((a, b) =>
-            a.info.out !== b.info.out
-              ? a.info.out
-                ? -1
-                : 1
-              : a.i.name.localeCompare(b.i.name)
-          )
-          .map(({ i, info }) => ({
-            item: i.id,
-            name: i.name,
-            unit: i.unit_of_measure,
-            qty: String(
-              Math.max(Number((info.level - info.qty).toFixed(2)), 1)
-            ),
-            stock: i.stock_qty,
-            buying_price: i.last_buying_price ?? "",
-            lowStock: info,
-          }));
-        setLines((prev) => {
-          const have = new Set(prev.map((l) => l.item));
-          return [...autoLines.filter((l) => !have.has(l.item)), ...prev];
-        });
+        if (editing || draft) {
+          // Restored/edited lines: refresh stock figures from the live list.
+          const byId = new Map(available.map((i) => [i.id, i]));
+          setLines((prev) =>
+            prev.map((l) => {
+              const it = l.item != null ? byId.get(l.item) : null;
+              if (!it) return l;
+              return {
+                ...l,
+                stock: it.stock_qty,
+                lowStock: l.lowStock ? lowStockInfo(it) : l.lowStock,
+              };
+            })
+          );
+        }
       })
       .catch((err) => setFormError(err.message))
       .finally(() => setItemsLoading(false));
-  }, [open, section, editing]);
+  }, [open, section, editing, draftKey]);
+
+  // Draft persistence — a new requisition's inputs survive the popup being
+  // closed; they only clear on save/submit or the Clear requisition button.
+  useEffect(() => {
+    if (!open || editing) return;
+    const empty =
+      lines.length === 0 &&
+      !department.trim() &&
+      !supplyDate &&
+      !signCode &&
+      !notes.trim();
+    try {
+      if (empty) {
+        localStorage.removeItem(draftKey);
+      } else {
+        localStorage.setItem(
+          draftKey,
+          JSON.stringify({ lines, department, supplyDate, signCode, notes })
+        );
+      }
+    } catch {
+      /* storage unavailable — draft simply isn't kept */
+    }
+  }, [
+    open,
+    editing,
+    draftKey,
+    lines,
+    department,
+    supplyDate,
+    signCode,
+    notes,
+  ]);
 
   useEffect(() => {
     if (!open) return;
@@ -160,6 +197,33 @@ export default function RequisitionModal({
     : [];
   const exactMatch = items.some((i) => i.name === query);
   const canAddCustom = query && !exactMatch && !addedCustom.has(query);
+  const lowStockPending = items.filter(
+    (i) => lowStockInfo(i) && !addedIds.has(i.id)
+  );
+
+  const prefillLowStock = () => {
+    const autoLines = lowStockPending
+      .map((i) => ({ i, info: lowStockInfo(i) }))
+      .sort((a, b) =>
+        a.info.out !== b.info.out
+          ? a.info.out
+            ? -1
+            : 1
+          : a.i.name.localeCompare(b.i.name)
+      )
+      .map(({ i, info }) => ({
+        item: i.id,
+        name: i.name,
+        unit: i.unit_of_measure,
+        qty: String(
+          Math.max(Number((info.level - info.qty).toFixed(2)), 1)
+        ),
+        stock: i.stock_qty,
+        buying_price: i.last_buying_price ?? "",
+        lowStock: info,
+      }));
+    setLines((prev) => [...autoLines, ...prev]);
+  };
   const unitOptions = [
     ...new Set(
       [
@@ -241,8 +305,22 @@ export default function RequisitionModal({
     0
   );
 
-  const submit = async (e) => {
-    e.preventDefault();
+  const clearDraft = () => {
+    try {
+      localStorage.removeItem(draftKey);
+    } catch {
+      /* ignore */
+    }
+    setLines([]);
+    setDepartment("");
+    setSupplyDate("");
+    setSignCode("");
+    setNotes("");
+    setSelectedKeys(new Set());
+    setFormError(null);
+  };
+
+  const save = async (targetStatus) => {
     setFormError(null);
     if (lines.length === 0) {
       setFormError("Add at least one item to the requisition.");
@@ -255,27 +333,30 @@ export default function RequisitionModal({
       setFormError("Enter a quantity and buying price for every item.");
       return;
     }
-    if (!department.trim()) {
-      setFormError("Enter the requesting department.");
-      return;
-    }
-    if (!supplyDate) {
-      setFormError("Select the date to be supplied.");
-      return;
+    if (targetStatus !== "DRAFT") {
+      if (!department.trim()) {
+        setFormError("Enter the requesting department.");
+        return;
+      }
+      if (!supplyDate) {
+        setFormError("Select the date to be supplied.");
+        return;
+      }
     }
     if (!/^\d{6}$/.test(signCode)) {
       setFormError("Enter your 6-digit code to sign the requisition.");
       return;
     }
-    setSubmitting(true);
+    setBusy(targetStatus === "DRAFT" ? "draft" : "submit");
     try {
       const saved = await api(
         editing ? `/requisitions/${editing.id}/` : "/requisitions/",
         {
           method: editing ? "PATCH" : "POST",
           body: {
+            status: targetStatus,
             department: department.trim(),
-            supply_date: supplyDate,
+            supply_date: supplyDate || null,
             requested_by_code: signCode,
             notes: notes.trim(),
             lines: lines.map((l) => ({
@@ -287,12 +368,22 @@ export default function RequisitionModal({
           },
         }
       );
+      try {
+        localStorage.removeItem(draftKey);
+      } catch {
+        /* ignore */
+      }
       onCreated?.(saved);
     } catch (err) {
       setFormError(err.message);
     } finally {
-      setSubmitting(false);
+      setBusy(null);
     }
+  };
+
+  const submit = (e) => {
+    e.preventDefault();
+    save("PENDING");
   };
 
   if (!open) return null;
@@ -316,6 +407,11 @@ export default function RequisitionModal({
               <Badge tone="indigo" className="uppercase">
                 {itemLabel}
               </Badge>
+              {editing?.status === "DRAFT" && (
+                <Badge tone="slate" className="uppercase">
+                  Draft
+                </Badge>
+              )}
             </div>
             <button
               type="button"
@@ -471,12 +567,23 @@ export default function RequisitionModal({
                 <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
                   Requisition items
                 </p>
-                {!editing && lines.some((l) => l.lowStock) && (
-                  <p className="text-[11px] font-medium text-amber-600 dark:text-amber-400">
-                    Low-stock items added automatically — tick any you don't
-                    need and remove them.
-                  </p>
-                )}
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  {lines.some((l) => l.lowStock) && (
+                    <p className="text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                      Low-stock items prefilled — tick any you don't need
+                      and remove them.
+                    </p>
+                  )}
+                  {lowStockPending.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={prefillLowStock}
+                      className="text-[10px] font-bold uppercase tracking-wide text-indigo-600 transition-colors hover:text-indigo-700 dark:text-indigo-400 dark:hover:text-indigo-300"
+                    >
+                      Prefill low stock ({lowStockPending.length})
+                    </button>
+                  )}
+                </div>
               </div>
               {lines.length === 0 ? (
                 <p className="rounded-xl border border-dashed border-slate-200 px-4 py-6 text-center text-xs text-slate-400 dark:border-white/10">
@@ -722,9 +829,44 @@ export default function RequisitionModal({
 
             {formError && <p className="text-sm text-rose-500">{formError}</p>}
 
-            <Button type="submit" loading={submitting} className="w-full">
-              {editing ? "Save requisition" : "Submit requisition"}
-            </Button>
+            <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center">
+              {!editing && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={clearDraft}
+                  disabled={busy != null}
+                  className="text-rose-500 hover:bg-rose-50 hover:text-rose-600 sm:mr-auto dark:hover:bg-rose-500/10"
+                >
+                  <Eraser className="h-4 w-4" />
+                  Clear requisition
+                </Button>
+              )}
+              <div className="flex flex-col gap-2 sm:ml-auto sm:flex-row">
+                {(!editing || editing.status === "DRAFT") && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    loading={busy === "draft"}
+                    disabled={busy === "submit"}
+                    onClick={() => save("DRAFT")}
+                  >
+                    <Save className="h-4 w-4" />
+                    Save draft
+                  </Button>
+                )}
+                <Button
+                  type="submit"
+                  loading={busy === "submit"}
+                  disabled={busy === "draft"}
+                >
+                  <Send className="h-4 w-4" />
+                  {editing && editing.status !== "DRAFT"
+                    ? "Save requisition"
+                    : "Submit requisition"}
+                </Button>
+              </div>
+            </div>
           </form>
         </Card>
       </div>

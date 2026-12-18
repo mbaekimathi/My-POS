@@ -18,6 +18,8 @@ from .models import (
     StoreItem,
     StoreRequest,
     StoreRequestLine,
+    StoreReturn,
+    StoreReturnLine,
     Supplier,
     TradeParty,
     stock_settings,
@@ -1063,6 +1065,7 @@ class StockMovementUpdateSerializer(serializers.Serializer):
         if delta:
             if kind in (
                 StockMovement.Kind.STOCK_IN,
+                StockMovement.Kind.TRADE_IN,
                 StockMovement.Kind.PRODUCED,
             ):
                 item.stock_qty = (item.stock_qty or Decimal("0")) + delta
@@ -1144,9 +1147,6 @@ class RequisitionSerializer(serializers.ModelSerializer):
     approved_by_name = serializers.CharField(
         source="approved_by.full_name", read_only=True
     )
-    issued_by_name = serializers.CharField(
-        source="issued_by.full_name", read_only=True
-    )
     requested_by_code = serializers.CharField(write_only=True, required=True)
 
     class Meta:
@@ -1159,26 +1159,54 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "notes",
             "requested_by_name",
             "approved_by_name",
-            "issued_by_name",
             "requested_by_code",
             "approved_at",
-            "issued_at",
             "lines",
             "created_at",
         ]
         read_only_fields = [
             "id",
-            "status",
             "approved_at",
-            "issued_at",
             "created_at",
         ]
 
-    def validate_department(self, value):
-        value = value.strip().upper()
-        if not value:
-            raise serializers.ValidationError("Department is required.")
+    def validate_status(self, value):
+        if value not in (
+            Requisition.Status.DRAFT,
+            Requisition.Status.PENDING,
+        ):
+            raise serializers.ValidationError(
+                "Status can only be set to draft or pending."
+            )
+        if (
+            self.instance is not None
+            and self.instance.status == Requisition.Status.PENDING
+            and value == Requisition.Status.DRAFT
+        ):
+            raise serializers.ValidationError(
+                "A submitted requisition cannot go back to draft."
+            )
         return value
+
+    def validate_department(self, value):
+        return value.strip().upper()
+
+    def validate(self, attrs):
+        target = attrs.get("status") or (
+            self.instance.status
+            if self.instance is not None
+            else Requisition.Status.PENDING
+        )
+        if target != Requisition.Status.DRAFT:
+            department = attrs.get(
+                "department",
+                getattr(self.instance, "department", ""),
+            )
+            if not department.strip():
+                raise serializers.ValidationError(
+                    {"department": "Department is required."}
+                )
+        return attrs
 
     def validate_notes(self, value):
         return value.strip().upper()
@@ -1316,6 +1344,13 @@ class StoreRequestSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError(
                     f'"{item.name}" is suspended.'
                 )
+            if item.track_stock and line["qty"] > (
+                item.stock_qty or Decimal("0")
+            ):
+                raise serializers.ValidationError(
+                    f'Not enough stock for "{item.name}" '
+                    f"(available {item.stock_qty or 0})."
+                )
         return lines
 
     def create(self, validated_data):
@@ -1330,6 +1365,104 @@ class StoreRequestSerializer(serializers.ModelSerializer):
             ]
         )
         return store_request
+
+
+class StoreReturnLineSerializer(serializers.ModelSerializer):
+    item_name = serializers.CharField(source="item.name", read_only=True)
+    section = serializers.CharField(source="item.section", read_only=True)
+    unit_of_measure = serializers.CharField(
+        source="item.unit_of_measure", read_only=True
+    )
+    in_stock = serializers.DecimalField(
+        source="item.stock_qty",
+        max_digits=12,
+        decimal_places=2,
+        read_only=True,
+    )
+
+    class Meta:
+        model = StoreReturnLine
+        fields = [
+            "id",
+            "item",
+            "item_name",
+            "section",
+            "unit_of_measure",
+            "in_stock",
+            "qty",
+        ]
+        read_only_fields = ["id"]
+
+    def validate_qty(self, value):
+        if value is None or value <= 0:
+            raise serializers.ValidationError("Quantity must be more than zero.")
+        return value
+
+
+class StoreReturnSerializer(serializers.ModelSerializer):
+    lines = StoreReturnLineSerializer(many=True)
+    returned_by_name = serializers.CharField(
+        source="returned_by.full_name", read_only=True
+    )
+    decided_by_name = serializers.CharField(
+        source="decided_by.full_name", read_only=True
+    )
+
+    class Meta:
+        model = StoreReturn
+        fields = [
+            "id",
+            "status",
+            "notes",
+            "returned_by_name",
+            "decided_by_name",
+            "decided_at",
+            "lines",
+            "created_at",
+        ]
+        read_only_fields = [
+            "id",
+            "status",
+            "decided_by_name",
+            "decided_at",
+            "created_at",
+        ]
+
+    def validate_notes(self, value):
+        return value.strip().upper()
+
+    def validate_lines(self, lines):
+        if not lines:
+            raise serializers.ValidationError(
+                "Enter a quantity for at least one item."
+            )
+        seen = set()
+        for line in lines:
+            item = line["item"]
+            if item.pk in seen:
+                raise serializers.ValidationError(
+                    f'"{item.name}" appears more than once.'
+                )
+            seen.add(item.pk)
+            if item.track_serials:
+                raise serializers.ValidationError(
+                    f'"{item.name}" is tracked by serial numbers — '
+                    "it cannot be returned in bulk."
+                )
+        return lines
+
+    def create(self, validated_data):
+        lines = validated_data.pop("lines")
+        store_return = StoreReturn.objects.create(
+            returned_by=self.context["request"].user, **validated_data
+        )
+        StoreReturnLine.objects.bulk_create(
+            [
+                StoreReturnLine(ret=store_return, **line)
+                for line in lines
+            ]
+        )
+        return store_return
 
 
 class StockTakeSerializer(serializers.ModelSerializer):

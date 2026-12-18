@@ -18,6 +18,7 @@ import PageHero from "../components/PageHero";
 import StockModal from "../components/StockModal";
 import StockSettingsModal from "../components/StockSettingsModal";
 import { useAuth } from "../context/AuthContext";
+import { useStockFeed } from "../context/StockFeedContext";
 import { useToast } from "../context/ToastContext";
 import { Badge, Card, ErrorState, Spinner } from "../components/ui";
 import { api, roleBase } from "../lib/api";
@@ -178,27 +179,35 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
   const theme = THEMES[tab];
   const ThemeIcon = theme.icon;
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [itemData, settingsData] = await Promise.all([
-        api("/items/"),
-        api("/stock-settings/"),
-      ]);
-      setItems(itemData);
-      setSettings(settingsData.settings);
-      setLoadError(null);
-    } catch (err) {
-      setLoadError(err.message);
-      toast.error(err.message);
-    } finally {
-      setLoading(false);
-    }
-  }, [toast]);
+  const load = useCallback(
+    async ({ silent = false } = {}) => {
+      if (!silent) setLoading(true);
+      try {
+        const [itemData, settingsData] = await Promise.all([
+          api("/items/"),
+          api("/stock-settings/"),
+        ]);
+        setItems(itemData);
+        setSettings(settingsData.settings);
+        setLoadError(null);
+      } catch (err) {
+        setLoadError(err.message);
+        if (!silent) toast.error(err.message);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [toast]
+  );
 
   useEffect(() => {
     load();
   }, [load]);
+
+  const feed = useStockFeed();
+  useEffect(() => {
+    if (feed?.version != null) load({ silent: true });
+  }, [feed?.version, load]);
 
   useEffect(() => {
     setQty({});
@@ -376,6 +385,7 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
         setParty({ id: null, name: "", contact: "" });
       }
       await load();
+      feed?.refresh();
     } catch (err) {
       setFormError(firstErr(err.data) ?? err.message);
     } finally {

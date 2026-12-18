@@ -15,12 +15,18 @@ export default function StoreRequestBell() {
     return null;
   }
 
-  const { count, ringing } = ctx;
+  const { count, ringing, pending, pendingReturns } = ctx;
+  const target =
+    pending.length > 0 || pendingReturns.length === 0
+      ? "requests"
+      : "returns";
 
   return (
     <button
       type="button"
-      onClick={() => navigate(`${roleBase(user)}/store-management/requests`)}
+      onClick={() =>
+        navigate(`${roleBase(user)}/store-management/${target}`)
+      }
       aria-label={
         count > 0
           ? `Store requests — ${count} pending`

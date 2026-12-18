@@ -10,6 +10,7 @@ import DashboardLayout from "../components/DashboardLayout";
 import PageHero from "../components/PageHero";
 import { Badge, Button, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
+import { useStockFeed } from "../context/StockFeedContext";
 import { useToast } from "../context/ToastContext";
 import { api, roleBase } from "../lib/api";
 import { iso } from "../lib/dateRange";
@@ -17,6 +18,14 @@ import { productionNav } from "../lib/storeNav";
 
 const fmtNum = (v) =>
   Number(v).toLocaleString(undefined, { maximumFractionDigits: 4 });
+
+const MOVE_META = {
+  PRODUCED: { label: "PRODUCED", tone: "emerald" },
+  TRADE_IN: { label: "RETURNED", tone: "sky" },
+  TRADE_OUT: { label: "USED", tone: "amber" },
+};
+
+const moveMeta = (m) => MOVE_META[m.kind] ?? MOVE_META.TRADE_OUT;
 
 const qtyCls =
   "w-28 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm text-right tabular-nums text-slate-900 shadow-sm transition-all focus:outline-none focus:ring-2 focus:border-amber-500 focus:ring-amber-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:focus:border-amber-400";
@@ -52,48 +61,59 @@ export default function ProductionDetail({ section = "SHELF" }) {
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    const today = iso(new Date());
-    try {
-      const [itemData, linkData, sales, salesToday, report, produced, traded] =
-        await Promise.all([
-          api("/items/"),
-          api("/production-links/"),
-          api("/branches/sales-summary/"),
-          api(`/branches/sales-summary/?from=${today}&to=${today}`),
-          api("/production-report/"),
-          api(`/stock-movements/?kind=PRODUCED&item=${id}`),
-          api(
-            `/stock-movements/?kind=TRADE_OUT&trade_reason=PRODUCTION&item=${id}`
-          ),
-        ]);
-      setItems(itemData);
-      setLinks(linkData);
-      setSoldMap(
-        Object.fromEntries(sales.map((r) => [r.item, Number(r.qty)]))
-      );
-      setSoldTodayMap(
-        Object.fromEntries(salesToday.map((r) => [r.item, Number(r.qty)]))
-      );
-      setProdMap(Object.fromEntries(report.map((r) => [r.id, r])));
-      setMoves(
-        [...produced, ...traded].sort(
-          (a, b) => new Date(b.created_at) - new Date(a.created_at)
-        )
-      );
-      setLoadError(null);
-    } catch (err) {
-      setLoadError(err.message);
-      toast.error(err.message);
-    } finally {
-      setLoading(false);
-    }
-  }, [id, toast]);
+  const load = useCallback(
+    async ({ silent = false } = {}) => {
+      if (!silent) setLoading(true);
+      const today = iso(new Date());
+      try {
+        const [itemData, linkData, sales, salesToday, report, produced, traded, returned] =
+          await Promise.all([
+            api("/items/"),
+            api("/production-links/"),
+            api("/branches/sales-summary/"),
+            api(`/branches/sales-summary/?from=${today}&to=${today}`),
+            api("/production-report/"),
+            api(`/stock-movements/?kind=PRODUCED&item=${id}`),
+            api(
+              `/stock-movements/?kind=TRADE_OUT&trade_reason=PRODUCTION&item=${id}`
+            ),
+            api(
+              `/stock-movements/?kind=TRADE_IN&trade_reason=PRODUCTION&item=${id}`
+            ),
+          ]);
+        setItems(itemData);
+        setLinks(linkData);
+        setSoldMap(
+          Object.fromEntries(sales.map((r) => [r.item, Number(r.qty)]))
+        );
+        setSoldTodayMap(
+          Object.fromEntries(salesToday.map((r) => [r.item, Number(r.qty)]))
+        );
+        setProdMap(Object.fromEntries(report.map((r) => [r.id, r])));
+        setMoves(
+          [...produced, ...traded, ...returned].sort(
+            (a, b) => new Date(b.created_at) - new Date(a.created_at)
+          )
+        );
+        setLoadError(null);
+      } catch (err) {
+        setLoadError(err.message);
+        if (!silent) toast.error(err.message);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [id, toast]
+  );
 
   useEffect(() => {
     load();
   }, [load]);
+
+  const feed = useStockFeed();
+  useEffect(() => {
+    if (feed?.version != null) load({ silent: true });
+  }, [feed?.version, load]);
 
   const itemsById = useMemo(
     () => Object.fromEntries(items.map((i) => [i.id, i])),
@@ -190,6 +210,7 @@ export default function ProductionDetail({ section = "SHELF" }) {
       toast.success("Production recorded — counter stock updated.");
       setUseQty("");
       await load();
+      feed?.refresh();
     } catch (err) {
       setFormError(firstErr(err.data) ?? err.message);
     } finally {
@@ -449,15 +470,11 @@ export default function ProductionDetail({ section = "SHELF" }) {
                       <div className="flex items-center gap-3">
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2">
-                            <Badge
-                              tone={
-                                m.kind === "PRODUCED" ? "emerald" : "amber"
-                              }
-                            >
-                              {m.kind === "PRODUCED" ? "PRODUCED" : "USED"}
+                            <Badge tone={moveMeta(m).tone}>
+                              {moveMeta(m).label}
                             </Badge>
                             <p className="truncate text-xs text-slate-400">
-                              {m.kind === "PRODUCED"
+                              {m.kind === "PRODUCED" || m.kind === "TRADE_IN"
                                 ? m.reason
                                 : (m.trade_party_name ?? "—")}
                             </p>
@@ -510,12 +527,8 @@ export default function ProductionDetail({ section = "SHELF" }) {
                             })}
                           </td>
                           <td className="px-4 py-3.5">
-                            <Badge
-                              tone={
-                                m.kind === "PRODUCED" ? "emerald" : "amber"
-                              }
-                            >
-                              {m.kind === "PRODUCED" ? "PRODUCED" : "USED"}
+                            <Badge tone={moveMeta(m).tone}>
+                              {moveMeta(m).label}
                             </Badge>
                           </td>
                           <td className="px-4 py-3.5 text-right font-display font-bold tabular-nums">
@@ -525,7 +538,7 @@ export default function ProductionDetail({ section = "SHELF" }) {
                             </span>
                           </td>
                           <td className="px-4 py-3.5 text-xs text-slate-500 dark:text-slate-400">
-                            {m.kind === "PRODUCED"
+                            {m.kind === "PRODUCED" || m.kind === "TRADE_IN"
                               ? m.reason
                               : (m.trade_party_name ?? "—")}
                           </td>

@@ -9,12 +9,12 @@ from .views import (
     ProductionReportView,
     ProductionRequirementsPdfView,
     ProductionRunView,
+    ProductionBatchListView,
     ProductionStockInView,
     ProductionUsageView,
     PurchaseReportPdfView,
     RequisitionApproveView,
     RequisitionDetailView,
-    RequisitionIssueView,
     RequisitionListCreateView,
     RequisitionPdfView,
     RequisitionsReportPdfView,
@@ -23,6 +23,7 @@ from .views import (
     StockMovementPayView,
     StockMovementReportPdfView,
     StockReportView,
+    StockVersionView,
     StockSettingsView,
     StockTakeListCreateView,
     StoreItemDetailView,
@@ -30,7 +31,11 @@ from .views import (
     StoreRequestApproveView,
     StoreRequestListCreateView,
     StoreRequestRejectView,
+    StoreReturnListCreateView,
+    StoreReturnReceiveView,
+    StoreReturnRejectView,
     SupplierListCreateView,
+    SupplierPayablesView,
     SuppliersReportPdfView,
     TradePartyListCreateView,
 )
@@ -40,6 +45,11 @@ urlpatterns = [
         "suppliers/",
         SupplierListCreateView.as_view(),
         name="suppliers",
+    ),
+    path(
+        "supplier-payables/",
+        SupplierPayablesView.as_view(),
+        name="supplier_payables",
     ),
     path(
         "trade-parties/",
@@ -55,6 +65,11 @@ urlpatterns = [
         "stock-movements/",
         StockMovementListCreateView.as_view(),
         name="stock_movements",
+    ),
+    path(
+        "stock-version/",
+        StockVersionView.as_view(),
+        name="stock_version",
     ),
     path(
         "stock-movements/pay/",
@@ -90,6 +105,21 @@ urlpatterns = [
         "store-requests/<int:pk>/reject/",
         StoreRequestRejectView.as_view(),
         name="store_request_reject",
+    ),
+    path(
+        "store-returns/",
+        StoreReturnListCreateView.as_view(),
+        name="store_returns",
+    ),
+    path(
+        "store-returns/<int:pk>/receive/",
+        StoreReturnReceiveView.as_view(),
+        name="store_return_receive",
+    ),
+    path(
+        "store-returns/<int:pk>/reject/",
+        StoreReturnRejectView.as_view(),
+        name="store_return_reject",
     ),
     path(
         "reports/requisitions/pdf/",
@@ -132,11 +162,6 @@ urlpatterns = [
         name="requisition_approve",
     ),
     path(
-        "requisitions/<int:pk>/issue/",
-        RequisitionIssueView.as_view(),
-        name="requisition_issue",
-    ),
-    path(
         "requisitions/<int:pk>/pdf/",
         RequisitionPdfView.as_view(),
         name="requisition_pdf",
@@ -165,6 +190,11 @@ urlpatterns = [
         "production-usage/",
         ProductionUsageView.as_view(),
         name="production_usage",
+    ),
+    path(
+        "production-batches/",
+        ProductionBatchListView.as_view(),
+        name="production_batches",
     ),
     path(
         "production-report/",

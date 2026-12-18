@@ -5,6 +5,7 @@ import {
   PackageSearch,
   Search,
   Send,
+  X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import DashboardLayout from "../components/DashboardLayout";
@@ -82,6 +83,7 @@ export default function ProductionRequests() {
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState(null);
   const [expanded, setExpanded] = useState({});
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const today = iso(new Date());
   const { range, onRange } = useDateRange({ from: today, to: today });
 
@@ -118,7 +120,10 @@ export default function ProductionRequests() {
         (i.category?.name ?? "").includes(query)
     );
 
-  const canRequest = (i) => !i.track_serials && !i.is_suspended;
+  const canRequest = (i) =>
+    !i.track_serials &&
+    !i.is_suspended &&
+    !(i.track_stock && Number(i.stock_qty ?? 0) <= 0);
 
   const lines = items
     .filter((i) => canRequest(i) && Number(qty[i.id]) > 0)
@@ -126,10 +131,27 @@ export default function ProductionRequests() {
 
   const lineQtyTotal = lines.reduce((s, l) => s + l.qty, 0);
 
+  const overStock = (i) =>
+    i.track_stock && Number(qty[i.id]) > Number(i.stock_qty ?? 0);
+  const overLines = lines.filter(
+    (l) => l.item.track_stock && l.qty > Number(l.item.stock_qty ?? 0)
+  );
+
   const submit = async () => {
     setFormError(null);
     if (lines.length === 0) {
       setFormError("Enter a quantity for at least one item.");
+      return;
+    }
+    if (overLines.length > 0) {
+      setFormError(
+        `Not enough stock — ${overLines
+          .map(
+            (l) =>
+              `"${l.item.name}" (available ${fmtNum(l.item.stock_qty ?? 0)})`
+          )
+          .join(", ")}.`
+      );
       return;
     }
     setSubmitting(true);
@@ -148,6 +170,7 @@ export default function ProductionRequests() {
       );
       setQty({});
       setNotes("");
+      setDetailsOpen(false);
       await load();
     } catch (err) {
       setFormError(firstErr(err.data) ?? err.message);
@@ -247,6 +270,11 @@ export default function ProductionRequests() {
                             <input
                               type="number"
                               min="0"
+                              max={
+                                item.track_stock
+                                  ? Number(item.stock_qty ?? 0)
+                                  : undefined
+                              }
                               step="0.01"
                               inputMode="decimal"
                               value={qty[item.id] ?? ""}
@@ -258,8 +286,17 @@ export default function ProductionRequests() {
                               }
                               placeholder="0"
                               aria-label={`Quantity for ${item.name}`}
-                              className={cellCls}
+                              className={`${cellCls}${
+                                overStock(item)
+                                  ? " border-rose-400 focus:border-rose-500 focus:ring-rose-500/15 dark:border-rose-500/60"
+                                  : ""
+                              }`}
                             />
+                            {overStock(item) && (
+                              <p className="mt-0.5 text-right text-[10px] font-semibold text-rose-500">
+                                max {fmtNum(item.stock_qty ?? 0)}
+                              </p>
+                            )}
                           </div>
                         ) : (
                           <span className="w-20 shrink-0 text-center text-xs text-slate-300 dark:text-slate-600">
@@ -323,22 +360,38 @@ export default function ProductionRequests() {
                           </td>
                           <td className="px-3 py-2.5">
                             {requestable ? (
-                              <input
-                                type="number"
-                                min="0"
-                                step="0.01"
-                                inputMode="decimal"
-                                value={qty[item.id] ?? ""}
-                                onChange={(e) =>
-                                  setQty((prev) => ({
-                                    ...prev,
-                                    [item.id]: e.target.value,
-                                  }))
-                                }
-                                placeholder="0"
-                                aria-label={`Quantity for ${item.name}`}
-                                className={cellCls}
-                              />
+                              <>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  max={
+                                    item.track_stock
+                                      ? Number(item.stock_qty ?? 0)
+                                      : undefined
+                                  }
+                                  step="0.01"
+                                  inputMode="decimal"
+                                  value={qty[item.id] ?? ""}
+                                  onChange={(e) =>
+                                    setQty((prev) => ({
+                                      ...prev,
+                                      [item.id]: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="0"
+                                  aria-label={`Quantity for ${item.name}`}
+                                  className={`${cellCls}${
+                                    overStock(item)
+                                      ? " border-rose-400 focus:border-rose-500 focus:ring-rose-500/15 dark:border-rose-500/60"
+                                      : ""
+                                  }`}
+                                />
+                                {overStock(item) && (
+                                  <p className="mt-0.5 text-right text-[10px] font-semibold text-rose-500">
+                                    max {fmtNum(item.stock_qty ?? 0)}
+                                  </p>
+                                )}
+                              </>
                             ) : (
                               <p className="text-center text-xs text-slate-300 dark:text-slate-600">
                                 —
@@ -356,7 +409,13 @@ export default function ProductionRequests() {
             )}
           </Card>
 
-          <div className="space-y-4 lg:sticky lg:top-24">
+          <div
+            className={`scroll-slim lg:sticky lg:top-24 ${
+              detailsOpen
+                ? "max-lg:fixed max-lg:inset-x-4 max-lg:bottom-24 max-lg:z-50 max-lg:mx-auto max-lg:max-h-[75dvh] max-lg:max-w-sm max-lg:overflow-y-auto max-lg:rounded-2xl max-lg:shadow-2xl"
+                : "max-lg:hidden"
+            }`}
+          >
             <Card className="border-amber-200 p-5 dark:border-amber-500/25">
               <div className="mb-4 flex items-center gap-2.5">
                 <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-gradient-to-br from-amber-500 to-orange-600 text-white shadow shadow-amber-600/25">
@@ -422,6 +481,31 @@ export default function ProductionRequests() {
             </Card>
           </div>
         </div>
+
+        {detailsOpen && (
+          <div
+            className="fixed inset-0 z-40 bg-slate-950/40 backdrop-blur-sm lg:hidden"
+            onClick={() => setDetailsOpen(false)}
+          />
+        )}
+        <button
+          type="button"
+          onClick={() => setDetailsOpen((v) => !v)}
+          aria-expanded={detailsOpen}
+          aria-label={`Request details — ${lines.length} item${lines.length === 1 ? "" : "s"}`}
+          className="fixed bottom-5 right-5 z-50 flex h-14 w-14 items-center justify-center rounded-full bg-gradient-to-br from-amber-500 to-orange-600 text-white shadow-xl shadow-amber-600/25 transition-transform active:scale-95 lg:hidden"
+        >
+          {detailsOpen ? (
+            <X className="h-6 w-6" />
+          ) : (
+            <Send className="h-6 w-6" />
+          )}
+          {lines.length > 0 && (
+            <span className="absolute -right-1 -top-1 flex h-6 min-w-6 items-center justify-center rounded-full bg-rose-600 px-1.5 font-display text-[11px] font-bold leading-none text-white shadow-md">
+              {lines.length > 99 ? "99+" : lines.length}
+            </span>
+          )}
+        </button>
 
         {/* Request history */}
         <Card className="mt-6 overflow-hidden">
