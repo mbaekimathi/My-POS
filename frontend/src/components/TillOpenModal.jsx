@@ -68,7 +68,13 @@ export default function TillOpenModal({ open, onClose, onSaved }) {
     setConfirming(false);
     let live = true;
     api(`/till/last/${branch ? `?branch=${branch}` : ""}`)
-      .then((res) => live && setPrev(res.found ? res : null))
+      .then((res) => {
+        if (!live) return;
+        setPrev(res.found ? res : null);
+        setTarget(
+          res.found && Number(res.target) > 0 ? String(res.target) : ""
+        );
+      })
       .catch(() => {});
     return () => {
       live = false;

@@ -33,7 +33,7 @@ export const fmtFloats = (f) => {
 const MONEY_IN = [
   ["sales", "Sales collected", 1],
   ["credits", "Credit payments collected", 1],
-  ["pending_collected", "Earlier receipts collected", 1],
+  ["pending_collected", "Other tills' receipts collected", 1],
   ["prepayments", "Prepayments collected", 1],
 ];
 
@@ -1530,7 +1530,7 @@ export function TillSessionBody({
         rows={lists.collected_credits ?? []}
         mob={collectedMob}
         footer={collectedFooter(lists.collected_credits ?? [])}
-        empty="No earlier credit receipts collected."
+        empty="No other tills' credit receipts collected."
       />
       <ListSection
         title="Collected here for other tills (pending receipts)"
@@ -1538,7 +1538,7 @@ export function TillSessionBody({
         rows={lists.collected_pending ?? []}
         mob={collectedMob}
         footer={collectedFooter(lists.collected_pending ?? [])}
-        empty="No earlier receipts collected."
+        empty="No other tills' receipts collected."
       />
       {storeReport != null && (
         <ListSection

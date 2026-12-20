@@ -1,10 +1,10 @@
 import {
-  FlaskConical,
   HandCoins,
+  PlugZap,
   Receipt,
   ReceiptText,
-  Settings,
   ShoppingCart,
+  SlidersHorizontal,
   UsersRound,
   Wallet,
 } from "lucide-react";
@@ -30,11 +30,6 @@ export function kraNav(user) {
       to: `${base}/kra/receipts`,
     },
     { icon: Wallet, label: "Expenses", to: `${base}/kra/expenses` },
-    {
-      icon: FlaskConical,
-      label: "Sample",
-      to: `${base}/kra/sample`,
-    },
     ...(EMPLOYEE_LIST_ROLES.has(user?.role)
       ? [
           {
@@ -44,6 +39,11 @@ export function kraNav(user) {
           },
         ]
       : []),
-    { icon: Settings, label: "Settings", to: `${base}/kra/settings` },
+    { icon: PlugZap, label: "eTIMS API", to: `${base}/kra/settings` },
+    {
+      icon: SlidersHorizontal,
+      label: "KRA Data Setting",
+      to: `${base}/kra/data-settings`,
+    },
   ];
 }

@@ -556,9 +556,21 @@ class SaleSerializer(serializers.ModelSerializer):
     is_confirmed = serializers.BooleanField(read_only=True)
     verification_code = serializers.SerializerMethodField()
     kind_changes = SaleKindChangeSerializer(many=True, read_only=True)
+    tax_amount = serializers.SerializerMethodField()
 
     def get_verification_code(self, sale):
         return receipt_token(sale)
+
+    def get_tax_amount(self, sale):
+        # The sale total is VAT-inclusive — the taxable base is
+        # total ÷ (1 + rate/100), and the tax part is the remainder.
+        if not sale.tax_applied or not sale.tax_rate or sale.total is None:
+            return None
+        rate = sale.tax_rate / Decimal("100")
+        taxable = (sale.total / (Decimal("1") + rate)).quantize(
+            Decimal("0.01")
+        )
+        return sale.total - taxable
 
     class Meta:
         model = Sale
@@ -590,6 +602,10 @@ class SaleSerializer(serializers.ModelSerializer):
             "client_ref",
             "synced_at",
             "stock_conflict",
+            "etims_invoice",
+            "tax_applied",
+            "tax_rate",
+            "tax_amount",
             "created_at",
         ]
 
@@ -625,6 +641,13 @@ class SaleSummarySerializer(serializers.ModelSerializer):
         source="confirmed_by.full_name", read_only=True, default=None
     )
     line_count = serializers.SerializerMethodField()
+    # KRA eTIMS receipt signature — set once the sale has been
+    # invoiced via `/receipts/<id>/etims-invoice/`; null otherwise.
+    etims_rcpt_sign = serializers.SerializerMethodField()
+
+    def get_etims_rcpt_sign(self, sale):
+        inv = sale.etims_invoice or {}
+        return inv.get("rcptSign") or None
 
     def get_line_count(self, sale):
         # Annotated on list endpoints that show an items column; null
@@ -667,6 +690,9 @@ class SaleSummarySerializer(serializers.ModelSerializer):
             "line_count",
             "client_ref",
             "stock_conflict",
+            "etims_rcpt_sign",
+            "tax_applied",
+            "tax_rate",
             "created_at",
         ]
 
@@ -927,6 +953,11 @@ class SaleCreateSerializer(serializers.Serializer):
                 * (line["item"].min_selling_price or Decimal("0"))
                 for line in lines
             )
+            tax_cfg = merged_pos_settings(self.context["branch"]).get("tax") or {}
+            if tax_cfg.get("enabled") and tax_cfg.get("rate"):
+                expected = (
+                    expected * (1 + Decimal(str(tax_cfg["rate"])) / Decimal("100"))
+                ).quantize(Decimal("0.01"))
             if sum(p["amount"] for p in payments) > expected:
                 raise serializers.ValidationError(
                     {
@@ -1046,6 +1077,8 @@ class SaleCreateSerializer(serializers.Serializer):
             if shortage:
                 raise serializers.ValidationError({"lines": shortage})
 
+        tax_cfg = merged_pos_settings(branch).get("tax") or {}
+        tax_applied = bool(tax_cfg.get("enabled"))
         try:
             with transaction.atomic():
                 sale = Sale.objects.create(
@@ -1056,6 +1089,8 @@ class SaleCreateSerializer(serializers.Serializer):
                     client_ref=client_ref,
                     synced_at=timezone.now() if is_sync else None,
                     stock_conflict=stock_conflict,
+                    tax_applied=tax_applied,
+                    tax_rate=tax_cfg.get("rate") if tax_applied else None,
                 )
         except IntegrityError:
             # A duplicate client_ref raced this request — the first
@@ -1128,6 +1163,10 @@ class SaleCreateSerializer(serializers.Serializer):
                         created_by=served_by,
                     )
                 )
+        if sale.tax_applied and sale.tax_rate:
+            total = (total * (1 + sale.tax_rate / Decimal("100"))).quantize(
+                Decimal("0.01")
+            )
         sale.total = total
         sale.save(update_fields=["total"])
         for p in validated_data.get("payments") or []:

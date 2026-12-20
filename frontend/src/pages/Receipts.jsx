@@ -65,6 +65,7 @@ export default function Receipts({
   nav: navProp,
   filterPersistKey = null,
   sampleView = false,
+  etimsInvoice = false,
 }) {
   const { user } = useAuth();
   const toast = useToast();
@@ -322,6 +323,16 @@ export default function Receipts({
                     {r.stock_conflict && (
                       <Badge tone="amber">Review stock</Badge>
                     )}
+                    {etimsInvoice && r.tax_applied && (
+                      <Badge tone="emerald">
+                        Tax {fmtNum(r.tax_rate)}%
+                      </Badge>
+                    )}
+                    {etimsInvoice && r.etims_rcpt_sign && (
+                      <Badge tone="emerald" className="font-mono">
+                        {r.etims_rcpt_sign}
+                      </Badge>
+                    )}
                   </div>
                 </li>
               ))}
@@ -339,6 +350,7 @@ export default function Receipts({
                     <th className="px-4 py-3">Employee</th>
                     <th className="px-4 py-3 text-right">Amount</th>
                     <th className="px-4 py-3">Status</th>
+                    {etimsInvoice && <th className="px-4 py-3">Tax</th>}
                     <th className="w-8 px-3 py-3" />
                   </tr>
                 </thead>
@@ -387,6 +399,26 @@ export default function Receipts({
                           )}
                         </div>
                       </td>
+                      {etimsInvoice && (
+                        <td className="px-4 py-3.5">
+                          {r.tax_applied ? (
+                            <span className="inline-flex flex-col items-start gap-1">
+                              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-1 text-[11px] font-bold text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                                Charged {fmtNum(r.tax_rate)}%
+                              </span>
+                              {r.etims_rcpt_sign && (
+                                <span className="font-mono text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                                  {r.etims_rcpt_sign}
+                                </span>
+                              )}
+                            </span>
+                          ) : (
+                            <span className="text-slate-300 dark:text-slate-600">
+                              —
+                            </span>
+                          )}
+                        </td>
+                      )}
                       <td className="px-3 py-3.5 text-slate-300 dark:text-slate-600">
                         <ChevronRight className="h-4 w-4" />
                       </td>
@@ -423,6 +455,7 @@ export default function Receipts({
         saleId={selected}
         onClose={() => setSelected(null)}
         onChanged={sampleMode ? loadSample : load}
+        etimsInvoice={etimsInvoice}
       />
     </DashboardLayout>
   );

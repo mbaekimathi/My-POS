@@ -10,6 +10,7 @@ export default function KraReceipts() {
       nav={kraNav(user)}
       filterPersistKey={KRA_FILTER_KEY}
       sampleView
+      etimsInvoice
     />
   );
 }

@@ -2,8 +2,10 @@ import { ReceiptText, Search, UsersRound } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import DashboardLayout from "../components/DashboardLayout";
 import DateFilter from "../components/DateFilter";
+import KraViewToggle from "../components/KraViewToggle";
 import ModalShell from "../components/ModalShell";
 import PageHero from "../components/PageHero";
+import { SampleBanner } from "../components/SampleReport";
 import {
   Card,
   ErrorState,
@@ -14,6 +16,7 @@ import { useToast } from "../context/ToastContext";
 import { api } from "../lib/api";
 import { KRA_FILTER_KEY, iso, useDateRange } from "../lib/dateRange";
 import { kraNav } from "../lib/kraNav";
+import { useKraSample, useKraView } from "../lib/kraView";
 
 const fmt = (v) =>
   Number(v ?? 0).toLocaleString(undefined, {
@@ -94,6 +97,13 @@ function DeductionsModal({ slip, onClose }) {
           </div>
         </div>
 
+        {slip._f < 1 && (
+          <p className="rounded-lg bg-amber-50/80 px-3 py-2 text-xs font-medium text-amber-700 dark:bg-amber-500/10 dark:text-amber-300">
+            Amounts prorated to the filtered period — {slip._cover} of{" "}
+            {periodName(slip.period)}.
+          </p>
+        )}
+
         <div>
           <p className="mb-1 text-[10px] font-bold uppercase tracking-widest text-indigo-500/80 dark:text-indigo-400/80">
             Statutory deductions
@@ -163,6 +173,12 @@ export default function KraEmployees() {
   const [slips, setSlips] = useState([]);
   const [q, setQ] = useState("");
   const { range, onRange } = useDateRange();
+  const { view, selectView } = useKraView();
+  const {
+    data: sample,
+    loading: sampleLoading,
+    error: sampleError,
+  } = useKraSample(range, { enabled: view === "sample" });
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
   const [detail, setDetail] = useState(null);
@@ -181,11 +197,22 @@ export default function KraEmployees() {
   }, [toast]);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    if (view === "actual") load();
+  }, [view, load]);
+
+  // Generated view — payroll sample rows carry the same
+  // PayslipListSerializer payload the list endpoint returns, so the
+  // same table/modal render in both modes.
+  const source =
+    view === "sample"
+      ? (sample?.categories ?? [])
+          .find((c) => c.key === "payroll")
+          ?.rows.map((r) => r.payslip)
+          .filter(Boolean) ?? []
+      : slips;
 
   const needle = q.trim().toLowerCase();
-  const visible = slips.filter((s) => {
+  const visible = source.filter((s) => {
     // Shared KRA filter — a payslip counts when its payroll month
     // overlaps the selected range.
     if (range.from || range.to) {
@@ -199,7 +226,6 @@ export default function KraEmployees() {
     if (!needle) return true;
     return (
       s.employee_name.toLowerCase().includes(needle) ||
-      (s.employee_code ?? "").toLowerCase().includes(needle) ||
       s.payslip_number.toLowerCase().includes(needle) ||
       (s.breakdown?.employee?.kra_pin ?? "")
         .toLowerCase()
@@ -207,7 +233,56 @@ export default function KraEmployees() {
     );
   });
 
-  const totals = visible.reduce(
+  // Prorate each payslip to the covered days of its payroll month —
+  // same rule as the KRA books: monthly × covered days ÷ days in
+  // month, so a day filter shows a day's pay, a week a week's.
+  const periodCover = (period) => {
+    const [y, m] = String(period ?? "").split("-").map(Number);
+    if (!y || !m) return { f: 0, covered: 0, dim: 0 };
+    const dim = new Date(y, m, 0).getDate();
+    const first = `${y}-${String(m).padStart(2, "0")}-01`;
+    const last = iso(new Date(y, m, 0));
+    const from = range.from && range.from > first ? range.from : first;
+    const to = range.to && range.to < last ? range.to : last;
+    const covered = Math.max(
+      0,
+      Math.round((new Date(to) - new Date(from)) / 86400000) + 1
+    );
+    return { f: covered / dim, covered, dim };
+  };
+  const q2 = (v) => Math.round(Number(v ?? 0) * 100) / 100;
+  const prorateSlip = (s) => {
+    const { f, covered, dim } = periodCover(s.period);
+    if (f >= 1) return { ...s, _f: 1 };
+    const bd = s.breakdown || {};
+    return {
+      ...s,
+      _f: f,
+      _cover: `${covered}/${dim}d`,
+      gross: q2(s.gross * f),
+      paye: q2(s.paye * f),
+      nssf: q2(s.nssf * f),
+      sha: q2(s.sha * f),
+      ahl: q2(s.ahl * f),
+      other_deductions: q2(s.other_deductions * f),
+      total_deductions: q2(s.total_deductions * f),
+      net: q2(s.net * f),
+      breakdown: {
+        ...bd,
+        statutory: (bd.statutory ?? []).map((x) => ({
+          ...x,
+          amount: q2(x.amount * f),
+        })),
+        deductions: (bd.deductions ?? []).map((x) => ({
+          ...x,
+          amount: q2(x.amount * f),
+        })),
+      },
+    };
+  };
+  const rows = visible.map(prorateSlip);
+
+  const totals = rows.reduce(
     (t, s) => ({
       gross: t.gross + Number(s.gross || 0),
       deductions: t.deductions + Number(s.total_deductions || 0),
@@ -222,7 +297,11 @@ export default function KraEmployees() {
         <PageHero
           icon={UsersRound}
           title="Employees"
-          sub="Paid payslips and their deductions — for PAYE and statutory filing."
+          sub={
+            view === "sample"
+              ? "Generated payslips for the period — sample data, not part of the books."
+              : "Paid payslips and their deductions, prorated to the filtered period — for PAYE and statutory filing."
+          }
         >
           <div className="relative w-full sm:w-auto">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -237,19 +316,32 @@ export default function KraEmployees() {
           </div>
         </PageHero>
 
-        <DateFilter
-          onChange={onRange}
-          persistKey={KRA_FILTER_KEY}
-          className="mb-6"
-        />
+        <div className="mb-6 flex flex-wrap items-center gap-3">
+          <DateFilter onChange={onRange} persistKey={KRA_FILTER_KEY} />
+          <div className="ml-auto">
+            <KraViewToggle
+              view={view}
+              onChange={(v) => {
+                setDetail(null);
+                selectView(v);
+              }}
+            />
+          </div>
+        </div>
 
-        {loading ? (
+        {view === "sample" && <SampleBanner />}
+
+        {(view === "sample" ? sampleLoading && !sample : loading) ? (
           <div className="flex justify-center py-16">
             <Spinner />
           </div>
-        ) : loadError && slips.length === 0 ? (
+        ) : (view === "sample" ? sampleError && !sample : loadError) &&
+          visible.length === 0 ? (
           <Card>
-            <ErrorState message={loadError} onRetry={load} />
+            <ErrorState
+              message={view === "sample" ? sampleError : loadError}
+              onRetry={load}
+            />
           </Card>
         ) : visible.length === 0 ? (
           <Card className="flex flex-col items-center gap-2 px-6 py-16 text-center">
@@ -264,7 +356,7 @@ export default function KraEmployees() {
           <Card className="overflow-hidden p-0">
             {/* Mobile: compact cards */}
             <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
-              {visible.map((s) => (
+              {rows.map((s) => (
                 <li key={s.id}>
                   <button
                     type="button"
@@ -278,6 +370,7 @@ export default function KraEmployees() {
                         </p>
                         <p className="truncate font-mono text-[11px] text-slate-400">
                           {s.payslip_number} · {periodName(s.period, true)}
+                          {s._f < 1 && ` · ${s._cover}`}
                         </p>
                       </div>
                       <div className="text-right">
@@ -312,7 +405,7 @@ export default function KraEmployees() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-white/5">
-                  {visible.map((s) => (
+                  {rows.map((s) => (
                     <tr
                       key={s.id}
                       onClick={() => setDetail(s)}
@@ -321,7 +414,6 @@ export default function KraEmployees() {
                       <td className="px-5 py-3">
                         <p className="font-semibold">{s.employee_name}</p>
                         <p className="text-xs text-slate-400">
-                          {s.employee_code} ·{" "}
                           {s.breakdown?.employee?.kra_pin || "no KRA PIN"}
                         </p>
                       </td>
@@ -331,6 +423,7 @@ export default function KraEmployees() {
                         </span>
                         <span className="block text-xs text-slate-400">
                           {periodName(s.period)}
+                          {s._f < 1 && ` · ${s._cover}`}
                         </span>
                       </td>
                       <td className="px-4 py-3 text-right tabular-nums">
@@ -363,8 +456,8 @@ export default function KraEmployees() {
                 <tfoot>
                   <tr className="border-t-2 border-slate-200 bg-slate-50/60 text-xs font-bold dark:border-white/10 dark:bg-white/[0.02]">
                     <td className="px-5 py-3" colSpan={2}>
-                      {visible.length} payslip
-                      {visible.length === 1 ? "" : "s"}
+                      {rows.length} payslip
+                      {rows.length === 1 ? "" : "s"}
                     </td>
                     <td className="px-4 py-3 text-right tabular-nums">
                       {fmt(totals.gross)}

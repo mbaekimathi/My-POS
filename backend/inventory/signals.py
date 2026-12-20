@@ -29,6 +29,13 @@ STAFF_ITEMS_KEYS = [
 ]
 
 
+def drop_item_caches():
+    """Drop the POS + staff item-list caches. Called from the save/delete
+    signals below AND directly by bulk `.update()` paths (e.g.
+    `ItemTrackStockView`), which fire no signals."""
+    cache.delete_many([POS_ITEMS_CACHE_KEY, *STAFF_ITEMS_KEYS])
+
+
 @receiver(post_save, sender=StoreItem)
 @receiver(post_delete, sender=StoreItem)
 @receiver(post_save, sender=ItemSerial)
@@ -36,4 +43,4 @@ STAFF_ITEMS_KEYS = [
 @receiver(post_save, sender=ItemComponent)
 @receiver(post_delete, sender=ItemComponent)
 def _drop_pos_items_cache(**_kwargs):
-    cache.delete_many([POS_ITEMS_CACHE_KEY, *STAFF_ITEMS_KEYS])
+    drop_item_caches()

@@ -279,10 +279,30 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
     </div>
   );
 
-  const nav = storeNav(base, section, {
+  const [itemLink, ...restNav] = storeNav(base, section, {
     open: settingsOpen,
     onOpen: () => setSettingsOpen(true),
   });
+  const nav = [
+    itemLink,
+    {
+      icon: PackagePlus,
+      label: `Register ${itemLabel}`,
+      active: modalOpen && !editing,
+      onClick: openRegister,
+    },
+    ...(section === "COUNTER"
+      ? [
+          {
+            icon: Layers,
+            label: "New Combination",
+            active: comboOpen && !editingCombo,
+            onClick: openCombo,
+          },
+        ]
+      : []),
+    ...restNav,
+  ];
 
   const lowStockBadge = (item) =>
     item.low_stock_alert ? (
@@ -393,16 +413,6 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
     <DashboardLayout nav={nav} title={title}>
       <div className="mx-auto max-w-4xl">
         <PageHero icon={TitleIcon} title={title} sub={blurb}>
-          <Button size="sm" onClick={openRegister}>
-            <PackagePlus className="h-3.5 w-3.5" />
-            Register {itemLabel}
-          </Button>
-          {section === "COUNTER" && (
-            <Button variant="secondary" size="sm" onClick={openCombo}>
-              <Layers className="h-3.5 w-3.5" />
-              New Combination
-            </Button>
-          )}
           {reportActions}
         </PageHero>
 
@@ -459,8 +469,8 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
                 No items registered yet.
               </p>
               <p className="text-xs text-slate-400 dark:text-slate-500">
-                Use “Register {itemLabel}” above to add the first item in this
-                section.
+                Use “Register {itemLabel}” in the sidebar to add the first item
+                in this section.
               </p>
             </div>
           ) : visible.length === 0 ? (

@@ -489,7 +489,7 @@ export default function AccountsReportDetail() {
     setOpeningEdit(s.id);
     try {
       const d = await api(`/till/sessions/${s.id}/`);
-      setEditCtx({ session: d.session, modes: d.modes });
+      setEditCtx({ session: d.session, modes: d.edit_modes });
     } catch (err) {
       toast.error(err.message);
     } finally {

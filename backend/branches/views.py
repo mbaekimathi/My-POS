@@ -1,7 +1,11 @@
+import base64
 import calendar
 import datetime
+import json
 import random
 import time
+import urllib.error
+import urllib.request
 from bisect import bisect_left
 from decimal import Decimal, InvalidOperation
 
@@ -53,6 +57,7 @@ from payroll.models import (
     Payslip,
     SalaryAdvance,
 )
+from payroll.serializers import PayslipListSerializer
 from accounts.permissions import SectionAccess, section_allowed
 from accounts.utils import date_range, day_end, day_start, filter_date_range
 from inventory.views import _pdf_response
@@ -253,6 +258,14 @@ class BranchSignInView(APIView):
         )
 
 
+# eTIMS API credentials (kra/settings) — secrets are write-only: the
+# GET masks them and the PATCH keeps the stored value when the mask (or
+# an empty value) comes back, so they are never readable via this
+# endpoint (it is open to every authenticated user).
+ETIMS_SECRET_KEYS = ("consumer_secret", "cmc_key")
+ETIMS_MASK = "••••••••"
+
+
 class PosDefaultsView(APIView):
     """Global POS defaults edited from the dashboard Settings tab.
     Every branch inherits them until it saves custom settings."""
@@ -260,7 +273,15 @@ class PosDefaultsView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        return Response({"settings": PosDefaultSettings.get().data})
+        data = dict(PosDefaultSettings.get().data or {})
+        etims = data.get("etims")
+        if isinstance(etims, dict):
+            etims = dict(etims)
+            for k in ETIMS_SECRET_KEYS:
+                if etims.get(k):
+                    etims[k] = ETIMS_MASK
+            data["etims"] = etims
+        return Response({"settings": data})
 
     def patch(self, request):
         if request.user.is_branch_role:
@@ -274,10 +295,357 @@ class PosDefaultsView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         obj = PosDefaultSettings.get()
+        stored_etims = (obj.data or {}).get("etims") or {}
+        new_etims = data.get("etims")
+        if isinstance(new_etims, dict):
+            for k in ETIMS_SECRET_KEYS:
+                v = new_etims.get(k)
+                if not v or v == ETIMS_MASK:
+                    if stored_etims.get(k):
+                        new_etims[k] = stored_etims[k]
+                    else:
+                        new_etims.pop(k, None)
         obj.data = data
         obj.updated_by = request.user
         obj.save()
-        return Response({"settings": obj.data})
+        return self.get(request)
+
+
+class PosDefaultsVerifyCodeView(APIView):
+    """POST {code} — verify a staff member's 6-digit code before a
+    sensitive defaults change (e.g. toggling sales tax). The branch
+    side uses `/branches/<pk>/verify-code/`; this is the staff-JWT
+    equivalent for the dashboard's defaults modal."""
+
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "verify_code"
+
+    def post(self, request):
+        if request.user.is_branch_role:
+            raise PermissionDenied(
+                "Only company staff can edit the default POS settings."
+            )
+        user = user_from_code(request.data.get("code"))
+        return Response({"name": user.full_name})
+
+
+class EtimsTestView(APIView):
+    """POST — exercise the stored eTIMS credentials against KRA.
+
+    Requests an OAuth access token from the configured environment's
+    `/v1/token` endpoint (client-credentials grant, Basic auth from
+    consumer_key:consumer_secret) and reports success or the upstream
+    error. Company staff only — it uses the write-only secrets."""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        if request.user.is_branch_role:
+            raise PermissionDenied(
+                "Only company staff can test the eTIMS connection."
+            )
+        et = pos_defaults().get("etims") or {}
+        key = (et.get("consumer_key") or "").strip()
+        secret = (et.get("consumer_secret") or "").strip()
+        if not key or not secret:
+            return Response(
+                {
+                    "ok": False,
+                    "detail": "Save a consumer key and consumer "
+                    "secret first.",
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        base = (et.get("base_url") or "").strip().rstrip("/")
+        if not base:
+            base = (
+                "https://api.kra.go.ke"
+                if et.get("environment") == "production"
+                else "https://sbx.kra.go.ke"
+            )
+        # The gateway issues tokens on GET /v1/token/generate — a POST
+        # returns an empty 200 (never a token), so a POST would be a
+        # false "connected".
+        req = urllib.request.Request(
+            base + "/v1/token/generate?grant_type=client_credentials",
+            headers={
+                "Authorization": "Basic "
+                + base64.b64encode(f"{key}:{secret}".encode()).decode(),
+            },
+        )
+        started = time.time()
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                body = json.loads(resp.read() or b"{}")
+        except json.JSONDecodeError:
+            return Response(
+                {
+                    "ok": False,
+                    "detail": "KRA returned an empty/non-JSON token "
+                    "response — credentials may not be active.",
+                },
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+        try:
+            if not body.get("access_token"):
+                return Response(
+                    {
+                        "ok": False,
+                        "detail": "KRA returned no access token — "
+                        "credentials may not be active.",
+                    },
+                    status=status.HTTP_502_BAD_GATEWAY,
+                )
+            return Response(
+                {
+                    "ok": True,
+                    "detail": "Access token issued by KRA.",
+                    "latency_ms": int((time.time() - started) * 1000),
+                    "token_type": body.get("token_type"),
+                    "expires_in": body.get("expires_in"),
+                }
+            )
+        except urllib.error.HTTPError as e:
+            try:
+                detail = e.read()[:300].decode("utf-8", "replace")
+            except Exception:
+                detail = e.reason or "HTTP error"
+            return Response(
+                {"ok": False, "status": e.code, "detail": detail},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+        except Exception as e:
+            return Response(
+                {"ok": False, "detail": str(e)},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+
+
+class ReceiptEtimsInvoiceView(APIView):
+    """POST — submit one receipt to KRA eTIMS as a sales invoice
+    (OSCU `saveTrnsSalesOsdc` — tin/bhfId/cmcKey headers, no OAuth).
+    A `000` result stores KRA's receipt signature on the sale
+    (`etims_invoice`) so the modal can show it and re-submits are
+    blocked; anything else is returned to the caller unchanged."""
+
+    permission_classes = [SectionAccess("accounts")]
+
+    OSCU_BASES = {
+        "production": "https://etims-api.kra.go.ke/etims-api",
+        "sandbox": "https://etims-api-sbx.kra.go.ke/etims-api",
+    }
+    PMT_CODES = {
+        "CASH": "01",
+        "VISA": "05",
+        "MPESA": "06",
+        "MPESA_TILL": "06",
+        "MPESA_PAYBILL": "06",
+        "MPESA_POCHI": "06",
+        "MPESA_PHONE": "06",
+    }
+
+    def post(self, request, pk):
+        qs = Sale.objects.select_related("client", "served_by").prefetch_related(
+            "lines", "payments"
+        )
+        ids = branch_scope_ids(request.user)
+        if ids is not None:
+            qs = qs.filter(branch_id__in=ids)
+        try:
+            sale = qs.get(pk=pk)
+        except Sale.DoesNotExist:
+            raise Http404
+        if sale.is_cancelled:
+            return Response(
+                {"detail": "A cancelled receipt can't be invoiced to eTIMS."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if sale.kind == Sale.Kind.QUOTATION:
+            return Response(
+                {"detail": "Quotations are not tax invoices."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if sale.etims_invoice:
+            return Response(
+                {"ok": True, "already": True, "invoice": sale.etims_invoice}
+            )
+
+        et = pos_defaults().get("etims") or {}
+        tin = (et.get("tin") or "").strip()
+        bhf = (et.get("bhf_id") or "").strip()
+        cmc = (et.get("cmc_key") or "").strip()
+        if not (tin and bhf and cmc):
+            return Response(
+                {
+                    "detail": "eTIMS device details (TIN, branch ID, CMC "
+                    "key) are not configured — set them on the eTIMS "
+                    "API page."
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        base = self.OSCU_BASES.get(
+            et.get("environment"), self.OSCU_BASES["sandbox"]
+        )
+
+        # The sale carries the tax the branch actually charged at sale
+        # time — use it (0% when tax was off); fall back to the
+        # configured default for sales stamped before the flag existed.
+        if sale.tax_applied and sale.tax_rate is not None:
+            rate = sale.tax_rate
+        else:
+            tax_cfg = pos_defaults().get("tax") or {}
+            try:
+                rate = Decimal(str(tax_cfg.get("rate", 16)))
+                if not Decimal(0) <= rate <= 100:
+                    rate = Decimal("16")
+            except (InvalidOperation, ValueError):
+                rate = Decimal("16")
+            if not sale.tax_applied:
+                rate = Decimal("0")
+        tax_ty = "A" if rate > 0 else "C"
+
+        def f2(d):
+            return float(Decimal(d).quantize(Decimal("0.01")))
+
+        item_list = []
+        tot_taxbl = Decimal("0")
+        tot_tax = Decimal("0")
+        for i, line in enumerate(sale.lines.all(), start=1):
+            # Line amounts are pre-tax — the sale's total carries the
+            # VAT added on top, so the taxable base is the line total
+            # and taxAmt = base × rate.
+            taxbl = line.line_total.quantize(Decimal("0.01"))
+            tax = (taxbl * rate / Decimal("100")).quantize(Decimal("0.01"))
+            sply = taxbl + tax
+            tot_taxbl += taxbl
+            tot_tax += tax
+            item_list.append(
+                {
+                    "itemSeq": i,
+                    "itemCd": str(line.item_id),
+                    "itemClsCd": "",
+                    "itemNm": line.item_name[:100],
+                    "bcd": "",
+                    "pkgUnitCd": "NT",
+                    "pkg": float(line.qty),
+                    "qtyUnitCd": "U",
+                    "qty": float(line.qty),
+                    "prc": f2(line.unit_price),
+                    "splyAmt": f2(sply),
+                    "dcRt": 0,
+                    "dcAmt": 0,
+                    "taxTyCd": tax_ty,
+                    "taxblAmt": f2(taxbl),
+                    "taxAmt": f2(tax),
+                    "totAmt": f2(sply),
+                }
+            )
+
+        payments = list(sale.payments.all())
+        if payments:
+            main = max(payments, key=lambda p: p.amount)
+            pmt_ty = self.PMT_CODES.get(main.mode, "07")
+        else:
+            pmt_ty = "02"  # no payment recorded — credit
+        when = timezone.localtime(sale.created_at)
+        actor = sale.served_by or request.user
+        actor_name = (
+            getattr(actor, "full_name", "") or getattr(actor, "name", "")
+            or str(actor)
+        )
+        payload = {
+            "tin": tin,
+            "bhfId": bhf,
+            "cmcKey": cmc,
+            "trdInvcNo": sale.receipt_no,
+            "invcNo": sale.pk,
+            "orgInvcNo": 0,
+            "custTin": "",
+            "custNm": (sale.client.name if sale.client else "")[:60],
+            "salesTyCd": "N",
+            "rcptTyCd": "S",
+            "pmtTyCd": pmt_ty,
+            "salesSttsCd": "02",
+            "cfmDt": when.strftime("%Y%m%d%H%M%S"),
+            "salesDt": when.strftime("%Y%m%d"),
+            "stockRlsDt": when.strftime("%Y%m%d%H%M%S"),
+            "totItemCnt": len(item_list),
+            "taxblAmtA": f2(tot_taxbl) if tax_ty == "A" else 0,
+            "taxRtA": f2(rate) if tax_ty == "A" else 0,
+            "taxAmtA": f2(tot_tax) if tax_ty == "A" else 0,
+            "taxblAmtB": 0,
+            "taxRtB": 0,
+            "taxAmtB": 0,
+            "taxblAmtC": f2(tot_taxbl) if tax_ty == "C" else 0,
+            "taxRtC": f2(rate) if tax_ty == "C" else 0,
+            "taxAmtC": f2(tot_tax) if tax_ty == "C" else 0,
+            "taxblAmtD": 0,
+            "taxRtD": 0,
+            "taxAmtD": 0,
+            "taxblAmtE": 0,
+            "taxRtE": 0,
+            "taxAmtE": 0,
+            "totTaxblAmt": f2(tot_taxbl),
+            "totTaxAmt": f2(tot_tax),
+            "totAmt": f2(sale.total),
+            "prchrAcptcYn": "Y",
+            "regrId": str(actor.pk),
+            "regrNm": actor_name[:60],
+            "modrId": str(request.user.pk),
+            "modrNm": (
+                getattr(request.user, "full_name", "")
+                or str(request.user)
+            )[:60],
+            "itemList": item_list,
+        }
+        req = urllib.request.Request(
+            base + "/saveTrnsSalesOsdc",
+            method="POST",
+            data=json.dumps(payload).encode(),
+            headers={
+                "Content-Type": "application/json",
+                "tin": tin,
+                "bhfId": bhf,
+                "cmcKey": cmc,
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                body = json.loads(resp.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            try:
+                detail = e.read()[:400].decode("utf-8", "replace")
+            except Exception:
+                detail = e.reason or "HTTP error"
+            return Response(
+                {"ok": False, "detail": detail, "status": e.code},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+        except Exception as e:
+            return Response(
+                {"ok": False, "detail": str(e)},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+
+        if body.get("resultCd") == "000":
+            inv = {
+                **(body.get("data") or {}),
+                "result_msg": body.get("resultMsg"),
+                "invoiced_at": timezone.now().isoformat(),
+                "invoiced_by": str(request.user),
+            }
+            Sale.objects.filter(pk=sale.pk).update(etims_invoice=inv)
+            return Response(
+                {"ok": True, "invoice": inv, "result_msg": body.get("resultMsg")}
+            )
+        return Response(
+            {
+                "ok": False,
+                "result_cd": body.get("resultCd"),
+                "detail": body.get("resultMsg") or "eTIMS rejected the invoice.",
+            }
+        )
 
 
 class BranchItemsView(APIView):
@@ -1862,7 +2230,7 @@ def _session_flow(session, end=None, start=None, rows_only=False):
     clamp the window to a requested date range. Returns (rows,
     transactions, info, window_start, lists) — `lists` holds the
     analysis breakdowns for the session report (receipts by status,
-    banking, items sold, collections on earlier receipts).
+    banking, items sold, collections on other tills' receipts).
     `rows_only` stops after the channel totals — transactions, info
     and lists come back as None — for callers that just need
     collected/expected and would otherwise pay for the whole session
@@ -1910,21 +2278,36 @@ def _session_flow(session, end=None, start=None, rows_only=False):
         "employees": [],
     }
 
-    # Till coverage lookup — per-branch sessions ordered by opened_at.
-    # An event at time `t` was "under" the first session to close after
-    # it (floating activity is absorbed by the next till to close).
+    # Till coverage lookups — per-branch sessions ordered by opened_at.
+    # `_covering_till` answers "which till owns money recorded at t":
+    # the first session to close after it (floating activity is
+    # absorbed by the next till to close). `_open_till` answers "which
+    # till was the receipt SOLD under": only a session actually open
+    # at issue time — a receipt recorded while no till was open has
+    # no owner till, so collecting it later is NOT a collection for
+    # another till.
     till_by_branch = {}
-    if not rows_only:
-        for ts in TillSession.objects.select_related("opened_by").order_by(
-            "opened_at"
-        ):
-            till_by_branch.setdefault(ts.branch_id, []).append(ts)
+    for ts in TillSession.objects.select_related("opened_by").order_by(
+        "opened_at"
+    ):
+        till_by_branch.setdefault(ts.branch_id, []).append(ts)
 
     def _covering_till(branch_id_, when):
         for ts in till_by_branch.get(branch_id_, []):
             if ts.closed_at is None or ts.closed_at > when:
                 return ts
         return None
+
+    def _open_till(branch_id_, when):
+        # The most recently opened session covering `when` — None when
+        # no till was open (the receipt was floating).
+        home = None
+        for ts in till_by_branch.get(branch_id_, []):
+            if ts.opened_at <= when and (
+                ts.closed_at is None or ts.closed_at > when
+            ):
+                home = ts
+        return home
 
     def _till_tag(ts):
         if ts is None:
@@ -1946,23 +2329,29 @@ def _session_flow(session, end=None, start=None, rows_only=False):
     if branch_id is not None:
         pay_qs = pay_qs.filter(sale__branch_id=branch_id)
     for p in pay_qs:
-        earlier = start is not None and p.sale.created_at < start
+        # A collection is "for another till" only when the receipt was
+        # issued while a different till session was actually open —
+        # pending receipts left in a till that closed unconfirmed.
+        # Receipts recorded while no till was open (floating) have no
+        # owner till; collecting them here is this till's own sale.
+        home = _open_till(p.sale.branch_id, p.sale.created_at)
+        other_till = home is not None and home.id != session.id
         if p.sale.kind == Sale.Kind.SALE:
-            if not earlier:
+            if not other_till:
                 key, label, ttype = "sales", "Sale collected", "SALES"
             else:
                 key, label, ttype = (
                     "pending_collected",
-                    "Earlier receipt collected",
+                    "Other till receipt collected",
                     "PENDING",
                 )
         elif p.sale.kind == Sale.Kind.CREDIT:
-            if not earlier:
+            if not other_till:
                 key, label, ttype = "credits", "Credit payment", "CREDITS"
             else:
                 key, label, ttype = (
                     "pending_collected",
-                    "Earlier receipt collected",
+                    "Other till receipt collected",
                     "PENDING",
                 )
         else:
@@ -1970,9 +2359,9 @@ def _session_flow(session, end=None, start=None, rows_only=False):
         rows[key][p.mode] += p.amount
         if rows_only:
             continue
-        if earlier:
-            # Collection on a receipt issued before this till's
-            # coverage — split by receipt kind for the report lists.
+        if other_till:
+            # Collection on a receipt issued under a different open
+            # till — split by receipt kind for the report lists.
             lists[
                 "collected_credits"
                 if p.sale.kind == Sale.Kind.CREDIT
@@ -1989,11 +2378,7 @@ def _session_flow(session, end=None, start=None, rows_only=False):
                         if p.sale.served_by
                         else ""
                     ),
-                    "sold_till": _till_tag(
-                        _covering_till(
-                            p.sale.branch_id, p.sale.created_at
-                        )
-                    ),
+                    "sold_till": _till_tag(home),
                     "mode": p.mode,
                     "amount": p.amount,
                     "created_at": p.created_at,
@@ -2596,6 +2981,7 @@ class TillSessionLastView(APIView):
                 "closed_at": prev.closed_at,
                 "closing_balance": _closing_balance(prev),
                 "variance": prev.variance,
+                "target": prev.target,
             }
         )
 
@@ -2863,20 +3249,26 @@ def _till_session_payload(request, pk):
         start=day_start(start) if start else None,
     )
     # Channels shown: the branch's enabled payment modes, plus any
-    # mode that already holds money so history is never hidden.
+    # mode that already holds money so history is never hidden. A
+    # branchless (general) till follows the global defaults' methods.
     enabled = (
         set(session.branch.payment_modes)
         if session.branch_id
-        else set(SalePayment.Mode.values)
+        else _enabled_payment_modes(None)
     )
     used = {m for row in rows.values() for m, v in row.items() if v}
+    stored = set()
     for src in (
         session.floats,
         session.closing_counts,
         session.expected_amounts,
     ):
-        used.update(m for m, v in src.items() if v)
+        stored.update(m for m, v in src.items() if v)
+    used |= stored
     modes = [m for m in SalePayment.Mode.values if m in enabled | used]
+    # Channels the edit form offers — the enabled ones plus any already
+    # holding a recorded amount so stored money stays correctable.
+    edit_modes = [m for m in modes if m in enabled | stored]
     prev = _previous_session(session)
     return {
         "session": TillSessionSerializer(session).data,
@@ -2886,6 +3278,7 @@ def _till_session_payload(request, pk):
             else None
         ),
         "modes": modes,
+        "edit_modes": edit_modes,
         "rows": rows,
         "info": info,
         "lists": lists,
@@ -4263,6 +4656,20 @@ class KraComplianceView(APIView):
                 Sum("amount"), Decimal("0"), output_field=DecimalField()
             )
         )["t"]
+        owner_drawn = draw_qs.filter(
+            kind=TillDrawing.Kind.OWNER_DRAWING
+        ).aggregate(
+            t=Coalesce(
+                Sum("amount"), Decimal("0"), output_field=DecimalField()
+            )
+        )["t"]
+        draw_costs = draw_qs.aggregate(
+            t=Coalesce(
+                Sum("transaction_cost"),
+                Decimal("0"),
+                output_field=DecimalField(),
+            )
+        )["t"]
 
         # Salaries — payroll accrues monthly, prorated to the filter
         # window below; advances are cash moved in range, by issue date.
@@ -5362,6 +5769,8 @@ class KraComplianceView(APIView):
                     line("Till sessions", None, sessions),
                     line("Open tills", None, open_tills),
                     line("Banked", banked),
+                    line("Owner drawings", owner_drawn),
+                    line("Transaction costs", draw_costs),
                 ],
                 "columns": [
                     col("Date"),
@@ -5645,6 +6054,59 @@ class KraSampleView(APIView):
             raise ValidationError(
                 {"detail": "Sample target must be greater than zero."}
             )
+        # Per-category amounts (`sample.targets` — set on the KRA Data
+        # Setting page) override the shared target; `?target=` still
+        # overrides everything per request.
+        targets_cfg = cfg.get("targets") or {}
+        has_override = bool(request.query_params.get("target"))
+
+        # Generation mode: fixed KES amounts (default) or a percentage
+        # of each category's actual filtered total. Percentages come
+        # from `sample.target_percents.<key>` with `sample.percent` as
+        # the shared default.
+        sample_mode = (
+            "percent" if cfg.get("mode") == "percent" else "amount"
+        )
+        percents_cfg = cfg.get("target_percents") or {}
+        try:
+            default_pct = Decimal(str(cfg.get("percent", 10)))
+        except (InvalidOperation, ValueError):
+            default_pct = Decimal("10")
+        if not Decimal(0) < default_pct <= 100:
+            default_pct = Decimal("10")
+
+        def percent_for(key):
+            try:
+                v = Decimal(str(percents_cfg.get(key)))
+                if Decimal(0) < v <= 100:
+                    return v
+            except (InvalidOperation, ValueError, TypeError):
+                pass
+            return default_pct
+
+        def amount_target_for(key):
+            if has_override:
+                return target
+            try:
+                v = Decimal(str(targets_cfg.get(key)))
+                if v > 0:
+                    return v
+            except (InvalidOperation, ValueError, TypeError):
+                pass
+            return target
+
+        def resolved_target(key, rows):
+            """Effective pick target for a category: an explicit
+            `?target=` amount, a percentage of that category's actual
+            filtered total, or the fixed amount setting."""
+            if sample_mode == "percent" and not has_override:
+                actual = sum(
+                    (row[1] for row in rows), Decimal("0")
+                )
+                return (actual * percent_for(key) / Decimal(100)).quantize(
+                    Decimal("0.01")
+                )
+            return amount_target_for(key)
         try:
             tol = Decimal(str(cfg.get("tolerance", 2))) / Decimal(100)
         except (InvalidOperation, ValueError):
@@ -5698,7 +6160,7 @@ class KraSampleView(APIView):
             for s in sale_qs
         ]
         sales_picked, sales_total = self._pick(
-            sale_rows, target, tol, rng
+            sale_rows, resolved_target("sales", sale_rows), tol, rng
         )
         sales_picked.sort(key=lambda r: r["at"])
         # Full receipt summaries for each pick — lets generated views
@@ -5725,9 +6187,69 @@ class KraSampleView(APIView):
         for row in sales_picked:
             row["receipt"] = receipt_rows.get(row["id"])
 
+        # ---- Gifts — issued receipts carry a value but move no money;
+        # a separate category so they never inflate the sales tally.
+        gift_qs = filter_date_range(
+            Sale.objects.filter(
+                cancelled_at__isnull=True, kind=Sale.Kind.GIFT
+            ).select_related("client", "branch"),
+            start,
+            end,
+        )
+        if user.is_branch_role:
+            gift_qs = gift_qs.filter(branch__in=branches)
+        if branch_id:
+            gift_qs = gift_qs.filter(branch_id=branch_id)
+        if self_only:
+            gift_qs = gift_qs.filter(served_by=user)
+        gift_rows = [
+            (
+                {
+                    "id": s.pk,
+                    "at": timezone.localtime(s.created_at).isoformat(),
+                    "ref": s.receipt_no,
+                    "party": s.client.name if s.client_id else "Walk-in",
+                    "branch": s.branch.name,
+                    "kind": s.kind,
+                    "detail": s.get_kind_display(),
+                    "amount": s.total,
+                },
+                s.total,
+            )
+            for s in gift_qs
+        ]
+        gift_picked, gift_total = self._pick(
+            gift_rows, resolved_target("gifts", gift_rows), tol, rng
+        )
+        gift_picked.sort(key=lambda r: r["at"])
+        gift_receipt_rows = {
+            r["id"]: r
+            for r in SaleSummarySerializer(
+                Sale.objects.filter(
+                    pk__in=[r["id"] for r in gift_picked]
+                )
+                .select_related(
+                    "branch", "client", "served_by",
+                    "cancelled_by", "confirmed_by",
+                )
+                .annotate(
+                    paid=Coalesce(
+                        Sum("payments__amount"),
+                        Decimal("0"),
+                        output_field=DecimalField(),
+                    )
+                ),
+                many=True,
+            ).data
+        }
+        for row in gift_picked:
+            row["receipt"] = gift_receipt_rows.get(row["id"])
+
         # ---- Expenses -------------------------------------------------
         exp_qs = filter_date_range(
-            Expense.objects.select_related("supplier", "branch"),
+            Expense.objects.select_related(
+                "supplier", "branch", "created_by"
+            ),
             start,
             end,
         )
@@ -5746,20 +6268,32 @@ class KraSampleView(APIView):
                     "branch": e.branch.name if e.branch_id else "General",
                     "detail": e.description or e.get_mode_display(),
                     "amount": e.amount,
+                    # Full serializer row — generated views render the
+                    # exact expenses-table UI from it.
+                    "expense": ExpenseSerializer(e).data,
                 },
                 e.amount,
             )
             for e in exp_qs
         ]
-        exp_picked, exp_total = self._pick(exp_rows, target, tol, rng)
+        exp_picked, exp_total = self._pick(
+            exp_rows, resolved_target("expenses", exp_rows), tol, rng
+        )
         exp_picked.sort(key=lambda r: r["at"])
 
         # ---- Stock purchases ------------------------------------------
+        # Same exclusion as the expenses overview — POS stock-outs and
+        # cancellation reversals aren't purchases.
         stk_qs = filter_date_range(
             StockMovement.objects.filter(
                 kind=StockMovement.Kind.STOCK_IN,
                 buying_price__gt=0,
-            ).select_related("item", "supplier"),
+            )
+            .exclude(
+                Q(reason__startswith="POS ")
+                | Q(reason__startswith="CANCELLED ")
+            )
+            .select_related("item", "supplier", "created_by"),
             start,
             end,
         )
@@ -5776,12 +6310,20 @@ class KraSampleView(APIView):
                     "amount": (m.qty * m.buying_price).quantize(
                         Decimal("0.01")
                     ),
+                    # Overview-shaped row — lets generated views render
+                    # the exact stock-purchases table UI.
+                    "purchase": {
+                        **StockMovementSerializer(m).data,
+                        "amount": (m.qty or 0) * (m.buying_price or 0),
+                    },
                 },
                 (m.qty * m.buying_price).quantize(Decimal("0.01")),
             )
             for m in stk_qs
         ]
-        stk_picked, stk_total = self._pick(stk_rows, target, tol, rng)
+        stk_picked, stk_total = self._pick(
+            stk_rows, resolved_target("stock", stk_rows), tol, rng
+        )
         stk_picked.sort(key=lambda r: r["at"])
 
         # ---- Payroll — employee payslips prorated to the covered days,
@@ -5823,19 +6365,70 @@ class KraSampleView(APIView):
                         "sha": (p.sha * f).quantize(Decimal("0.01")),
                         "ahl": (p.ahl * f).quantize(Decimal("0.01")),
                         "amount": amt,
+                        # Full list-serializer row — generated views
+                        # render the exact payslips-table UI from it.
+                        "payslip": PayslipListSerializer(p).data,
                     },
                     amt,
                 )
             )
         slip_picked, slip_total = self._pick(
-            slip_rows, target, tol, rng
+            slip_rows, resolved_target("payroll", slip_rows), tol, rng
         )
+        if not slip_picked and slip_rows:
+            # A payslip can't be sliced below a whole month's figures —
+            # when even the smallest prorated slip beats the target,
+            # still show a handful so generated views get rows.
+            slip_order = list(range(len(slip_rows)))
+            rng.shuffle(slip_order)
+            slip_idx = slip_order[:10]
+            slip_picked = [slip_rows[i][0] for i in slip_idx]
+            slip_total = sum(
+                (slip_rows[i][1] for i in slip_idx), Decimal("0")
+            ).quantize(Decimal("0.01"))
 
-        def cat(key, label, picked, achieved):
+        # ---- Drawings — money taken out of the till, banked or owner.
+        drw_qs = filter_date_range(
+            TillDrawing.objects.select_related("branch"), start, end
+        )
+        if self_only:
+            drw_qs = drw_qs.none()
+        if user.is_branch_role:
+            drw_qs = drw_qs.filter(
+                Q(branch__in=branches) | Q(branch__isnull=True)
+            )
+        if branch_id:
+            drw_qs = drw_qs.filter(branch_id=branch_id)
+        drw_rows = [
+            (
+                {
+                    "at": timezone.localtime(d.created_at).isoformat(),
+                    "ref": f"DRW-{d.pk:05d}",
+                    "party": d.received_by or "—",
+                    "branch": d.branch.name if d.branch_id else "General",
+                    "detail": (
+                        f"{d.get_kind_display()} · "
+                        f"{d.get_mode_display()}"
+                    ),
+                    "amount": d.amount,
+                },
+                d.amount,
+            )
+            for d in drw_qs
+        ]
+        drw_picked, drw_total = self._pick(
+            drw_rows, resolved_target("drawings", drw_rows), tol, rng
+        )
+        drw_picked.sort(key=lambda r: r["at"])
+
+        def cat(key, label, picked, achieved, rows):
+            actual = sum((row[1] for row in rows), Decimal("0"))
             return {
                 "key": key,
                 "label": label,
-                "target": target,
+                "mode": sample_mode,
+                "actual_total": actual.quantize(Decimal("0.01")),
+                "target": resolved_target(key, rows),
                 "achieved": achieved,
                 "count": len(picked),
                 "rows": picked,
@@ -5844,6 +6437,7 @@ class KraSampleView(APIView):
         return Response(
             {
                 "sample": True,
+                "mode": sample_mode,
                 "from": str(start) if start else None,
                 "to": str(end),
                 "target": target,
@@ -5859,10 +6453,12 @@ class KraSampleView(APIView):
                     },
                 },
                 "categories": [
-                    cat("sales", "Receipts (sales)", sales_picked, sales_total),
-                    cat("expenses", "Expenses", exp_picked, exp_total),
-                    cat("stock", "Stock purchases", stk_picked, stk_total),
-                    cat("payroll", "Payroll", slip_picked, slip_total),
+                    cat("sales", "Receipts (sales)", sales_picked, sales_total, sale_rows),
+                    cat("gifts", "Gifts", gift_picked, gift_total, gift_rows),
+                    cat("expenses", "Expenses", exp_picked, exp_total, exp_rows),
+                    cat("stock", "Stock purchases", stk_picked, stk_total, stk_rows),
+                    cat("payroll", "Payroll", slip_picked, slip_total, slip_rows),
+                    cat("drawings", "Drawings", drw_picked, drw_total, drw_rows),
                 ],
             }
         )

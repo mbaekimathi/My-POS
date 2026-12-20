@@ -144,6 +144,36 @@ class FloatingReceiptsTest(TestCase):
         self.assertEqual(info["sales_all"], Decimal("100"))
         self.assertEqual(len(tx), 2)
 
+    def test_gap_sale_collected_by_later_till_is_own_sale(self):
+        s1 = self.till(0, 10)
+        # Issued while NO till was open — floating; till 2's coverage
+        # absorbs it (window starts at till 1's close). When till 3
+        # later collects the payment the receipt was never "sold
+        # under" an open till, so it is NOT an other-till collection
+        # — it counts as this till's own sale collection.
+        gap = self.sale(15)
+        s2 = self.till(20, 30)
+        s3 = self.till(40)
+        self.pay(gap, 50)
+        rows, tx, info, _, lists = _session_flow(s3)
+        self.assertEqual(rows["sales"]["CASH"], Decimal("100"))
+        self.assertEqual(rows["pending_collected"]["CASH"], Decimal("0"))
+        self.assertEqual(lists["collected_pending"], [])
+
+    def test_open_till_pending_receipt_collected_by_next_till(self):
+        s1 = self.till(0, 10)
+        s2 = self.till(20, 30)
+        # Issued while till 2 was open, left unpaid when it closed.
+        old = self.sale(25)
+        s3 = self.till(40)
+        self.pay(old, 50)
+        rows, tx, info, _, lists = _session_flow(s3)
+        self.assertEqual(rows["pending_collected"]["CASH"], Decimal("100"))
+        self.assertEqual(rows["sales"]["CASH"], Decimal("0"))
+        [row] = lists["collected_pending"]
+        self.assertEqual(row["sold_till"]["id"], s2.id)
+        self.assertEqual(row["cleared_till"]["id"], s3.id)
+
     def test_unpaid_gap_receipt_collected_while_open(self):
         s1 = self.till(0, 10)
         gap = self.sale(20)  # issued in gap, unpaid

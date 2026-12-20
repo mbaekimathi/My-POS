@@ -23,7 +23,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts.permissions import SectionAccess
-from .signals import staff_items_cache_key
+from .signals import drop_item_caches, staff_items_cache_key
 from accounts.utils import (
     date_range,
     day_end,
@@ -489,6 +489,9 @@ class ItemTrackStockView(APIView):
                     updated_by=actor,
                 )
                 ItemSerial.objects.filter(item_id__in=item_ids).delete()
+        # Bulk .update() fires no save signals — drop the item-list
+        # caches explicitly so the next /items/ fetch isn't stale.
+        drop_item_caches()
         return Response(
             {
                 "updated": updated,

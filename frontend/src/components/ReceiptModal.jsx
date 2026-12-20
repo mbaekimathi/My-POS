@@ -35,6 +35,9 @@ function ReceiptCopy({ sale, branch, rc, copy, label, reprinted, payThrough }) {
   const minimal = copy === "staff";
   const paid = Number(sale.amount_paid ?? 0);
   const balance = Number(sale.balance ?? sale.total);
+  const taxRate = Number(sale.tax_rate ?? 0);
+  const taxAmt = Number(sale.tax_amount ?? 0);
+  const taxable = Number(sale.total ?? 0) - taxAmt;
   const hideMeta = Boolean(rc.barcode_enabled && sale.verification_code);
   const contact = [
     branch?.location && rc.show_location ? branch.location : null,
@@ -189,6 +192,26 @@ function ReceiptCopy({ sale, branch, rc, copy, label, reprinted, payThrough }) {
               {fmtMoney(sale.total)}
             </span>
           </div>
+          {sale.tax_applied && taxRate > 0 && (
+            <div className="mt-0.5 space-y-px text-[11px]">
+              <div className="flex items-baseline justify-between">
+                <span className="font-bold uppercase text-slate-500">
+                  Taxable
+                </span>
+                <span className="font-bold tabular-nums">
+                  {fmtMoney(taxable)}
+                </span>
+              </div>
+              <div className="flex items-baseline justify-between">
+                <span className="font-bold uppercase text-slate-500">
+                  VAT {fmtNum(taxRate)}%
+                </span>
+                <span className="font-bold tabular-nums">
+                  {fmtMoney(taxAmt)}
+                </span>
+              </div>
+            </div>
+          )}
           {paid > 0 && (
             <div className="mt-0.5 space-y-px text-[11px]">
               <div className="flex items-baseline justify-between">

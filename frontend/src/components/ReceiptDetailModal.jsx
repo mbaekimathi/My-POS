@@ -5,6 +5,7 @@ import {
   Banknote,
   Building2,
   CreditCard,
+  FileCheck2,
   Phone,
   Printer,
   ReceiptText,
@@ -118,7 +119,12 @@ function Zigzag({ flip = false }) {
 
 /* ---------- modal ---------- */
 
-export default function ReceiptDetailModal({ saleId, onClose, onChanged }) {
+export default function ReceiptDetailModal({
+  saleId,
+  onClose,
+  onChanged,
+  etimsInvoice = false,
+}) {
   const { user: me } = useAuth();
   const toast = useToast();
   const [sale, setSale] = useState(null);
@@ -143,6 +149,8 @@ export default function ReceiptDetailModal({ saleId, onClose, onChanged }) {
     name: "",
     phone: "",
   });
+  const [etimsSending, setEtimsSending] = useState(false);
+  const [etimsError, setEtimsError] = useState(null);
 
   const applySale = useCallback((s) => {
     setSale(s);
@@ -156,6 +164,7 @@ export default function ReceiptDetailModal({ saleId, onClose, onChanged }) {
     setTargetKind(null);
     setKindPrompt(false);
     setKindClient({ id: null, name: "", phone: "" });
+    setEtimsError(null);
   }, []);
 
   const load = useCallback(async () => {
@@ -296,6 +305,28 @@ export default function ReceiptDetailModal({ saleId, onClose, onChanged }) {
     } finally {
       setCancelling(false);
       setConfirmCancel(false);
+    }
+  };
+
+  // KRA receipts page only (`etimsInvoice` prop) — submit the receipt
+  // to eTIMS as a sales invoice (OSCU saveTrnsSalesOsdc).
+  const invoiceEtims = async () => {
+    setEtimsSending(true);
+    setEtimsError(null);
+    try {
+      const data = await api(`/receipts/${saleId}/etims-invoice/`, {
+        method: "POST",
+      });
+      if (data.invoice) {
+        setSale((s) => ({ ...s, etims_invoice: data.invoice }));
+        toast.success("Receipt invoiced to eTIMS.");
+      } else {
+        setEtimsError(data.detail || "eTIMS rejected the invoice.");
+      }
+    } catch (err) {
+      setEtimsError(err.data?.detail || err.message);
+    } finally {
+      setEtimsSending(false);
     }
   };
 
@@ -710,6 +741,28 @@ export default function ReceiptDetailModal({ saleId, onClose, onChanged }) {
                       {fmtMoney(sale.total)}
                     </span>
                   </div>
+                  {sale.tax_applied && Number(sale.tax_rate) > 0 && (
+                    <div className="mt-0.5 space-y-px text-[11px]">
+                      <div className="flex items-baseline justify-between">
+                        <span className="font-bold uppercase text-slate-500">
+                          Taxable
+                        </span>
+                        <span className="font-bold tabular-nums">
+                          {fmtMoney(
+                            Number(sale.total) - Number(sale.tax_amount ?? 0)
+                          )}
+                        </span>
+                      </div>
+                      <div className="flex items-baseline justify-between">
+                        <span className="font-bold uppercase text-slate-500">
+                          VAT {fmtNum(sale.tax_rate)}%
+                        </span>
+                        <span className="font-bold tabular-nums">
+                          {fmtMoney(sale.tax_amount)}
+                        </span>
+                      </div>
+                    </div>
+                  )}
                   {payable && (
                     <div className="mt-0.5 space-y-px text-[11px]">
                       <div className="flex items-baseline justify-between">
@@ -855,6 +908,51 @@ export default function ReceiptDetailModal({ saleId, onClose, onChanged }) {
                     Close
                   </Button>
                 </div>
+
+                {etimsInvoice &&
+                  !sale.is_cancelled &&
+                  sale.kind !== "QUOTATION" &&
+                  (sale.etims_invoice ? (
+                    <Card className="space-y-1.5 p-4">
+                      <p className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-emerald-600 dark:text-emerald-400">
+                        <FileCheck2 className="h-3.5 w-3.5" />
+                        Invoiced to eTIMS
+                      </p>
+                      {sale.etims_invoice.rcptSign && (
+                        <p className="break-all font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                          {sale.etims_invoice.rcptSign}
+                        </p>
+                      )}
+                      <p className="text-[11px] text-slate-400">
+                        SDC {sale.etims_invoice.sdcDateTime ?? "—"}
+                        {sale.etims_invoice.invoiced_by &&
+                          ` · by ${sale.etims_invoice.invoiced_by}`}
+                      </p>
+                    </Card>
+                  ) : (
+                    <>
+                      <Button
+                        variant="secondary"
+                        className="w-full"
+                        disabled={etimsSending}
+                        onClick={invoiceEtims}
+                      >
+                        {etimsSending ? (
+                          <Spinner className="h-4 w-4" />
+                        ) : (
+                          <FileCheck2 className="h-4 w-4" />
+                        )}
+                        {etimsSending
+                          ? "Invoicing to eTIMS…"
+                          : "Invoice to eTIMS"}
+                      </Button>
+                      {etimsError && (
+                        <p className="rounded-lg border border-rose-300/60 bg-rose-50/60 px-3 py-2 text-xs text-rose-700 dark:border-rose-400/30 dark:bg-rose-500/10 dark:text-rose-300">
+                          {etimsError}
+                        </p>
+                      )}
+                    </>
+                  ))}
 
                 {!sale.is_cancelled &&
                   payable &&

@@ -241,7 +241,10 @@ class PayslipSerializer(serializers.ModelSerializer):
 
 
 class PayslipListSerializer(PayslipSerializer):
-    """Payslip row for the KRA deductions listing — adds run context."""
+    """Payslip row for the KRA deductions listing — adds run context.
+    `login_code` is a credential, so the listing never exposes it."""
+
+    employee_code = None
 
     period = serializers.CharField(
         source="run.period_label", read_only=True
@@ -251,7 +254,18 @@ class PayslipListSerializer(PayslipSerializer):
     )
 
     class Meta(PayslipSerializer.Meta):
-        fields = PayslipSerializer.Meta.fields + ["period", "run_status"]
+        fields = [
+            f
+            for f in PayslipSerializer.Meta.fields
+            if f != "employee_code"
+        ] + ["period", "run_status"]
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        emp = (data.get("breakdown") or {}).get("employee")
+        if isinstance(emp, dict):
+            emp.pop("login_code", None)
+        return data
 
 
 class TaxConfigSerializer(serializers.Serializer):

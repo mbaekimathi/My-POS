@@ -24,6 +24,7 @@ from .models import (
     TradeParty,
     stock_settings,
 )
+from .signals import drop_item_caches
 from .utils import optimize_item_image
 
 
@@ -1233,6 +1234,8 @@ class RequisitionSerializer(serializers.ModelSerializer):
                 StoreItem.objects.filter(pk=line["item"].pk).update(
                     last_buying_price=line["buying_price"]
                 )
+        # .update() fires no signals — drop the item-list caches.
+        drop_item_caches()
         return requisition
 
     def update(self, instance, validated_data):
@@ -1256,6 +1259,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
                     StoreItem.objects.filter(pk=line["item"].pk).update(
                         last_buying_price=line["buying_price"]
                     )
+            drop_item_caches()
         return instance
 
 

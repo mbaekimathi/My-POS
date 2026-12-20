@@ -46,8 +46,8 @@ const KraExpenses = lazy(() => import("./pages/KraExpenses"));
 const KraReceipts = lazy(() => import("./pages/KraReceipts"));
 const KraRevenue = lazy(() => import("./pages/KraRevenue"));
 const KraSales = lazy(() => import("./pages/KraSales"));
-const KraSample = lazy(() => import("./pages/KraSample"));
 const KraSettings = lazy(() => import("./pages/KraSettings"));
+const KraDataSettings = lazy(() => import("./pages/KraDataSettings"));
 const MyBranches = lazy(() => import("./pages/MyBranches"));
 const NotFound = lazy(() => import("./pages/NotFound"));
 const PurchaseReport = lazy(() => import("./pages/PurchaseReport"));
@@ -401,8 +401,8 @@ export default function App() {
         <Route path="kra/receipts" element={<KraReceipts />} />
         <Route path="kra/revenue" element={<KraRevenue />} />
         <Route path="kra/sales" element={<KraSales />} />
-        <Route path="kra/sample" element={<KraSample />} />
         <Route path="kra/settings" element={<KraSettings />} />
+        <Route path="kra/data-settings" element={<KraDataSettings />} />
         <Route path="analytics" element={<Analytics />} />
         <Route path="analytics/sales" element={<AnalyticsSales />} />
         <Route path="analytics/revenue" element={<AnalyticsRevenue />} />

@@ -5,6 +5,7 @@ import {
   Clock,
   CreditCard,
   Palette,
+  Percent,
   PanelLeft,
   Printer,
   ReceiptText,
@@ -33,6 +34,7 @@ import {
   usbSupported,
 } from "../lib/printer";
 import { MOBILE_MODES, PAYMENT_MODES } from "./DrawingModal";
+import CodePromptModal from "./CodePromptModal";
 import { Button, Card, Input } from "./ui";
 
 const inputCls =
@@ -100,6 +102,14 @@ const SECTIONS = [
     group: "Checkout",
     description:
       "Default items view, transaction type and print behaviour.",
+  },
+  {
+    id: "tax",
+    label: "Sales tax",
+    icon: Percent,
+    group: "Checkout",
+    description:
+      "Charge VAT on sales — receipts show the tax split of the total.",
   },
   {
     id: "printer",
@@ -179,6 +189,9 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved, defa
   const [error, setError] = useState(null);
   const [pickMsg, setPickMsg] = useState(null);
   const [testing, setTesting] = useState(false);
+  // The tax toggle is gated — flipping it asks for a 6-digit code of
+  // an approved user before the change lands in the form.
+  const [taxConfirm, setTaxConfirm] = useState(null);
 
   const setGroup = (group, key, value) =>
     setCfg((c) => ({ ...c, [group]: { ...c[group], [key]: value } }));
@@ -753,6 +766,43 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved, defa
                 </>
               )}
 
+              {tab === "tax" && (
+                <>
+                  <ToggleRow
+                    label="Charge tax on sales"
+                    hint="Mark receipts as tax-charged — the taxable and VAT amounts are printed under the total."
+                    checked={cfg.tax.enabled}
+                    onChange={() => setTaxConfirm(!cfg.tax.enabled)}
+                  />
+                  {cfg.tax.enabled && (
+                    <div className="space-y-1.5">
+                      <label className="block text-sm font-semibold text-slate-700 dark:text-slate-300">
+                        Tax rate (%)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        max="100"
+                        step="0.01"
+                        value={cfg.tax.rate}
+                        onChange={(e) =>
+                          setGroup(
+                            "tax",
+                            "rate",
+                            Number(e.target.value) || 0
+                          )
+                        }
+                        className={inputCls}
+                      />
+                      <p className="text-xs text-slate-400 dark:text-slate-500">
+                        Prices are tax-inclusive — a {cfg.tax.rate || 0}%
+                        rate splits each total into taxable amount + VAT.
+                      </p>
+                    </div>
+                  )}
+                </>
+              )}
+
               {tab === "printer" && (
                 <>
                   <ToggleRow
@@ -1145,6 +1195,27 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved, defa
           </div>
         </Card>
       </div>
+      <CodePromptModal
+        open={taxConfirm !== null}
+        title={taxConfirm ? "Enable sales tax" : "Disable sales tax"}
+        hint={
+          taxConfirm
+            ? `New receipts will charge ${cfg.tax.rate || 0}% VAT on top of the total. Enter the 6-digit code of an approved user to confirm.`
+            : "New receipts will stop charging tax. Enter the 6-digit code of an approved user to confirm."
+        }
+        endpoint={
+          isDefaults
+            ? "/branches/pos-defaults/verify-code/"
+            : `/branches/${branch.id}/verify-code/`
+        }
+        token={token}
+        submitLabel="Confirm"
+        onClose={() => setTaxConfirm(null)}
+        onDone={() => {
+          setGroup("tax", "enabled", taxConfirm);
+          setTaxConfirm(null);
+        }}
+      />
     </div>,
     document.body
   );

@@ -54,6 +54,9 @@ export const DEFAULT_POS_SETTINGS = {
     kinds: SALE_KINDS,
   },
   payment_details: {},
+  // Sales tax — when enabled the receipt shows the VAT split of the
+  // (tax-inclusive) total; `rate` is the VAT % charged.
+  tax: { enabled: false, rate: 16 },
   // Company letterhead — printed on PDF reports and documents. Edited
   // from the dashboard-level defaults modal (global, not per-branch).
   company: {
@@ -74,7 +77,15 @@ export const DEFAULT_POS_SETTINGS = {
   },
 };
 
-const GROUP_KEYS = ["time", "pos", "receipt", "nav", "cart", "printer"];
+const GROUP_KEYS = [
+  "time",
+  "pos",
+  "receipt",
+  "nav",
+  "cart",
+  "printer",
+  "tax",
+];
 
 export const PRINTER_CONNECTIONS = ["usb", "wifi", "bluetooth"];
 

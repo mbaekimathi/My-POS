@@ -72,7 +72,15 @@ class PosDefaultSettings(models.Model):
         return obj
 
 
-_POS_SETTING_GROUPS = ("time", "pos", "receipt", "nav", "cart", "printer")
+_POS_SETTING_GROUPS = (
+    "time",
+    "pos",
+    "receipt",
+    "nav",
+    "cart",
+    "printer",
+    "tax",
+)
 
 
 def pos_defaults():
@@ -202,6 +210,16 @@ class Sale(models.Model):
     stock_conflict = models.BooleanField(
         default=False,
         help_text="Synced sale exceeded stock or used serials already gone — needs review.",
+    )
+    # KRA eTIMS submission result (rcptSign, intrlData, sdcDateTime…)
+    # — set once an OSCU saveTrnsSalesOsdc call returns resultCd 000.
+    etims_invoice = models.JSONField(null=True, blank=True)
+    # POS tax at sale time — stamped from the branch's merged
+    # `tax.enabled`/`tax.rate` settings so receipts keep the tax split
+    # even if the branch toggles it later.
+    tax_applied = models.BooleanField(default=False)
+    tax_rate = models.DecimalField(
+        max_digits=5, decimal_places=2, null=True, blank=True
     )
     created_at = models.DateTimeField(auto_now_add=True)
 

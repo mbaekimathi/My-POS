@@ -295,7 +295,7 @@ export default function AccountsTillSession() {
       <TillEditModal
         open={editOpen}
         session={session}
-        modes={data?.modes ?? []}
+        modes={data?.edit_modes ?? []}
         onClose={() => setEditOpen(false)}
         onSaved={() => {
           toast.success("Till updated.");

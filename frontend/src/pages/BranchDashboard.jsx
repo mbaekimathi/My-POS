@@ -700,13 +700,16 @@ export default function BranchDashboard() {
   const removeLine = (line) =>
     setCart((prev) => prev.filter((l) => l !== line));
 
-  const total = cart.reduce(
+  const subTotal = cart.reduce(
     (sum, l) =>
       sum +
       (l.item.track_serials ? l.serials.length : Number(l.qty || 0)) *
         priceOf(l.item),
     0
   );
+  const taxRate = cfg.tax?.enabled ? Number(cfg.tax.rate) || 0 : 0;
+  const taxAmt = (subTotal * taxRate) / 100;
+  const total = subTotal + taxAmt;
 
   /* ---------- live code verification ---------- */
 
@@ -1653,13 +1656,35 @@ export default function BranchDashboard() {
 
             <div className="scroll-slim space-y-4 border-t border-slate-200/80 p-5 lg:min-h-0 lg:overflow-y-auto dark:border-white/5">
               {/* total */}
-              <div className="flex items-baseline justify-between">
-                <span className="text-sm font-bold uppercase tracking-wide text-slate-500">
-                  Total
-                </span>
-                <span className="font-display text-2xl font-bold tabular-nums">
-                  {fmtMoney(total)}
-                </span>
+              <div className="space-y-1">
+                {taxRate > 0 && (
+                  <>
+                    <div className="flex items-baseline justify-between text-sm">
+                      <span className="font-semibold uppercase tracking-wide text-slate-400">
+                        Subtotal
+                      </span>
+                      <span className="font-bold tabular-nums text-slate-600 dark:text-slate-300">
+                        {fmtMoney(subTotal)}
+                      </span>
+                    </div>
+                    <div className="flex items-baseline justify-between text-sm">
+                      <span className="font-semibold uppercase tracking-wide text-slate-400">
+                        VAT {fmtNum(taxRate)}%
+                      </span>
+                      <span className="font-bold tabular-nums text-slate-600 dark:text-slate-300">
+                        {fmtMoney(taxAmt)}
+                      </span>
+                    </div>
+                  </>
+                )}
+                <div className="flex items-baseline justify-between">
+                  <span className="text-sm font-bold uppercase tracking-wide text-slate-500">
+                    Total
+                  </span>
+                  <span className="font-display text-2xl font-bold tabular-nums">
+                    {fmtMoney(total)}
+                  </span>
+                </div>
               </div>
 
               {/* payment — optional, tick to record how the client paid */}

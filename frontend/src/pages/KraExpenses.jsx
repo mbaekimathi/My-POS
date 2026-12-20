@@ -11,7 +11,7 @@ import DashboardLayout from "../components/DashboardLayout";
 import DateFilter from "../components/DateFilter";
 import KraViewToggle from "../components/KraViewToggle";
 import PageHero from "../components/PageHero";
-import SampleReport, { SampleBanner } from "../components/SampleReport";
+import { SampleBanner } from "../components/SampleReport";
 import { Badge, Card, ErrorState, Spinner, StatCard } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
@@ -150,10 +150,36 @@ export default function KraExpenses() {
     !needle ||
     fields.some((f) => (f ?? "").toString().toLowerCase().includes(needle));
 
-  const purchases = data.purchases.filter((m) =>
+  // Generated view — the sampled records carry the same serializer
+  // rows the overview endpoint returns (purchase / expense / receipt),
+  // so the same sections render in both modes.
+  const sampleCats = Object.fromEntries(
+    (sample?.categories ?? []).map((c) => [c.key, c])
+  );
+  const catRows = (key) => sampleCats[key]?.rows ?? [];
+  const source =
+    view === "sample"
+      ? {
+          purchases: catRows("stock")
+            .map((r) => r.purchase)
+            .filter(Boolean),
+          expenses: catRows("expenses")
+            .map((r) => r.expense)
+            .filter(Boolean),
+          credits: catRows("sales")
+            .filter((r) => r.kind === "CREDIT")
+            .map((r) => r.receipt)
+            .filter(Boolean),
+          gifts: catRows("gifts")
+            .map((r) => r.receipt)
+            .filter(Boolean),
+        }
+      : data;
+
+  const purchases = source.purchases.filter((m) =>
     match([m.item_name, m.supplier_name, m.reason, m.created_by_name])
   );
-  const expenses = data.expenses.filter((e) =>
+  const expenses = source.expenses.filter((e) =>
     match([
       e.supplier_name,
       e.description,
@@ -161,11 +187,11 @@ export default function KraExpenses() {
       e.created_by_name,
     ])
   );
-  const credits = data.credits.filter((s) =>
+  const credits = source.credits.filter((s) =>
     match([s.receipt_no, s.client_name, s.client_phone, s.branch_name,
            s.served_by_name])
   );
-  const gifts = data.gifts.filter((s) =>
+  const gifts = source.gifts.filter((s) =>
     match([s.receipt_no, s.client_name, s.client_phone, s.branch_name,
            s.served_by_name])
   );
@@ -194,7 +220,11 @@ export default function KraExpenses() {
           icon={Wallet}
           tone="emerald"
           title="Expenses"
-          sub="Stock purchases, expenses, credits and gifts in the selected period."
+          sub={
+            view === "sample"
+              ? "Generated expenses for the period — sample data, not part of the books."
+              : "Stock purchases, expenses, credits and gifts in the selected period."
+          }
         >
           <div className="relative w-full sm:w-auto">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -230,21 +260,8 @@ export default function KraExpenses() {
         </div>
 
         {view === "sample" && <SampleBanner />}
-        {view === "sample" ? (
-          sampleLoading && !sample ? (
-            <div className="flex justify-center py-16">
-              <Spinner />
-            </div>
-          ) : sampleError && !sample ? (
-            <Card>
-              <ErrorState message={sampleError} onRetry={loadSample} />
-            </Card>
-          ) : (
-            <SampleReport data={sample} keys={["stock", "expenses"]} />
-          )
-        ) : (
-          <>
-            <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+
+        <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <StatCard
             icon={Package}
             label="Stock purchases"
@@ -275,13 +292,16 @@ export default function KraExpenses() {
           />
         </div>
 
-        {loading ? (
+        {(view === "sample" ? sampleLoading && !sample : loading) ? (
           <div className="flex justify-center py-16">
             <Spinner />
           </div>
-        ) : loadError ? (
+        ) : (view === "sample" ? sampleError && !sample : loadError) ? (
           <Card>
-            <ErrorState message={loadError} onRetry={load} />
+            <ErrorState
+              message={view === "sample" ? sampleError : loadError}
+              onRetry={view === "sample" ? loadSample : load}
+            />
           </Card>
         ) : (
           <div className="space-y-5">
@@ -547,8 +567,6 @@ export default function KraExpenses() {
               </table>
             </SectionCard>
           </div>
-        )}
-          </>
         )}
       </div>
     </DashboardLayout>

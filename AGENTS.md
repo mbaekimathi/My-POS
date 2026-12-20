@@ -45,7 +45,8 @@ CASHIER→BRANCH_ACCOUNTANT, STORE_KEEPER→BRANCH_STORE_MANAGER.
 
 Pages: `dashboard`, `my-branches`, `hr-management`, `store-management`,
 `production-management`, `accounts`, `kra`, `kra/sales`, `kra/receipts`,
-`kra/expenses`, `kra/employees`, `kra/settings`, `analytics`, `profile`.
+`kra/expenses`, `kra/employees`, `kra/settings`, `kra/data-settings`,
+`analytics`, `profile`.
 Nav links are built with `roleBase(user)` — always use it rather than
 hardcoding paths.
 The KRA section's sidebar comes from `kraNav(user)` (`lib/kraNav.js`) —
@@ -53,10 +54,11 @@ The KRA section's sidebar comes from `kraNav(user)` (`lib/kraNav.js`) —
 pages with the KRA nav (both accept an optional `nav` prop;
 `AnalyticsShell` defaults to `analyticsNav`), `kra/expenses` is the
 expense list (date-range + branch filter + search),
-`kra/employees` (paid payslips + deductions modal — the link is
+`kra/employees` (paid payslips prorated to the filtered period +
+deductions modal — the link is
 only rendered for ADMIN / IT_SUPPORT / BRANCH_MANAGER, the roles
-`IsAdminItSupportOrBranchManager` admits), `kra/sample` and
-`kra/settings`.
+`IsAdminItSupportOrBranchManager` admits), `kra/settings` (sidebar
+label "eTIMS API") and `kra/data-settings` (label "KRA Data Setting").
 **Every kra/* page shares one date filter**: `DateFilter` accepts a
 `persistKey` prop that reads/writes its full selection (mode +
 day/period/month/year inputs) in `localStorage` — all KRA pages pass
@@ -65,7 +67,13 @@ follows to sales/revenue/receipts/expenses/employees with the same mode
 and inputs. Shared pages (`Receipts`, `AnalyticsShell`) take it as
 `filterPersistKey` — the accounts/analytics routes don't pass it and
 keep per-page filters. `kra/employees` has no date column — it keeps
-payslips whose payroll month overlaps the range.
+payslips whose payroll month overlaps the range and **prorates each
+slip to the covered days** (`monthly × covered_days ÷ days_in_month`,
+same rule as the books — a `· <covered>/<dim>d` badge marks partial
+months and the deductions modal notes the proration). The list payload
+(`PayslipListSerializer`) no longer exposes `employee_code` and scrubs
+`login_code` from `breakdown.employee` — login codes never leave the
+payslips endpoint; the payroll-run payload keeps them.
 
 The `kra` landing page is an audit-ready **books-of-account** tracker fed
 by `GET /api/kra/compliance/` (`KraComplianceView`,
@@ -93,7 +101,7 @@ at 16% VAT-inclusive estimate), `record_span` (earliest sale — the
 A `tax` block (`rate`, `include_payroll`, `payroll_items`, `payroll`,
 `vat`, `vat_filing`, `total`) reports the applied tax figure — all
 from POS defaults `tax.*`, set by the "Tax calculation" card on
-`kra/settings`: `rate` (the VAT %, default 16 — it feeds every VAT
+`kra/data-settings`: `rate` (the VAT %, default 16 — it feeds every VAT
 estimate in the view, invalid/0–100-out-of-range values fall back to
 16), `include_payroll` (tax rate only vs rate + payroll deductions)
 and `payroll_items` (`paye`/`nssf`/`sha`/`ahl` toggles — `tax.payroll`
@@ -113,17 +121,31 @@ amount; advances stay cash-dated (money actually moved in range). With
 no `from`, the window starts at the earliest sale.
 `GET /api/kra/sample/` (`KraSampleView`, `SectionAccess("accounts")`,
 `?from=&to=&branch=&target=&seed=`) — a **labelled sample report**:
-greedy-random subsets of the filtered period's receipts, expenses,
-stock-ins and payslips, each category tallied toward a target amount
-(default `sample.target`/`sample.tolerance` from POS defaults —
-10,000 ±2% — set by the "Sample report" card on `kra/settings`; both
-are per-request overridable). Payroll rows are prorated like the books
-(daily pay under a day filter) so they can meet small targets; receipts
+greedy-random subsets of the filtered period's receipts, gifts,
+expenses, stock-ins, payslips and drawings (banked + owner, same
+scoping as the cashbook), each category tallied toward its target
+(`sample.targets.<key>` — per-category amounts set on the
+`kra/data-settings` page — falling back to `sample.target`;
+`sample.tolerance` ±2% default applies to all; `?target=` overrides
+every category per-request). `sample.mode` `"percent"` switches every
+category's target to a share of its actual filtered total
+(`sample.target_percents.<key>` falling back to `sample.percent`,
+default 10); each category reports `mode`, `actual_total` and the
+resolved `target`. Payroll rows are prorated like the books
+(daily pay under a day filter) and tally to `targets.payroll` like the
+others — when even the smallest prorated slip beats the cap the
+category falls back to a shuffled handful (≤10 slips) and `achieved`
+is the honest sum of the picks; receipts
 keep their real timestamps so picks scatter across the day's hours.
 Sale rows carry `id`, `kind` and a nested `receipt` — the full
 `SaleSummarySerializer` row (`paid`-annotated) so generated views can
-render the exact receipts-list UI; payroll rows carry prorated
-`paye`/`nssf`/`sha`/`ahl`, and the response includes the `tax` block
+render the exact receipts-list UI; expense rows carry a nested
+`expense` (`ExpenseSerializer`), stock rows a nested `purchase`
+(`StockMovementSerializer` + `amount`) — both excluded from `POS `/
+`CANCELLED ` reasons like the expenses overview; payroll rows carry prorated
+`paye`/`nssf`/`sha`/`ahl` plus a nested `payslip` — the full
+`PayslipListSerializer` row (login codes scrubbed) so generated views
+render the exact payslips-table UI — and the response includes the `tax` block
 (rate + include_payroll + payroll_items) so views can mirror the
 books exactly. Read-only — nothing is written.
 
@@ -141,14 +163,90 @@ What it renders per page:
   desktop table, kind/status/conflict/search filters applied
   client-side, `ReceiptDetailModal` on row click); only the SAMPLE
   banner and hero sub-label differ.
-- `/kra/expenses` — `SampleReport keys=["expenses","stock"]`.
-- `/kra/sales` + `/kra/revenue` — `AnalyticsShell` `sampleView` +
-  `sampleKeys` props (`keys` filters which `SampleReport` categories
-  render); analytics routes don't pass them and never sample.
+- `/kra/expenses` — the **same four sections as actual** (stat cards +
+  stock purchases / expenses / credit sales / gifts tables) built from
+  the sample categories — `stock`→`purchase` rows,
+  `expenses`→`expense` rows, `sales` rows with `kind==="CREDIT"`→
+  `receipt`, `gifts`→`receipt` — under the SAMPLE banner.
+- `/kra/sales` — `AnalyticsShell` `sampleView` + `sampleKeys` props
+  (`keys` filters which `SampleReport` categories render); analytics
+  routes don't pass them and never sample.
+- `/kra/revenue` — its own page (`KraRevenue.jsx`, scaffolded like
+  `Kra.jsx`): four stat cards + a summary table for **revenue,
+  expenses cost, stock cost and drawings** — no receipt lists. Actual
+  mode reads the `/kra/compliance/` books (drawings = the cashbook's
+  Banked + Owner drawings + Transaction costs lines); generated mode
+  mirrors it from the `sales`/`expenses`/`payroll`/`stock`/`drawings`
+  sample categories.
+- `/kra/employees` — the **same payslips table + deductions modal** as
+  actual, fed from the `payroll` category's nested `payslip` rows
+  (`PayslipListSerializer` payloads) under the SAMPLE banner; the
+  client-side proration applies identically in both modes.
 
 `components/SampleReport.jsx` exports `SampleReport` + `SampleBanner`
-(the unavoidable "SAMPLE — not for filing" marker); `kra/sample` keeps
-the target-override input and Regenerate button.
+(the unavoidable "SAMPLE — not for filing" marker); the targets/tolerance
+come from the `kra/data-settings` page (`sample.target`,
+`sample.tolerance` and per-category `sample.targets` in POS defaults —
+`?target=` still overrides per-request).
+`kra/settings` ("eTIMS API" in the sidebar) holds only the eTIMS
+credentials card; `kra/data-settings` ("KRA Data Setting") holds tax
+calculation, the generated-data amounts and filings automation. The
+automation card persists `automation.enabled`/`frequency`/`filings` in
+POS defaults (stored configuration only — no scheduler executes it yet).
+The eTIMS card stores `etims.*` in POS defaults —
+`environment` (sandbox/production), `base_url`, `consumer_key`,
+`consumer_secret`, `tin`, `bhf_id`, `dvc_srl_no`, `cmc_key` — the
+credentials a developer.go.ke KRA-ETIMS app + OSCU device init needs.
+`consumer_secret`/`cmc_key` are **write-only**: `PosDefaultsView` masks
+them (`ETIMS_MASK`) on every read (the endpoint is open to any
+authenticated user) and restores the stored value when the mask or an
+empty value is PATCHed back, so unrelated settings saves can't
+corrupt them. `POST /api/branches/pos-defaults/etims-test/`
+(`EtimsTestView`, company staff only) exercises the stored
+credentials — a client-credentials GET to
+`{base_url}/v1/token/generate` (POST returns an empty 200 — a
+non-token response is reported as a failure) — and returns
+`ok`/`detail`/`latency_ms` for the "Test connection" button on
+`kra/settings`. `POST /api/receipts/<id>/etims-invoice/`
+(`ReceiptEtimsInvoiceView`, `SectionAccess("accounts")`) submits a
+receipt to KRA via OSCU `saveTrnsSalesOsdc` on the OSCU host
+(`etims-api-sbx.kra.go.ke/etims-api` sandbox —
+the `sbx.kra.go.ke` base_url is the OAuth gateway host, the OSCU
+host is derived from `etims.environment`) with tin/bhfId/cmcKey
+headers — the VAT split uses the sale's stamped `tax_rate` when
+`tax_applied` (0% + `taxTyCd "C"` when the branch didn't charge tax),
+falling back to the `tax.rate` setting; each receipt is mapped (kind →
+rcptTyCd `S`/`R`, payments → pmtTyCd); a `000` result stores the
+returned signature on `Sale.etims_invoice` and blocks re-submits.
+`ReceiptDetailModal` shows the "Invoice to eTIMS" button + result only
+when its `etimsInvoice` prop is set — currently just `KraReceipts` →
+`Receipts` passes it (the modal is shared, so the gate keeps the button
+off other receipt pages; the same prop gates the "Tax" list column —
+emerald "Charged <rate>%" + the rcptSign reference beneath, "—" when
+tax wasn't charged).
+
+**Per-branch sales tax** — POS settings `tax` group
+(`{enabled, rate}`; `tax` is in `_POS_SETTING_GROUPS`/
+`GROUP_KEYS` so a branch's `tax` merges over the global defaults
+which carry the compliance `rate`/`include_payroll`/`payroll_items`).
+Edited via the "Sales tax" section in `PosSettingsModal` (Checkout
+group — same modal for the dashboard defaults and each branch at
+`my-branches/<id>` → POS; default `tax.enabled` is **off**).
+Flipping the toggle opens a `CodePromptModal` — the 6-digit code of an
+approved user must verify before the value lands in the form (branch
+mode POSTs `/branches/<id>/verify-code/` with the branch token;
+defaults mode uses `POST /branches/pos-defaults/verify-code/` —
+`PosDefaultsVerifyCodeView`, staff JWT + non-branch roles).
+`SaleCreateSerializer` stamps
+`Sale.tax_applied`/`tax_rate` at creation time (synced/offline sales
+take the settings at sync time) and **adds the VAT on top** —
+`sale.total` = lines × (1 + rate/100), line amounts stay pre-tax; the
+`payments` cap in `validate()` uses the same uplifted total. The POS
+cart shows "Subtotal / VAT <rate>% / Total" rows when enabled.
+`SaleSerializer.tax_amount` = `total − total÷(1+rate/100)` (the
+charged VAT part) and the receipt (`ReceiptCopy` in `ReceiptModal` +
+the copy inside `ReceiptDetailModal`) prints "Taxable" + "VAT
+<rate>%" under the total when `tax_applied`.
 PATCH `/branches/pos-defaults/` — company staff only, branch roles see
 it disabled. The KRA landing page mirrors the selection: its "Taxes
 owed to KRA" group lists a "VAT on sales — <rate>%" row plus one row
@@ -556,7 +654,11 @@ in `TillOpenModal` — shared helper `paymentMethodsOf(branch)` +
 all modes). `Branch.payment_modes` is the backend mirror;
 `TillSessionDetailView` scopes its `modes` to enabled ∪ used channels so
 money in a disabled channel is never hidden (also drives the till flow
-matrix + `TillCloseModal` channels).
+matrix + `TillCloseModal` channels) — the branchless (general) till
+follows the global defaults' `payment_methods`. The payload's
+`edit_modes` (enabled ∪ channels already holding a recorded amount)
+drives `TillEditModal`'s fields so disabled-but-empty channels don't
+render while stored money stays correctable.
 
 ### Item combinations (combos)
 
@@ -1161,29 +1263,37 @@ Every save writes a `TillSessionEdit` (migration `0018`) — session FK
 frontend's opener check),
 `GET|POST /api/till/drawings/`,
 `GET /api/till/sessions/<id>/` — session detail: its money-flow `rows`
-(`_session_flow()` helper — opening_float / sales [payments on receipts
-issued in-window] / pending_collected [payments on older pending
-receipts] / credits / prepayments / returns / expenses / banking /
-expected), `info` (no-money issued values: sales_all [SALE+CREDIT+GIFT],
-credits_sold, pending_receipts [outstanding], gifts), plus a
-chronological `transactions` list (type/ref/detail/mode/signed amount),
-plus `opening_variance` vs the previous same-branch close.
+(`_session_flow()` helper — opening_float / sales / pending_collected
+[payments on receipts issued under ANOTHER open till] / credits /
+prepayments / returns / expenses / banking / expected), `info`
+(no-money issued values: sales_all [SALE+CREDIT+GIFT], credits_sold,
+pending_receipts [outstanding], gifts), plus a chronological
+`transactions` list (type/ref/detail/mode/signed amount), plus
+`opening_variance` vs the previous same-branch close.
 `lists.collected_credits` / `lists.collected_pending` rows carry the
 full provenance: `ref`, `client`, `sale_created_at`, `sold_by`
 (served_by), `sold_till`, `cleared_by` (payment.created_by),
-`cleared_till` — till tags are `{id, by, at}` resolved through
-`_covering_till()` (first session to close after the event; floating
-activity belongs to the next till). Issued-receipt rows
-(`lists.pending` / `lists.credits`) carry `sold_by` + `collections`
-— every payment ever recorded against the receipt
-(`{amount, mode, created_at, by, till}`) so a till can see which of
-its receipts were cleared later and under whose till. On the session
-page the issued-receipt sections ("Pending receipts (this till's)" /
-"Credit receipts (this till's)") highlight collections tagged to a
-different till in amber and total them in a footer ("Collected under
-this till" / "Collected under other tills" / "Still owed"); the
-"Collected here for other tills (...)" sections show a "Money in —
-collected under this till" total.
+`cleared_till` — till tags are `{id, by, at}`. `sold_till` is the
+session actually OPEN when the receipt was issued (`_open_till()`);
+`cleared_till` + `collections[].till` use `_covering_till()` (first
+session to close after the event; floating activity belongs to the
+next till). A payment only lands in `pending_collected` / the
+"Collected here for other tills" lists when the receipt's `sold_till`
+is a DIFFERENT session — i.e. a pending receipt left in a till that
+closed unconfirmed. A receipt issued while NO till was open is
+floating: absorbed into the next till's coverage, and a later
+collection counts as the collecting till's own `sales`/`credits`
+money — never an "other till" collection (its `sold_till` is None).
+Issued-receipt rows (`lists.pending` / `lists.credits`) carry
+`sold_by` + `collections` — every payment ever recorded against the
+receipt (`{amount, mode, created_at, by, till}`) so a till can see
+which of its receipts were cleared later and under whose till. On the
+session page the issued-receipt sections ("Pending receipts (this
+till's)" / "Credit receipts (this till's)") highlight collections
+tagged to a different till in amber and total them in a footer
+("Collected under this till" / "Collected under other tills" /
+"Still owed"); the "Collected here for other tills (...)" sections
+show a "Money in — collected under this till" total.
 
 **Floating receipts**: a session's coverage window starts where the
 previous till for the same branch closed (`_session_window_start()`) —
@@ -1197,7 +1307,9 @@ session-open response includes `carried_receipts` (count absorbed).
 **Daily target**: `TillSession.target` (nullable Decimal, migration
 `branches/0021`) — the sales amount the till is expected to issue that
 day. Set optionally at open (`TillSessionOpenSerializer.target`, the
-"Daily sales target" field in `TillOpenModal`); every later change goes
+"Daily sales target" field in `TillOpenModal`, pre-filled from the
+previous closed till's `target` — `TillSessionLastView` returns it);
+every later change goes
 through `POST /till/sessions/<id>/edit/` and ALWAYS needs a second
 employee's `code` who has `can_edit_till` (open or closed — a
 target-only payload is also the one edit a non-opener may make on an
@@ -1315,7 +1427,7 @@ the sessions table and the session header — clicking it opens
 `TillEditsModal`, which lists every edit's editor, verifier and
 per-field from → to diff. The daily report's "Till sessions opened"
 section offers the same per-row Edit link (fetches the session detail
-for `modes`) and EDITED pill. The entry modals (`ExpenseModal` /
+for `edit_modes`) and EDITED pill. The entry modals (`ExpenseModal` /
 `PrepaymentModal` / `DrawingModal`) open from the till
 session page sidebar — `tillActionsNav({onExpense, onPrepayment,
 onDrawing, locked})` (`locked` greys + disables them with a lock icon on

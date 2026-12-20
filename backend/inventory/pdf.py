@@ -2487,7 +2487,7 @@ def build_daily_report_pdf(report, branch_name=None):
 _TILL_MONEY_IN = [
     ("sales", "Sales collected"),
     ("credits", "Credit payments collected"),
-    ("pending_collected", "Earlier receipts collected"),
+    ("pending_collected", "Other tills' receipts collected"),
     ("prepayments", "Prepayments collected"),
 ]
 _TILL_MONEY_OUT = [
@@ -3576,13 +3576,13 @@ def build_till_session_pdf(report, stock_rows=None, range_label=None):
     section(
         "Collected here for other tills (credit receipts)",
         collected_credits, coll_heads, coll_align, coll_w, collected_row,
-        "No earlier credit receipts collected.",
+        "No other tills' credit receipts collected.",
         collected_footer(collected_credits),
     )
     section(
         "Collected here for other tills (pending receipts)",
         collected_pending, coll_heads, coll_align, coll_w, collected_row,
-        "No earlier receipts collected.",
+        "No other tills' receipts collected.",
         collected_footer(collected_pending),
     )
     if stock_rows is not None:
