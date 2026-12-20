@@ -1215,25 +1215,36 @@ class RequisitionSerializer(serializers.ModelSerializer):
     def validate_lines(self, lines):
         if not lines:
             raise serializers.ValidationError("Add at least one item line.")
+        seen = set()
+        for line in lines:
+            item = line.get("item")
+            if item is None:
+                continue
+            if item.pk in seen:
+                raise serializers.ValidationError(
+                    f'"{item.name}" appears more than once.'
+                )
+            seen.add(item.pk)
         return lines
 
     def create(self, validated_data):
         lines = validated_data.pop("lines")
         requester = user_from_code(validated_data.pop("requested_by_code"))
-        requisition = Requisition.objects.create(
-            requested_by=requester, **validated_data
-        )
-        RequisitionLine.objects.bulk_create(
-            [
-                RequisitionLine(requisition=requisition, **line)
-                for line in lines
-            ]
-        )
-        for line in lines:
-            if line.get("item") is not None:
-                StoreItem.objects.filter(pk=line["item"].pk).update(
-                    last_buying_price=line["buying_price"]
-                )
+        with transaction.atomic():
+            requisition = Requisition.objects.create(
+                requested_by=requester, **validated_data
+            )
+            RequisitionLine.objects.bulk_create(
+                [
+                    RequisitionLine(requisition=requisition, **line)
+                    for line in lines
+                ]
+            )
+            for line in lines:
+                if line.get("item") is not None:
+                    StoreItem.objects.filter(pk=line["item"].pk).update(
+                        last_buying_price=line["buying_price"]
+                    )
         # .update() fires no signals — drop the item-list caches.
         drop_item_caches()
         return requisition
@@ -1245,20 +1256,22 @@ class RequisitionSerializer(serializers.ModelSerializer):
             instance.requested_by = user_from_code(code)
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
-        instance.save()
+        with transaction.atomic():
+            instance.save()
+            if lines is not None:
+                instance.lines.all().delete()
+                RequisitionLine.objects.bulk_create(
+                    [
+                        RequisitionLine(requisition=instance, **line)
+                        for line in lines
+                    ]
+                )
+                for line in lines:
+                    if line.get("item") is not None:
+                        StoreItem.objects.filter(pk=line["item"].pk).update(
+                            last_buying_price=line["buying_price"]
+                        )
         if lines is not None:
-            instance.lines.all().delete()
-            RequisitionLine.objects.bulk_create(
-                [
-                    RequisitionLine(requisition=instance, **line)
-                    for line in lines
-                ]
-            )
-            for line in lines:
-                if line.get("item") is not None:
-                    StoreItem.objects.filter(pk=line["item"].pk).update(
-                        last_buying_price=line["buying_price"]
-                    )
             drop_item_caches()
         return instance
 

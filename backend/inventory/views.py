@@ -115,6 +115,11 @@ class RequisitionActionView(APIView):
                 {"detail": f"Cannot {self.action}: status is {req.status}."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        if self.action == "approve" and not req.lines.exists():
+            return Response(
+                {"detail": "Cannot approve a requisition with no item lines."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         user = user_from_code(request.data.get("code"))
         if (
             self.action == "approve"
