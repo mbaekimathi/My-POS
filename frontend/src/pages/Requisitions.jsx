@@ -58,7 +58,7 @@ const reqShort = (line) =>
   Number(line.in_stock) < Number(line.qty);
 
 const LINE_GRID =
-  "sm:grid-cols-[2rem_minmax(0,1fr)_4.5rem_4.5rem_4.5rem_5rem_6rem]";
+  "sm:grid-cols-[2rem_minmax(0,1fr)_4.5rem_5.5rem_4.5rem_5rem_6rem]";
 
 const STAMP_TONES = {
   indigo:
@@ -311,8 +311,8 @@ export default function Requisitions({ production = false }) {
                 <span>#</span>
                 <span>Item</span>
                 <span className="text-center">UOM</span>
+                <span className="text-right">Current in stock</span>
                 <span className="text-right">Qty</span>
-                <span className="text-right">Stock</span>
                 <span className="text-right">Price</span>
                 <span className="text-right">Total</span>
               </div>
@@ -338,9 +338,8 @@ export default function Requisitions({ production = false }) {
                         </p>
                       </div>
                       <p className="mt-0.5 text-xs tabular-nums text-slate-400">
-                        {fmtNum(line.qty)} {line.unit_of_measure || "—"} ×{" "}
-                        {fmtNum(line.buying_price ?? 0)}
-                        {" · Stock "}
+                        {line.unit_of_measure || "—"}
+                        {" · in stock "}
                         <span
                           className={
                             reqShort(line)
@@ -352,6 +351,9 @@ export default function Requisitions({ production = false }) {
                             ? "—"
                             : fmtNum(line.in_stock)}
                         </span>
+                        {" · "}
+                        {fmtNum(line.qty)} ×{" "}
+                        {fmtNum(line.buying_price ?? 0)}
                       </p>
                     </div>
                     {/* sm+: table row */}
@@ -368,9 +370,6 @@ export default function Requisitions({ production = false }) {
                       <span className="text-center text-xs text-slate-500 dark:text-slate-400">
                         {line.unit_of_measure || "—"}
                       </span>
-                      <span className="text-right tabular-nums">
-                        {fmtNum(line.qty)}
-                      </span>
                       <span
                         className={`text-right tabular-nums ${
                           reqShort(line)
@@ -379,6 +378,9 @@ export default function Requisitions({ production = false }) {
                         }`}
                       >
                         {line.in_stock == null ? "—" : fmtNum(line.in_stock)}
+                      </span>
+                      <span className="text-right tabular-nums">
+                        {fmtNum(line.qty)}
                       </span>
                       <span className="text-right tabular-nums">
                         {fmtNum(line.buying_price ?? 0)}
