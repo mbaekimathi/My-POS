@@ -1465,16 +1465,23 @@ def fifo_issued_costs(start, end):
     Inflow movements stack cost layers — each layer keeps the delivery's
     buying price (unpriced rows fall back to the item's last buying
     price), supplier and paid flag — and outflows drain the oldest
-    layers first. Returns ``{item_id: {"value", "payable", "suppliers",
-    "allocations", "prod_value", "prod_payable"}}`` where ``value`` is
-    the FIFO cost of units issued inside the window, while ``payable``
-    and ``suppliers`` keep only the share drawn from supplier deliveries
-    on credit (``paid`` false) — the money still owed for stock already
-    issued. ``allocations`` breaks that payable down per delivery:
-    ``{movement_id: [qty, cost]}``. ``prod_value``/``prod_payable`` are
-    the same two figures restricted to PRODUCTION trade-outs — the
-    payable production generates for the item, and the part of it still
-    owed to suppliers.
+    layers first. PRODUCTION trade-outs move their drained layers into
+    a per-item "production pool": a sale of a linked counter item
+    (portions ÷ yield, combos decomposed like the production report)
+    drains that pool, so the payable production generates is priced on
+    what it actually SOLD, not what it was issued. A PRODUCTION
+    trade-in returns the units — and their cost layers — to the shelf
+    stack. Returns ``{item_id: {"value", "payable", "suppliers",
+    "allocations", "prod_value", "prod_payable", "prod_qty"}}`` where
+    ``value`` is the FIFO cost of units issued inside the window, while
+    ``payable`` and ``suppliers`` keep only the share drawn from
+    supplier deliveries on credit (``paid`` false) — the money still
+    owed for stock already issued. ``allocations`` breaks that payable
+    down per delivery: ``{movement_id: [qty, cost]}``. ``prod_qty`` is
+    the estimated shelf units sold through production in the window
+    (the report's "Sold ≈"), ``prod_value`` its FIFO cost — the
+    Production Payable — and ``prod_payable`` the part of it still owed
+    to unpaid supplier deliveries.
     """
     zero = Decimal("0")
     lower = day_start(start) if start else None
@@ -1482,9 +1489,86 @@ def fifo_issued_costs(start, end):
     last_price = dict(
         StoreItem.objects.values_list("id", "last_buying_price")
     )
+
+    def in_window(ts):
+        return (lower is None or ts >= lower) and (
+            upper is None or ts <= upper
+        )
+
+    def drain(stack, qty):
+        """Pull ``qty`` units off the front of ``stack`` FIFO. Returns
+        ``(taken, remaining, value, payable, by_supplier,
+        by_movement)`` — ``taken`` keeps the drained layer slices so a
+        pool can carry them elsewhere."""
+        taken = []
+        remaining = qty
+        value = zero
+        payable = zero
+        by_supplier = {}
+        by_movement = {}
+        while remaining > 0 and stack:
+            layer = stack[0]
+            take = min(remaining, layer[0])
+            cost = take * layer[1]
+            value += cost
+            if layer[2] is not None and layer[3]:
+                payable += cost
+                by_supplier[layer[2]] = (
+                    by_supplier.get(layer[2], zero) + cost
+                )
+                alloc = by_movement.get(layer[4])
+                if alloc is None:
+                    by_movement[layer[4]] = [take, cost]
+                else:
+                    alloc[0] += take
+                    alloc[1] += cost
+            taken.append([take, layer[1], layer[2], layer[3], layer[4]])
+            layer[0] -= take
+            remaining -= take
+            if layer[0] <= 0:
+                stack.popleft()
+        return taken, remaining, value, payable, by_supplier, by_movement
+
+    # Counter-item sales consume shelf stock through the production
+    # links — each portion sold drains qty ÷ yield shelf units from the
+    # shelf item's production pool. Same decomposition as
+    # ProductionReportView (combo lines hand their qty to their
+    # components), except sales are global — no branch scoping.
+    from branches.models import Sale, SaleLine
+
+    links = {}
+    for row in ProductionLink.objects.filter(
+        shelf_item__is_suspended=False,
+        counter_item__is_suspended=False,
+    ).values("shelf_item", "counter_item", "yield_qty"):
+        if row["yield_qty"]:
+            links.setdefault(row["counter_item"], []).append(
+                (row["shelf_item"], row["yield_qty"])
+            )
+
+    sale_rows = list(
+        SaleLine.objects.exclude(sale__kind=Sale.Kind.QUOTATION)
+        .values("id", "item", "qty", "components", "sale__created_at")
+        .order_by("sale__created_at", "id")
+    )
+    sale_events = []
+    for r, comps in zip(sale_rows, effective_components(sale_rows)):
+        ts = r["sale__created_at"]
+        parts = list(comp_parts(comps))
+        if parts:
+            for cid, portions in parts:
+                for sid, y in links.get(cid, ()):
+                    sale_events.append((ts, sid, r["qty"] * portions / y))
+        else:
+            for sid, y in links.get(r["item"], ()):
+                sale_events.append((ts, sid, r["qty"] / y))
+    sale_events.sort(key=lambda e: e[0])
+
     layers = {}
+    prod_pools = {}
     out = {}
-    moves = (
+    si = 0
+    moves = iter(
         StockMovement.objects.order_by("created_at", "id")
         .values(
             "id",
@@ -1499,75 +1583,88 @@ def fifo_issued_costs(start, end):
         )
         .iterator()
     )
-    for mv in moves:
+    mv = next(moves, None)
+    while mv is not None or si < len(sale_events):
+        if mv is None or (
+            si < len(sale_events)
+            and sale_events[si][0] < mv["created_at"]
+        ):
+            ts, sid, qty = sale_events[si]
+            si += 1
+            pool = prod_pools.get(sid)
+            _, remaining, value, payable, _, _ = (
+                drain(pool, qty) if pool else ([], qty, zero, zero, {}, {})
+            )
+            # Units sold beyond what the pool can price (sold before
+            # issue, or pre-tracking counter stock) estimate at the
+            # item's last buying price — they still count as sold.
+            if remaining > 0:
+                value += remaining * (last_price.get(sid) or zero)
+            if in_window(ts):
+                rec = out.setdefault(sid, _fifo_record(zero))
+                rec["prod_qty"] += qty
+                rec["prod_value"] += value
+                rec["prod_payable"] += payable
+            continue
+
         iid = mv["item_id"]
         if mv["kind"] in _FIFO_IN_KINDS:
-            price = mv["buying_price"]
-            if price is None:
-                price = last_price.get(iid) or zero
-            layers.setdefault(iid, deque()).append(
-                [
-                    mv["qty"],
-                    price,
-                    mv["supplier_id"],
-                    mv["paid"] is False,
-                    mv["id"],
-                ]
-            )
+            if (
+                mv["kind"] == StockMovement.Kind.TRADE_IN
+                and mv["trade_reason"]
+                == StockMovement.TradeReason.PRODUCTION
+            ):
+                # Production return — pull the units back out of the
+                # production pool; they rejoin shelf stock carrying
+                # their original cost layers.
+                pool = prod_pools.setdefault(iid, deque())
+                taken, remaining, _, _, _, _ = drain(pool, mv["qty"])
+                stack = layers.setdefault(iid, deque())
+                stack.extend(taken)
+                if remaining > 0:
+                    price = mv["buying_price"]
+                    if price is None:
+                        price = last_price.get(iid) or zero
+                    stack.append(
+                        [
+                            remaining,
+                            price,
+                            mv["supplier_id"],
+                            mv["paid"] is False,
+                            mv["id"],
+                        ]
+                    )
+            else:
+                price = mv["buying_price"]
+                if price is None:
+                    price = last_price.get(iid) or zero
+                layers.setdefault(iid, deque()).append(
+                    [
+                        mv["qty"],
+                        price,
+                        mv["supplier_id"],
+                        mv["paid"] is False,
+                        mv["id"],
+                    ]
+                )
         elif mv["kind"] in _FIFO_OUT_KINDS:
             is_prod = (
                 mv["kind"] == StockMovement.Kind.TRADE_OUT
                 and mv["trade_reason"]
                 == StockMovement.TradeReason.PRODUCTION
             )
-            remaining = mv["qty"]
-            value = zero
-            payable = zero
-            by_supplier = {}
-            by_movement = {}
-            stack = layers.get(iid)
-            while remaining > 0 and stack:
-                layer = stack[0]
-                take = min(remaining, layer[0])
-                cost = take * layer[1]
-                value += cost
-                if layer[2] is not None and layer[3]:
-                    payable += cost
-                    by_supplier[layer[2]] = (
-                        by_supplier.get(layer[2], zero) + cost
-                    )
-                    alloc = by_movement.get(layer[4])
-                    if alloc is None:
-                        by_movement[layer[4]] = [take, cost]
-                    else:
-                        alloc[0] += take
-                        alloc[1] += cost
-                layer[0] -= take
-                remaining -= take
-                if layer[0] <= 0:
-                    stack.popleft()
+            taken, remaining, value, payable, by_supplier, by_movement = (
+                drain(layers.get(iid) or deque(), mv["qty"])
+            )
+            if is_prod and taken:
+                prod_pools.setdefault(iid, deque()).extend(taken)
             # Units issued beyond what the ledger can price (untracked /
             # negative stock) have no supplier to owe — they add nothing.
             ts = mv["created_at"]
-            if (lower is None or ts >= lower) and (
-                upper is None or ts <= upper
-            ):
-                rec = out.setdefault(
-                    iid,
-                    {
-                        "value": zero,
-                        "payable": zero,
-                        "prod_value": zero,
-                        "prod_payable": zero,
-                        "suppliers": {},
-                        "allocations": {},
-                    },
-                )
+            if in_window(ts):
+                rec = out.setdefault(iid, _fifo_record(zero))
                 rec["value"] += value
                 rec["payable"] += payable
-                if is_prod:
-                    rec["prod_value"] += value
-                    rec["prod_payable"] += payable
                 for sid, amount in by_supplier.items():
                     rec["suppliers"][sid] = (
                         rec["suppliers"].get(sid, zero) + amount
@@ -1579,7 +1676,20 @@ def fifo_issued_costs(start, end):
                     else:
                         prev[0] += alloc[0]
                         prev[1] += alloc[1]
+        mv = next(moves, None)
     return out
+
+
+def _fifo_record(zero):
+    return {
+        "value": zero,
+        "payable": zero,
+        "prod_value": zero,
+        "prod_payable": zero,
+        "prod_qty": zero,
+        "suppliers": {},
+        "allocations": {},
+    }
 
 
 def stock_report_rows(start, end):
@@ -1630,22 +1740,6 @@ def stock_report_rows(start, end):
             movements.filter(
                 kind=StockMovement.Kind.STOCK_IN,
                 reason__startswith="CANCELLED ",
-            ),
-            start,
-            end,
-        )
-        .values("item_id")
-        .annotate(total=Sum("qty"))
-    }
-
-    # Shelf units "sold" to production — PRODUCTION trade-outs in the
-    # window; their FIFO cost is the production payable below.
-    prod_sold = {
-        row["item_id"]: row["total"]
-        for row in filter_date_range(
-            movements.filter(
-                kind=StockMovement.Kind.TRADE_OUT,
-                trade_reason=StockMovement.TradeReason.PRODUCTION,
             ),
             start,
             end,
@@ -1720,7 +1814,10 @@ def stock_report_rows(start, end):
                 "produced_in": produced_in,
                 "stocked_out": stocked_out,
                 "closing": closing,
-                "production_qty": prod_sold.get(item.id, zero),
+                # Estimated shelf units sold through production (the
+                # report's "Sold ≈") — their FIFO cost is the
+                # production_cost / production_payable below.
+                "production_qty": issued["prod_qty"] if issued else zero,
                 "issued_value": issued["value"] if issued else zero,
                 "supplier_payable": issued["payable"] if issued else zero,
                 "production_cost": (

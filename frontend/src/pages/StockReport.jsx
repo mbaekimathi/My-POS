@@ -229,7 +229,7 @@ export default function StockReport({ section = "COUNTER" }) {
                   No {sectionName.toLowerCase()} items yet.
                 </p>
               ) : (
-                <div className="overflow-x-auto scroll-slim">
+                <div className="max-h-[calc(100dvh-7rem)] overflow-auto scroll-slim">
                   <table
                     className={`w-full text-left text-sm ${
                       section === "SHELF"
@@ -239,11 +239,13 @@ export default function StockReport({ section = "COUNTER" }) {
                   >
                     <thead>
                       <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
-                        <th className="px-5 py-3.5 font-semibold">Item</th>
+                        <th className="sticky left-0 top-0 z-30 border-b border-slate-200/80 bg-slate-50 px-5 py-3.5 font-semibold dark:border-white/5 dark:bg-[#0a0f1e]">
+                          Item
+                        </th>
                         {columns.map((col, i) => (
                           <th
                             key={col.key}
-                            className={`py-3.5 text-right font-semibold ${
+                            className={`sticky top-0 z-20 border-b border-slate-200/80 bg-slate-50 py-3.5 text-right font-semibold dark:border-white/5 dark:bg-[#0a0f1e] ${
                               i === columns.length - 1 ? "px-5" : "px-3"
                             }`}
                           >
@@ -252,15 +254,15 @@ export default function StockReport({ section = "COUNTER" }) {
                         ))}
                         {section === "SHELF" && (
                           <th
-                            className="px-3 py-3.5 text-right font-semibold"
-                            title="FIFO cost of shelf stock issued to production in range — 'owed' is the part still owed to unpaid supplier deliveries"
+                            className="sticky top-0 z-20 border-b border-slate-200/80 bg-slate-50 px-3 py-3.5 text-right font-semibold dark:border-white/5 dark:bg-[#0a0f1e]"
+                            title="FIFO cost of the estimated shelf units sold through production in range — 'owed' is the part still owed to unpaid supplier deliveries"
                           >
                             Production Payable
                           </th>
                         )}
                         {section === "SHELF" && (
                           <th
-                            className="px-5 py-3.5 text-right font-semibold"
+                            className="sticky top-0 z-20 border-b border-slate-200/80 bg-slate-50 px-5 py-3.5 text-right font-semibold dark:border-white/5 dark:bg-[#0a0f1e]"
                             title="FIFO cost of issued stock drawn from unpaid supplier deliveries"
                           >
                             Supplier Payable
@@ -276,7 +278,7 @@ export default function StockReport({ section = "COUNTER" }) {
                             item.is_suspended ? "opacity-50" : ""
                           }`}
                         >
-                          <td className="px-5 py-3">
+                          <td className="sticky left-0 z-10 bg-white px-5 py-3 dark:bg-[#0a0f1e]">
                             <div className="flex items-center gap-2">
                               <p className="truncate font-semibold">
                                 {item.name}
@@ -363,11 +365,13 @@ export default function StockReport({ section = "COUNTER" }) {
                     </tbody>
                     <tfoot>
                       <tr className="border-t border-slate-200/80 bg-slate-50/60 font-semibold dark:border-white/5 dark:bg-white/[0.02]">
-                        <td className="px-5 py-3.5">Total</td>
+                        <td className="sticky bottom-0 left-0 z-30 border-t border-slate-200/80 bg-slate-100 px-5 py-3.5 dark:border-white/10 dark:bg-[#0a0f1e]">
+                          Total
+                        </td>
                         {columns.map((col, i) => (
                           <td
                             key={col.key}
-                            className={`py-3.5 text-right tabular-nums ${
+                            className={`sticky bottom-0 z-20 border-t border-slate-200/80 bg-slate-100 py-3.5 text-right tabular-nums dark:border-white/10 dark:bg-[#0a0f1e] ${
                               i === columns.length - 1 ? "px-5" : "px-3"
                             }`}
                           >
@@ -375,7 +379,7 @@ export default function StockReport({ section = "COUNTER" }) {
                           </td>
                         ))}
                         {section === "SHELF" && (
-                          <td className="px-3 py-3.5 text-right font-display font-bold tabular-nums">
+                          <td className="sticky bottom-0 z-20 border-t border-slate-200/80 bg-slate-100 px-3 py-3.5 text-right font-display font-bold tabular-nums dark:border-white/10 dark:bg-[#0a0f1e]">
                             {fmtMoney(totalProdCost)}
                             {totalProdOwed > 0 && (
                               <p className="text-[10px] font-normal tabular-nums text-slate-400">
@@ -385,7 +389,7 @@ export default function StockReport({ section = "COUNTER" }) {
                           </td>
                         )}
                         {section === "SHELF" && (
-                          <td className="px-5 py-3.5 text-right font-display font-bold tabular-nums">
+                          <td className="sticky bottom-0 z-20 border-t border-slate-200/80 bg-slate-100 px-5 py-3.5 text-right font-display font-bold tabular-nums dark:border-white/10 dark:bg-[#0a0f1e]">
                             {fmtMoney(totalPayable)}
                           </td>
                         )}

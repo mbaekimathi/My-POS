@@ -1091,15 +1091,22 @@ only the share drawn from supplier deliveries on credit (`paid` false —
 same "owed" convention as the suppliers report PDF, so payable ⊆
 balance) and `allocations` breaks that payable down per delivery
 (`{movement_id: [qty, cost]}`).
-`fifo_issued_costs` also returns `prod_value`/`prod_payable` per item —
-the same cost/owed figures restricted to TRADE_OUT(PRODUCTION) rows.
+`fifo_issued_costs` keeps a per-item "production pool" alongside the
+shelf FIFO stack: PRODUCTION trade-outs move their drained cost layers
+into the pool, PRODUCTION trade-ins drain it back to the shelf stack,
+and counter-item sales (portions ÷ yield, combo-decomposed like the
+production report — global, no branch scoping) drain it as estimated
+shelf units sold; pool-shortfall units price at `last_buying_price`.
+It returns `prod_qty` (the estimated units sold — the production
+report's "Sold ≈" figure), `prod_value` (their FIFO cost) and
+`prod_payable` (the unpaid-supplier share) per item.
 `stock_report_rows` adds `issued_value` + `supplier_payable` +
 `production_cost` + `production_payable` + `production_qty` per item —
-the last is the PRODUCTION trade-out qty in the window, shown as a
-"Sold" column between "Trade Out (Issue)" and "Trade In (Return)"
-(the units whose FIFO cost is the Production Payable). The page's
-DateFilter defaults to `defaultMode="day"` (today). The SHELF report
-(`StockReport.jsx`) shows `production_cost` as a "Production Payable"
+the last is shown as a "Sold" column between "Trade Out (Issue)" and
+"Trade In (Return)" (the units whose FIFO cost is the Production
+Payable). The page's DateFilter defaults to `defaultMode="day"`
+(today). The SHELF report (`StockReport.jsx`) shows `production_cost`
+as a "Production Payable"
 column (the FIFO cost of shelf stock issued to production in the range —
 what production owes the store — with the unpaid-supplier share as an
 "owed" sub-line when nonzero; its eye icon deep-links to
