@@ -23,6 +23,8 @@ const AccountsReportDetail = lazy(() => import("./pages/AccountsReportDetail"));
 const AccountsReports = lazy(() => import("./pages/AccountsReports"));
 const AccountsSupplierDetail = lazy(() => import("./pages/AccountsSupplierDetail"));
 const AccountsSuppliers = lazy(() => import("./pages/AccountsSuppliers"));
+const AccountsTraderDetail = lazy(() => import("./pages/AccountsTraderDetail"));
+const AccountsTraders = lazy(() => import("./pages/AccountsTraders"));
 const AccountsTill = lazy(() => import("./pages/AccountsTill"));
 const AccountsTillSession = lazy(() => import("./pages/AccountsTillSession"));
 const AccountsTillSessionReport = lazy(
@@ -377,6 +379,11 @@ export default function App() {
         <Route
           path="accounts/suppliers/:id"
           element={<AccountsSupplierDetail />}
+        />
+        <Route path="accounts/traders" element={<AccountsTraders />} />
+        <Route
+          path="accounts/traders/:id"
+          element={<AccountsTraderDetail />}
         />
         <Route path="accounts/credits" element={<AccountsCredits />} />
         <Route path="accounts/expenses" element={<AccountsExpenses />} />

@@ -14,6 +14,7 @@ const BLURBS = {
   Receipts: "Every issued receipt — sales, credits, gifts and quotations.",
   Clients: "Client accounts, outstanding balances and payments.",
   Suppliers: "Supplier accounts, expenses paid and items delivered.",
+  Traders: "Trader accounts — stock traded out to third parties.",
   Credits: "Credit sales awaiting payment.",
   Expenses: "Fixed expenses, due dates and other costs against the till.",
   "Till/Reports": "Till sessions, floats, drawings and daily reports.",

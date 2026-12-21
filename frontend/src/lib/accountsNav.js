@@ -1,4 +1,5 @@
 import {
+  ArrowLeftRight,
   CreditCard,
   HandCoins,
   Landmark,
@@ -21,6 +22,11 @@ export function accountsNav(base) {
     },
     { icon: Users, label: "Clients", to: `${base}/accounts/clients` },
     { icon: Truck, label: "Suppliers", to: `${base}/accounts/suppliers` },
+    {
+      icon: ArrowLeftRight,
+      label: "Traders",
+      to: `${base}/accounts/traders`,
+    },
     { icon: CreditCard, label: "Credits", to: `${base}/accounts/credits` },
     { icon: Wallet, label: "Expenses", to: `${base}/accounts/expenses` },
     { icon: Vault, label: "Till/Reports", to: `${base}/accounts/till` },

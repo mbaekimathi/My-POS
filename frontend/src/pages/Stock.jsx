@@ -342,8 +342,18 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
       }
       if (partyRequired && !party.name.trim()) {
         setFormError(
-          "Enter the details of the person who picked the items."
+          tradeReason === "OTHER"
+            ? "Enter the trader's name."
+            : "Enter the details of the person who picked the items."
         );
+        return;
+      }
+      if (
+        tradeReason === "OTHER" &&
+        showParty &&
+        !party.contact.trim()
+      ) {
+        setFormError("Enter the trader's phone number.");
         return;
       }
       body = {
@@ -974,8 +984,14 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
                           Will appear in Production Management.
                         </p>
                       )}
+                      {tradeReason === "OTHER" && showParty && (
+                        <p className="text-xs text-amber-600 dark:text-amber-400">
+                          Creates or reuses a trader account — tracked
+                          under Accounts → Traders.
+                        </p>
+                      )}
                     </div>
-                    {tradeReason && showParty && (
+                    {tradeReason === "PRODUCTION" && showParty && (
                       <>
                         <LiveSuggestInput
                           id="party-name"
@@ -1024,6 +1040,61 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
                             className={`${fieldCls(theme)} uppercase`}
                           />
                         </div>
+                      </>
+                    )}
+                    {tradeReason === "OTHER" && showParty && (
+                      <>
+                        <LiveSuggestInput
+                          id="party-name"
+                          label="Trader's name"
+                          required
+                          value={party.name}
+                          onChange={(v) =>
+                            setParty((p) => ({ ...p, id: null, name: v }))
+                          }
+                          onPick={(s) =>
+                            setParty({
+                              id: s.id,
+                              name: s.name,
+                              contact: s.contact ?? "",
+                            })
+                          }
+                          endpoint="/trade-parties/"
+                          placeholder="TYPE TRADER'S NAME"
+                          inputCls={`${fieldCls(theme)} uppercase`}
+                          hint={
+                            party.id
+                              ? "Existing trader account selected."
+                              : party.name.trim()
+                                ? "A new trader account will be created."
+                                : "Pick a suggestion or type a new trader."
+                          }
+                        />
+                        <LiveSuggestInput
+                          id="party-contact"
+                          label="Trader's phone number"
+                          required
+                          value={party.contact}
+                          onChange={(v) =>
+                            setParty((p) => ({ ...p, contact: v }))
+                          }
+                          onPick={(s) =>
+                            setParty({
+                              id: s.id,
+                              name: s.name,
+                              contact: s.contact ?? "",
+                            })
+                          }
+                          endpoint="/trade-parties/"
+                          pickValue={(s) => s.contact}
+                          placeholder="PHONE NUMBER"
+                          inputCls={`${fieldCls(theme)} uppercase`}
+                          hint={
+                            party.id
+                              ? "Existing trader account selected — edits update its contact."
+                              : "Suggestions match name or phone number."
+                          }
+                        />
                       </>
                     )}
                   </div>

@@ -41,6 +41,8 @@ from .views import (
     SalesSummaryView,
     SupplierAccountDetailView,
     SupplierAccountListView,
+    TradePartyAccountDetailView,
+    TradePartyAccountListView,
     TillDrawingListCreateView,
     TillSessionCloseView,
     TillSessionDetailView,
@@ -97,6 +99,16 @@ urlpatterns = [
         "supplier-accounts/<int:pk>/",
         SupplierAccountDetailView.as_view(),
         name="supplier_account_detail",
+    ),
+    path(
+        "trade-accounts/",
+        TradePartyAccountListView.as_view(),
+        name="trade_accounts",
+    ),
+    path(
+        "trade-accounts/<int:pk>/",
+        TradePartyAccountDetailView.as_view(),
+        name="trade_account_detail",
     ),
     path("analytics/", AnalyticsView.as_view(), name="analytics"),
     path(

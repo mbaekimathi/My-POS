@@ -194,8 +194,18 @@ export default function MovementEditModal({
       if (partyRequired && !party.name.trim()) {
         fail(
           "trade_party",
-          "Enter the details of the person who picked the items."
+          tradeReason === "OTHER"
+            ? "Enter the trader's name."
+            : "Enter the details of the person who picked the items."
         );
+        return;
+      }
+      if (
+        tradeReason === "OTHER" &&
+        showParty &&
+        !party.contact.trim()
+      ) {
+        fail("trade_party", "Enter the trader's phone number.");
         return;
       }
       body.trade_reason = tradeReason;
@@ -451,7 +461,7 @@ export default function MovementEditModal({
                     </p>
                   )}
                 </div>
-                {tradeReason && showParty && (
+                {tradeReason === "PRODUCTION" && showParty && (
                   <>
                     <LiveSuggestInput
                       id="edit-party-name"
@@ -499,6 +509,62 @@ export default function MovementEditModal({
                         className={`${inputCls} uppercase`}
                       />
                     </div>
+                  </>
+                )}
+                {tradeReason === "OTHER" && showParty && (
+                  <>
+                    <LiveSuggestInput
+                      id="edit-party-name"
+                      label="Trader's name"
+                      required
+                      value={party.name}
+                      onChange={(v) =>
+                        setParty((p) => ({ ...p, id: null, name: v }))
+                      }
+                      onPick={(s) =>
+                        setParty({
+                          id: s.id,
+                          name: s.name,
+                          contact: s.contact ?? "",
+                        })
+                      }
+                      endpoint="/trade-parties/"
+                      placeholder="TYPE TRADER'S NAME"
+                      inputCls={`${inputCls} uppercase`}
+                      error={fieldError(formError, "trade_party")}
+                      hint={
+                        party.id
+                          ? "Existing trader account selected — edits update its contact."
+                          : party.name.trim()
+                            ? "A new trader account will be created."
+                            : "Pick a suggestion or type a new trader."
+                      }
+                    />
+                    <LiveSuggestInput
+                      id="edit-party-contact"
+                      label="Trader's phone number"
+                      required
+                      value={party.contact}
+                      onChange={(v) =>
+                        setParty((p) => ({ ...p, contact: v }))
+                      }
+                      onPick={(s) =>
+                        setParty({
+                          id: s.id,
+                          name: s.name,
+                          contact: s.contact ?? "",
+                        })
+                      }
+                      endpoint="/trade-parties/"
+                      pickValue={(s) => s.contact}
+                      placeholder="PHONE NUMBER"
+                      inputCls={`${inputCls} uppercase`}
+                      hint={
+                        party.id
+                          ? "Existing trader account selected — edits update its contact."
+                          : "Suggestions match name or phone number."
+                      }
+                    />
                   </>
                 )}
                 <div className="space-y-1.5">

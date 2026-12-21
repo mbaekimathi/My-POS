@@ -849,6 +849,27 @@ class StockMovementBatchSerializer(serializers.Serializer):
                         )
                     }
                 )
+            if (
+                attrs["trade_reason"] == StockMovement.TradeReason.OTHER
+                and not hidden("trade_party")
+            ):
+                party_in = attrs.get("trade_party") or {}
+                contact = (party_in.get("contact") or "").strip()
+                if not contact and party_in.get("id"):
+                    contact = (
+                        TradeParty.objects.filter(pk=party_in["id"])
+                        .values_list("contact", flat=True)
+                        .first()
+                        or ""
+                    ).strip()
+                if not contact:
+                    raise serializers.ValidationError(
+                        {
+                            "trade_party": (
+                                "Enter the trader's phone number."
+                            )
+                        }
+                    )
             attrs["supplier"] = None
         return attrs
 
@@ -1053,6 +1074,32 @@ class StockMovementUpdateSerializer(serializers.Serializer):
                         )
                     }
                 )
+            if (
+                cfg["trade_party"] != "OFF"
+                and trade_reason == StockMovement.TradeReason.OTHER
+            ):
+                if "trade_party" in attrs:
+                    party_in = attrs["trade_party"] or {}
+                    contact = (party_in.get("contact") or "").strip()
+                    if not contact and party_in.get("id"):
+                        contact = (
+                            TradeParty.objects.filter(pk=party_in["id"])
+                            .values_list("contact", flat=True)
+                            .first()
+                            or ""
+                        ).strip()
+                else:
+                    contact = (
+                        mv.trade_party.contact if mv.trade_party_id else ""
+                    ).strip()
+                if not contact:
+                    raise serializers.ValidationError(
+                        {
+                            "trade_party": (
+                                "Enter the trader's phone number."
+                            )
+                        }
+                    )
         return attrs
 
     @transaction.atomic

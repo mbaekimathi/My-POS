@@ -50,6 +50,7 @@ from inventory.models import (
     StockMovement,
     StoreItem,
     Supplier,
+    TradeParty,
 )
 from payroll.models import (
     EmployeePayItem,
@@ -68,6 +69,7 @@ from inventory.serializers import (
     StockMovementSerializer,
     StoreItemSerializer,
     SupplierSerializer,
+    TradePartySerializer,
     user_from_code,
 )
 
@@ -1477,6 +1479,167 @@ class SupplierAccountDetailView(APIView):
                 ).data,
             }
         )
+
+
+# Trade movements store no buying_price — an issued unit is valued at the
+# item's last buying price (the same figure the FIFO ledger falls back to).
+_TRADED_VALUE = F("qty") * Coalesce(
+    F("buying_price"),
+    F("item__last_buying_price"),
+    Value(0, output_field=DecimalField(max_digits=12, decimal_places=2)),
+)
+
+
+class TradePartyAccountListView(APIView):
+    """Every trader account (stock traded out to a non-production party)
+    with its trade totals — the Accounts → Traders list."""
+
+    permission_classes = [SectionAccess("accounts")]
+
+    def get(self, request):
+        start, end = date_range(request)
+        stats = {
+            r["trade_party_id"]: r
+            for r in filter_date_range(
+                StockMovement.objects.filter(
+                    trade_party__isnull=False,
+                    kind__in=(
+                        StockMovement.Kind.TRADE_OUT,
+                        StockMovement.Kind.TRADE_IN,
+                    ),
+                ),
+                start,
+                end,
+            )
+            .values("trade_party_id")
+            .annotate(
+                trades=Count(
+                    "id", filter=Q(kind=StockMovement.Kind.TRADE_OUT)
+                ),
+                returns=Count(
+                    "id", filter=Q(kind=StockMovement.Kind.TRADE_IN)
+                ),
+                units=Coalesce(
+                    Sum(
+                        "qty",
+                        filter=Q(kind=StockMovement.Kind.TRADE_OUT),
+                    ),
+                    Value(0, output_field=DecimalField()),
+                ),
+                returned_units=Coalesce(
+                    Sum(
+                        "qty",
+                        filter=Q(kind=StockMovement.Kind.TRADE_IN),
+                    ),
+                    Value(0, output_field=DecimalField()),
+                ),
+                traded_value=Coalesce(
+                    Sum(
+                        _TRADED_VALUE,
+                        filter=Q(kind=StockMovement.Kind.TRADE_OUT),
+                    ),
+                    Value(0, output_field=DecimalField()),
+                ),
+            )
+        }
+        rows = []
+        for p in TradeParty.objects.all():
+            t = stats.get(p.id, {})
+            rows.append(
+                {
+                    "id": p.id,
+                    "name": p.name,
+                    "contact": p.contact,
+                    "created_at": p.created_at,
+                    "trades": t.get("trades", 0),
+                    "returns": t.get("returns", 0),
+                    "units": t.get("units") or Decimal("0"),
+                    "returned_units": t.get("returned_units")
+                    or Decimal("0"),
+                    "traded_value": t.get("traded_value") or Decimal("0"),
+                }
+            )
+        return Response(rows)
+
+
+class TradePartyAccountDetailView(APIView):
+    """A trader account portal — every stock movement traded out to or
+    returned by the party, valued at cost."""
+
+    permission_classes = [SectionAccess("accounts")]
+
+    def get(self, request, pk):
+        try:
+            party = TradeParty.objects.get(pk=pk)
+        except TradeParty.DoesNotExist:
+            raise Http404
+        start, end = date_range(request)
+        moves = list(
+            filter_date_range(
+                StockMovement.objects.filter(
+                    trade_party=party,
+                    kind__in=(
+                        StockMovement.Kind.TRADE_OUT,
+                        StockMovement.Kind.TRADE_IN,
+                    ),
+                )
+                .select_related(
+                    "item",
+                    "supplier",
+                    "trade_party",
+                    "created_by",
+                    "edited_by",
+                    "batch__shelf_item",
+                )
+                .order_by("-created_at"),
+                start,
+                end,
+            )
+        )
+
+        def cost(m):
+            unit = (
+                m.buying_price
+                if m.buying_price is not None
+                else (m.item.last_buying_price or Decimal("0"))
+            )
+            return m.qty * unit
+
+        data = TradePartySerializer(party).data
+        data["trades"] = sum(
+            1 for m in moves if m.kind == StockMovement.Kind.TRADE_OUT
+        )
+        data["returns"] = sum(
+            1 for m in moves if m.kind == StockMovement.Kind.TRADE_IN
+        )
+        data["units"] = sum(
+            (
+                m.qty
+                for m in moves
+                if m.kind == StockMovement.Kind.TRADE_OUT
+            ),
+            Decimal("0"),
+        )
+        data["returned_units"] = sum(
+            (
+                m.qty
+                for m in moves
+                if m.kind == StockMovement.Kind.TRADE_IN
+            ),
+            Decimal("0"),
+        )
+        data["traded_value"] = sum(
+            (
+                cost(m)
+                for m in moves
+                if m.kind == StockMovement.Kind.TRADE_OUT
+            ),
+            Decimal("0"),
+        )
+        rows = StockMovementSerializer(moves, many=True).data
+        for row, m in zip(rows, moves):
+            row["value"] = str(cost(m))
+        return Response({"trader": data, "movements": rows})
 
 
 class ExpenseListCreateView(APIView):
