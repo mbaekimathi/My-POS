@@ -1102,7 +1102,10 @@ report's "Sold ≈" figure), `prod_value` (their FIFO cost) and
 `prod_payable` (the unpaid-supplier share) per item.
 `stock_report_rows` adds `issued_value` + `supplier_payable` +
 `production_cost` + `production_payable` + `production_qty` per item —
-the last is shown as a "Sold" column between "Trade Out (Issue)" and
+`supplier_payable` is the FIFO cost of the issued (traded-out) qty in
+the window (the unpaid-delivery-share figures stay internal to
+`/api/supplier-payables/`); `production_qty` is shown as a
+"Sold" column between "Trade Out (Issue)" and
 "Trade In (Return)" (the units whose FIFO cost is the Production
 Payable). The page's DateFilter defaults to `defaultMode="day"`
 (today). The SHELF report (`StockReport.jsx`) shows `production_cost`

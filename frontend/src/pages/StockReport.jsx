@@ -263,7 +263,7 @@ export default function StockReport({ section = "COUNTER" }) {
                         {section === "SHELF" && (
                           <th
                             className="sticky top-0 z-20 border-b border-slate-200/80 bg-slate-50 px-5 py-3.5 text-right font-semibold dark:border-white/5 dark:bg-[#0a0f1e]"
-                            title="FIFO cost of issued stock drawn from unpaid supplier deliveries"
+                            title="FIFO cost of the stock traded out / issued out in range — the amount owed to suppliers for the issued units"
                           >
                             Supplier Payable
                           </th>

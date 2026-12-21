@@ -1819,7 +1819,9 @@ def stock_report_rows(start, end):
                 # production_cost / production_payable below.
                 "production_qty": issued["prod_qty"] if issued else zero,
                 "issued_value": issued["value"] if issued else zero,
-                "supplier_payable": issued["payable"] if issued else zero,
+                # The payable for the stock the store put out — the FIFO
+                # cost of the qty traded out / issued out in the window.
+                "supplier_payable": issued["value"] if issued else zero,
                 "production_cost": (
                     issued["prod_value"] if issued else zero
                 ),
