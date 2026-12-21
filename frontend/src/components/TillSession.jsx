@@ -49,12 +49,24 @@ const MONEY_OUT = [
   ["banking", "Banking (Owner drawing)", -1],
 ];
 
-// [info key, label, paid_by_mode key] — the paid part of each receipt
-// set piles into its channel column; the total stays on the metric.
+// [info key, label, paid_by_mode key, still-owed/gifts info keys] — the
+// paid part of each receipt set piles into its channel column, the
+// unpaid part into the amber still-to-collect columns and the gift
+// value into the violet one, so every row adds up to its total.
 const INFO_ROWS = [
-  ["sales_all", "Total sold (incl. credit + gifts)", "sold_win"],
-  ["credits_sold", "Sold on credit", "credits_win"],
-  ["gifts", "Given as gifts", null],
+  [
+    "sales_all",
+    "Total sold (incl. credit + gifts)",
+    "sold_win",
+    { unpaid: "pending_win", credit: "credits_owed_win", gifts: "gifts" },
+  ],
+  [
+    "credits_sold",
+    "Sold on credit",
+    "credits_win",
+    { credit: "credits_owed_win" },
+  ],
+  ["gifts", "Given as gifts", null, { gifts: "gifts" }],
 ];
 
 const editedBadgeCls =
@@ -491,10 +503,31 @@ export function TillSessionBody({
     );
   };
 
-  const mInfoRow = (key, label, valueClass = "", paidKey = null) => {
+  // The unpaid / gift slices of a paper row — they fill the amber and
+  // violet matrix columns so each row reconciles with its total.
+  const INFO_CARRIED = [
+    ["unpaid", "Unpaid", "text-amber-600 dark:text-amber-400"],
+    ["credit", "On credit", "text-amber-600 dark:text-amber-400"],
+    ["gifts", "Gifts", "text-violet-600 dark:text-violet-400"],
+  ];
+
+  const mInfoRow = (
+    key,
+    label,
+    valueClass = "",
+    paidKey = null,
+    carried = null
+  ) => {
     const paidMap = paidKey ? (info.paid_by_mode?.[paidKey] ?? {}) : null;
     const parts = paidMap
       ? modes.map((m) => [m, Number(paidMap[m] ?? 0)]).filter(([, v]) => v)
+      : [];
+    const owedParts = carried
+      ? INFO_CARRIED.map(([k, lbl, cls]) => [
+          lbl,
+          Number(info[carried[k]] ?? 0),
+          cls,
+        ]).filter(([, v]) => v)
       : [];
     return (
       <li key={key} className={`px-5 py-3 ${INFO_ROW_BG}`}>
@@ -506,7 +539,7 @@ export function TillSessionBody({
             {fmtNum(info[key] ?? 0)}
           </p>
         </div>
-        {parts.length > 0 && (
+        {(parts.length > 0 || owedParts.length > 0) && (
           <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-slate-400">
             {parts.map(([m, v]) => (
               <span key={m}>
@@ -514,6 +547,12 @@ export function TillSessionBody({
                 <span className="font-medium text-slate-500 dark:text-slate-300">
                   {fmtNum(v)}
                 </span>
+              </span>
+            ))}
+            {owedParts.map(([lbl, v, cls]) => (
+              <span key={lbl}>
+                {lbl}{" "}
+                <span className={`font-medium ${cls}`}>{fmtNum(v)}</span>
               </span>
             ))}
           </p>
@@ -1086,8 +1125,8 @@ export function TillSessionBody({
           {flowView === "expected" && (
             <>
               {mGroup("Sold on paper — no money taken")}
-              {INFO_ROWS.map(([key, label, paidKey]) =>
-                mInfoRow(key, label, "", paidKey)
+              {INFO_ROWS.map(([key, label, paidKey, carried]) =>
+                mInfoRow(key, label, "", paidKey, carried)
               )}
               <li
                 className={`flex items-baseline justify-between gap-3 px-5 py-3 ${INFO_ROW_BG}`}
@@ -1245,7 +1284,7 @@ export function TillSessionBody({
                   colSpan={2}
                   className="px-4 pt-2.5 text-right text-[9px] font-normal uppercase tracking-widest text-amber-500/80 dark:text-amber-400/70"
                 >
-                  still to collect · all days
+                  still to collect
                 </th>
                 <th
                   className="px-4 pt-2.5 text-right text-violet-500 dark:text-violet-400"
@@ -1273,7 +1312,7 @@ export function TillSessionBody({
               {flowView === "expected" && (
                 <>
                   {groupRow("Sold on paper — no money taken")}
-                  {INFO_ROWS.map(([key, label, paidKey]) => (
+                  {INFO_ROWS.map(([key, label, paidKey, carried]) => (
                     <tr key={key} className={INFO_ROW_BG}>
                       <td className="px-4 py-2 pl-5 font-medium text-slate-600 dark:text-slate-300">
                         {label}
@@ -1289,22 +1328,31 @@ export function TillSessionBody({
                           )}
                         </td>
                       ))}
-                      <td className="px-4 py-2 text-right text-slate-300 dark:text-slate-600">
-                        —
-                      </td>
-                      <td className="px-4 py-2 text-right text-slate-300 dark:text-slate-600">
-                        —
-                      </td>
                       <td className="px-4 py-2 text-right">
-                        {key === "gifts" &&
-                        Number(info.gifts) ? (
-                          <span className="font-semibold tabular-nums text-violet-600 dark:text-violet-400">
-                            {fmtNum(info.gifts)}
+                        {carried.unpaid && Number(info[carried.unpaid]) ? (
+                          <span className="font-semibold tabular-nums text-amber-600 dark:text-amber-400">
+                            {fmtNum(info[carried.unpaid])}
                           </span>
                         ) : (
-                          <span className="text-slate-300 dark:text-slate-600">
-                            —
+                          dash
+                        )}
+                      </td>
+                      <td className="px-4 py-2 text-right">
+                        {carried.credit && Number(info[carried.credit]) ? (
+                          <span className="font-semibold tabular-nums text-amber-600 dark:text-amber-400">
+                            {fmtNum(info[carried.credit])}
                           </span>
+                        ) : (
+                          dash
+                        )}
+                      </td>
+                      <td className="px-4 py-2 text-right">
+                        {carried.gifts && Number(info[carried.gifts]) ? (
+                          <span className="font-semibold tabular-nums text-violet-600 dark:text-violet-400">
+                            {fmtNum(info[carried.gifts])}
+                          </span>
+                        ) : (
+                          dash
                         )}
                       </td>
                       <td className="px-4 py-2 pr-5 text-right font-semibold tabular-nums text-slate-500 dark:text-slate-400">
@@ -1511,9 +1559,10 @@ export function TillSessionBody({
           The expected side sits on top — total sold covers every
           issued receipt: sales, credits and gifts. Expected in till =
           float + money in − money out. The amber columns show money
-          still owed from all previous days — unpaid sales pile onto
-          Sales collected, credit balances onto Credit payments
-          collected. Gifts is what was given away this till.
+          still to collect — the unpaid part of each paper row, and on
+          the till totals everything owed from all days (unpaid sales
+          pile onto Sales collected, credit balances onto Credit
+          payments collected). Gifts is what was given away this till.
         </p>
       </SectionCard>
       )}

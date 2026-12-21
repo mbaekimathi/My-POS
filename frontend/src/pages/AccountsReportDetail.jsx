@@ -79,19 +79,29 @@ const fmtFloats = (f) => {
   return parts.length ? parts.join(" · ") : "—";
 };
 
+// sign: +1 money in (emerald), −1 money out (rose), 0 neutral —
+// {group} markers render the section headers between them. Same
+// in/out colour convention as the till-session money flow.
 const FLOW_ROWS = [
-  { key: "opening_float", label: "Opening float", sign: 1 },
+  { key: "opening_float", label: "Opening float", sign: 0 },
+  { group: "Money in" },
   { key: "sales", label: "Sales collected", sign: 1 },
   { key: "credits", label: "Credit payments collected", sign: 1 },
   { key: "prepayments", label: "Customer prepayments collected", sign: 1 },
+  { group: "Money out" },
   { key: "returns", label: "Returns paid", sign: -1 },
   { key: "expenses", label: "Expenses paid", sign: -1 },
   { key: "banking", label: "Banking (Owner drawing)", sign: -1 },
 ];
 
-function Cell({ value }) {
+const FLOW_IN_BG = "bg-emerald-50/50 dark:bg-emerald-500/[0.04]";
+const FLOW_OUT_BG = "bg-rose-50/50 dark:bg-rose-500/[0.03]";
+const FLOW_IN_TXT = "text-emerald-600 dark:text-emerald-400";
+const FLOW_OUT_TXT = "text-rose-600 dark:text-rose-400";
+
+function Cell({ value, className = "" }) {
   return Number(value) ? (
-    <span className="tabular-nums">{fmtNum(value)}</span>
+    <span className={`tabular-nums ${className}`}>{fmtNum(value)}</span>
   ) : (
     <span className="text-slate-300 dark:text-slate-600">—</span>
   );
@@ -593,7 +603,26 @@ export default function AccountsReportDetail() {
               </div>
               {/* Mobile: stacked flow rows — no sideways scroll */}
               <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
-                {FLOW_ROWS.map(({ key, label, sign }) => {
+                {FLOW_ROWS.map((item) => {
+                  if (item.group) {
+                    return (
+                      <li
+                        key={item.group}
+                        className="bg-slate-50/60 px-5 pb-1.5 pt-3 dark:bg-white/[0.02]"
+                      >
+                        <p
+                          className={`text-[10px] font-bold uppercase tracking-widest ${
+                            item.group === "Money out"
+                              ? FLOW_OUT_TXT
+                              : FLOW_IN_TXT
+                          }`}
+                        >
+                          {item.group}
+                        </p>
+                      </li>
+                    );
+                  }
+                  const { key, label, sign } = item;
                   const parts = modes
                     .map((m) => [m, Number(rows[key]?.[m] ?? 0)])
                     .filter(([, v]) => v);
@@ -605,13 +634,26 @@ export default function AccountsReportDetail() {
                         ? ["Credits balance", report.credit_balance]
                         : null;
                   return (
-                    <li key={key} className="px-5 py-3">
+                    <li
+                      key={key}
+                      className={`px-5 py-3 ${
+                        sign < 0
+                          ? FLOW_OUT_BG
+                          : sign > 0
+                            ? FLOW_IN_BG
+                            : ""
+                      }`}
+                    >
                       <div className="flex items-baseline justify-between gap-3">
                         <p className="text-sm font-medium">{label}</p>
                         <p
                           className={`font-semibold tabular-nums ${
-                            sign < 0 && total
-                              ? "text-rose-600 dark:text-rose-400"
+                            total
+                              ? sign < 0
+                                ? FLOW_OUT_TXT
+                                : sign > 0
+                                  ? FLOW_IN_TXT
+                                  : ""
                               : ""
                           }`}
                         >
@@ -628,7 +670,9 @@ export default function AccountsReportDetail() {
                                 className={
                                   sign < 0
                                     ? "text-rose-500 dark:text-rose-400"
-                                    : "font-medium text-slate-500 dark:text-slate-300"
+                                    : sign > 0
+                                      ? "font-medium text-emerald-600/80 dark:text-emerald-400/80"
+                                      : "font-medium text-slate-500 dark:text-slate-300"
                                 }
                               >
                                 {sign < 0 ? "−" : ""}
@@ -689,52 +733,84 @@ export default function AccountsReportDetail() {
                     </tr>
                   </thead>
                   <tbody className={tbodyCls}>
-                    {FLOW_ROWS.map(({ key, label, sign }) => (
-                      <tr key={key}>
-                        <td className="px-4 py-3 pl-5 font-semibold">
-                          {label}
-                        </td>
-                        {modes.map((m) => (
+                    {FLOW_ROWS.map((item) =>
+                      item.group ? (
+                        <tr key={item.group}>
                           <td
-                            key={m}
-                            className={`px-4 py-3 text-right ${
-                              sign < 0
-                                ? "text-rose-600 dark:text-rose-400"
-                                : ""
+                            colSpan={modes.length + 3}
+                            className={`px-4 pb-1 pl-5 pt-4 text-[10px] font-bold uppercase tracking-widest ${
+                              item.group === "Money out"
+                                ? FLOW_OUT_TXT
+                                : FLOW_IN_TXT
                             }`}
                           >
-                            {Number(rows[key]?.[m]) ? (
-                              <span className="tabular-nums">
-                                {sign < 0 ? "−" : ""}
-                                {fmtNum(rows[key][m])}
-                              </span>
+                            {item.group}
+                          </td>
+                        </tr>
+                      ) : (
+                        <tr
+                          key={item.key}
+                          className={
+                            item.sign < 0
+                              ? FLOW_OUT_BG
+                              : item.sign > 0
+                                ? FLOW_IN_BG
+                                : ""
+                          }
+                        >
+                          <td className="px-4 py-3 pl-5 font-semibold">
+                            {item.label}
+                          </td>
+                          {modes.map((m) => (
+                            <td
+                              key={m}
+                              className={`px-4 py-3 text-right ${
+                                item.sign < 0
+                                  ? FLOW_OUT_TXT
+                                  : item.sign > 0
+                                    ? FLOW_IN_TXT
+                                    : ""
+                              }`}
+                            >
+                              {Number(rows[item.key]?.[m]) ? (
+                                <span className="tabular-nums">
+                                  {item.sign < 0 ? "−" : ""}
+                                  {fmtNum(rows[item.key][m])}
+                                </span>
+                              ) : (
+                                <span className="text-slate-300 dark:text-slate-600">
+                                  —
+                                </span>
+                              )}
+                            </td>
+                          ))}
+                          <td className="px-4 py-3 text-right">
+                            {item.key === "sales" ? (
+                              <Cell
+                                value={report.pending_receipts}
+                                className="font-semibold text-amber-600 dark:text-amber-400"
+                              />
                             ) : (
                               <span className="text-slate-300 dark:text-slate-600">
                                 —
                               </span>
                             )}
                           </td>
-                        ))}
-                        <td className="px-4 py-3 text-right">
-                          {key === "sales" ? (
-                            <Cell value={report.pending_receipts} />
-                          ) : (
-                            <span className="text-slate-300 dark:text-slate-600">
-                              —
-                            </span>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 pr-5 text-right">
-                          {key === "credits" ? (
-                            <Cell value={report.credit_balance} />
-                          ) : (
-                            <span className="text-slate-300 dark:text-slate-600">
-                              —
-                            </span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
+                          <td className="px-4 py-3 pr-5 text-right">
+                            {item.key === "credits" ? (
+                              <Cell
+                                value={report.credit_balance}
+                                className="font-semibold text-amber-600 dark:text-amber-400"
+                              />
+                            ) : (
+                              <span className="text-slate-300 dark:text-slate-600">
+                                —
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      )
+                    )}
                   </tbody>
                   <tfoot>
                     <tr className="border-t-2 border-slate-200 bg-slate-50/60 dark:border-white/10 dark:bg-white/[0.03]">

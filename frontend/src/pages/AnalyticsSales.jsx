@@ -11,6 +11,9 @@ import {
 } from "lucide-react";
 import {
   AnalyticsShell,
+  CLS_COLLECTED,
+  CLS_PARTIAL,
+  CLS_UNPAID,
   ColChart,
   Empty,
   fmtDay,
@@ -124,19 +127,19 @@ function SalesVisual({ sales }) {
               {
                 label: "Confirmed",
                 count: sales.status.confirmed,
-                cls: "text-emerald-600 dark:text-emerald-400",
+                cls: CLS_COLLECTED,
               },
               {
                 label: "Partial",
                 count: sales.status.partial.count,
                 sub: fmtNum(sales.status.partial.balance),
-                cls: "text-violet-600 dark:text-violet-400",
+                cls: CLS_PARTIAL,
               },
               {
                 label: "Pending",
                 count: sales.status.pending.count,
                 sub: fmtNum(sales.status.pending.balance),
-                cls: "text-amber-600 dark:text-amber-400",
+                cls: CLS_UNPAID,
               },
             ].map((s) => (
               <div key={s.label} className="min-w-0 px-2 py-4 text-center sm:px-5 sm:py-5">
@@ -193,9 +196,11 @@ function SalesRaw({ sales }) {
   const sum = {
     receipts: 0,
     confirmed: 0,
+    partial: 0,
     pending: 0,
-    credit_unpaid: 0,
     credit_paid: 0,
+    credit_partial: 0,
+    credit_unpaid: 0,
     gift: 0,
     total: 0,
   };
@@ -211,7 +216,7 @@ function SalesRaw({ sales }) {
     <Panel
       icon={Table2}
       title="Daily sales"
-      sub="Receipts issued per day — confirmed and pending sales, credit paid status and gifts"
+      sub="Value of receipts issued per day, split by payment status"
       tone="from-indigo-600 to-violet-600"
     >
       <RawTable
@@ -229,12 +234,14 @@ function SalesRaw({ sales }) {
               ),
           },
           { key: "receipts", label: "Receipts", right: true, render: num("receipts") },
-          { key: "confirmed", label: "Confirmed sales", right: true, render: num("confirmed") },
-          { key: "pending", label: "Pending sales", right: true, render: num("pending") },
-          { key: "credit_unpaid", label: "Credits not paid", right: true, render: num("credit_unpaid") },
-          { key: "credit_paid", label: "Credits paid", right: true, render: num("credit_paid") },
+          { key: "confirmed", label: "Sales fully paid", right: true, className: CLS_COLLECTED, render: num("confirmed") },
+          { key: "partial", label: "Sales partially paid", right: true, className: CLS_PARTIAL, render: num("partial") },
+          { key: "pending", label: "Sales unpaid", right: true, className: CLS_UNPAID, render: num("pending") },
+          { key: "credit_paid", label: "Credits fully paid", right: true, className: CLS_COLLECTED, render: num("credit_paid") },
+          { key: "credit_partial", label: "Credits partially paid", right: true, className: CLS_PARTIAL, render: num("credit_partial") },
+          { key: "credit_unpaid", label: "Credits unpaid", right: true, className: CLS_UNPAID, render: num("credit_unpaid") },
           { key: "gift", label: "Gifts", right: true, render: num("gift") },
-          { key: "total", label: "Total sales", right: true, render: num("total") },
+          { key: "total", label: "Total issued", right: true, render: num("total") },
         ]}
         rows={[
           ...days.map((d) => ({ ...d, _key: d.date })),

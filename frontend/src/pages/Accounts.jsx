@@ -1,9 +1,12 @@
-import { ArrowRight, Receipt } from "lucide-react";
+import { ArrowRight, HandCoins, Receipt } from "lucide-react";
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import DashboardLayout from "../components/DashboardLayout";
 import PageHero from "../components/PageHero";
-import { Card } from "../components/ui";
+import PrepaymentModal from "../components/PrepaymentModal";
+import { Button, Card } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
+import { useToast } from "../context/ToastContext";
 import { accountsNav } from "../lib/accountsNav";
 import { roleBase } from "../lib/api";
 
@@ -19,9 +22,11 @@ const BLURBS = {
 
 export default function Accounts() {
   const { user } = useAuth();
+  const toast = useToast();
   const base = roleBase(user);
   const nav = accountsNav(base);
   const links = nav.filter((item) => item.to && item.to !== `${base}/accounts`);
+  const [prepayOpen, setPrepayOpen] = useState(false);
 
   return (
     <DashboardLayout nav={nav} title="Accounts">
@@ -30,7 +35,12 @@ export default function Accounts() {
           icon={Receipt}
           title="Accounts"
           sub="Till sessions, daily reports, expenses and prepayments."
-        />
+        >
+          <Button onClick={() => setPrepayOpen(true)}>
+            <HandCoins className="h-4 w-4" />
+            Record prepayment
+          </Button>
+        </PageHero>
 
         <div className="grid gap-3 sm:grid-cols-2">
           {links.map(({ icon: Icon, label, to }) => (
@@ -51,6 +61,12 @@ export default function Accounts() {
           ))}
         </div>
       </div>
+
+      <PrepaymentModal
+        open={prepayOpen}
+        onClose={() => setPrepayOpen(false)}
+        onSaved={() => toast.success("Prepayment recorded.")}
+      />
     </DashboardLayout>
   );
 }

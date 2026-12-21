@@ -1,6 +1,7 @@
 import { Table2, UsersRound } from "lucide-react";
 import {
   AnalyticsShell,
+  CLS_COLLECTED,
   fmtNum,
   Panel,
   RawTable,
@@ -141,6 +142,7 @@ function EmployeesRaw({ employees, selfOnly }) {
             key: "collected",
             label: "Collected",
             right: true,
+            className: CLS_COLLECTED,
             render: (r) => fmtNum(r.collected),
           },
           {

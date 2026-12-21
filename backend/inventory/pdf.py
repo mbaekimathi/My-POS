@@ -2502,6 +2502,14 @@ _TILL_INFO_ROWS = [
     ("credits_sold", "Sold on credit", "credits_win"),
     ("gifts", "Given as gifts", None),
 ]
+# info key -> (unpaid-sales info key, on-credit info key, show gifts) —
+# the still-owed and gift slices of each paper row fill the amber/violet
+# columns so every row adds up to its total.
+_TILL_INFO_OWED = {
+    "sales_all": ("pending_win", "credits_owed_win", True),
+    "credits_sold": (None, "credits_owed_win", False),
+    "gifts": (None, None, True),
+}
 
 VIOLET = colors.HexColor("#7c3aed")
 
@@ -3011,10 +3019,29 @@ def build_till_session_pdf(
                 cells.append(
                     ncp(_fmt_num(v), _TT_CELL_R) if v else _dash(_TT_NUM)
                 )
-            gv = _num(info.get("gifts")) if key == "gifts" else 0
+            un_key, cr_key, show_gifts = _TILL_INFO_OWED.get(
+                key, (None, None, False)
+            )
+            un_v = _num(info.get(un_key)) if un_key else 0
+            cr_v = _num(info.get(cr_key)) if cr_key else 0
+            gv = _num(info.get("gifts")) if show_gifts else 0
             cells += [
-                _dash(_TT_NUM),
-                _dash(_TT_NUM),
+                (
+                    ncp(
+                        f'<font color="{_h(AMBER)}"><b>{_fmt_num(un_v)}</b>'
+                        "</font>"
+                    )
+                    if un_v
+                    else _dash(_TT_NUM)
+                ),
+                (
+                    ncp(
+                        f'<font color="{_h(AMBER)}"><b>{_fmt_num(cr_v)}</b>'
+                        "</font>"
+                    )
+                    if cr_v
+                    else _dash(_TT_NUM)
+                ),
                 (
                     ncp(
                         f'<font color="{_h(VIOLET)}"><b>{_fmt_num(gv)}</b>'
@@ -3187,7 +3214,7 @@ def build_till_session_pdf(
             + [
                 Paragraph(
                     f'<font size="5.6" color="{_h(AMBER)}">'
-                    "STILL TO COLLECT · ALL DAYS</font>",
+                    "STILL TO COLLECT</font>",
                     ParagraphStyle(
                         "tt_head_c", parent=_TT_HEAD, alignment=1
                     ),
@@ -3274,10 +3301,12 @@ def build_till_session_pdf(
                     "The expected side sits on top — total sold covers "
                     "every issued receipt: sales, credits and gifts. "
                     "Expected in till = float + money in − money out. The "
-                    "amber columns show money still owed from all previous "
-                    "days — unpaid sales pile onto Sales collected, credit "
-                    "balances onto Credit payments collected. Gifts is what "
-                    "was given away this till."
+                    "amber columns show money still to collect — the "
+                    "unpaid part of each paper row, and on the till "
+                    "totals everything owed from all days (unpaid sales "
+                    "pile onto Sales collected, credit balances onto "
+                    "Credit payments collected). Gifts is what was given "
+                    "away this till."
                 ),
                 FOOT,
             )

@@ -658,8 +658,11 @@ the branchless "general" till only offers the activated channels.
 `ReceiptDetailModal` uses `useDefaultPosSettings()` directly for
 branchless sales. `Branch.payment_modes` is the backend mirror;
 `TillSessionDetailView` scopes its `modes` to enabled ∪ used channels so
-money in a disabled channel is never hidden (also drives the till flow
-matrix + `TillCloseModal` channels) — the branchless (general) till
+money in a disabled channel is never hidden — `used` covers the flow
+rows, stored floats/counts/expected AND the rendered `paid_by_mode`
+maps (`sold_win`/`credits_win`/`pending`/`credits_owed`) so a payment
+recorded under a since-disabled channel still gets a column (also
+drives the till flow matrix + `TillCloseModal` channels) — the branchless (general) till
 follows the global defaults' `payment_methods`. The payload's
 `edit_modes` (enabled ∪ channels already holding a recorded amount)
 drives `TillEditModal`'s fields so disabled-but-empty channels don't
@@ -1272,7 +1275,9 @@ frontend's opener check),
 [payments on receipts issued under ANOTHER open till] / credits /
 prepayments / returns / expenses / banking / expected), `info`
 (no-money issued values: sales_all [SALE+CREDIT+GIFT], credits_sold,
-pending_receipts [outstanding], gifts), plus a chronological
+pending_receipts [outstanding, all-time], credits_balance [all-time],
+pending_win / credits_owed_win [THIS window's unpaid splits — the paper
+rows' still-to-collect cells], gifts), plus a chronological
 `transactions` list (type/ref/detail/mode/signed amount), plus
 `opening_variance` vs the previous same-branch close.
 `lists.collected_credits` / `lists.collected_pending` rows carry the
@@ -1368,7 +1373,9 @@ branch-scoped via `branch_scope_ids()` where the data has a branch FK.
 Credits reuse `GET /api/receipts/?kind=CREDIT` (grouped by client
 frontend-side).
 
-Frontend: `/{role}/accounts` is a hub — "Till/Reports" →
+Frontend: `/{role}/accounts` is a hub — its hero carries a "Record
+prepayment" button that opens `PrepaymentModal` (no open till required —
+unlike expenses) — "Till/Reports" →
 `/{role}/accounts/till` (`AccountsTill` — two tabs: "Till sessions"
 and "Daily reports", switched via `?tab=reports`; the reports tab
 embeds `components/ReportsList.jsx`, the shared day list also used by
@@ -1478,15 +1485,30 @@ Everywhere else uses `accountsNav(base)` — navigation links only.
 are scoped to their allocated branches) returns five blocks —
 `sales` (receipts/total/avg basket/items qty, by-kind, cancelled,
 payment-status split, daily series — each day also carries
-confirmed/pending sales, paid/unpaid credits and gift values for the
-sales page's raw table — by-branch), `revenue` (payments
-received in range by mode + daily — each day split into same-day
-`sales`, `credits` paid and `previous` pending-sale receipts
-confirmed, the three summing to `total` — issued, outstanding,
+fully-paid/partially-paid/unpaid sales and credit values plus gifts
+for the sales page's raw table — by-branch), `revenue` (payments
+received in range by mode + daily — each day split into `sales`
+money on same-day sales, `credits` payments on credit sales and
+`previous` money on earlier receipts, plus a per-channel `modes`
+map, all summing to `total`;
+the revenue page's raw table renders one row per day with one
+column per used channel (hidden when `modes` is absent, e.g. a
+stale backend) — issued, outstanding,
 expenses, prepayments, returns, net), `items` (top 15 by amount/qty + by-category),
 `employees` (per-`served_by` receipts/items/value/collected/avg), and
 `time` (weekday + hour buckets + 7×24 heatmap matrix) — plus `branches`
-for the filter dropdown. Frontend: `/{role}/analytics` (`Analytics.jsx`)
+for the filter dropdown. Each `revenue.daily` row also carries
+`expenses`/`prepayments` for that day — the overview's
+"Sales & revenue per day" and the revenue page's "Daily collections"
+raw tables render them as columns (days with movement but no
+collections still get a row). Prepayments sit next to expenses/returns
+via the shared `MoneyMovementPanel` (Visual tabs) / `MoneyMovementTable`
+(Raw tabs — prepayments, expenses, returns + a net-flow row) in
+`components/analytics.jsx` — rendered on the overview (`Analytics.jsx`)
+and revenue (`AnalyticsRevenue.jsx`) pages; the Prepayments/Expenses
+figures link to `/{role}/accounts/clients` (prepaid balances) and
+`/{role}/accounts/expenses` — hidden for roles without `accounts`
+section access (BRANCH_EMPLOYEE). Frontend: `/{role}/analytics` (`Analytics.jsx`)
 is a hub (cards, like `/accounts`); each block is its own page —
 `analytics/sales`, `analytics/revenue`, `analytics/items`,
 `analytics/employees`, `analytics/time` (`Analytics{Sales,Revenue,Items,
@@ -1500,8 +1522,13 @@ DateFilter with a trailing-N-day period when nothing is persisted —
 defaults to 30 on every analytics page; per-day tables sort newest
 date first while charts stay chronological (`analytics/sales`' raw tab is a
 single per-day table: date, receipts,
-confirmed/pending sales, credits unpaid/paid, gifts, total + a totals
-row; partially-paid receipts count toward the unpaid bucket). The
+sales fully/partially paid/unpaid, credits fully/partially
+paid/unpaid, gifts, total issued + a totals row). Money columns are
+color-coded by collection status via `CLS_COLLECTED`/`CLS_PARTIAL`/
+`CLS_UNPAID` in `components/analytics.jsx` — green for collected
+(fully-paid sales/credits, channel splits, collected/prepayments),
+orange for partially paid, red for unpaid (and money-out expenses).
+The
 same file holds the shared chart primitives (`Panel`, `ColChart`, `HBar`,
 `Heatmap`, `Empty`, `fmtNum`/`fmtDay`, `RawTable` for raw tabs); charts
 are hand-rolled Tailwind (no chart lib).

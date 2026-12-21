@@ -70,9 +70,9 @@ class FloatingReceiptsTest(TestCase):
             name="Main", location="Town", email="m@x.com", password="x"
         )
 
-    def sale(self, minutes, total="100"):
+    def sale(self, minutes, total="100", kind=Sale.Kind.SALE):
         s = Sale.objects.create(
-            branch=self.branch, kind=Sale.Kind.SALE, total=total
+            branch=self.branch, kind=kind, total=total
         )
         set_dt(s, "created_at", t(minutes))
         return s
@@ -186,3 +186,37 @@ class FloatingReceiptsTest(TestCase):
         rows, tx, info, *_ = _session_flow(s2)
         self.assertEqual(rows["sales"]["CASH"], Decimal("100"))
         self.assertEqual(info["pending_receipts"], Decimal("0"))
+
+    def test_window_unpaid_splits_only_count_window_receipts(self):
+        s1 = self.till(0, 10)
+        # Issued under till 1 and still unpaid — all-time owed, but NOT
+        # part of till 2's window splits (not its issued receipt).
+        self.sale(5)
+        # Issued in the gap → inside till 2's coverage, unpaid.
+        self.sale(20)
+        # A window CREDIT receipt left unpaid too.
+        self.sale(25, kind=Sale.Kind.CREDIT)
+        s2 = self.till(30)
+        rows, tx, info, *_ = _session_flow(s2)
+        self.assertEqual(info["pending_receipts"], Decimal("200"))
+        self.assertEqual(info["credits_balance"], Decimal("100"))
+        self.assertEqual(info["pending_win"], Decimal("100"))
+        self.assertEqual(info["credits_owed_win"], Decimal("100"))
+
+    def test_window_unpaid_counts_receipts_paid_after_close(self):
+        s1 = self.till(0, 10)
+        s2 = self.till(20, 30)
+        s3 = self.till(40)
+        rec = self.sale(25)  # issued under till 2
+        # Collected after till 2 closed — the payment is not part of
+        # till 2's collected side, so the receipt must still count as
+        # owed at that till's position for the row to add up.
+        self.pay(rec, 45)
+        rows, tx, info, _, lists = _session_flow(s2)
+        self.assertEqual(info["pending_win"], Decimal("100"))
+        self.assertEqual(
+            sum(info["paid_by_mode"]["sold_win"].values()), 0
+        )
+        [row] = lists["pending"]
+        self.assertEqual(row["id"], rec.id)
+        self.assertEqual(row["balance"], Decimal("100"))

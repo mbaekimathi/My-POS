@@ -32,3 +32,9 @@ stderr.log
 # OS
 .DS_Store
 Thumbs.db
+
+# Local ops artifacts — DB dumps and one-off repair scripts
+backend/*.sql
+backend/dump_err.txt
+backend/repair_schema*.py
+backend/localize_dump.py

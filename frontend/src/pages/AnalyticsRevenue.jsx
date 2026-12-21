@@ -8,12 +8,16 @@ import {
 } from "lucide-react";
 import {
   AnalyticsShell,
+  CLS_COLLECTED,
+  CLS_UNPAID,
   ColChart,
   Empty,
   fmtDay,
   fmtNum,
   HBar,
   MODE_LABELS,
+  MoneyMovementPanel,
+  MoneyMovementTable,
   Panel,
   RawTable,
 } from "../components/analytics";
@@ -23,10 +27,30 @@ import { useAuth } from "../context/AuthContext";
 
 const DAILY_COLUMNS = [
   { key: "date", label: "Date" },
-  { key: "sales", label: "Sales collected", right: true },
-  { key: "credits", label: "Credits paid", right: true },
-  { key: "previous", label: "Prev. receipts confirmed", right: true },
-  { key: "total", label: "Total", right: true },
+  {
+    key: "sales",
+    label: "From same-day sales",
+    right: true,
+    className: CLS_COLLECTED,
+  },
+  {
+    key: "credits",
+    label: "From credit sales",
+    right: true,
+    className: CLS_COLLECTED,
+  },
+  {
+    key: "previous",
+    label: "From earlier receipts",
+    right: true,
+    className: CLS_COLLECTED,
+  },
+  {
+    key: "total",
+    label: "Total collected",
+    right: true,
+    className: CLS_COLLECTED,
+  },
 ];
 
 function DailyTable({ daily }) {
@@ -52,7 +76,7 @@ function DailyTable({ daily }) {
 function RevenueVisual({ revenue }) {
   const maxMode = Math.max(
     ...Object.values(revenue?.by_mode ?? {}).map(Number),
-    0
+    0,
   );
   if (!revenue) return null;
   return (
@@ -133,49 +157,13 @@ function RevenueVisual({ revenue }) {
                       max={maxMode}
                       tone="from-emerald-500 to-teal-500"
                     />
-                  ) : null
+                  ) : null,
                 )}
               </div>
             )}
           </Panel>
 
-          <Panel
-            icon={HandCoins}
-            title="Other money movement"
-            sub="Recorded in the same range"
-            tone="from-amber-500 to-orange-600"
-          >
-            <div className="grid grid-cols-3 divide-x divide-slate-100 dark:divide-white/5">
-              {[
-                {
-                  label: "Expenses",
-                  value: revenue.expenses,
-                  cls: "text-rose-600 dark:text-rose-400",
-                },
-                {
-                  label: "Returns",
-                  value: revenue.returns,
-                  cls: "text-rose-600 dark:text-rose-400",
-                },
-                {
-                  label: "Prepayments",
-                  value: revenue.prepayments,
-                  cls: "text-emerald-600 dark:text-emerald-400",
-                },
-              ].map((s) => (
-                <div key={s.label} className="min-w-0 px-2 py-4 text-center sm:px-4 sm:py-5">
-                  <p
-                    className={`font-display text-base font-bold tabular-nums sm:text-lg ${s.cls}`}
-                  >
-                    {fmtNum(s.value)}
-                  </p>
-                  <p className="mt-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    {s.label}
-                  </p>
-                </div>
-              ))}
-            </div>
-          </Panel>
+          <MoneyMovementPanel revenue={revenue} />
         </div>
       </div>
     </>
@@ -184,62 +172,139 @@ function RevenueVisual({ revenue }) {
 
 function RevenueRaw({ revenue }) {
   if (!revenue) return null;
+  const days = [...(revenue.daily ?? [])].sort((a, b) =>
+    b.date.localeCompare(a.date),
+  );
+  const modes = PAYMENT_MODES.map(([m]) => m).filter(
+    (m) =>
+      Number(revenue.by_mode?.[m] ?? 0) !== 0 &&
+      days.some((d) => Number(d.modes?.[m] ?? 0) !== 0),
+  );
+  const sum = {
+    sales: 0,
+    credits: 0,
+    previous: 0,
+    total: 0,
+    prepayments: 0,
+    expenses: 0,
+  };
+  for (const d of days) {
+    for (const k of Object.keys(sum)) sum[k] += Number(d[k] ?? 0);
+  }
+  const num = (key) => (r) => (
+    <span className={r._key === "total" ? "font-bold" : undefined}>
+      {fmtNum(r[key] ?? 0)}
+    </span>
+  );
   return (
     <>
       <Panel
         icon={Table2}
-        title="Summary"
-        sub="Money movement for the selected range"
-        tone="from-emerald-500 to-teal-600"
+        title="Daily collections"
+        sub="Money received per day — by channel and by source: the day's own sales, credit sales or earlier receipts"
+        tone="from-indigo-600 to-violet-600"
       >
         <RawTable
-          minWidth="20rem"
+          minWidth="60rem"
+          empty="No payments received in this range."
           columns={[
-            { key: "metric", label: "Metric" },
-            { key: "value", label: "Amount", right: true },
+            {
+              key: "date",
+              label: "Date",
+              render: (r) =>
+                r._key === "total" ? (
+                  <span className="font-bold">Total</span>
+                ) : (
+                  r.date
+                ),
+            },
+            ...modes.map((m) => ({
+              key: `mode_${m}`,
+              label: MODE_LABELS[m] ?? m,
+              right: true,
+              className: CLS_COLLECTED,
+              render: num(`mode_${m}`),
+            })),
+            {
+              key: "sales",
+              label: "From same-day sales",
+              right: true,
+              className: CLS_COLLECTED,
+              render: num("sales"),
+            },
+            {
+              key: "credits",
+              label: "From credit sales",
+              right: true,
+              className: CLS_COLLECTED,
+              render: num("credits"),
+            },
+            {
+              key: "previous",
+              label: "From earlier receipts",
+              right: true,
+              className: CLS_COLLECTED,
+              render: num("previous"),
+            },
+            {
+              key: "total",
+              label: "Total collected",
+              right: true,
+              className: CLS_COLLECTED,
+              render: num("total"),
+            },
+            {
+              key: "prepayments",
+              label: "Prepayments",
+              right: true,
+              className: CLS_COLLECTED,
+              render: num("prepayments"),
+            },
+            {
+              key: "expenses",
+              label: "Expenses",
+              right: true,
+              className: CLS_UNPAID,
+              render: num("expenses"),
+            },
           ]}
           rows={[
-            { metric: "Collected", value: fmtNum(revenue.collected) },
-            { metric: "Issued", value: fmtNum(revenue.issued) },
-            { metric: "Outstanding", value: fmtNum(revenue.outstanding) },
-            { metric: "Expenses", value: fmtNum(revenue.expenses) },
-            { metric: "Returns", value: fmtNum(revenue.returns) },
-            { metric: "Prepayments", value: fmtNum(revenue.prepayments) },
-            { metric: "Net flow", value: fmtNum(revenue.net) },
+            ...days.map((d) => ({
+              _key: d.date,
+              date: fmtDay(d.date),
+              ...Object.fromEntries(
+                modes.map((m) => [`mode_${m}`, d.modes?.[m] ?? 0]),
+              ),
+              sales: d.sales,
+              credits: d.credits,
+              previous: d.previous,
+              total: d.total,
+              prepayments: d.prepayments,
+              expenses: d.expenses,
+            })),
+            ...(days.length
+              ? [
+                  {
+                    _key: "total",
+                    ...Object.fromEntries(
+                      modes.map((m) => [
+                        `mode_${m}`,
+                        revenue.by_mode?.[m] ?? 0,
+                      ]),
+                    ),
+                    sales: sum.sales,
+                    credits: sum.credits,
+                    previous: sum.previous,
+                    total: sum.total,
+                    prepayments: sum.prepayments,
+                    expenses: sum.expenses,
+                  },
+                ]
+              : []),
           ]}
         />
       </Panel>
-
-      <div className="grid gap-4 lg:grid-cols-2">
-        <Panel
-          icon={Table2}
-          title="Collected by channel"
-          sub="Payment mode split"
-          tone="from-emerald-500 to-teal-600"
-        >
-          <RawTable
-            minWidth="20rem"
-            columns={[
-              { key: "mode", label: "Channel" },
-              { key: "amount", label: "Amount", right: true },
-            ]}
-            rows={PAYMENT_MODES.map(([m, label]) => ({
-              _key: m,
-              mode: label ?? MODE_LABELS[m] ?? m,
-              amount: fmtNum(revenue.by_mode?.[m] ?? 0),
-            }))}
-          />
-        </Panel>
-
-        <Panel
-          icon={Table2}
-          title="Daily collections"
-          sub="Money received per day"
-          tone="from-indigo-600 to-violet-600"
-        >
-          <DailyTable daily={revenue.daily} />
-        </Panel>
-      </div>
+      <MoneyMovementTable revenue={revenue} />
     </>
   );
 }

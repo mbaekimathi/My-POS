@@ -1,10 +1,10 @@
-import { ChartColumn, Table2 } from "lucide-react";
+import { ChartColumn, HandCoins, Table2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { analyticsNav } from "../lib/analyticsNav";
-import { api, roleBase } from "../lib/api";
+import { api, canAccessSection, roleBase } from "../lib/api";
 import { useBranchPick } from "../lib/branchPick";
 import DashboardLayout from "./DashboardLayout";
 import DateFilter from "./DateFilter";
@@ -23,6 +23,12 @@ export const fmtDay = (d) =>
     day: "numeric",
     month: "short",
   });
+
+// Collection-status tones for money columns: green = money collected,
+// orange = partially collected, red = nothing collected / money out.
+export const CLS_COLLECTED = "text-emerald-600 dark:text-emerald-400";
+export const CLS_PARTIAL = "text-orange-600 dark:text-orange-400";
+export const CLS_UNPAID = "text-rose-600 dark:text-rose-400";
 
 export const MODE_LABELS = Object.fromEntries(PAYMENT_MODES);
 export const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -207,7 +213,11 @@ function HeatmapRow({ day, row, max }) {
 
 /** Plain data table — used by the "Raw data" tab on analytics pages.
  *  columns: [{key?, label, right?, render?(row, i)}] — `render` wins over
- *  `key`; numbers are right-aligned with `right: true`. */
+ *  `key`; numbers are right-aligned with `right: true`. The first column
+ *  pins on horizontal scroll and a `_key: "total"` last row floats at the
+ *  bottom on vertical scroll — the table region scrolls internally
+ *  (capped at viewport height, same as the production matrix), so the
+ *  header row pins to the top too. */
 export function RawTable({
   columns,
   rows,
@@ -217,7 +227,7 @@ export function RawTable({
   if (!rows?.length) return <Empty text={empty} />;
   const last = columns.length - 1;
   return (
-    <div className="overflow-x-auto scroll-slim">
+    <div className="max-h-[calc(100dvh-7rem)] overflow-auto scroll-slim">
       <table className="w-full text-sm" style={{ minWidth }}>
         <thead>
           <tr className={theadCls}>
@@ -226,6 +236,8 @@ export function RawTable({
                 key={c.label}
                 className={`${c.right ? thRight : thCls}${i === 0 ? " pl-5" : ""}${
                   i === last ? " pr-5" : ""
+                } sticky top-0 z-20 border-b border-slate-200/80 bg-slate-50 dark:border-white/5 dark:bg-[#0a0f1e]${
+                  i === 0 ? " left-0 z-30" : ""
                 }`}
               >
                 {c.label}
@@ -234,23 +246,176 @@ export function RawTable({
           </tr>
         </thead>
         <tbody className={tbodyCls}>
-          {rows.map((r, i) => (
-            <tr key={r._key ?? i}>
-              {columns.map((c, j) => (
-                <td
-                  key={c.label}
-                  className={`${c.right ? numCls : "px-4 py-3"}${
-                    j === 0 ? " pl-5" : ""
-                  }${j === last ? " pr-5" : ""}${c.className ? ` ${c.className}` : ""}`}
-                >
-                  {c.render ? c.render(r, i) : r[c.key]}
-                </td>
-              ))}
-            </tr>
-          ))}
+          {rows.map((r, i) => {
+            const isTotal = r._key === "total";
+            return (
+              <tr key={r._key ?? i}>
+                {columns.map((c, j) => (
+                  <td
+                    key={c.label}
+                    className={`${c.right ? numCls : "px-4 py-3"}${
+                      j === 0 ? " pl-5 sticky left-0" : ""
+                    }${j === last ? " pr-5" : ""}${
+                      isTotal
+                        ? " sticky bottom-0 z-20 border-t border-slate-200/80 bg-slate-100 dark:border-white/10 dark:bg-[#0a0f1e]"
+                        : j === 0
+                          ? " z-10 bg-white dark:bg-[#0a0f1e]"
+                          : ""
+                    }${c.className ? ` ${c.className}` : ""}`}
+                  >
+                    {c.render ? c.render(r, i) : r[c.key]}
+                  </td>
+                ))}
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>
+  );
+}
+
+const MONEY_MOVEMENT = [
+  {
+    key: "prepayments",
+    label: "Prepayments",
+    cls: CLS_COLLECTED,
+    // Prepaid balances live on the client accounts pages.
+    to: "/accounts/clients",
+  },
+  {
+    key: "expenses",
+    label: "Expenses",
+    cls: CLS_UNPAID,
+    to: "/accounts/expenses",
+  },
+  {
+    key: "returns",
+    label: "Returns",
+    cls: CLS_UNPAID,
+  },
+];
+
+// Links into the accounts section — hidden for roles that can't open
+// it (e.g. BRANCH_EMPLOYEE, whose analytics are self-scoped anyway).
+function useMovementLink() {
+  const { user } = useAuth();
+  const base = roleBase(user);
+  const canSee = canAccessSection(user, "accounts");
+  return (to) => (canSee && to ? `${base}${to}` : null);
+}
+
+/** "Other money movement" — client prepayments recorded next to expenses
+ *  and returns for the same range. The split-card variant is used on the
+ *  Visual tabs, the table variant on the Raw data tabs. */
+export function MoneyMovementPanel({ revenue }) {
+  const link = useMovementLink();
+  if (!revenue) return null;
+  return (
+    <Panel
+      icon={HandCoins}
+      title="Other money movement"
+      sub="Recorded in the same range"
+      tone="from-amber-500 to-orange-600"
+    >
+      <div className="grid grid-cols-3 divide-x divide-slate-100 dark:divide-white/5">
+        {MONEY_MOVEMENT.map((s) => {
+          const to = link(s.to);
+          const cell = (
+            <>
+              <p
+                className={`font-display text-base font-bold tabular-nums sm:text-lg ${s.cls}`}
+              >
+                {fmtNum(revenue[s.key])}
+              </p>
+              <p className="mt-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                {s.label}
+              </p>
+            </>
+          );
+          const cls =
+            "min-w-0 px-2 py-4 text-center sm:px-4 sm:py-5 transition-colors";
+          return to ? (
+            <Link
+              key={s.key}
+              to={to}
+              className={`${cls} hover:bg-slate-50 dark:hover:bg-white/5`}
+            >
+              {cell}
+            </Link>
+          ) : (
+            <div key={s.key} className={cls}>
+              {cell}
+            </div>
+          );
+        })}
+      </div>
+    </Panel>
+  );
+}
+
+export function MoneyMovementTable({ revenue }) {
+  const link = useMovementLink();
+  if (!revenue) return null;
+  return (
+    <Panel
+      icon={HandCoins}
+      title="Other money movement"
+      sub="Client prepayments, expenses and returns recorded in the same range — not part of the collections above"
+      tone="from-amber-500 to-orange-600"
+    >
+      <RawTable
+        minWidth="24rem"
+        empty="No money movement recorded in this range."
+        columns={[
+          {
+            key: "label",
+            label: "Movement",
+            render: (r) =>
+              r.to ? (
+                <Link
+                  to={r.to}
+                  className="font-medium text-indigo-600 hover:underline underline-offset-2 dark:text-indigo-400"
+                >
+                  {r.label}
+                </Link>
+              ) : r._key === "net" ? (
+                <span className="font-bold">{r.label}</span>
+              ) : (
+                r.label
+              ),
+          },
+          {
+            key: "amount",
+            label: "Amount",
+            right: true,
+            render: (r) => (
+              <span
+                className={`${r.cls ?? ""}${
+                  r._key === "net" ? " font-bold" : ""
+                }`}
+              >
+                {fmtNum(r.amount)}
+              </span>
+            ),
+          },
+        ]}
+        rows={[
+          ...MONEY_MOVEMENT.map((s) => ({
+            _key: s.key,
+            label: s.label,
+            amount: revenue[s.key],
+            cls: s.cls,
+            to: link(s.to),
+          })),
+          {
+            _key: "net",
+            label: "Net flow — collected − returns − expenses",
+            amount: revenue.net,
+          },
+        ]}
+      />
+    </Panel>
   );
 }
 
@@ -287,7 +452,7 @@ export function AnalyticsShell({
         else p.delete("tab");
         return p;
       },
-      { replace: true }
+      { replace: true },
     );
 
   const [defaultPeriod] = useState(() => {
@@ -368,51 +533,49 @@ export function AnalyticsShell({
             defaultFrom={defaultPeriod?.from}
             defaultTo={defaultPeriod?.to}
           />
-          {sampleView && (
-            <KraViewToggle view={view} onChange={selectView} />
-          )}
+          {sampleView && <KraViewToggle view={view} onChange={selectView} />}
           {!sampleMode && (
-          <div className="ml-auto flex flex-wrap items-center gap-3">
-            <div className="flex rounded-xl bg-slate-100 p-1 dark:bg-white/5">
-              {TABS.map((t) => (
-                <button
-                  key={t.key}
-                  onClick={() => setTab(t.key)}
-                  className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-all ${
-                    tab === t.key
-                      ? "bg-white text-indigo-600 shadow-sm dark:bg-white/10 dark:text-indigo-300"
-                      : "text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
-                  }`}
-                >
-                  <t.icon className="h-3.5 w-3.5" />
-                  {t.label}
-                </button>
-              ))}
+            <div className="ml-auto flex flex-wrap items-center gap-3">
+              <div className="flex rounded-xl bg-slate-100 p-1 dark:bg-white/5">
+                {TABS.map((t) => (
+                  <button
+                    key={t.key}
+                    onClick={() => setTab(t.key)}
+                    className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-all ${
+                      tab === t.key
+                        ? "bg-white text-indigo-600 shadow-sm dark:bg-white/10 dark:text-indigo-300"
+                        : "text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
+                    }`}
+                  >
+                    <t.icon className="h-3.5 w-3.5" />
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+              <select
+                value={status}
+                onChange={(e) => setStatus(e.target.value)}
+                className={dateCls}
+                aria-label="Filter by receipt status"
+              >
+                <option value="">All statuses</option>
+                <option value="CONFIRMED">Confirmed</option>
+                <option value="PARTIAL">Partial</option>
+                <option value="PENDING">Pending</option>
+              </select>
+              <select
+                value={branch}
+                onChange={(e) => setBranch(e.target.value)}
+                className={dateCls}
+              >
+                <option value="">All branches</option>
+                {branches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name} ({b.location})
+                  </option>
+                ))}
+              </select>
             </div>
-            <select
-              value={status}
-              onChange={(e) => setStatus(e.target.value)}
-              className={dateCls}
-              aria-label="Filter by receipt status"
-            >
-              <option value="">All statuses</option>
-              <option value="CONFIRMED">Confirmed</option>
-              <option value="PARTIAL">Partial</option>
-              <option value="PENDING">Pending</option>
-            </select>
-            <select
-              value={branch}
-              onChange={(e) => setBranch(e.target.value)}
-              className={dateCls}
-            >
-              <option value="">All branches</option>
-              {branches.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name} ({b.location})
-                </option>
-              ))}
-            </select>
-          </div>
           )}
           {sampleMode && (
             <div className="ml-auto flex flex-wrap items-center gap-3">
@@ -441,10 +604,7 @@ export function AnalyticsShell({
               </div>
             ) : sampleError && !sample ? (
               <Card>
-                <ErrorState
-                  message={sampleError}
-                  onRetry={loadSample}
-                />
+                <ErrorState message={sampleError} onRetry={loadSample} />
               </Card>
             ) : (
               <SampleReport data={sample} keys={sampleKeys} />

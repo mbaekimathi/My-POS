@@ -12,8 +12,8 @@ from decimal import Decimal, InvalidOperation
 from django.core.cache import cache
 from django.db import OperationalError, transaction
 from django.db.models import (
-    BooleanField,
     Case,
+    CharField,
     Count,
     DecimalField,
     Exists,
@@ -2547,8 +2547,14 @@ def _session_flow(session, end=None, start=None, rows_only=False):
     ).select_related("client", "served_by").prefetch_related(
         "payments__created_by"
     ).annotate(
-        paid=Coalesce(
-            Sum("payments__amount"),
+        # Position AT the window's end — payments made after `end`
+        # don't shrink the owed splits the matrix reconciles against
+        # (they still show in each receipt's `collections`).
+        paid_to=Coalesce(
+            Sum(
+                "payments__amount",
+                filter=Q(payments__created_at__lte=end),
+            ),
             Decimal("0"),
             output_field=DecimalField(),
         )
@@ -2557,10 +2563,10 @@ def _session_flow(session, end=None, start=None, rows_only=False):
         sale_window = sale_window.filter(created_at__gte=start)
     if branch_id is not None:
         sale_window = sale_window.filter(branch_id=branch_id)
-    sales_value = credits_sold = pending_receipts = gifts_value = Decimal(
+    sales_value = credits_sold = pending_win = gifts_value = Decimal(
         "0"
     )
-    credits_balance = Decimal("0")
+    credits_owed_win = Decimal("0")
 
     def receipt_row(s):
         return {
@@ -2568,8 +2574,8 @@ def _session_flow(session, end=None, start=None, rows_only=False):
             "ref": s.receipt_no,
             "client": s.client.name if s.client else "",
             "total": s.total,
-            "paid": s.paid,
-            "balance": max(s.total - s.paid, Decimal("0")),
+            "paid": s.paid_to,
+            "balance": max(s.total - s.paid_to, Decimal("0")),
             "created_at": s.created_at,
             "carried": s.created_at < opened_at,
             "sold_by": s.served_by.full_name if s.served_by else "",
@@ -2606,16 +2612,16 @@ def _session_flow(session, end=None, start=None, rows_only=False):
             )
             e["receipts"] += 1
             e["sales_total"] += s.total
-        balance = s.total - s.paid
+        balance = s.total - s.paid_to
         if s.kind == Sale.Kind.SALE:
             sales_value += s.total
             if balance > 0:
-                pending_receipts += balance
+                pending_win += balance
                 lists["pending"].append(receipt_row(s))
         elif s.kind == Sale.Kind.CREDIT:
             credits_sold += s.total
             if balance > 0:
-                credits_balance += balance
+                credits_owed_win += balance
             lists["credits"].append(receipt_row(s))
         elif s.kind == Sale.Kind.GIFT:
             gifts_value += s.total
@@ -2938,6 +2944,11 @@ def _session_flow(session, end=None, start=None, rows_only=False):
         "credits_sold": credits_sold,
         "credits_balance": owed.get(Sale.Kind.CREDIT, Decimal("0")),
         "pending_receipts": owed.get(Sale.Kind.SALE, Decimal("0")),
+        # Outstanding parts of THIS window's issued receipts — the
+        # unpaid side of the paper rows so each matrix row adds up
+        # (paid-by-mode + unpaid + gifts = total sold).
+        "pending_win": pending_win,
+        "credits_owed_win": credits_owed_win,
         "gifts": gifts_value,
         "paid_by_mode": paid_by_mode,
     }
@@ -3268,6 +3279,12 @@ def _till_session_payload(request, pk):
     ):
         stored.update(m for m, v in src.items() if v)
     used |= stored
+    # Paid-by-mode maps the matrix renders per channel — a payment under
+    # a channel with no row money (e.g. a since-disabled mode on a
+    # carried receipt) must still get a column or it renders nowhere.
+    for pm_key in ("sold_win", "credits_win", "pending", "credits_owed"):
+        pm = (info or {}).get("paid_by_mode", {}).get(pm_key) or {}
+        used.update(m for m, v in pm.items() if v)
     modes = [m for m in SalePayment.Mode.values if m in enabled | used]
     # Channels the edit form offers — the enabled ones plus any already
     # holding a recorded amount so stored money stays correctable.
@@ -4109,10 +4126,10 @@ class AnalyticsView(APIView):
             ),
         )
         # Per-day rows for the raw tab: receipt count + the day's value
-        # split by kind/status — confirmed vs still-pending sales, paid
-        # vs unpaid credits and gifts. A receipt is "cleared" once its
-        # payments reach its total (the CONFIRMED rule); partially-paid
-        # receipts land in the unpaid bucket.
+        # split by kind/status — fully paid vs partially paid vs unpaid
+        # sales and credits, plus gifts. A receipt is "paid" once its
+        # payments reach its total (the CONFIRMED rule), "partial" once
+        # anything has been paid toward it, otherwise "unpaid".
         daily_map = {}
         for r in (
             activity.annotate(
@@ -4124,13 +4141,18 @@ class AnalyticsView(APIView):
                 ),
             )
             .annotate(
-                cleared=Case(
-                    When(total__gt=0, paid__gte=F("total"), then=True),
-                    default=False,
-                    output_field=BooleanField(),
+                state=Case(
+                    When(
+                        total__gt=0,
+                        paid__gte=F("total"),
+                        then=Value("PAID"),
+                    ),
+                    When(paid__gt=0, then=Value("PARTIAL")),
+                    default=Value("UNPAID"),
+                    output_field=CharField(),
                 )
             )
-            .values("day", "kind", "cleared")
+            .values("day", "kind", "state")
             .annotate(receipts=Count("id"), total=Sum("total"))
             .order_by("day")
         ):
@@ -4141,9 +4163,11 @@ class AnalyticsView(APIView):
                     "date": key,
                     "receipts": 0,
                     "confirmed": Decimal("0"),
+                    "partial": Decimal("0"),
                     "pending": Decimal("0"),
-                    "credit_unpaid": Decimal("0"),
                     "credit_paid": Decimal("0"),
+                    "credit_partial": Decimal("0"),
+                    "credit_unpaid": Decimal("0"),
                     "gift": Decimal("0"),
                     "total": Decimal("0"),
                 },
@@ -4153,11 +4177,18 @@ class AnalyticsView(APIView):
             if r["kind"] == Sale.Kind.GIFT:
                 d["gift"] += r["total"]
             elif r["kind"] == Sale.Kind.CREDIT:
-                d["credit_paid" if r["cleared"] else "credit_unpaid"] += r[
-                    "total"
-                ]
+                d[
+                    {
+                        "PAID": "credit_paid",
+                        "PARTIAL": "credit_partial",
+                    }.get(r["state"], "credit_unpaid")
+                ] += r["total"]
             else:
-                d["confirmed" if r["cleared"] else "pending"] += r["total"]
+                d[
+                    {"PAID": "confirmed", "PARTIAL": "partial"}.get(
+                        r["state"], "pending"
+                    )
+                ] += r["total"]
         daily = list(daily_map.values())
         by_branch = list(
             activity.values("branch_id", "branch__name")
@@ -4253,7 +4284,7 @@ class AnalyticsView(APIView):
                 day=TruncDate("created_at"),
                 sale_day=TruncDate("sale__created_at"),
             )
-            .values("day", "sale_day", "sale__kind")
+            .values("day", "sale_day", "sale__kind", "mode")
             .annotate(total=Sum("amount"))
             .order_by("day")
         ):
@@ -4265,17 +4296,22 @@ class AnalyticsView(APIView):
                     "sales": Decimal("0"),
                     "credits": Decimal("0"),
                     "previous": Decimal("0"),
+                    "modes": {},
                     "total": Decimal("0"),
+                    "expenses": Decimal("0"),
+                    "prepayments": Decimal("0"),
                 },
             )
             d["total"] += r["total"]
+            d["modes"][r["mode"]] = d["modes"].get(
+                r["mode"], Decimal("0")
+            ) + r["total"]
             if r["sale__kind"] == Sale.Kind.CREDIT:
                 d["credits"] += r["total"]
             elif r["sale_day"] == r["day"]:
                 d["sales"] += r["total"]
             else:
                 d["previous"] += r["total"]
-        collected_daily = list(collected_map.values())
         issued = live.filter(kind__in=money_kinds).aggregate(
             t=Coalesce(
                 Sum("total"), Decimal("0"), output_field=DecimalField()
@@ -4308,6 +4344,36 @@ class AnalyticsView(APIView):
         if matching is not None:
             # Live-only matches ⇒ returns on cancelled receipts fall to 0.
             ret_qs = ret_qs.filter(sale_id__in=matching.values("pk"))
+
+        # Fold each day's expenses/prepayments into the collections rows
+        # so a day with money movement but no collections still appears —
+        # the analytics raw tables show per-day prepayment/expense
+        # columns from these.
+        def _movement_day(day):
+            return {
+                "date": str(day),
+                "sales": Decimal("0"),
+                "credits": Decimal("0"),
+                "previous": Decimal("0"),
+                "modes": {},
+                "total": Decimal("0"),
+                "expenses": Decimal("0"),
+                "prepayments": Decimal("0"),
+            }
+
+        for qs, field in ((exp_qs, "expenses"), (pre_qs, "prepayments")):
+            for r in (
+                qs.annotate(day=TruncDate("created_at"))
+                .values("day")
+                .annotate(total=Sum("amount"))
+            ):
+                d = collected_map.setdefault(
+                    str(r["day"]), _movement_day(r["day"])
+                )
+                d[field] += r["total"]
+        collected_daily = sorted(
+            collected_map.values(), key=lambda d: d["date"]
+        )
 
         expenses = exp_qs.aggregate(
             t=Coalesce(
