@@ -956,7 +956,12 @@ appends "· from {shelf_item}" via `movement.batch.shelf_item_name`.
 ### Production report
 
 `/{role}/production-management/report` (`ProductionReport.jsx`) has
-three top-level tabs. **General** is the flat per-item report — a shelf
+three top-level tabs and carries the same **till-session select** as
+the analytics page (`useTillSessionRange` / `TillSessionSelect` /
+`SessionCoverageNote` — a pick scopes every figure to the session's
+coverage window, "All sessions" = all-time; sales stay all-branches
+since `variation` compares them against global stock movements).
+**General** is the flat per-item report — a shelf
 table (opening/traded in/issued/sold ≈/variance/variation/closing) and a
 counter table (opening/traded in/produced/usage/sold/
 shelf used/variation/closing) from `GET /api/production-report/`, with

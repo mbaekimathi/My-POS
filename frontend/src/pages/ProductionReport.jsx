@@ -15,7 +15,11 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import DashboardLayout from "../components/DashboardLayout";
-import DateFilter from "../components/DateFilter";
+import {
+  SessionCoverageNote,
+  TillSessionSelect,
+  useTillSessionRange,
+} from "../components/TillSessionFilter";
 import { iso, useDateRange, withRange } from "../lib/dateRange";
 import PageHero from "../components/PageHero";
 import { Badge, Card, ErrorState, Spinner, StatCard } from "../components/ui";
@@ -99,7 +103,14 @@ export default function ProductionReport() {
   const [selectedId, setSelectedId] = useState(null);
   const [search, setSearch] = useState("");
   const today = iso(new Date());
+  // Same till-session filter as the analytics page — a pick scopes the
+  // report to the session's coverage window ("All sessions" = all
+  // time). Sales stay all-branches: the variation equation compares
+  // them against global stock movements, so narrowing `sold` to one
+  // branch's till would corrupt it.
   const { range, onRange } = useDateRange({ from: today, to: today });
+  const { sessions, session, sessionId, pickSession } =
+    useTillSessionRange(onRange);
 
   const load = useCallback(async ({ silent = false } = {}) => {
     if (!silent) setLoading(true);
@@ -245,12 +256,13 @@ export default function ProductionReport() {
                   className={`${fieldCls} py-2 pl-9 uppercase`}
                 />
               </div>
-              <DateFilter
-                onChange={onRange}
-                defaultMode="day"
-                className="w-full"
+              <TillSessionSelect
+                sessions={sessions}
+                value={sessionId}
+                onChange={pickSession}
               />
             </div>
+            <SessionCoverageNote session={session} flat />
 
             {mainTab === "GENERAL" ? (
               <GeneralReport

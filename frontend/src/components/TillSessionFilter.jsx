@@ -94,12 +94,19 @@ export function TillSessionSelect({ sessions, value, onChange }) {
 }
 
 /** One-line coverage note shown under the filter bar while a session
- *  is picked — makes the window + branch scope explicit. */
-export function SessionCoverageNote({ session }) {
+ *  is picked — makes the window + branch scope explicit. `flat`
+ *  drops the card border for bare filter rows. */
+export function SessionCoverageNote({ session, flat = false }) {
   if (!session) return null;
   const from = sessionCoverageFrom(session);
   return (
-    <p className="border-t border-slate-200/80 px-4 py-2 text-xs text-slate-400 sm:px-5 dark:border-white/5">
+    <p
+      className={`text-xs text-slate-400 ${
+        flat
+          ? "-mt-3 mb-4"
+          : "border-t border-slate-200/80 px-4 py-2 sm:px-5 dark:border-white/5"
+      }`}
+    >
       Session coverage{" "}
       <span className="font-semibold text-slate-500 dark:text-slate-300">
         {from ? fmtSessionDT(from) : "the start"} →{" "}
