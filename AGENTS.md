@@ -802,6 +802,11 @@ sidebar). The same page serves both `/store-management/requisitions`
 `/production-management/requisitions` (`<Requisitions production />` —
 section forced to SHELF, since production requisitions draw on
 raw-material items; page title becomes "Production Requisition").
+`production` is passed through to `RequisitionModal`, which then hides
+the buying-price/total columns, the grand total and the "LAST price"
+search hint — production staff enter only the qty; each line still
+submits the item's `last_buying_price` silently (0 for custom items)
+so downstream totals/reports keep their value estimates.
 
 Statuses: DRAFT → PENDING → APPROVED (REJECTED exists
 in choices; approval is the final authorised state — an approved

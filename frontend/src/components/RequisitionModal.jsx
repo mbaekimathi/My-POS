@@ -25,8 +25,10 @@ const selectCls =
 const lineFieldLabel =
   "mb-0.5 block text-[10px] font-bold uppercase tracking-wide text-slate-400 sm:hidden";
 
-const lineGridCols =
-  "sm:grid-cols-[minmax(0,1fr)_4.5rem_5rem_6.5rem_5.5rem_2rem]";
+const lineGridCols = (production) =>
+  production
+    ? "sm:grid-cols-[minmax(0,1fr)_4.5rem_5rem_2rem]"
+    : "sm:grid-cols-[minmax(0,1fr)_4.5rem_5rem_6.5rem_5.5rem_2rem]";
 
 const DEPARTMENT_SUGGESTIONS = [
   "KITCHEN",
@@ -53,6 +55,7 @@ const lowStockInfo = (item) => {
 
 export default function RequisitionModal({
   section,
+  production = false,
   open,
   editing = null,
   onClose,
@@ -60,6 +63,7 @@ export default function RequisitionModal({
   onItemRegistered,
 }) {
   const itemLabel = section === "COUNTER" ? "counter" : "shelf";
+  const gridCols = lineGridCols(production);
 
   const [items, setItems] = useState([]);
   const [itemsLoading, setItemsLoading] = useState(false);
@@ -327,10 +331,17 @@ export default function RequisitionModal({
       return;
     }
     const invalid = lines.some(
-      (l) => !(Number(l.qty) > 0) || l.buying_price === "" || Number(l.buying_price) < 0
+      (l) =>
+        !(Number(l.qty) > 0) ||
+        (!production &&
+          (l.buying_price === "" || Number(l.buying_price) < 0))
     );
     if (invalid) {
-      setFormError("Enter a quantity and buying price for every item.");
+      setFormError(
+        production
+          ? "Enter a quantity for every item."
+          : "Enter a quantity and buying price for every item."
+      );
       return;
     }
     if (targetStatus !== "DRAFT") {
@@ -363,7 +374,7 @@ export default function RequisitionModal({
               ...(l.item ? { item: l.item } : { custom_name: l.name }),
               unit_of_measure: l.unit.trim(),
               qty: Number(l.qty),
-              buying_price: Number(l.buying_price),
+              buying_price: Number(l.buying_price) || 0,
             })),
           },
         }
@@ -519,7 +530,7 @@ export default function RequisitionModal({
                               {item.unit_of_measure}
                             </p>
                           </div>
-                          {item.last_buying_price != null && (
+                          {!production && item.last_buying_price != null && (
                             <span className="shrink-0 text-xs tabular-nums text-slate-400">
                               LAST {fmtNum(item.last_buying_price)}
                             </span>
@@ -613,13 +624,17 @@ export default function RequisitionModal({
                     )}
                   </div>
                   <div
-                    className={`hidden gap-2 border-b border-slate-200/80 bg-slate-50/60 px-3 py-2 text-[10px] font-bold uppercase tracking-wide text-slate-400 sm:grid dark:border-white/5 dark:bg-white/[0.02] ${lineGridCols}`}
+                    className={`hidden gap-2 border-b border-slate-200/80 bg-slate-50/60 px-3 py-2 text-[10px] font-bold uppercase tracking-wide text-slate-400 sm:grid dark:border-white/5 dark:bg-white/[0.02] ${gridCols}`}
                   >
                     <span>Item</span>
                     <span>Unit</span>
                     <span className="text-right">Qty</span>
-                    <span className="text-right">Buying price</span>
-                    <span className="text-right">Total</span>
+                    {!production && (
+                      <>
+                        <span className="text-right">Buying price</span>
+                        <span className="text-right">Total</span>
+                      </>
+                    )}
                     <span />
                   </div>
                   <ul className="divide-y divide-slate-100 dark:divide-white/5">
@@ -629,7 +644,7 @@ export default function RequisitionModal({
                       return (
                       <li
                         key={key}
-                        className={`grid grid-cols-2 gap-x-2 gap-y-2.5 px-3 py-3 sm:items-center sm:gap-2 sm:py-2.5 ${lineGridCols} ${
+                        className={`grid grid-cols-2 gap-x-2 gap-y-2.5 px-3 py-3 sm:items-center sm:gap-2 sm:py-2.5 ${gridCols} ${
                           checked
                             ? "bg-indigo-50/60 dark:bg-indigo-500/10"
                             : ""
@@ -719,31 +734,39 @@ export default function RequisitionModal({
                             aria-label={`Quantity for ${line.name}`}
                           />
                         </div>
-                        <div className="min-w-0">
-                          <span className={lineFieldLabel}>Buying price</span>
-                          <input
-                            type="number"
-                            min="0"
-                            step="0.01"
-                            value={line.buying_price}
-                            onChange={(e) =>
-                              setLine(idx, { buying_price: e.target.value })
-                            }
-                            placeholder="0.00"
-                            required
-                            className={`${selectCls} px-2 py-1.5 text-right`}
-                            aria-label={`Buying price for ${line.name}`}
-                          />
-                        </div>
-                        <div className="min-w-0 sm:text-right">
-                          <span className={lineFieldLabel}>Total</span>
-                          <p className="py-1 text-sm font-semibold tabular-nums sm:py-0">
-                            {fmtNum(
-                              (Number(line.qty) || 0) *
-                                (Number(line.buying_price) || 0)
-                            )}
-                          </p>
-                        </div>
+                        {!production && (
+                          <>
+                            <div className="min-w-0">
+                              <span className={lineFieldLabel}>
+                                Buying price
+                              </span>
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                value={line.buying_price}
+                                onChange={(e) =>
+                                  setLine(idx, {
+                                    buying_price: e.target.value,
+                                  })
+                                }
+                                placeholder="0.00"
+                                required
+                                className={`${selectCls} px-2 py-1.5 text-right`}
+                                aria-label={`Buying price for ${line.name}`}
+                              />
+                            </div>
+                            <div className="min-w-0 sm:text-right">
+                              <span className={lineFieldLabel}>Total</span>
+                              <p className="py-1 text-sm font-semibold tabular-nums sm:py-0">
+                                {fmtNum(
+                                  (Number(line.qty) || 0) *
+                                    (Number(line.buying_price) || 0)
+                                )}
+                              </p>
+                            </div>
+                          </>
+                        )}
                         <button
                           type="button"
                           onClick={() => removeLine(idx)}
@@ -756,14 +779,16 @@ export default function RequisitionModal({
                       );
                     })}
                   </ul>
-                  <div className="flex items-center justify-between border-t border-slate-200/80 bg-slate-50/60 px-3 py-2.5 dark:border-white/5 dark:bg-white/[0.02]">
-                    <span className="text-xs font-bold uppercase tracking-wide text-slate-400">
-                      Grand total
-                    </span>
-                    <span className="font-display text-base font-bold tabular-nums">
-                      {fmtNum(grandTotal)}
-                    </span>
-                  </div>
+                  {!production && (
+                    <div className="flex items-center justify-between border-t border-slate-200/80 bg-slate-50/60 px-3 py-2.5 dark:border-white/5 dark:bg-white/[0.02]">
+                      <span className="text-xs font-bold uppercase tracking-wide text-slate-400">
+                        Grand total
+                      </span>
+                      <span className="font-display text-base font-bold tabular-nums">
+                        {fmtNum(grandTotal)}
+                      </span>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

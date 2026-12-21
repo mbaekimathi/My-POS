@@ -567,6 +567,7 @@ export default function Requisitions({ production = false }) {
 
       <RequisitionModal
         section={section}
+        production={production}
         open={modalOpen}
         editing={editing}
         onClose={() => {
