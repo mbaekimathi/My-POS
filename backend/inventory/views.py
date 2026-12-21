@@ -1638,6 +1638,22 @@ def stock_report_rows(start, end):
         .annotate(total=Sum("qty"))
     }
 
+    # Shelf units "sold" to production — PRODUCTION trade-outs in the
+    # window; their FIFO cost is the production payable below.
+    prod_sold = {
+        row["item_id"]: row["total"]
+        for row in filter_date_range(
+            movements.filter(
+                kind=StockMovement.Kind.TRADE_OUT,
+                trade_reason=StockMovement.TradeReason.PRODUCTION,
+            ),
+            start,
+            end,
+        )
+        .values("item_id")
+        .annotate(total=Sum("qty"))
+    }
+
     issued_costs = fifo_issued_costs(start, end)
 
     items = (
@@ -1704,6 +1720,7 @@ def stock_report_rows(start, end):
                 "produced_in": produced_in,
                 "stocked_out": stocked_out,
                 "closing": closing,
+                "production_qty": prod_sold.get(item.id, zero),
                 "issued_value": issued["value"] if issued else zero,
                 "supplier_payable": issued["payable"] if issued else zero,
                 "production_cost": (

@@ -1094,7 +1094,11 @@ balance) and `allocations` breaks that payable down per delivery
 `fifo_issued_costs` also returns `prod_value`/`prod_payable` per item —
 the same cost/owed figures restricted to TRADE_OUT(PRODUCTION) rows.
 `stock_report_rows` adds `issued_value` + `supplier_payable` +
-`production_cost` + `production_payable` per item; the SHELF report
+`production_cost` + `production_payable` + `production_qty` per item —
+the last is the PRODUCTION trade-out qty in the window, shown as a
+"Sold" column between "Trade Out (Issue)" and "Trade In (Return)"
+(the units whose FIFO cost is the Production Payable). The page's
+DateFilter defaults to `defaultMode="day"` (today). The SHELF report
 (`StockReport.jsx`) shows `production_cost` as a "Production Payable"
 column (the FIFO cost of shelf stock issued to production in the range —
 what production owes the store — with the unpaid-supplier share as an

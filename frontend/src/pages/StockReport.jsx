@@ -12,7 +12,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import DashboardLayout from "../components/DashboardLayout";
 import DateFilter from "../components/DateFilter";
-import { useDateRange, withRange } from "../lib/dateRange";
+import { iso, useDateRange, withRange } from "../lib/dateRange";
 import PageHero from "../components/PageHero";
 import { Badge, Card, ErrorState, Spinner, StatCard } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
@@ -57,6 +57,7 @@ const SHELF_COLUMNS = [
       Number(i.stocked_out ?? 0) +
       Number(i.transferred_out ?? 0),
   },
+  { key: "production_qty", label: "Sold" },
   { key: "traded_in", label: "Trade In (Return)" },
   { key: "closing", label: "Closing" },
 ];
@@ -81,7 +82,8 @@ export default function StockReport({ section = "COUNTER" }) {
   const base = roleBase(user);
   const sectionName = section === "SHELF" ? "Shelf" : "Counter";
   const nav = reportNav(base);
-  const { range, onRange } = useDateRange();
+  const today = iso(new Date());
+  const { range, onRange } = useDateRange({ from: today, to: today });
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
@@ -161,7 +163,11 @@ export default function StockReport({ section = "COUNTER" }) {
           }
         />
 
-        <DateFilter onChange={onRange} className="mb-6" />
+        <DateFilter
+          onChange={onRange}
+          defaultMode="day"
+          className="mb-6"
+        />
 
         {loading ? (
           <div className="flex justify-center py-16">
