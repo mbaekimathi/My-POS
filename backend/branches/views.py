@@ -727,7 +727,9 @@ class BranchItemsView(APIView):
 
 class SalesSummaryView(APIView):
     """Per-item quantities sold across all branches (stock-moving kinds only).
-    Optional ?from=&to= (YYYY-MM-DD) scopes sales to a date range."""
+    Optional ?from=&to= (YYYY-MM-DD or ISO datetimes — a till session's
+    coverage window) scopes sales to a range; ?branch=<id> restricts them
+    to one branch's till."""
 
     permission_classes = [SectionAccess("production")]
 
@@ -739,6 +741,9 @@ class SalesSummaryView(APIView):
         ids = branch_scope_ids(request.user)
         if ids is not None:
             qs = qs.filter(sale__branch_id__in=ids)
+        branch = request.query_params.get("branch")
+        if branch:
+            qs = qs.filter(sale__branch_id=branch)
         rows = (
             qs.values("item")
             .annotate(
@@ -2169,6 +2174,11 @@ class TillSessionListCreateView(APIView):
                 if i >= 0
                 else None
             )
+            # Coverage window start — the previous same-branch till's
+            # close (receipts sold while no till was open are absorbed
+            # by this session, same as _session_window_start). None for
+            # the branch's first till = coverage from the beginning.
+            row["coverage_start"] = cands[i][0] if i >= 0 else None
         return Response(data)
 
     def post(self, request):
@@ -4471,6 +4481,11 @@ class AnalyticsView(APIView):
         }
 
         # ---- Item analytics --------------------------------------------------
+        # Every receipt counts here — confirmed/partial/pending sales,
+        # credits AND gifts (a gift still moves stock out; only
+        # quotations and cancelled receipts are excluded, via
+        # `activity`). `lines` stays money-kinds-only for the sales/
+        # employee figures above.
         # Combo lines tally onto their component items — same rule as
         # SalesSummaryView: qty x portions counts toward the component
         # (the money stays on the combination line). The combinations
@@ -4478,9 +4493,10 @@ class AnalyticsView(APIView):
         # `combo_line_filter` also matches lines whose item became a
         # combination after the sale (empty snapshot) — they decompose
         # via the item's CURRENT recipe in `effective_components`.
+        item_lines = SaleLine.objects.filter(sale__in=activity)
         combo_ids = combo_item_ids()
-        combo_lines = lines.filter(combo_line_filter(combo_ids))
-        plain_lines = lines.filter(components=[]).exclude(
+        combo_lines = item_lines.filter(combo_line_filter(combo_ids))
+        plain_lines = item_lines.filter(components=[]).exclude(
             item__in=combo_ids
         )
         combo_line_rows = list(
@@ -4584,7 +4600,7 @@ class AnalyticsView(APIView):
                     "sold_qty": r["sold_qty"],
                     "amount": r["amount"],
                 }
-                for r in lines.values(
+                for r in item_lines.values(
                     category=F("item__category__name")
                 ).annotate(
                     sold_qty=Sum("qty"),

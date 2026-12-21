@@ -16,7 +16,11 @@ import {
 } from "react";
 import { useNavigate } from "react-router-dom";
 import DashboardLayout from "../components/DashboardLayout";
-import DateFilter from "../components/DateFilter";
+import {
+  SessionCoverageNote,
+  TillSessionSelect,
+  useTillSessionRange,
+} from "../components/TillSessionFilter";
 import { iso, useDateRange, withRange } from "../lib/dateRange";
 import PageHero from "../components/PageHero";
 import {
@@ -46,14 +50,6 @@ const fmtDT = (v) =>
 // Movements made through a plain stock-in carry this reason prefix; runs
 // made through the shelf-first flow are matched by their `batch` instead.
 const REASON_PREFIX = "PRODUCTION STOCK IN";
-
-const selectCls =
-  "rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm text-slate-900 shadow-sm transition-all hover:border-slate-300 focus:border-emerald-500 focus:outline-none focus:ring-4 focus:ring-emerald-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:hover:border-white/20 dark:focus:border-emerald-400";
-
-const sessionLabel = (s) =>
-  `${s.branch_name ?? "Till"} · ${s.opened_by_name ?? "—"} · ${fmtDT(
-    s.opened_at
-  )} → ${s.closed_at ? fmtDT(s.closed_at) : "OPEN"}`;
 
 function batchHeadline(batch) {
   if (batch.shelf_item) {
@@ -102,29 +98,18 @@ export default function ProductionAnalytics() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
   const [search, setSearch] = useState("");
-  const [sessions, setSessions] = useState([]);
-  const [sessionId, setSessionId] = useState("");
   const today = iso(new Date());
   const { range, onRange } = useDateRange({ from: today, to: today });
-
-  useEffect(() => {
-    api("/till/sessions/")
-      .then((d) => setSessions(Array.isArray(d) ? d : []))
-      .catch(() => {});
-  }, []);
-
-  // Picking a session scopes the figures to its opened→closed window;
-  // a manual DateFilter pick clears the session selection.
-  const pickSession = (id) => {
-    setSessionId(id);
-    const s = sessions.find((x) => String(x.id) === id);
-    if (s) onRange({ from: s.opened_at ?? "", to: s.closed_at ?? "" });
-  };
-
-  const handleRange = (r) => {
-    setSessionId("");
-    onRange(r);
-  };
+  // Till-session pick scopes the range to the session's coverage
+  // window (prev till's close → this till's close) and exposes the
+  // session's branch so sold figures count only that till's receipts.
+  const {
+    sessions,
+    session,
+    sessionId,
+    branch,
+    pickSession,
+  } = useTillSessionRange(onRange);
 
   const load = useCallback(
     async ({ silent = false } = {}) => {
@@ -133,6 +118,11 @@ export default function ProductionAnalytics() {
         const qs = withRange(range).toString();
         const suffix = qs ? `?${qs}` : "";
         const and = qs ? `&${qs}` : "";
+        const salesParams = withRange(range);
+        if (branch) salesParams.set("branch", branch);
+        const salesSuffix = salesParams.toString()
+          ? `?${salesParams}`
+          : "";
         const [
           moveData,
           itemData,
@@ -152,7 +142,7 @@ export default function ProductionAnalytics() {
             `/stock-movements/?kind=TRADE_IN&trade_reason=PRODUCTION&limit=2000${and}`
           ),
           api(`/production-batches/${suffix}`),
-          api(`/branches/sales-summary/${suffix}`),
+          api(`/branches/sales-summary/${salesSuffix}`),
         ]);
         setHistory(
           moveData.filter(
@@ -160,16 +150,20 @@ export default function ProductionAnalytics() {
           )
         );
 
-        // Per shelf item: est. used (sold portions ÷ yield) and requested
-        // (outstanding pool = unbatched trades − consumed − returned,
-        // the same maths as ProductionUsageView.suggested).
+        // Per shelf item: portions sold, est. used (sold portions ÷
+        // yield) and traded (outstanding pool = unbatched trades −
+        // consumed − returned, the same maths as
+        // ProductionUsageView.suggested).
         const est = {};
+        const portionsSold = {};
         for (const l of linkData) {
           const soldRow = salesData.find((r) => r.item === l.counter_item);
           if (!soldRow) continue;
+          const q = Number(soldRow.qty) || 0;
+          portionsSold[l.shelf_item] =
+            (portionsSold[l.shelf_item] ?? 0) + q;
           est[l.shelf_item] =
-            (est[l.shelf_item] ?? 0) +
-            (Number(soldRow.qty) || 0) / (Number(l.yield_qty) || 1);
+            (est[l.shelf_item] ?? 0) + q / (Number(l.yield_qty) || 1);
         }
         const traded = {};
         for (const m of tradeData)
@@ -195,6 +189,7 @@ export default function ProductionAnalytics() {
             .map((i) => ({
               ...i,
               est: est[i.id] ?? 0,
+              portions: portionsSold[i.id] ?? 0,
               req: Math.max(
                 0,
                 (traded[i.id] ?? 0) -
@@ -217,7 +212,7 @@ export default function ProductionAnalytics() {
         setLoading(false);
       }
     },
-    [range, toast]
+    [range, branch, toast]
   );
 
   useEffect(() => {
@@ -335,9 +330,9 @@ export default function ProductionAnalytics() {
               search={search}
               onSearch={setSearch}
               sessions={sessions}
+              session={session}
               sessionId={sessionId}
               onSession={pickSession}
-              onRange={handleRange}
               base={base}
             />
 
@@ -513,16 +508,16 @@ function HistoryCard({ history }) {
 }
 
 // Shelf-first analytics: per shelf item, the stock sales imply was consumed
-// (est. used) vs the outstanding production pool requested from store —
+// (est. used) vs the outstanding production pool traded from store —
 // filtered to the picked till session / date range.
 function ShelfCard({
   rows,
   search,
   onSearch,
   sessions,
+  session,
   sessionId,
   onSession,
-  onRange,
   base,
 }) {
   const navigate = useNavigate();
@@ -553,19 +548,11 @@ function ShelfCard({
           <Badge tone="emerald">{rows.length}</Badge>
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          <select
+          <TillSessionSelect
+            sessions={sessions}
             value={sessionId}
-            onChange={(e) => onSession(e.target.value)}
-            className={selectCls}
-            aria-label="Filter by till session"
-          >
-            <option value="">All sessions</option>
-            {sessions.map((s) => (
-              <option key={s.id} value={String(s.id)}>
-                {sessionLabel(s)}
-              </option>
-            ))}
-          </select>
+            onChange={onSession}
+          />
           <div className="relative">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
@@ -576,9 +563,9 @@ function ShelfCard({
               className="w-44 rounded-xl border border-slate-200 bg-white py-2 pl-9 pr-3 text-sm uppercase text-slate-900 shadow-sm transition-all placeholder:text-slate-400 hover:border-slate-300 focus:outline-none focus:ring-4 focus:border-emerald-500 focus:ring-emerald-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:placeholder:text-slate-500 dark:hover:border-white/20 dark:focus:border-emerald-400"
             />
           </div>
-          <DateFilter onChange={onRange} defaultMode="day" />
         </div>
       </div>
+      <SessionCoverageNote session={session} />
 
       {rows.length === 0 ? (
         <p className="px-6 py-16 text-center text-sm text-slate-400">
@@ -610,13 +597,18 @@ function ShelfCard({
                     </div>
                     <ChevronRight className="h-4 w-4 shrink-0 text-slate-300 dark:text-slate-600" />
                   </div>
-                  <div className="mt-2 grid grid-cols-3 gap-2">
-                    {mini("Est. used", fmtNum(i.est))}
+                  <div className="mt-2 grid grid-cols-2 gap-2">
                     {mini(
-                      "Requested",
+                      "Portions sold",
+                      fmtNum(i.portions),
+                      "text-emerald-600 dark:text-emerald-400"
+                    )}
+                    {mini(
+                      "Traded",
                       fmtNum(i.req),
                       "text-indigo-600 dark:text-indigo-400"
                     )}
+                    {mini("Est. used", fmtNum(i.est))}
                     {mini(
                       "Variance",
                       fmtNum(v),
@@ -640,10 +632,13 @@ function ShelfCard({
                   <th className="px-5 py-3.5 font-semibold">Item</th>
                   <th className="px-4 py-3.5 font-semibold">Unit</th>
                   <th className="px-4 py-3.5 text-right font-semibold">
-                    Est. used
+                    Portions sold
                   </th>
                   <th className="px-4 py-3.5 text-right font-semibold">
-                    Requested
+                    Traded
+                  </th>
+                  <th className="px-4 py-3.5 text-right font-semibold">
+                    Est. used
                   </th>
                   <th className="px-4 py-3.5 text-right font-semibold">
                     Variance
@@ -670,11 +665,14 @@ function ShelfCard({
                       <td className="px-4 py-3 text-xs text-slate-500 dark:text-slate-400">
                         {i.unit_of_measure}
                       </td>
-                      <td className="px-4 py-3 text-right font-display font-bold tabular-nums">
-                        {fmtNum(i.est)}
+                      <td className="px-4 py-3 text-right font-display font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
+                        {fmtNum(i.portions)}
                       </td>
                       <td className="px-4 py-3 text-right font-display font-bold tabular-nums text-indigo-600 dark:text-indigo-400">
                         {fmtNum(i.req)}
+                      </td>
+                      <td className="px-4 py-3 text-right font-display font-bold tabular-nums">
+                        {fmtNum(i.est)}
                       </td>
                       <td
                         className={`px-4 py-3 text-right font-display font-bold tabular-nums ${
@@ -699,12 +697,15 @@ function ShelfCard({
 
 
           <p className="border-t border-slate-200/80 bg-slate-50/60 px-5 py-3 text-xs leading-relaxed text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
-            <strong>Est. used</strong> — portions sold in the range ÷ yield,
-            the shelf stock sales imply. <strong>Requested</strong> — the
+            <strong>Portions sold</strong> — counter portions sold in the
+            range (a picked till session counts only its branch's
+            receipts). <strong>Traded</strong> — the
             outstanding store-requested pool — trades not yet consumed by
-            a batch, minus store returns. <strong>Variance</strong> — requested
+            a batch, minus store returns. <strong>Est. used</strong> — portions
+            sold in the range ÷ yield, the shelf stock sales
+            imply. <strong>Variance</strong> — traded
             minus est. used: positive is stock out but not yet accounted by
-            sales, negative is sales exceeding the requested pool.
+            sales, negative is sales exceeding the traded pool.
           </p>
         </>
       )}

@@ -3,12 +3,17 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import DashboardLayout from "../components/DashboardLayout";
 import PageHero from "../components/PageHero";
+import {
+  SessionCoverageNote,
+  TillSessionSelect,
+  useTillSessionRange,
+} from "../components/TillSessionFilter";
 import { Badge, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useStockFeed } from "../context/StockFeedContext";
 import { useToast } from "../context/ToastContext";
 import { api, roleBase } from "../lib/api";
-import { iso } from "../lib/dateRange";
+import { iso, useDateRange, withRange } from "../lib/dateRange";
 import { productionNav } from "../lib/storeNav";
 
 const fmtNum = (v) =>
@@ -45,40 +50,58 @@ export default function ProductionDetail({ section = "SHELF" }) {
   const [links, setLinks] = useState([]);
   const [moves, setMoves] = useState([]);
   const [soldMap, setSoldMap] = useState({});
-  const [soldTodayMap, setSoldTodayMap] = useState({});
   const [prodMap, setProdMap] = useState({});
   const [batches, setBatches] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState(null);
+
+  const today = iso(new Date());
+  // Same window the analytics page drives — picking a till session sets
+  // the range to its coverage window and scopes sold figures to the
+  // session's branch; "All sessions" resets to all-time.
+  const { range, onRange } = useDateRange({ from: today, to: today });
+  const {
+    sessions,
+    session,
+    sessionId,
+    branch,
+    pickSession,
+  } = useTillSessionRange(onRange);
 
   const load = useCallback(
     async ({ silent = false } = {}) => {
       if (!silent) setLoading(true);
-      const today = iso(new Date());
       try {
-        const [itemData, linkData, sales, salesToday, report, produced, traded, returned, batchData] =
+        const qs = withRange(range).toString();
+        const suffix = qs ? `?${qs}` : "";
+        const and = qs ? `&${qs}` : "";
+        const salesParams = withRange(range);
+        if (branch) salesParams.set("branch", branch);
+        const salesSuffix = salesParams.toString()
+          ? `?${salesParams}`
+          : "";
+        const [itemData, linkData, sales, report, produced, traded, returned, batchData] =
           await Promise.all([
             api("/items/"),
             api("/production-links/"),
-            api("/branches/sales-summary/"),
-            api(`/branches/sales-summary/?from=${today}&to=${today}`),
-            api("/production-report/"),
-            api(`/stock-movements/?kind=PRODUCED&item=${id}`),
+            api(`/branches/sales-summary/${salesSuffix}`),
+            api(`/production-report/${suffix}`),
             api(
-              `/stock-movements/?kind=TRADE_OUT&trade_reason=PRODUCTION&item=${id}`
+              `/stock-movements/?kind=PRODUCED&item=${id}&limit=2000${and}`
             ),
             api(
-              `/stock-movements/?kind=TRADE_IN&trade_reason=PRODUCTION&item=${id}`
+              `/stock-movements/?kind=TRADE_OUT&trade_reason=PRODUCTION&item=${id}&limit=2000${and}`
             ),
-            isShelf ? Promise.resolve([]) : api("/production-batches/"),
+            api(
+              `/stock-movements/?kind=TRADE_IN&trade_reason=PRODUCTION&item=${id}&limit=2000${and}`
+            ),
+            api(`/production-batches/${suffix}`),
           ]);
         setItems(itemData);
         setLinks(linkData);
         setSoldMap(
           Object.fromEntries(sales.map((r) => [r.item, Number(r.qty)]))
-        );
-        setSoldTodayMap(
-          Object.fromEntries(salesToday.map((r) => [r.item, Number(r.qty)]))
         );
         setProdMap(Object.fromEntries(report.map((r) => [r.id, r])));
         setMoves(
@@ -88,6 +111,7 @@ export default function ProductionDetail({ section = "SHELF" }) {
         );
         setBatches(batchData);
         setLoadError(null);
+        setLoaded(true);
       } catch (err) {
         setLoadError(err.message);
         if (!silent) toast.error(err.message);
@@ -95,7 +119,7 @@ export default function ProductionDetail({ section = "SHELF" }) {
         setLoading(false);
       }
     },
-    [id, isShelf, toast]
+    [id, range, branch, toast]
   );
 
   useEffect(() => {
@@ -124,9 +148,18 @@ export default function ProductionDetail({ section = "SHELF" }) {
   );
 
   const soldQty = isShelf ? 0 : soldMap[id] ?? 0;
-  const soldToday = isShelf ? 0 : soldTodayMap[id] ?? 0;
   const stockedIn = Number(prodMap[id]?.produced ?? 0);
   const inStock = Number(item?.stock_qty ?? 0);
+
+  // Period wording for the filtered figures — matches the analytics
+  // page (default today, till-session or manual range).
+  const periodLabel = session
+    ? "in session"
+    : !range.from && !range.to
+      ? "all-time"
+      : range.from === range.to && range.from === today
+        ? "today"
+        : "in range";
 
   // Shelf usage per shelf item that produced this counter item — every
   // batch whose PRODUCED lines include it, so shelf items with no
@@ -180,6 +213,7 @@ export default function ProductionDetail({ section = "SHELF" }) {
     const mk = (sid, link) => {
       const use = usedBy[sid];
       const other = itemsById[sid];
+      const yieldQty = link ? Number(link.yield_qty) : 0;
       return {
         link,
         other,
@@ -189,6 +223,9 @@ export default function ProductionDetail({ section = "SHELF" }) {
         stockQty: Number(other?.stock_qty ?? 0),
         producedQty: use?.produced ?? 0,
         usedQty: use?.used ?? 0,
+        // This item's produced portions converted back to shelf units —
+        // the share of the batch's accounted usage it explains.
+        madeQty: yieldQty ? (use?.produced ?? 0) / yieldQty : null,
         runs: use?.runs ?? 0,
       };
     };
@@ -205,6 +242,31 @@ export default function ProductionDetail({ section = "SHELF" }) {
   // Shelf view is read-only — the issued stock traded in from the store
   // against what production generated (Σ stocked-in ÷ link yield).
   const issuedQty = Number(prodMap[id]?.issued ?? 0);
+  const returnedQty = Number(prodMap[id]?.returned ?? 0);
+  // Outstanding issued pool — the same "Traded" figure the analytics
+  // shelf card reports for this item in the same window: unbatched
+  // TRADE_OUT(PRODUCTION) − batch-covered − store returns.
+  const outstandingQty = useMemo(() => {
+    if (!isShelf) return 0;
+    const unbatched = moves
+      .filter((m) => m.kind === "TRADE_OUT" && !m.batch)
+      .reduce((s, m) => s + Number(m.qty), 0);
+    const covered = batches
+      .filter((b) => b.shelf_item === id)
+      .reduce(
+        (s, b) =>
+          s +
+          Math.max(
+            0,
+            (Number(b.qty_used) || 0) - (Number(b.deducted_qty) || 0)
+          ),
+        0
+      );
+    const returnedSum = moves
+      .filter((m) => m.kind === "TRADE_IN")
+      .reduce((s, m) => s + Number(m.qty), 0);
+    return Math.max(0, unbatched - covered - returnedSum);
+  }, [moves, batches, id, isShelf]);
   const generatedQty = isShelf
     ? rows.reduce(
         (s, r) =>
@@ -240,18 +302,29 @@ export default function ProductionDetail({ section = "SHELF" }) {
           sub={
             item &&
             (isShelf
-              ? `${fmtNum(item.stock_qty)} ${item.unit_of_measure} in stock · ${fmtNum(totalUsage)} ${item.unit_of_measure} used by sold portions`
-              : `${fmtNum(inStock)} ${item.unit_of_measure} in stock · ${fmtNum(soldToday)} sold today · ${fmtNum(stockedIn)} stocked in`)
+              ? `${fmtNum(item.stock_qty)} ${item.unit_of_measure} in stock · ${fmtNum(totalUsage)} ${item.unit_of_measure} used by sold portions ${periodLabel}`
+              : `${fmtNum(inStock)} ${item.unit_of_measure} in stock · ${fmtNum(soldQty)} sold ${periodLabel} · ${fmtNum(stockedIn)} stocked-in ${periodLabel}`)
           }
         />
 
-        {loading ? (
+        <Card className="mb-6 overflow-hidden">
+          <div className="flex flex-wrap items-center gap-3 px-4 py-3.5 sm:px-5">
+            <TillSessionSelect
+              sessions={sessions}
+              value={sessionId}
+              onChange={pickSession}
+            />
+          </div>
+          <SessionCoverageNote session={session} />
+        </Card>
+
+        {loading && !loaded ? (
           <Card>
             <div className="flex justify-center py-16">
               <Spinner />
             </div>
           </Card>
-        ) : loadError ? (
+        ) : loadError && !loaded ? (
           <Card>
             <ErrorState message={loadError} onRetry={load} />
           </Card>
@@ -295,10 +368,13 @@ export default function ProductionDetail({ section = "SHELF" }) {
                               In stock
                             </th>
                             <th className="px-4 py-3 text-right font-semibold">
-                              Sold
+                              Stocked in
+                            </th>
+                            <th className="px-4 py-3 text-right font-semibold">
+                              {item.unit_of_measure} used
                             </th>
                             <th className="px-5 py-3 text-right font-semibold">
-                              {item.unit_of_measure} used
+                              Sold
                             </th>
                           </>
                         ) : (
@@ -307,10 +383,13 @@ export default function ProductionDetail({ section = "SHELF" }) {
                               Available
                             </th>
                             <th className="px-4 py-3 text-right font-semibold">
+                              Produced
+                            </th>
+                            <th className="px-4 py-3 text-right font-semibold">
                               Used
                             </th>
                             <th className="px-5 py-3 text-right font-semibold">
-                              Produced
+                              Made ≈
                             </th>
                           </>
                         )}
@@ -374,19 +453,27 @@ export default function ProductionDetail({ section = "SHELF" }) {
                                 </span>
                               </td>
                               <td className="whitespace-nowrap px-4 py-3.5 text-right">
-                                <span className="font-display font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
-                                  {fmtNum(r.sold)}
+                                <span className="font-display font-bold tabular-nums text-violet-600 dark:text-violet-400">
+                                  {fmtNum(r.otherProduced)}
                                 </span>{" "}
                                 <span className="text-[10px] font-semibold uppercase text-slate-400">
                                   {r.link.counter_unit}
                                 </span>
                               </td>
-                              <td className="whitespace-nowrap px-5 py-3.5 text-right">
+                              <td className="whitespace-nowrap px-4 py-3.5 text-right">
                                 <span className="font-display font-bold tabular-nums text-amber-600 dark:text-amber-400">
                                   {fmtNum(r.usage)}
                                 </span>{" "}
                                 <span className="text-[10px] font-semibold uppercase text-slate-400">
                                   {r.link.shelf_unit}
+                                </span>
+                              </td>
+                              <td className="whitespace-nowrap px-5 py-3.5 text-right">
+                                <span className="font-display font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
+                                  {fmtNum(r.sold)}
+                                </span>{" "}
+                                <span className="text-[10px] font-semibold uppercase text-slate-400">
+                                  {r.link.counter_unit}
                                 </span>
                               </td>
                             </>
@@ -408,6 +495,19 @@ export default function ProductionDetail({ section = "SHELF" }) {
                               </td>
                               <td className="whitespace-nowrap px-4 py-3.5 text-right">
                                 <span
+                                  className={`font-display text-sm font-bold tabular-nums ${
+                                    r.producedQty > 0
+                                      ? "text-emerald-600 dark:text-emerald-400"
+                                      : "text-slate-400"
+                                  }`}
+                                >
+                                  +{fmtNum(r.producedQty)}{" "}
+                                  {item.unit_of_measure}
+                                  <ArrowRight className="ml-1 inline h-3.5 w-3.5" />
+                                </span>
+                              </td>
+                              <td className="whitespace-nowrap px-4 py-3.5 text-right">
+                                <span
                                   className="font-display font-bold tabular-nums text-amber-600 dark:text-amber-400"
                                   title={`${r.runs} production run${
                                     r.runs === 1 ? "" : "s"
@@ -420,17 +520,20 @@ export default function ProductionDetail({ section = "SHELF" }) {
                                 </span>
                               </td>
                               <td className="whitespace-nowrap px-5 py-3.5 text-right">
-                                <span
-                                  className={`font-display text-sm font-bold tabular-nums ${
-                                    r.producedQty > 0
-                                      ? "text-emerald-600 dark:text-emerald-400"
-                                      : "text-slate-400"
-                                  }`}
-                                >
-                                  +{fmtNum(r.producedQty)}{" "}
-                                  {item.unit_of_measure}
-                                  <ArrowRight className="ml-1 inline h-3.5 w-3.5" />
-                                </span>
+                                {r.madeQty == null ? (
+                                  <span className="text-slate-300 dark:text-slate-600">
+                                    —
+                                  </span>
+                                ) : (
+                                  <>
+                                    <span className="font-display font-bold tabular-nums text-indigo-600 dark:text-indigo-400">
+                                      {fmtNum(r.madeQty)}
+                                    </span>{" "}
+                                    <span className="text-[10px] font-semibold uppercase text-slate-400">
+                                      {r.unit}
+                                    </span>
+                                  </>
+                                )}
                               </td>
                             </>
                           )}
@@ -450,24 +553,30 @@ export default function ProductionDetail({ section = "SHELF" }) {
                                 rows.reduce((s, r) => s + r.otherStock, 0)
                               )}
                             </td>
-                            <td className="whitespace-nowrap px-4 py-3 text-right font-display font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
-                              {fmtNum(rows.reduce((s, r) => s + r.sold, 0))}
+                            <td className="whitespace-nowrap px-4 py-3 text-right font-display font-bold tabular-nums text-violet-600 dark:text-violet-400">
+                              {fmtNum(
+                                rows.reduce((s, r) => s + r.otherProduced, 0)
+                              )}
                             </td>
-                            <td className="whitespace-nowrap px-5 py-3 text-right font-display font-bold tabular-nums text-amber-600 dark:text-amber-400">
+                            <td className="whitespace-nowrap px-4 py-3 text-right font-display font-bold tabular-nums text-amber-600 dark:text-amber-400">
                               {fmtNum(totalUsage)} {item.unit_of_measure}
+                            </td>
+                            <td className="whitespace-nowrap px-5 py-3 text-right font-display font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
+                              {fmtNum(rows.reduce((s, r) => s + r.sold, 0))}
                             </td>
                           </>
                         ) : (
                           <>
                             <td className="px-4 py-3" />
+                            <td className="whitespace-nowrap px-4 py-3 text-right font-display font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
+                              +{fmtNum(generatedQty)} {item.unit_of_measure}
+                            </td>
                             <td className="whitespace-nowrap px-4 py-3 text-right font-display font-bold tabular-nums text-amber-600 dark:text-amber-400">
                               {fmtNum(
                                 rows.reduce((s, r) => s + r.usedQty, 0)
                               )}
                             </td>
-                            <td className="whitespace-nowrap px-5 py-3 text-right font-display font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
-                              +{fmtNum(generatedQty)} {item.unit_of_measure}
-                            </td>
+                            <td className="whitespace-nowrap px-5 py-3" />
                           </>
                         )}
                       </tr>
@@ -480,8 +589,8 @@ export default function ProductionDetail({ section = "SHELF" }) {
                 <div className="border-t border-slate-200/80 bg-slate-50/60 px-4 py-4 sm:px-5 dark:border-white/5 dark:bg-white/[0.02]">
                   <p className="text-xs text-slate-400">
                     {isShelf
-                      ? `${fmtNum(issuedQty)} ${item.unit_of_measure} traded in from the store · ${fmtNum(generatedQty)} ${item.unit_of_measure} generated`
-                      : `${fmtNum(stockedIn)} ${item.unit_of_measure} generated · ${fmtNum(soldQty)} ${item.unit_of_measure} sold`}
+                      ? `${fmtNum(issuedQty)} ${item.unit_of_measure} issued from the store ${periodLabel} · ${fmtNum(returnedQty)} returned · ${fmtNum(outstandingQty)} outstanding pool · ${fmtNum(generatedQty)} generated`
+                      : `${fmtNum(stockedIn)} ${item.unit_of_measure} stocked-in ${periodLabel} · ${fmtNum(soldQty)} ${item.unit_of_measure} sold ${periodLabel}`}
                   </p>
                 </div>
               )}

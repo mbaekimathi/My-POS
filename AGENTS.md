@@ -885,20 +885,31 @@ filtered period — production runs (distinct batches), portions
 produced (Σ movement qty), stock-in lines and runs with wastage.
 
 Below them, the **Shelf items card** gives the shelf→portion
-variance per shelf item, three columns: **Est. used** (Σ portions
+variance per shelf item, four columns: **Portions sold** (Σ counter
+portions sold in the range), **Est. used** (Σ portions
 sold in the range ÷ link `yield_qty`, from
 `GET /api/branches/sales-summary/` — the shelf stock sales imply
-were consumed), **Requested** (the outstanding store-requested pool:
+were consumed), **Traded** (the outstanding store-requested pool:
 TRADE_OUT PRODUCTION minus batch `accounted_qty`+`waste_qty` minus
 TRADE_IN PRODUCTION returns — same maths as
-`ProductionUsageView.suggested`) and **Variance** (requested − est.;
+`ProductionUsageView.suggested`) and **Variance** (traded − est.;
 amber positive = stock out but unaccounted by sales, rose negative =
 sales exceeding the pool). Rows link to the shelf detail page; the
-card header carries the page's filters — a **till-session select**,
-a search box (also filters the records card) and the DateFilter.
-Picking a session sets the range to its opened→closed datetimes
-(`?from=/to=` accept ISO datetimes; open sessions get an open `to` =
-live), and a manual DateFilter pick clears the session.
+card header carries the page's filters — a **till-session select**
+(labels are `branch · opened → closed|OPEN`, no user name) and a
+search box (also filters the records card).
+The shared pieces live in `components/TillSessionFilter.jsx`
+(`useTillSessionRange` + `TillSessionSelect` + `SessionCoverageNote`).
+Picking a session sets the range to its **coverage window** —
+the previous same-branch till's `closed_at` → this till's
+`closed_at` (the `coverage_start` field stamped on each
+`/till/sessions/` row; receipts sold while no till was open are
+absorbed, matching `_session_window_start`) — and restricts the
+sales call to the session's branch via `?branch=`
+(`SalesSummaryView` accepts it; a `branch=None` "general" till
+leaves sales unscoped, matching `_session_flow`). `?from=/to=`
+accept ISO datetimes; open sessions get an open `to` = live; the
+"All sessions" pick resets the range to all-time.
 `GET /api/till/sessions/` is
 `SectionAccess("accounts", read=("production",))` so production roles
 can list (not open) sessions.
@@ -916,19 +927,30 @@ legacy unbatched rows render flat).
 `ProductionDetail.jsx` (`section` prop decides which side of the
 `ProductionLink`s is shown). Both pages are read-only — no production
 is recorded from them (`POST /api/production-runs/` is API-only; see
-Product stock in). Shelf pages show each linked counter item's stock,
-all-time stocked-in (`produced` from `/production-report/`) and
-all-time sold, and the footer sets the generated equivalent (Σ
-stocked-in ÷ link `yield_qty`) against the shelf item's `issued`
-(stock traded in from the store). Counter pages list EVERY shelf item
-that produced the item — `ProductionLink` sources plus any other
-`shelf_item` on `/production-batches/` whose `produced` lines include
-it (unlinked sources are tagged "not linked"). Each row shows the link
-yield, current shelf stock, Σ `qty_used` across its runs and a `+N`
-chip of portions produced for this item; the footer totals stocked-in
-vs all-time sold. "Sold today" in the counter hero comes from
-`GET /api/branches/sales-summary/`, which accepts optional `?from=&to=`
-(YYYY-MM-DD) date filtering. The activity feed's PRODUCED detail
+Product stock in). Both carry the same **till-session select** as the
+analytics page (`useTillSessionRange` / `TillSessionSelect` /
+`SessionCoverageNote` from `components/TillSessionFilter.jsx`;
+default = today, "All sessions" = all-time): every figure — sold,
+stocked-in, issued, trades, the activity feed — is scoped to the
+picked session's coverage window, and sales are branch-scoped to the
+session's till (`sales-summary?branch=`).
+Shelf pages show each linked counter item's stock, stocked-in
+(`produced` from `/production-report/?from=&to=`), sold and the
+shelf units the sales imply (sold ÷ yield = the analytics card's
+"Est. used" for the same window); the footer sets `issued` (Σ
+TRADE_OUT PRODUCTION), `returned`, the **outstanding pool** (the
+analytics card's "Traded" — unbatched trades − batch-covered −
+returns) and the generated equivalent (Σ stocked-in ÷ link yield).
+Counter pages list EVERY shelf item that produced the item —
+`ProductionLink` sources plus any other `shelf_item` on
+`/production-batches/` whose `produced` lines include it (unlinked
+sources are tagged "not linked"). Each row shows the link yield,
+current shelf stock, `+N` portions produced for this item, Σ
+`qty_used` across its runs and **Made ≈** (this item's produced
+portions ÷ link yield — its share of the batch's shelf usage);
+the footer totals stocked-in vs sold for the window. The hero
+suffix ("sold today"/"in session"/"in range"/"all-time") tracks
+the filter. The activity feed's PRODUCED detail
 appends "· from {shelf_item}" via `movement.batch.shelf_item_name`.
 
 ### Production report

@@ -1,176 +1,31 @@
-import { Layers, List, PackageOpen, Table2 } from "lucide-react";
-import { useState } from "react";
+import { PackageOpen, Tags } from "lucide-react";
 import {
   AnalyticsShell,
   Empty,
   fmtNum,
+  HBar,
   Panel,
   RawTable,
 } from "../components/analytics";
 import { useAuth } from "../context/AuthContext";
 
-function ItemTable({
-  rows,
-  empty = "No items sold in this range.",
-  showCategory = true,
-}) {
-  return (
-    <RawTable
-      empty={empty}
-      columns={[
-        {
-          key: "rank",
-          label: "#",
-          render: (r, i) => (
-            <span className="text-slate-400 tabular-nums">{i + 1}</span>
-          ),
-        },
-        {
-          key: "item_name",
-          label: "Item",
-          render: (r) => (
-            <>
-              <p className="font-semibold leading-tight">{r.item_name}</p>
-              <p className="text-[11px] text-slate-400">
-                {showCategory ? `${r.category ?? "Uncategorized"} · ` : ""}
-                {r.unit_of_measure} · {r.receipts} receipts
-              </p>
-              {r.components?.length > 0 && (
-                <p className="text-[11px] text-slate-400">
-                  {r.components
-                    .map((c) => `${c.name} × ${fmtNum(c.portions)}`)
-                    .join(" · ")}
-                </p>
-              )}
-            </>
-          ),
-        },
-        {
-          key: "sold_qty",
-          label: "Qty",
-          right: true,
-          render: (r) => (
-            <span className="text-slate-500 dark:text-slate-400">
-              {fmtNum(r.sold_qty)}
-            </span>
-          ),
-        },
-        {
-          key: "amount",
-          label: "Amount",
-          right: true,
-          render: (r) => fmtNum(r.amount),
-        },
-      ]}
-      rows={rows.map((r) => ({ ...r, _key: r.item }))}
-    />
-  );
-}
-
-function groupByCategory(rows) {
-  const map = new Map();
-  for (const r of rows) {
-    const key = r.category ?? "Uncategorized";
-    if (!map.has(key)) map.set(key, []);
-    map.get(key).push(r);
-  }
-  return [...map.entries()]
-    .map(([category, items]) => ({
-      category,
-      items: [...items].sort((a, b) => a.item_name.localeCompare(b.item_name)),
-      sold_qty: items.reduce((s, r) => s + Number(r.sold_qty), 0),
-      amount: items.reduce((s, r) => s + Number(r.amount), 0),
-    }))
-    .sort((a, b) => a.category.localeCompare(b.category));
-}
-
-function CategoryView({ rows }) {
-  const groups = groupByCategory(rows);
-  if (!groups.length) return <Empty text="No items sold in this range." />;
-  return (
-    <div className="divide-y divide-slate-100 dark:divide-white/5">
-      {groups.map((g) => (
-        <div key={g.category}>
-          <div className="flex items-baseline justify-between gap-3 bg-slate-50/60 px-5 py-3 dark:bg-white/[0.03]">
-            <p className="font-display text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-              {g.category}
-            </p>
-            <p className="text-xs font-semibold tabular-nums text-slate-500 dark:text-slate-400">
-              {fmtNum(g.sold_qty)} units · {fmtNum(g.amount)}
-            </p>
-          </div>
-          <ItemTable rows={g.items} showCategory={false} />
-        </div>
-      ))}
-    </div>
-  );
-}
-
-const VIEWS = [
-  { key: "category", label: "By category", icon: Layers },
-  { key: "az", label: "Items A–Z", icon: List },
-];
-
-function ItemsVisual({ items }) {
-  const [view, setView] = useState("category");
-  if (!items) return null;
-  const all = items.all ?? [];
-  return (
-    <Panel
-      icon={PackageOpen}
-      title="All items sold"
-      sub={`${fmtNum(all.length)} items · combo components tallied`}
-      tone="from-violet-500 to-purple-600"
-      right={
-        <div className="flex rounded-xl bg-slate-100 p-1 dark:bg-white/5">
-          {VIEWS.map((v) => (
-            <button
-              key={v.key}
-              onClick={() => setView(v.key)}
-              className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-all ${
-                view === v.key
-                  ? "bg-white text-indigo-600 shadow-sm dark:bg-white/10 dark:text-indigo-300"
-                  : "text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
-              }`}
-            >
-              <v.icon className="h-3.5 w-3.5" />
-              {v.label}
-            </button>
-          ))}
-        </div>
-      }
-    >
-      {view === "category" ? (
-        <CategoryView rows={all} />
-      ) : all.length ? (
-        <ItemTable rows={all} />
-      ) : (
-        <Empty text="No items sold in this range." />
-      )}
-    </Panel>
-  );
-}
-
-const ITEM_RAW_COLUMNS = [
-  { key: "rank", label: "#", render: (r, i) => i + 1 },
-  { key: "item_name", label: "Item" },
+const COLUMNS = [
   {
-    key: "category",
-    label: "Category",
-    render: (r) => r.category ?? "Uncategorized",
-  },
-  { key: "unit_of_measure", label: "UoM" },
-  {
-    key: "receipts",
-    label: "Receipts",
-    right: true,
-    render: (r) => fmtNum(r.receipts),
+    key: "item_name",
+    label: "Item",
+    render: (r) => (
+      <span className="font-semibold leading-tight">{r.item_name}</span>
+    ),
   },
   {
     key: "sold_qty",
-    label: "Qty",
+    label: "Qty sold",
     right: true,
-    render: (r) => fmtNum(r.sold_qty),
+    render: (r) => (
+      <span className="text-slate-500 dark:text-slate-400">
+        {fmtNum(r.sold_qty)}
+      </span>
+    ),
   },
   {
     key: "amount",
@@ -180,19 +35,108 @@ const ITEM_RAW_COLUMNS = [
   },
 ];
 
-function ItemsRaw({ items }) {
+function CategoryVisual({ categories }) {
+  if (!categories) return null;
+  const max = Math.max(...categories.map((c) => Number(c.amount)), 0);
+  return (
+    <Panel
+      icon={Tags}
+      title="Category performance"
+      sub="Sales value generated per category"
+      tone="from-fuchsia-500 to-purple-600"
+    >
+      {categories.length === 0 ? (
+        <Empty text="No sales in this range." />
+      ) : (
+        <div className="space-y-3.5 px-5 py-5">
+          {categories.map((c) => (
+            <HBar
+              key={c.category}
+              label={`${c.category} · ${fmtNum(c.sold_qty)} sold`}
+              value={c.amount}
+              max={max}
+              tone="from-fuchsia-500 to-purple-500"
+            />
+          ))}
+        </div>
+      )}
+    </Panel>
+  );
+}
+
+function CategoryRaw({ categories }) {
+  if (!categories) return null;
+  const sum = categories.reduce(
+    (acc, c) => ({
+      sold_qty: acc.sold_qty + Number(c.sold_qty),
+      amount: acc.amount + Number(c.amount),
+    }),
+    { sold_qty: 0, amount: 0 }
+  );
+  const num = (key) => (r) => (
+    <span className={r._key === "total" ? "font-bold" : undefined}>
+      {fmtNum(r[key] ?? 0)}
+    </span>
+  );
+  return (
+    <Panel
+      icon={Tags}
+      title="Category performance"
+      sub="Sales value generated per category"
+      tone="from-fuchsia-500 to-purple-600"
+    >
+      <RawTable
+        empty="No sales in this range."
+        columns={[
+          {
+            key: "category",
+            label: "Category",
+            render: (r) =>
+              r._key === "total" ? (
+                <span className="font-bold">Total</span>
+              ) : (
+                <span className="font-semibold leading-tight">
+                  {r.category}
+                </span>
+              ),
+          },
+          {
+            key: "sold_qty",
+            label: "Qty sold",
+            right: true,
+            className: "text-slate-500 dark:text-slate-400",
+            render: num("sold_qty"),
+          },
+          { key: "amount", label: "Amount", right: true, render: num("amount") },
+          {
+            key: "share",
+            label: "Share",
+            right: true,
+            render: (r) =>
+              `${sum.amount > 0 ? ((Number(r.amount) / sum.amount) * 100).toFixed(1) : "0.0"}%`,
+          },
+        ]}
+        rows={[
+          ...categories.map((c) => ({ ...c, _key: c.category })),
+          ...(categories.length ? [{ ...sum, _key: "total" }] : []),
+        ]}
+      />
+    </Panel>
+  );
+}
+
+function ItemsPanel({ items }) {
   if (!items) return null;
   return (
     <Panel
-      icon={Table2}
-      title="All items sold"
-      sub={`${fmtNum(items.all?.length ?? 0)} items · A–Z · combo components tallied`}
-      tone="from-indigo-600 to-violet-600"
+      icon={PackageOpen}
+      title="Items sold"
+      sub={`${fmtNum(items.all?.length ?? 0)} items`}
+      tone="from-violet-500 to-purple-600"
     >
       <RawTable
         empty="No items sold in this range."
-        minWidth="34rem"
-        columns={ITEM_RAW_COLUMNS}
+        columns={COLUMNS}
         rows={(items.all ?? []).map((r) => ({ ...r, _key: r.item }))}
       />
     </Panel>
@@ -209,11 +153,21 @@ export default function AnalyticsItems() {
       blurb={
         selfOnly
           ? "Items sold on receipts you've served."
-          : "Every item sold in the period — by category or listed A–Z."
+          : "Every item in the period — all sales, credits and gifts, paid or not."
       }
       tone="from-violet-600 to-purple-600 shadow-violet-600/25"
-      visual={(d) => <ItemsVisual items={d.items} />}
-      raw={(d) => <ItemsRaw items={d.items} />}
+      visual={(d) => (
+        <>
+          <CategoryVisual categories={d.items?.by_category} />
+          <ItemsPanel items={d.items} />
+        </>
+      )}
+      raw={(d) => (
+        <>
+          <CategoryRaw categories={d.items?.by_category} />
+          <ItemsPanel items={d.items} />
+        </>
+      )}
     />
   );
 }
