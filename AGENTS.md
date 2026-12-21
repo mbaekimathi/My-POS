@@ -875,58 +875,97 @@ from shelf stock now — see the `deduct` line param), `waste_reason`,
   with reason `PRODUCTION STOCK IN[ — NOTE]`; all lines share one
   source-less batch (shelf_item/qty_used NULL).
 
-Frontend: `/{role}/production-management/product-stock-in`
-(`ProductionStockIn.jsx`, link in `productionNav`) — a source picker
-offers GENERAL STOCK-IN (the free-form counter grid →
-`/production-stock-in/`) or any shelf item that has production links.
-Picking a shelf item calls `/production-usage/` and prefills "units
-used" with the unaccounted traded qty (editable) → each linked counter
-item prefills at `used × yield_qty` (hand edits stick, "Reset to
-yield" restores), a line under the input shows how much was already
-traded vs how much more will be deducted (`deduct = max(0, used −
-suggested)`), and a utilisation bar compares shelf-equivalent
-accounted vs used (unaccounted → amber wastage warning + optional
-reason input; over is allowed), then `CodePromptModal` signs the
-`/production-runs/` call. The history card groups `kind=PRODUCED`
-movements by `batch` — a run block shows the source item,
+Frontend: `/{role}/production-management/analytics`
+(`ProductionAnalytics.jsx`, "Production Analytics" link in
+`productionNav`; the legacy `/product-stock-in` URL redirects here) —
+a **read-only generated view** of production activity (the stock-in
+inputs were removed: figures come from recorded `kind=PRODUCED`
+movements, nothing is entered). Four `StatCard`s summarise the
+filtered period — production runs (distinct batches), portions
+produced (Σ movement qty), stock-in lines and runs with wastage.
+
+Below them, the **Shelf items card** gives the shelf→portion
+variance per shelf item, three columns: **Est. used** (Σ portions
+sold in the range ÷ link `yield_qty`, from
+`GET /api/branches/sales-summary/` — the shelf stock sales imply
+were consumed), **Requested** (the outstanding store-requested pool:
+TRADE_OUT PRODUCTION minus batch `accounted_qty`+`waste_qty` minus
+TRADE_IN PRODUCTION returns — same maths as
+`ProductionUsageView.suggested`) and **Variance** (requested − est.;
+amber positive = stock out but unaccounted by sales, rose negative =
+sales exceeding the pool). Rows link to the shelf detail page; the
+card header carries the page's filters — a **till-session select**,
+a search box (also filters the records card) and the DateFilter.
+Picking a session sets the range to its opened→closed datetimes
+(`?from=/to=` accept ISO datetimes; open sessions get an open `to` =
+live), and a manual DateFilter pick clears the session.
+`GET /api/till/sessions/` is
+`SectionAccess("accounts", read=("production",))` so production roles
+can list (not open) sessions.
+
+Under it the batch-grouped **Production records** card lists the
+generated stock-in movements (a run block shows the source item,
 used/accounted/waste figures, "deducted X now" when the batch only
-partially deducted, and signer; plain stock-ins show the note; legacy
-unbatched rows render flat.
+partially deducted, and signer; plain stock-ins show the note;
+legacy unbatched rows render flat).
 
 ### Production detail pages
 
 `/{role}/production-management/shelf/:itemId` and
 `/{role}/production-management/counter/:itemId` share
 `ProductionDetail.jsx` (`section` prop decides which side of the
-`ProductionLink`s is shown). Shelf pages keep a manual "Use" input (1
-shelf unit → `yield_qty` portions of every linked counter item) and show
-each linked counter item's stock, all-time stocked-in (`produced` from
-`/production-report/`) and all-time sold. Counter pages have NO qty
+`ProductionLink`s is shown). Shelf pages are read-only — each linked
+counter item shows its stock, all-time stocked-in (`produced` from
+`/production-report/`, rendered as the row's `+N` chip) and all-time
+sold, and the footer sets the generated equivalent (Σ stocked-in ÷ link
+`yield_qty`) against the shelf item's `issued` (stock traded in from
+the store). Counter pages have NO qty
 inputs — the portions to produce are derived: `max(0, sold today −
 stock_qty)`, split evenly across the linked shelf items and converted to
 shelf units via `÷ yield_qty`, so a run produces exactly the needed
 portions. "Sold today" comes from `GET /api/branches/sales-summary/`,
 which accepts optional `?from=&to=` (YYYY-MM-DD) date filtering. Every
 run line is recorded as a `ProductionBatch` (see Product stock in) —
-these pages send no `produces`, so they keep the all-links behaviour
-and record full utilisation per link.
+the counter page sends no `produces`, so it keeps the all-links
+behaviour and records full utilisation per link.
 
 ### Production report
 
 `/{role}/production-management/report` (`ProductionReport.jsx`) has
-two top-level tabs. **General** is the flat per-item report — a shelf
-table (opening/traded in/usage/portions sold/variation/closing) and a
-counter table (opening/traded in/produced/usage/sold/variation/closing)
-from `GET /api/production-report/`, with per-table totals; shelf rows
-still tap through to the drill-down. **Shelf items** is the two-level
-drill-down: level 1 lists shelf items (traded in /
-used / portions sold via links / batch count) plus a "Stock-ins with no
-source" card for source-less batches; tapping a row opens level 2 — a
-single **produced vs sold** table per linked counter item: Used
-(shelf units = day's produced ÷ yield, shown with the shelf item's
-name), opening, produced, available (opening + traded in + produced),
-sold, closing, totals row, and a "{name} LEFT (WITHOUT PRODUCTION)"
-footer = item `usage` in window − Σ linked items' produced ÷ yield.
+three top-level tabs. **General** is the flat per-item report — a shelf
+table (opening/traded in/issued/sold ≈/variance/variation/closing) and a
+counter table (opening/traded in/produced/usage/sold/
+shelf used/variation/closing) from `GET /api/production-report/`, with
+per-table totals; shelf rows still tap through to the drill-down.
+All desktop tables on the page keep the **item column sticky**
+(name only — `sticky left-0` + opaque bg, `w-40 truncate`) so it stays
+visible during horizontal scroll; numeric cells are `whitespace-nowrap`.
+**Counter items** shows the same counter table on its own (sorted
+most-sold first) with stat cards and a "Counter items with no shelf
+source" card for rows no `ProductionLink` points at. **Shelf items**
+is the two-level drill-down: level 1 lists shelf items (traded in /
+issued / sold ≈ via links / variance / batch count) plus a
+"With variance" stat card counting items where issued ≠
+sales-implied usage, and a "Stock-ins with no source" card for
+source-less batches; tapping a row opens level 2 — four stat cards
+(Issued / Produced ≈ / Sold ≈ / Variance, all in the shelf item's own
+unit) then a per-linked-counter-item table: opening, produced, Made ≈
+(produced ÷ yield), sold, Sold ≈ (sold ÷ yield), closing, totals row,
+and a footer with "issued but not yet produced" (`issued` − Σ
+produced ÷ yield) plus the issued-vs-sold variance badge.
+
+Each `/production-report/` row now also carries `issued` (Σ TRADE_OUT
+with `trade_reason=PRODUCTION` in the window — the "requested from
+store" figure) and `returned` (Σ TRADE_IN PRODUCTION — store returns);
+both still feed the `usage`/`traded_in` ledgers as before. The
+**shelf→counter analytics** the report is built around:
+`variance = issued − sold_equiv` (sold_equiv = Σ sold portions ÷ link
+yield, already on each row) — positive = stock went to production but
+hasn't come back through the till (unsold portions, unrecorded
+production or waste), negative = sold more than issued stock implies.
+Counter rows get a computed `shelf_equiv`/`shelf_name` in the page
+(`decorateCounter`, sold ÷ the counter item's first link yield — mixed
+shelf units, so the column is never totalled).
 Batch rows come from `GET /api/production-batches/[?from=&to=]`
 (`ProductionBatchListView`) — the `ProductionBatchSerializer` fields
 plus a nested `produced` array of the batch's PRODUCED movements
@@ -1053,7 +1092,7 @@ visibilitychange); first poll is the baseline. `useStockFeed()` gives
 `{silent:true}` (no spinner/toast on background refetch); after a local
 submission they also call `feed.refresh()` to re-baseline. Wired into
 Stock, StoreManagement, ItemManagement, ProductionManagement,
-ProductionDetail, ProductionStockIn, ProductionReport, StockReport,
+ProductionDetail, ProductionAnalytics, ProductionReport, StockReport,
 StockTake, and StockMovementReport (bumps `PdfReport`'s `refreshKey`).
 BranchDashboard is excluded — it already polls `/branches/<id>/items/`.
 

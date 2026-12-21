@@ -8,8 +8,10 @@ import {
   FlaskConical,
   Link2,
   PackagePlus,
+  Scale,
   Search,
   ShoppingBasket,
+  Unlink,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import DashboardLayout from "../components/DashboardLayout";
@@ -23,8 +25,12 @@ import { useToast } from "../context/ToastContext";
 import { api, roleBase } from "../lib/api";
 import { productionNav } from "../lib/storeNav";
 
-const fmtNum = (v) =>
-  Number(v).toLocaleString(undefined, { maximumFractionDigits: 4 });
+const fmtNum = (v) => {
+  const n = Number(v);
+  return Number.isFinite(n)
+    ? n.toLocaleString(undefined, { maximumFractionDigits: 4 })
+    : "0";
+};
 
 const fmtDT = (v) =>
   new Date(v).toLocaleString("en-GB", {
@@ -40,7 +46,43 @@ const fieldCls =
 const MAIN_TABS = [
   { key: "GENERAL", label: "General", icon: ClipboardList },
   { key: "SHELF", label: "Shelf items", icon: Boxes },
+  { key: "COUNTER", label: "Counter items", icon: ShoppingBasket },
 ];
+
+// Issued-to-production vs what the period's sales imply was used —
+// positive means stock went to production but hasn't come back through
+// the till yet (unsold portions, unrecorded production or waste).
+const shelfVariance = (r) =>
+  Number(r.issued ?? 0) - Number(r.sold_equiv ?? 0);
+
+const varianceCls = (v) =>
+  Number(v) > 0
+    ? "font-semibold text-amber-600 dark:text-amber-400"
+    : Number(v) < 0
+      ? "font-semibold text-rose-600 dark:text-rose-400"
+      : "text-emerald-600 dark:text-emerald-400";
+
+// Counter item → its (first) production link — drives the "Shelf used"
+// figure: sold portions ÷ yield = the shelf units those sales consumed.
+const linkByCounter = (links) => {
+  const m = {};
+  for (const l of links) {
+    if (m[l.counter_item] == null) m[l.counter_item] = l;
+  }
+  return m;
+};
+
+const decorateCounter = (r, byCounter) => {
+  const l = byCounter[r.id];
+  return {
+    ...r,
+    shelf_equiv:
+      l && Number(l.yield_qty)
+        ? Number(r.sold ?? 0) / Number(l.yield_qty)
+        : null,
+    shelf_name: l?.shelf_item_name ?? null,
+  };
+};
 
 export default function ProductionReport() {
   const { user } = useAuth();
@@ -96,7 +138,7 @@ export default function ProductionReport() {
   );
 
   const query = search.trim().toUpperCase();
-  // Shelf items report — most-used first.
+  // Shelf items report — most-issued first.
   const shelfRows = rows
     .filter((r) => r.section === "SHELF")
     .filter(
@@ -107,9 +149,27 @@ export default function ProductionReport() {
     )
     .sort(
       (a, b) =>
-        Number(b.usage) - Number(a.usage) ||
+        Number(b.issued) - Number(a.issued) ||
         a.name.localeCompare(b.name)
     );
+
+  const byCounter = useMemo(() => linkByCounter(links), [links]);
+
+  // Counter items report — most-sold first.
+  const counterRows = rows
+    .filter((r) => r.section === "COUNTER")
+    .filter(
+      (r) =>
+        !query ||
+        r.name.includes(query) ||
+        (r.category ?? "").includes(query)
+    )
+    .sort(
+      (a, b) =>
+        Number(b.sold) - Number(a.sold) ||
+        a.name.localeCompare(b.name)
+    )
+    .map((r) => decorateCounter(r, byCounter));
 
   const unlinkedBatches = useMemo(
     () => batches.filter((b) => !b.shelf_item),
@@ -126,7 +186,7 @@ export default function ProductionReport() {
           icon={ChartColumn}
           tone="amber"
           title="Production Report"
-          sub="Shelf stock traded to production — open an item for what it was made into and how much of it sold."
+          sub="Shelf → portions → counter: what was issued to production, what it produced and what sold — and the variance."
         />
 
         {loading ? (
@@ -176,7 +236,10 @@ export default function ProductionReport() {
                   placeholder={
                     mainTab === "GENERAL"
                       ? "SEARCH ALL ITEMS"
-                      : "SEARCH SHELF ITEMS"
+                      : `SEARCH ${
+                          MAIN_TABS.find((t) => t.key === mainTab)?.label ??
+                          "ITEMS"
+                        }`
                   }
                   autoComplete="off"
                   className={`${fieldCls} py-2 pl-9 uppercase`}
@@ -193,16 +256,19 @@ export default function ProductionReport() {
               <GeneralReport
                 rows={rows}
                 batches={batches}
+                links={links}
                 query={query}
                 onPick={selectItem}
               />
-            ) : (
+            ) : mainTab === "SHELF" ? (
               <ShelfList
                 rows={shelfRows}
                 batches={batches}
                 unlinked={unlinkedBatches}
                 onPick={selectItem}
               />
+            ) : (
+              <CounterList rows={counterRows} links={links} />
             )}
           </>
         )}
@@ -223,14 +289,14 @@ function ShelfList({ rows, batches, unlinked, onPick }) {
   }, [batches]);
 
   const inProduction = rows.filter((r) => r.linked > 0).length;
-  const suspended = rows.filter((r) => r.is_suspended).length;
+  const withVariance = rows.filter((r) => shelfVariance(r) !== 0).length;
   const sumCol = (key) =>
     rows.reduce((acc, r) => acc + Number(r[key] ?? 0), 0);
   const totals = {
     traded_in: sumCol("traded_in"),
-    usage: sumCol("usage"),
-    portions: sumCol("portions"),
-    variation: sumCol("variation"),
+    issued: sumCol("issued"),
+    sold_equiv: sumCol("sold_equiv"),
+    variance: rows.reduce((acc, r) => acc + shelfVariance(r), 0),
   };
 
   return (
@@ -254,19 +320,24 @@ function ShelfList({ rows, batches, unlinked, onPick }) {
           value={batches.length}
           tone="emerald"
         />
-        <StatCard icon={Ban} label="Suspended" value={suspended} tone="rose" />
+        <StatCard
+          icon={Scale}
+          label="With variance"
+          value={withVariance}
+          tone={withVariance ? "rose" : "emerald"}
+        />
       </div>
 
       <Card className="overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 px-4 py-4 sm:px-5 dark:border-white/5">
           <div>
             <h3 className="font-display font-semibold">
-              Shelf items — traded in & used
+              Shelf items — issued vs sold
             </h3>
             <p className="mt-0.5 text-xs text-slate-400">
-              Usage = shelf units traded out to production · Portions = counter
-              portions sold through the item's links (≈ shelf units in
-              brackets) · tap a row for its production & sales breakdown.
+              Issued = shelf units traded to production · Sold ≈ = linked
+              counter portions sold ÷ yield (shelf units) · Variance =
+              issued − sold ≈ · tap a row for the breakdown.
             </p>
           </div>
           <Badge tone="amber">{rows.length}</Badge>
@@ -316,16 +387,20 @@ function ShelfList({ rows, batches, unlinked, onPick }) {
                     </div>
                     <div className="mt-2.5 grid grid-cols-3 gap-1.5">
                       {[
-                        ["Traded in", r.traded_in],
-                        ["Usage", r.usage, "text-amber-600 dark:text-amber-400"],
                         [
-                          "Portions sold",
-                          r.portions,
+                          "Issued",
+                          r.issued,
+                          "text-amber-600 dark:text-amber-400",
+                        ],
+                        [
+                          "Sold ≈",
+                          r.sold_equiv,
                           "text-emerald-600 dark:text-emerald-400",
-                          Number(r.sold_equiv) > 0
-                            ? `≈ ${fmtNum(r.sold_equiv)} ${r.unit_of_measure}`
+                          Number(r.portions) > 0
+                            ? `${fmtNum(r.portions)} portions`
                             : null,
                         ],
+                        ["Variance", shelfVariance(r), varianceCls(shelfVariance(r))],
                       ].map(([label, v, cls, sub]) => (
                         <div
                           key={label}
@@ -350,26 +425,33 @@ function ShelfList({ rows, batches, unlinked, onPick }) {
               ))}
             </ul>
 
-            {/* Tablet / desktop: table */}
+            {/* Tablet / desktop: table — item column floats on scroll */}
             <div className="scroll-slim hidden overflow-x-auto sm:block">
-              <table className="w-full min-w-[46rem] text-left text-sm">
+              <table className="w-full min-w-[38rem] text-left text-sm">
                 <thead>
                   <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
-                    <th className="px-5 py-3.5 font-semibold">Item</th>
-                    <th className="px-3 py-3.5 font-semibold">Unit</th>
-                    <th className="px-3 py-3.5 text-right font-semibold">
+                    <th className="sticky left-0 z-10 w-40 max-w-40 border-r border-slate-200/60 bg-slate-50 px-4 py-3 font-semibold dark:border-white/5 dark:bg-slate-900">
+                      Item
+                    </th>
+                    <th className="whitespace-nowrap px-2.5 py-3 font-semibold">
+                      Unit
+                    </th>
+                    <th className="whitespace-nowrap px-2.5 py-3 text-right font-semibold">
                       Traded in
                     </th>
-                    <th className="px-3 py-3.5 text-right font-semibold">
-                      Used
+                    <th className="whitespace-nowrap px-2.5 py-3 text-right font-semibold">
+                      Issued
                     </th>
-                    <th className="px-3 py-3.5 text-right font-semibold">
-                      Portions sold
+                    <th className="whitespace-nowrap px-2.5 py-3 text-right font-semibold">
+                      Sold ≈
                     </th>
-                    <th className="px-3 py-3.5 text-right font-semibold">
+                    <th className="whitespace-nowrap px-2.5 py-3 text-right font-semibold">
+                      Variance
+                    </th>
+                    <th className="whitespace-nowrap px-2.5 py-3 text-right font-semibold">
                       Batches
                     </th>
-                    <th className="w-10 px-3 py-3.5" />
+                    <th className="w-8 px-2 py-3" />
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-white/5">
@@ -381,8 +463,8 @@ function ShelfList({ rows, batches, unlinked, onPick }) {
                         r.is_suspended ? "opacity-50" : ""
                       }`}
                     >
-                      <td className="px-5 py-3">
-                        <div className="flex items-center gap-2">
+                      <td className="sticky left-0 z-10 w-40 max-w-40 border-r border-slate-100 bg-white px-4 py-3 dark:border-white/5 dark:bg-slate-900">
+                        <div className="flex items-center gap-1.5">
                           <p className="truncate font-semibold">{r.name}</p>
                           {r.is_suspended && (
                             <Badge tone="rose">SUSPENDED</Badge>
@@ -391,31 +473,38 @@ function ShelfList({ rows, batches, unlinked, onPick }) {
                             <Badge tone="slate">NO LINKS</Badge>
                           )}
                         </div>
-                        <p className="truncate text-xs text-slate-400">
-                          {r.category ?? "UNCATEGORIZED"}
-                        </p>
                       </td>
-                      <td className="px-3 py-3 text-xs text-slate-500 dark:text-slate-400">
+                      <td className="whitespace-nowrap px-2.5 py-3 text-xs text-slate-500 dark:text-slate-400">
                         {r.unit_of_measure}
                       </td>
-                      <td className="px-3 py-3 text-right tabular-nums">
+                      <td className="whitespace-nowrap px-2.5 py-3 text-right tabular-nums">
                         {fmtNum(r.traded_in)}
                       </td>
-                      <td className="px-3 py-3 text-right font-semibold tabular-nums text-amber-600 dark:text-amber-400">
-                        {fmtNum(r.usage)}
+                      <td className="whitespace-nowrap px-2.5 py-3 text-right font-semibold tabular-nums text-amber-600 dark:text-amber-400">
+                        {fmtNum(r.issued)}
                       </td>
-                      <td className="px-3 py-3 text-right tabular-nums text-emerald-600 dark:text-emerald-400">
-                        {fmtNum(r.portions)}
-                        {Number(r.sold_equiv) > 0 && (
+                      <td className="whitespace-nowrap px-2.5 py-3 text-right tabular-nums text-emerald-600 dark:text-emerald-400">
+                        {fmtNum(r.sold_equiv)}
+                        {Number(r.portions) > 0 && (
                           <span className="block text-[10px] font-normal text-slate-400">
-                            ≈ {fmtNum(r.sold_equiv)} {r.unit_of_measure}
+                            {fmtNum(r.portions)} portions
                           </span>
                         )}
                       </td>
-                      <td className="px-3 py-3 text-right tabular-nums">
+                      <td
+                        className={`whitespace-nowrap px-2.5 py-3 text-right tabular-nums ${varianceCls(
+                          shelfVariance(r)
+                        )}`}
+                      >
+                        {fmtNum(shelfVariance(r))}
+                        <span className="block text-[10px] font-normal text-slate-400">
+                          {r.unit_of_measure}
+                        </span>
+                      </td>
+                      <td className="whitespace-nowrap px-2.5 py-3 text-right tabular-nums">
                         {batchCount[r.id] ?? 0}
                       </td>
-                      <td className="px-3 py-3">
+                      <td className="px-2 py-3">
                         <ChevronRight className="h-4 w-4 text-slate-300 dark:text-slate-600" />
                       </td>
                     </tr>
@@ -425,19 +514,26 @@ function ShelfList({ rows, batches, unlinked, onPick }) {
                   <tr className="border-t border-slate-200/80 bg-slate-50/60 text-xs font-semibold dark:border-white/5 dark:bg-white/[0.02]">
                     <td
                       colSpan={2}
-                      className="px-5 py-3 text-slate-500 dark:text-slate-400"
+                      className="sticky left-0 z-10 border-r border-slate-200/60 bg-slate-50 px-4 py-3 text-slate-500 dark:border-white/5 dark:bg-slate-900 dark:text-slate-400"
                     >
                       Totals · {rows.length} item
                       {rows.length === 1 ? "" : "s"}
                     </td>
-                    <td className="px-3 py-3 text-right tabular-nums">
+                    <td className="whitespace-nowrap px-2.5 py-3 text-right tabular-nums">
                       {fmtNum(totals.traded_in)}
                     </td>
-                    <td className="px-3 py-3 text-right tabular-nums text-amber-600 dark:text-amber-400">
-                      {fmtNum(totals.usage)}
+                    <td className="whitespace-nowrap px-2.5 py-3 text-right tabular-nums text-amber-600 dark:text-amber-400">
+                      {fmtNum(totals.issued)}
                     </td>
-                    <td className="px-3 py-3 text-right tabular-nums text-emerald-600 dark:text-emerald-400">
-                      {fmtNum(totals.portions)}
+                    <td className="whitespace-nowrap px-2.5 py-3 text-right tabular-nums text-emerald-600 dark:text-emerald-400">
+                      {fmtNum(totals.sold_equiv)}
+                    </td>
+                    <td
+                      className={`px-3 py-3 text-right tabular-nums ${varianceCls(
+                        totals.variance
+                      )}`}
+                    >
+                      {fmtNum(totals.variance)}
                     </td>
                     <td colSpan={2} />
                   </tr>
@@ -487,76 +583,165 @@ const roseOrSlate = (v) =>
     ? "font-semibold text-rose-600 dark:text-rose-400"
     : "text-slate-500 dark:text-slate-400";
 
-function GeneralReport({ rows, batches, query, onPick }) {
+const SHELF_COLS = [
+  { label: "Unit", value: (r) => r.unit_of_measure, right: false },
+  { label: "Opening", value: (r) => r.opening, sum: true },
+  { label: "Traded in", value: (r) => r.traded_in, sum: true },
+  {
+    label: "Issued",
+    value: (r) => r.issued,
+    cls: () => "text-amber-600 dark:text-amber-400",
+    sum: true,
+  },
+  {
+    label: "Sold ≈",
+    value: (r) => Number(r.sold_equiv ?? 0),
+    cls: () => "text-emerald-600 dark:text-emerald-400",
+    sub: (r) =>
+      Number(r.portions) > 0
+        ? `${fmtNum(r.portions)} portions`
+        : null,
+    sum: true,
+  },
+  {
+    label: "Variance",
+    value: (r) => shelfVariance(r),
+    cls: (r) => varianceCls(shelfVariance(r)),
+    sub: (r) => r.unit_of_measure,
+    sum: true,
+  },
+  {
+    label: "Variation",
+    value: (r) => r.variation,
+    cls: (r) => roseOrSlate(r.variation),
+    sum: true,
+  },
+  { label: "Closing", value: (r) => r.closing, cls: () => "font-semibold", sum: true },
+];
+
+const COUNTER_COLS = [
+  { label: "Unit", value: (r) => r.unit_of_measure, right: false },
+  { label: "Opening", value: (r) => r.opening, sum: true },
+  { label: "Traded in", value: (r) => r.traded_in, sum: true },
+  {
+    label: "Produced",
+    value: (r) => r.produced,
+    cls: () => "text-emerald-600 dark:text-emerald-400",
+    sum: true,
+  },
+  {
+    label: "Usage",
+    value: (r) => r.usage,
+    cls: () => "text-amber-600 dark:text-amber-400",
+    sum: true,
+  },
+  { label: "Sold", value: (r) => r.sold, sum: true },
+  {
+    label: "Shelf used",
+    value: (r) => r.shelf_equiv,
+    sub: (r) => r.shelf_name || null,
+    cls: () => "text-indigo-600 dark:text-indigo-400",
+    mobile: true,
+  },
+  {
+    label: "Variation",
+    value: (r) => r.variation,
+    cls: (r) => roseOrSlate(r.variation),
+    sum: true,
+  },
+  { label: "Closing", value: (r) => r.closing, cls: () => "font-semibold", sum: true },
+];
+
+const COUNTER_CAPTION =
+  "Total = opening + traded in + produced · Shelf used = sold ÷ yield (the shelf units those sales consumed) · Live balance = total − usage − sales · Variation = live balance vs actual closing stock.";
+
+/* ------------------------ Level 1: counter items ------------------------ */
+
+function CounterList({ rows, links }) {
+  const linkedIds = useMemo(
+    () => new Set(links.map((l) => l.counter_item)),
+    [links]
+  );
+  const linked = rows.filter((r) => linkedIds.has(r.id)).length;
+  const suspended = rows.filter((r) => r.is_suspended).length;
+  const produced = rows.reduce((acc, r) => acc + Number(r.produced ?? 0), 0);
+  const unlinked = rows.filter((r) => !linkedIds.has(r.id));
+
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <StatCard
+          icon={ShoppingBasket}
+          label="Counter Items"
+          value={rows.length}
+          tone="emerald"
+        />
+        <StatCard
+          icon={Link2}
+          label="Linked to Shelf"
+          value={linked}
+          tone="indigo"
+        />
+        <StatCard
+          icon={FlaskConical}
+          label="Produced"
+          value={fmtNum(produced)}
+          tone="amber"
+        />
+        <StatCard icon={Ban} label="Suspended" value={suspended} tone="rose" />
+      </div>
+
+      <ItemTable
+        title="Counter items"
+        caption={COUNTER_CAPTION}
+        rows={rows}
+        cols={COUNTER_COLS}
+      />
+
+      {unlinked.length > 0 && (
+        <Card className="overflow-hidden">
+          <div className="flex items-center gap-2 border-b border-slate-200/80 px-4 py-4 sm:px-5 dark:border-white/5">
+            <Unlink className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+            <h3 className="font-display font-semibold">
+              Counter items with no shelf source
+            </h3>
+            <Badge tone="amber">{unlinked.length}</Badge>
+          </div>
+          <ul className="divide-y divide-slate-100 dark:divide-white/5">
+            {unlinked.map((r) => (
+              <li key={r.id} className="px-4 py-3 sm:px-5">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <p className="text-sm font-semibold">{r.name}</p>
+                  <p className="text-xs text-slate-400">
+                    {r.category ?? "UNCATEGORIZED"} · {r.unit_of_measure}
+                  </p>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      )}
+    </div>
+  );
+}
+
+function GeneralReport({ rows, batches, links, query, onPick }) {
   const match = (r) =>
     !query ||
     r.name.includes(query) ||
     (r.category ?? "").includes(query);
+  const byCounter = linkByCounter(links);
   const shelf = rows
     .filter((r) => r.section === "SHELF" && match(r))
     .sort(
-      (a, b) => Number(b.usage) - Number(a.usage) || a.name.localeCompare(b.name)
+      (a, b) => Number(b.issued) - Number(a.issued) || a.name.localeCompare(b.name)
     );
   const counter = rows
     .filter((r) => r.section === "COUNTER" && match(r))
     .sort(
       (a, b) => Number(b.sold) - Number(a.sold) || a.name.localeCompare(b.name)
-    );
-
-  const shelfCols = [
-    { label: "Unit", value: (r) => r.unit_of_measure, right: false },
-    { label: "Opening", value: (r) => r.opening, sum: true },
-    { label: "Traded in", value: (r) => r.traded_in, sum: true },
-    {
-      label: "Usage",
-      value: (r) => r.usage,
-      cls: () => "text-amber-600 dark:text-amber-400",
-      sum: true,
-    },
-    {
-      label: "Portions sold",
-      value: (r) => r.portions,
-      cls: () => "text-emerald-600 dark:text-emerald-400",
-      sub: (r) =>
-        Number(r.sold_equiv) > 0
-          ? `≈ ${fmtNum(r.sold_equiv)} ${r.unit_of_measure}`
-          : null,
-      sum: true,
-    },
-    {
-      label: "Variation",
-      value: (r) => r.variation,
-      cls: (r) => roseOrSlate(r.variation),
-      sum: true,
-    },
-    { label: "Closing", value: (r) => r.closing, cls: () => "font-semibold", sum: true },
-  ];
-
-  const counterCols = [
-    { label: "Unit", value: (r) => r.unit_of_measure, right: false },
-    { label: "Opening", value: (r) => r.opening, sum: true },
-    { label: "Traded in", value: (r) => r.traded_in, sum: true },
-    {
-      label: "Produced",
-      value: (r) => r.produced,
-      cls: () => "text-emerald-600 dark:text-emerald-400",
-      sum: true,
-    },
-    {
-      label: "Usage",
-      value: (r) => r.usage,
-      cls: () => "text-amber-600 dark:text-amber-400",
-      sum: true,
-    },
-    { label: "Sold", value: (r) => r.sold, sum: true },
-    {
-      label: "Variation",
-      value: (r) => r.variation,
-      cls: (r) => roseOrSlate(r.variation),
-      sum: true,
-    },
-    { label: "Closing", value: (r) => r.closing, cls: () => "font-semibold", sum: true },
-  ];
+    )
+    .map((r) => decorateCounter(r, byCounter));
 
   const inProduction = shelf.filter((r) => r.linked > 0).length;
 
@@ -591,16 +776,16 @@ function GeneralReport({ rows, batches, query, onPick }) {
 
       <ItemTable
         title="Shelf items"
-        caption="Traded in vs used in production · Portions sold = counter portions sold through the item's links (≈ shelf units) · Variation = live balance vs actual closing stock. Tap a row for its breakdown."
+        caption="Issued = shelf units traded to production · Sold ≈ = linked counter portions sold ÷ yield (shelf units) · Variance = issued − sold ≈ · Variation = live balance vs actual closing stock. Tap a row for its breakdown."
         rows={shelf}
-        cols={shelfCols}
+        cols={SHELF_COLS}
         onPick={onPick}
       />
       <ItemTable
         title="Counter items"
-        caption="Total = opening + traded in + produced · Live balance = total − usage − sales · Variation = live balance vs actual closing stock."
+        caption={COUNTER_CAPTION}
         rows={counter}
-        cols={counterCols}
+        cols={COUNTER_COLS}
       />
     </div>
   );
@@ -662,7 +847,7 @@ function ItemTable({ title, caption, rows, cols, onPick }) {
                   </div>
                   <div className="mt-2.5 grid grid-cols-3 gap-1.5">
                     {cols
-                      .filter((c) => c.sum)
+                      .filter((c) => c.sum || c.mobile)
                       .map((c) => (
                         <div
                           key={c.label}
@@ -676,7 +861,10 @@ function ItemTable({ title, caption, rows, cols, onPick }) {
                               c.cls ? c.cls(r) : ""
                             }`}
                           >
-                            {c.value(r) === null ? "—" : fmtNum(c.value(r))}
+                            {c.value(r) === null ||
+                            !Number.isFinite(Number(c.value(r)))
+                              ? "—"
+                              : fmtNum(c.value(r))}
                           </p>
                           {c.sub?.(r) && (
                             <p className="text-[9px] text-slate-400">
@@ -691,16 +879,19 @@ function ItemTable({ title, caption, rows, cols, onPick }) {
             ))}
           </ul>
 
-          {/* Tablet / desktop: table */}
+          {/* Tablet / desktop: table — the item column stays put when the
+              table scrolls sideways */}
           <div className="scroll-slim hidden overflow-x-auto sm:block">
-            <table className="w-full min-w-[56rem] text-left text-sm">
+            <table className="w-full min-w-[42rem] text-left text-sm">
               <thead>
                 <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
-                  <th className="px-5 py-3.5 font-semibold">Item</th>
+                  <th className="sticky left-0 z-10 w-40 max-w-40 border-r border-slate-200/60 bg-slate-50 px-4 py-3 font-semibold dark:border-white/5 dark:bg-slate-900">
+                    Item
+                  </th>
                   {cols.map((c) => (
                     <th
                       key={c.label}
-                      className={`px-3 py-3.5 font-semibold ${
+                      className={`whitespace-nowrap px-2.5 py-3 font-semibold ${
                         c.right === false ? "" : "text-right"
                       }`}
                     >
@@ -720,28 +911,26 @@ function ItemTable({ title, caption, rows, cols, onPick }) {
                         : "hover:bg-slate-50/70 dark:hover:bg-white/[0.03]"
                     } ${r.is_suspended ? "opacity-50" : ""}`}
                   >
-                    <td className="px-5 py-3">
-                      <div className="flex items-center gap-2">
+                    <td className="sticky left-0 z-10 w-40 max-w-40 border-r border-slate-100 bg-white px-4 py-3 dark:border-white/5 dark:bg-slate-900">
+                      <div className="flex items-center gap-1.5">
                         <p className="truncate font-semibold">{r.name}</p>
                         {r.is_suspended && <Badge tone="rose">SUSPENDED</Badge>}
                         {!r.track_stock && (
                           <Badge tone="slate">TRACKING OFF</Badge>
                         )}
                       </div>
-                      <p className="truncate text-xs text-slate-400">
-                        {r.category ?? "UNCATEGORIZED"}
-                      </p>
                     </td>
                     {cols.map((c) => (
                       <td
                         key={c.label}
-                        className={`px-3 py-3 tabular-nums ${
+                        className={`whitespace-nowrap px-2.5 py-3 tabular-nums ${
                           c.right === false
                             ? "text-xs text-slate-500 dark:text-slate-400"
                             : `text-right ${c.cls ? c.cls(r) : ""}`
                         }`}
                       >
-                        {c.value(r) === null ? (
+                        {c.value(r) === null ||
+                        !Number.isFinite(Number(c.value(r))) ? (
                           <span className="text-slate-300 dark:text-slate-600">
                             —
                           </span>
@@ -762,13 +951,13 @@ function ItemTable({ title, caption, rows, cols, onPick }) {
               </tbody>
               <tfoot>
                 <tr className="border-t border-slate-200/80 bg-slate-50/60 text-xs font-semibold dark:border-white/5 dark:bg-white/[0.02]">
-                  <td className="px-5 py-3 text-slate-500 dark:text-slate-400">
+                  <td className="sticky left-0 z-10 w-40 max-w-40 border-r border-slate-200/60 bg-slate-50 px-4 py-3 text-slate-500 dark:border-white/5 dark:bg-slate-900 dark:text-slate-400">
                     Totals · {rows.length} item{rows.length === 1 ? "" : "s"}
                   </td>
                   {cols.map((c) => (
                     <td
                       key={c.label}
-                      className={`px-3 py-3 ${
+                      className={`whitespace-nowrap px-2.5 py-3 ${
                         c.right === false ? "" : "text-right tabular-nums"
                       }`}
                     >
@@ -790,24 +979,33 @@ function ItemTable({ title, caption, rows, cols, onPick }) {
 function ItemDetail({ item, links, rowById, onBack }) {
   const itemLinks = links.filter((l) => l.shelf_item === item.id);
 
-  // Shelf-unit equivalent each linked counter item consumed in the
-  // window = its produced portions ÷ yield.
-  const usedByItem = useMemo(() => {
+  // Shelf units each linked counter item accounts for — twice: portions
+  // PRODUCED ÷ yield (what runs declared) and portions SOLD ÷ yield
+  // (what the till confirms).
+  const equivByItem = useMemo(() => {
     const m = {};
     for (const l of itemLinks) {
-      m[l.counter_item] =
-        Number(rowById[l.counter_item]?.produced ?? 0) /
-        Number(l.yield_qty);
+      const r = rowById[l.counter_item];
+      const y = Number(l.yield_qty) || 1;
+      m[l.counter_item] = {
+        made: Number(r?.produced ?? 0) / y,
+        sold: Number(r?.sold ?? 0) / y,
+      };
     }
     return m;
   }, [itemLinks, rowById]);
-  const usedEquiv = Object.values(usedByItem).reduce((s, v) => s + v, 0);
+  const sumEquiv = (key) =>
+    Object.values(equivByItem).reduce((s, v) => s + v[key], 0);
+  const madeEquiv = sumEquiv("made");
+  const soldEquiv = sumEquiv("sold");
 
   const unit = item.unit_of_measure;
-  // Shelf units traded out in the window vs what production accounted
-  // for — the gap is stock issued but not yet made into portions.
-  const issued = Number(item.usage ?? 0);
-  const leftUnproduced = Math.max(0, issued - usedEquiv);
+  const issued = Number(item.issued ?? item.usage ?? 0);
+  const returned = Number(item.returned ?? 0);
+  // Issued but not yet converted into declared portions — still sitting
+  // in production (or lost) once the produced share is accounted for.
+  const leftUnproduced = Math.max(0, issued - madeEquiv);
+  const variance = issued - soldEquiv;
 
   return (
     <div className="space-y-5">
@@ -824,15 +1022,52 @@ function ItemDetail({ item, links, rowById, onBack }) {
         {item.is_suspended && <Badge tone="rose">SUSPENDED</Badge>}
       </div>
 
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <StatCard
+          icon={Boxes}
+          label="Issued"
+          value={`${fmtNum(issued)} ${unit}`}
+          sub={
+            returned > 0
+              ? `${fmtNum(returned)} ${unit} returned to store`
+              : "traded to production"
+          }
+          tone="amber"
+        />
+        <StatCard
+          icon={PackagePlus}
+          label="Produced ≈"
+          value={`${fmtNum(madeEquiv)} ${unit}`}
+          sub="portions made ÷ yield"
+          tone="emerald"
+        />
+        <StatCard
+          icon={ShoppingBasket}
+          label="Sold ≈"
+          value={`${fmtNum(soldEquiv)} ${unit}`}
+          sub="portions sold ÷ yield"
+          tone="indigo"
+        />
+        <StatCard
+          icon={Scale}
+          label="Variance"
+          value={`${fmtNum(variance)} ${unit}`}
+          sub="issued − sold ≈"
+          tone={
+            variance > 0 ? "amber" : variance < 0 ? "rose" : "emerald"
+          }
+        />
+      </div>
+
       <Card className="overflow-hidden">
           <div className="border-b border-slate-200/80 px-4 py-4 sm:px-5 dark:border-white/5">
             <h3 className="font-display font-semibold">
               Counter items — produced vs sold
             </h3>
             <p className="mt-0.5 text-xs text-slate-400">
-              Used = {unit} of {item.name} traded to make it (produced ÷
-              yield) · the rest is the counter item's stock movement for the
-              period: available = opening + traded in + produced.
+              Made ≈ = produced portions ÷ yield · Sold ≈ = sold portions ÷
+              yield — the {unit} of {item.name} each counter item accounts
+              for.
             </p>
           </div>
           {itemLinks.length === 0 ? (
@@ -841,26 +1076,28 @@ function ItemDetail({ item, links, rowById, onBack }) {
             </p>
           ) : (
             <div className="scroll-slim overflow-x-auto">
-              <table className="w-full min-w-[44rem] text-left text-sm">
+              <table className="w-full min-w-[36rem] text-left text-sm">
                 <thead>
                   <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
-                    <th className="px-5 py-3.5 font-semibold">Item</th>
-                    <th className="px-3 py-3.5 text-right font-semibold">
-                      Used ({unit})
+                    <th className="sticky left-0 z-10 w-40 max-w-40 border-r border-slate-200/60 bg-slate-50 px-4 py-3 font-semibold dark:border-white/5 dark:bg-slate-900">
+                      Item
                     </th>
-                    <th className="px-3 py-3.5 text-right font-semibold">
+                    <th className="whitespace-nowrap px-2.5 py-3 text-right font-semibold">
                       Opening
                     </th>
-                    <th className="px-3 py-3.5 text-right font-semibold">
+                    <th className="whitespace-nowrap px-2.5 py-3 text-right font-semibold">
                       Produced
                     </th>
-                    <th className="px-3 py-3.5 text-right font-semibold">
-                      Available
+                    <th className="whitespace-nowrap px-2.5 py-3 text-right font-semibold">
+                      Made ≈ ({unit})
                     </th>
-                    <th className="px-3 py-3.5 text-right font-semibold">
+                    <th className="whitespace-nowrap px-2.5 py-3 text-right font-semibold">
                       Sold
                     </th>
-                    <th className="px-5 py-3.5 text-right font-semibold">
+                    <th className="whitespace-nowrap px-2.5 py-3 text-right font-semibold">
+                      Sold ≈ ({unit})
+                    </th>
+                    <th className="whitespace-nowrap px-4 py-3 text-right font-semibold">
                       Closing
                     </th>
                   </tr>
@@ -868,52 +1105,51 @@ function ItemDetail({ item, links, rowById, onBack }) {
                 <tbody className="divide-y divide-slate-100 dark:divide-white/5">
                   {itemLinks.map((l) => {
                     const r = rowById[l.counter_item];
-                    const used = usedByItem[l.counter_item] ?? 0;
+                    const eq = equivByItem[l.counter_item] ?? {
+                      made: 0,
+                      sold: 0,
+                    };
                     return (
                       <tr
                         key={l.id}
                         className="transition-colors hover:bg-slate-50/70 dark:hover:bg-white/[0.03]"
                       >
-                        <td className="px-5 py-3">
+                        <td className="sticky left-0 z-10 w-40 max-w-40 border-r border-slate-100 bg-white px-4 py-3 dark:border-white/5 dark:bg-slate-900">
                           <p className="truncate font-semibold">
                             {l.counter_item_name}
                           </p>
-                          <p className="truncate text-xs text-slate-400">
-                            {l.counter_unit} · yield{" "}
-                            {fmtNum(l.yield_qty)}/{unit}
-                          </p>
                         </td>
-                        <td className="px-3 py-3 text-right font-semibold tabular-nums text-amber-600 dark:text-amber-400">
-                          {fmtNum(used)}
-                          <span className="block text-[10px] font-normal text-slate-400">
-                            {item.name} ({unit})
-                          </span>
-                        </td>
-                        <td className="px-3 py-3 text-right tabular-nums">
+                        <td className="whitespace-nowrap px-2.5 py-3 text-right tabular-nums">
                           {fmtNum(r?.opening ?? 0)}{" "}
                           <span className="text-[10px] font-normal text-slate-400">
                             {l.counter_unit}
                           </span>
                         </td>
-                        <td className="px-3 py-3 text-right tabular-nums text-emerald-600 dark:text-emerald-400">
+                        <td className="whitespace-nowrap px-2.5 py-3 text-right tabular-nums text-emerald-600 dark:text-emerald-400">
                           {fmtNum(r?.produced ?? 0)}{" "}
                           <span className="text-[10px] font-normal text-slate-400">
                             {l.counter_unit}
                           </span>
                         </td>
-                        <td className="px-3 py-3 text-right font-semibold tabular-nums">
-                          {fmtNum(r?.total ?? 0)}{" "}
-                          <span className="text-[10px] font-normal text-slate-400">
-                            {l.counter_unit}
+                        <td className="whitespace-nowrap px-2.5 py-3 text-right font-semibold tabular-nums text-amber-600 dark:text-amber-400">
+                          {fmtNum(eq.made)}
+                          <span className="block text-[10px] font-normal text-slate-400">
+                            {item.name}
                           </span>
                         </td>
-                        <td className="px-3 py-3 text-right tabular-nums">
+                        <td className="whitespace-nowrap px-2.5 py-3 text-right tabular-nums">
                           {fmtNum(r?.sold ?? 0)}{" "}
                           <span className="text-[10px] font-normal text-slate-400">
                             {l.counter_unit}
                           </span>
                         </td>
-                        <td className="px-5 py-3 text-right font-semibold tabular-nums">
+                        <td className="whitespace-nowrap px-2.5 py-3 text-right font-semibold tabular-nums text-indigo-600 dark:text-indigo-400">
+                          {fmtNum(eq.sold)}
+                          <span className="block text-[10px] font-normal text-slate-400">
+                            {item.name}
+                          </span>
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3 text-right font-semibold tabular-nums">
                           {fmtNum(r?.closing ?? 0)}{" "}
                           <span className="text-[10px] font-normal text-slate-400">
                             {l.counter_unit}
@@ -925,14 +1161,11 @@ function ItemDetail({ item, links, rowById, onBack }) {
                 </tbody>
                 <tfoot>
                   <tr className="border-t border-slate-200/80 bg-slate-50/60 text-xs font-semibold dark:border-white/5 dark:bg-white/[0.02]">
-                    <td className="px-5 py-3 text-slate-500 dark:text-slate-400">
+                    <td className="sticky left-0 z-10 border-r border-slate-200/60 bg-slate-50 px-4 py-3 text-slate-500 dark:border-white/5 dark:bg-slate-900 dark:text-slate-400">
                       Totals · {itemLinks.length} item
                       {itemLinks.length === 1 ? "" : "s"}
                     </td>
-                    <td className="px-3 py-3 text-right tabular-nums text-amber-600 dark:text-amber-400">
-                      {fmtNum(usedEquiv)}
-                    </td>
-                    <td className="px-3 py-3 text-right tabular-nums">
+                    <td className="whitespace-nowrap px-2.5 py-3 text-right tabular-nums">
                       {fmtNum(
                         itemLinks.reduce(
                           (s, l) =>
@@ -941,7 +1174,7 @@ function ItemDetail({ item, links, rowById, onBack }) {
                         )
                       )}
                     </td>
-                    <td className="px-3 py-3 text-right tabular-nums text-emerald-600 dark:text-emerald-400">
+                    <td className="whitespace-nowrap px-2.5 py-3 text-right tabular-nums text-emerald-600 dark:text-emerald-400">
                       {fmtNum(
                         itemLinks.reduce(
                           (s, l) =>
@@ -951,16 +1184,10 @@ function ItemDetail({ item, links, rowById, onBack }) {
                         )
                       )}
                     </td>
-                    <td className="px-3 py-3 text-right tabular-nums">
-                      {fmtNum(
-                        itemLinks.reduce(
-                          (s, l) =>
-                            s + Number(rowById[l.counter_item]?.total ?? 0),
-                          0
-                        )
-                      )}
+                    <td className="whitespace-nowrap px-2.5 py-3 text-right tabular-nums text-amber-600 dark:text-amber-400">
+                      {fmtNum(madeEquiv)}
                     </td>
-                    <td className="px-3 py-3 text-right tabular-nums">
+                    <td className="whitespace-nowrap px-2.5 py-3 text-right tabular-nums">
                       {fmtNum(
                         itemLinks.reduce(
                           (s, l) =>
@@ -969,7 +1196,10 @@ function ItemDetail({ item, links, rowById, onBack }) {
                         )
                       )}
                     </td>
-                    <td className="px-5 py-3 text-right tabular-nums">
+                    <td className="whitespace-nowrap px-2.5 py-3 text-right tabular-nums text-indigo-600 dark:text-indigo-400">
+                      {fmtNum(soldEquiv)}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums">
                       {fmtNum(
                         itemLinks.reduce(
                           (s, l) =>
@@ -983,13 +1213,22 @@ function ItemDetail({ item, links, rowById, onBack }) {
               </table>
             </div>
           )}
-          <div className="flex items-center justify-between gap-2 border-t border-slate-200/80 bg-slate-50/60 px-4 py-3 sm:px-5 dark:border-white/5 dark:bg-white/[0.02]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/80 bg-slate-50/60 px-4 py-3 sm:px-5 dark:border-white/5 dark:bg-white/[0.02]">
             <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-              {item.name} left (without production)
+              {item.name} issued but not yet produced
             </p>
-            <Badge tone={leftUnproduced > 0 ? "amber" : "emerald"}>
-              {fmtNum(leftUnproduced)} {unit}
-            </Badge>
+            <div className="flex items-center gap-2">
+              <Badge tone={leftUnproduced > 0 ? "amber" : "emerald"}>
+                {fmtNum(leftUnproduced)} {unit}
+              </Badge>
+              <Badge
+                tone={
+                  variance > 0 ? "amber" : variance < 0 ? "rose" : "emerald"
+                }
+              >
+                {fmtNum(variance)} {unit} variance
+              </Badge>
+            </div>
           </div>
         </Card>
     </div>

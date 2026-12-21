@@ -2109,9 +2109,13 @@ class ReceiptKindChangeView(APIView):
 
 
 class TillSessionListCreateView(APIView):
-    """List till sessions or open a till with a starting float."""
+    """List till sessions or open a till with a starting float.
 
-    permission_classes = [SectionAccess("accounts")]
+    Production-section roles may LIST sessions (the product stock-in
+    page filters its figures per till session) — opening a till stays
+    accounts-only."""
+
+    permission_classes = [SectionAccess("accounts", read=("production",))]
 
     def get(self, request):
         qs = TillSession.objects.select_related(

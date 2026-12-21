@@ -1,28 +1,35 @@
 import datetime
 
+from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 
 def date_range(request):
-    """Parse ?from=YYYY-MM-DD&to=YYYY-MM-DD into (start, end) dates.
+    """Parse ?from=&to= into (start, end) bounds.
 
-    Either bound may be None (open-ended); when both are given and
-    reversed they are swapped. Raises a 400 on malformed input.
+    Each bound is a YYYY-MM-DD date or a full ISO datetime — a datetime
+    filters to the exact instant (e.g. a till session's open→close
+    window), a date keeps whole-day semantics. Either bound may be None
+    (open-ended); when both are given and reversed they are swapped.
+    Raises a 400 on malformed input.
     """
     params = request.query_params
-    try:
-        start = (
-            datetime.date.fromisoformat(params["from"])
-            if params.get("from")
-            else None
-        )
-        end = (
-            datetime.date.fromisoformat(params["to"])
-            if params.get("to")
-            else None
-        )
-    except ValueError:
-        raise ValidationError({"detail": "Invalid date. Use YYYY-MM-DD."})
+
+    def parse(raw):
+        if not raw:
+            return None
+        try:
+            if "T" in raw or " " in raw:
+                dt = datetime.datetime.fromisoformat(raw)
+                return timezone.make_aware(dt) if dt.tzinfo is None else dt
+            return datetime.date.fromisoformat(raw)
+        except ValueError:
+            raise ValidationError(
+                {"detail": "Invalid date. Use YYYY-MM-DD."}
+            )
+
+    start = parse(params.get("from"))
+    end = parse(params.get("to"))
     if start and end and start > end:
         start, end = end, start
     return start, end
@@ -36,12 +43,29 @@ def filter_date_range(qs, start, end, field="created_at"):
     DATE() cast so the database can never use an index on `field`,
     forcing a full scan on every date-ranged report and list. Datetime
     bounds keep the same local-day semantics while staying
-    index-friendly.
+    index-friendly; a bound that is already a datetime (see
+    `date_range`) is applied as-is, for sub-day precision.
     """
     if start:
-        qs = qs.filter(**{f"{field}__gte": day_start(start)})
+        qs = qs.filter(
+            **{
+                f"{field}__gte": (
+                    start
+                    if isinstance(start, datetime.datetime)
+                    else day_start(start)
+                )
+            }
+        )
     if end:
-        qs = qs.filter(**{f"{field}__lte": day_end(end)})
+        qs = qs.filter(
+            **{
+                f"{field}__lte": (
+                    end
+                    if isinstance(end, datetime.datetime)
+                    else day_end(end)
+                )
+            }
+        )
     return qs
 
 

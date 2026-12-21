@@ -1038,6 +1038,20 @@ class ProductionReportView(APIView):
                     traded_out=Sum(
                         "qty", filter=Q(kind=StockMovement.Kind.TRADE_OUT)
                     ),
+                    prod_out=Sum(
+                        "qty",
+                        filter=Q(
+                            kind=StockMovement.Kind.TRADE_OUT,
+                            trade_reason=StockMovement.TradeReason.PRODUCTION,
+                        ),
+                    ),
+                    prod_in=Sum(
+                        "qty",
+                        filter=Q(
+                            kind=StockMovement.Kind.TRADE_IN,
+                            trade_reason=StockMovement.TradeReason.PRODUCTION,
+                        ),
+                    ),
                     transferred=Sum(
                         "qty", filter=Q(kind=StockMovement.Kind.TRANSFER)
                     ),
@@ -1192,6 +1206,8 @@ class ProductionReportView(APIView):
                     "produced": produced,
                     "total": total,
                     "usage": usage,
+                    "issued": t.get("prod_out") or zero,
+                    "returned": t.get("prod_in") or zero,
                     "sold": sold_qty,
                     "portions": portions.get(item.id, zero),
                     "sold_equiv": sold_equiv.get(item.id, zero),

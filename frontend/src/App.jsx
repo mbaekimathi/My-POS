@@ -67,7 +67,7 @@ const ProductionManagement = lazy(() => import("./pages/ProductionManagement"));
 const ProductionReport = lazy(() => import("./pages/ProductionReport"));
 const ProductionRequests = lazy(() => import("./pages/ProductionRequests"));
 const ProductionReturns = lazy(() => import("./pages/ProductionReturns"));
-const ProductionStockIn = lazy(() => import("./pages/ProductionStockIn"));
+const ProductionAnalytics = lazy(() => import("./pages/ProductionAnalytics"));
 const ProductionSettings = lazy(() => import("./pages/ProductionSettings"));
 const Profile = lazy(() => import("./pages/Profile"));
 const Requisitions = lazy(() => import("./pages/Requisitions"));
@@ -345,8 +345,12 @@ export default function App() {
           element={<Requisitions production />}
         />
         <Route
+          path="production-management/analytics"
+          element={<ProductionAnalytics />}
+        />
+        <Route
           path="production-management/product-stock-in"
-          element={<ProductionStockIn />}
+          element={<Navigate to="../analytics" replace />}
         />
         <Route
           path="production-management/settings"
