@@ -1271,13 +1271,23 @@ Every save writes a `TillSessionEdit` (migration `0018`) — session FK
 frontend's opener check),
 `GET|POST /api/till/drawings/`,
 `GET /api/till/sessions/<id>/` — session detail: its money-flow `rows`
-(`_session_flow()` helper — opening_float / sales / pending_collected
-[payments on receipts issued under ANOTHER open till] / credits /
-prepayments / returns / expenses / banking / expected), `info`
-(no-money issued values: sales_all [SALE+CREDIT+GIFT], credits_sold,
-pending_receipts [outstanding, all-time], credits_balance [all-time],
-pending_win / credits_owed_win [THIS window's unpaid splits — the paper
-rows' still-to-collect cells], gifts), plus a chronological
+(`_session_flow()` helper — opening_float / sales [payments on this
+till's + floating receipts] / pending_collected [payments on receipts
+issued under ANOTHER open till — the "Earlier receipts" row] / credits /
+prepayments / returns / expenses / banking, plus the derived bottom
+lines `collected` [= the four money-in rows], `revenue` [= collected −
+returns − expenses — banking is a transfer, not a cost] and `expected`
+[= float + revenue − banking]), `info` (no-money issued values —
+the paper side reads Confirmed + Pending + Credits + Gifts = Total
+sold: confirmed_win / pending_win_total [window SALE receipts split
+fully-paid vs still-owed], credits_sold, gifts, sales_all
+[SALE+CREDIT+GIFT]; plus pending_receipts / credits_balance
+[outstanding, all-time — the collection rows' amber cells],
+pending_win / credits_owed_win [THIS window's unpaid slices — the
+paper rows' amber cells], and `paid_by_mode` per-channel paid maps:
+sold [all-time], sold_win / confirmed_win / pending_win_paid /
+credits_win [window sets], pending / credits_owed [all-time owed
+sets]), plus a chronological
 `transactions` list (type/ref/detail/mode/signed amount), plus
 `opening_variance` vs the previous same-branch close.
 `lists.collected_credits` / `lists.collected_pending` rows carry the
@@ -1436,9 +1446,10 @@ shared with `TillSessionDetailView`) in the **same format the page
 prints**: session title + status/edited badges + meta line, the Daily
 target block (progress bar + employee performance), the money-flow
 matrix (one column per channel + still-to-collect/gifts/total — the
-expected side first: sold-on-paper totals incl. gifts in `sales_all` +
-check + should-end-up, then the actual money movement: float,
-money-in/out groups, expected-in-till and counted/difference rows),
+paper side first: Confirmed / Pending / Credit receipts / Gifts =
+Total sold + the sold=collected+owed check, then the actual money
+movement: float, money-in rows → Total collected, returns/expenses →
+Revenue, banking, expected-in-till and counted/difference rows),
 then the itemized light-header tables with
 the page's exact columns (pending/credit receipts incl. Money +
 Collections cells and per-till footers, gifts, cancelled, banking,
@@ -1450,7 +1461,7 @@ print their "No … in this window." note like the page. Earlier versions
 rasterized the page DOM into a screenshot-style PDF — don't bring that
 back. The shared
 view pieces (SectionCard/ListSection/TillSessionTitle/TillSessionBody,
-fmt helpers, MONEY_IN/OUT, INFO_ROWS) live in
+fmt helpers, MONEY_IN/OUT, PAPER_ROWS/PAPER_TOTAL) live in
 `components/TillSession.jsx`. Editing: an "Edit till" header button opens
 `TillEditModal` — shown to `opened_by` while the till is open (floats /
 note / variance reason) and to everyone once closed (adds counted-amount

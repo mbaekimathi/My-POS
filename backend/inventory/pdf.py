@@ -2485,30 +2485,38 @@ def build_daily_report_pdf(report, branch_name=None):
 # per payment channel + still-to-collect/gifts/total) rather than the
 # compact list format the daily report uses.
 _TILL_MONEY_IN = [
-    ("sales", "Sales collected"),
-    ("credits", "Credit payments collected"),
-    ("pending_collected", "Other tills' receipts collected"),
-    ("prepayments", "Prepayments collected"),
+    ("sales", "This till's receipts"),
+    ("pending_collected", "Earlier receipts"),
+    ("credits", "Credit payments"),
+    ("prepayments", "Prepayments"),
 ]
+# Revenue costs only — banking is a cash transfer out of the drawer
+# (still company money), so it renders between Revenue and Expected.
 _TILL_MONEY_OUT = [
     ("returns", "Returns paid"),
     ("expenses", "Expenses paid"),
-    ("banking", "Banking (Owner drawing)"),
 ]
-# [info key, label, paid_by_mode key] — the paid part of each receipt set
-# piles into its channel column; the total stays on the metric.
+# Paper side — this window's issued receipts split by status:
+# Confirmed + Pending + Credits + Gifts = Total sold.
+# [info key, label, paid_by_mode key, strong] — the paid part of each
+# receipt set piles into its channel column; the total stays on the
+# metric.
 _TILL_INFO_ROWS = [
-    ("sales_all", "Total sold (incl. credit + gifts)", "sold_win"),
-    ("credits_sold", "Sold on credit", "credits_win"),
-    ("gifts", "Given as gifts", None),
+    ("confirmed_win", "Confirmed receipts", "confirmed_win", False),
+    ("pending_win_total", "Pending receipts", "pending_win_paid", False),
+    ("credits_sold", "Credit receipts", "credits_win", False),
+    ("gifts", "Gifts", None, False),
+    ("sales_all", "Total sold", "sold_win", True),
 ]
 # info key -> (unpaid-sales info key, on-credit info key, show gifts) —
 # the still-owed and gift slices of each paper row fill the amber/violet
 # columns so every row adds up to its total.
 _TILL_INFO_OWED = {
-    "sales_all": ("pending_win", "credits_owed_win", True),
+    "confirmed_win": (None, None, False),
+    "pending_win_total": ("pending_win", None, False),
     "credits_sold": (None, "credits_owed_win", False),
     "gifts": (None, None, True),
+    "sales_all": ("pending_win", "credits_owed_win", True),
 }
 
 VIOLET = colors.HexColor("#7c3aed")
@@ -2523,6 +2531,7 @@ _TILL_OUT_BG = colors.HexColor("#fff8f8")
 _TILL_INFO_BG = colors.HexColor("#f9fafc")
 _TILL_COUNT_BG = colors.HexColor("#f4fafd")
 _TILL_DUE_BG = colors.HexColor("#fffdf4")
+_TILL_REV_BG = colors.HexColor("#effdf4")
 _BADGE_SLATE_BG = colors.HexColor("#e2e8f0")
 _BADGE_SLATE_FG = colors.HexColor("#475569")
 _BADGE_EMERALD_BG = colors.HexColor("#d1fae5")
@@ -2996,6 +3005,29 @@ def build_till_session_pdf(
         credits_owed = _num(info.get("credits_balance"))
         paid_by_mode = info.get("paid_by_mode") or {}
 
+        def sum_row(key, label, kind="sum"):
+            matrix.append(
+                [Paragraph(f"<b>{_esc(label)}</b>", _TT_CELL)]
+                + [
+                    (
+                        ncp(
+                            f"<b>{_fmt_num(_num(rows.get(key, {}).get(m)))}"
+                            "</b>"
+                        )
+                        if _num(rows.get(key, {}).get(m))
+                        else _dash(_TT_NUM)
+                    )
+                    for m in modes
+                ]
+                + [_dash(_TT_NUM), _dash(_TT_NUM), _dash(_TT_NUM)]
+                + [
+                    ncp(
+                        f"<b>{_fmt_num(row_total(key))}</b>", _TT_CELL_R
+                    )
+                ]
+            )
+            kinds.append(kind)
+
         def expected_cell(m):
             v = _num(rows.get("expected", {}).get(m))
             return (
@@ -3004,12 +3036,17 @@ def build_till_session_pdf(
                 else _dash(_TT_NUM)
             )
 
-        # Expected side first — the paper totals the till is expected
-        # to account for (gifts included in the total sold), then the
+        # Expected side first — this window's issued receipts split
+        # Confirmed + Pending + Credits + Gifts = Total sold, then the
         # actual money movement below.
-        group("Sold on paper — no money taken")
-        for key, label, paid_key in _TILL_INFO_ROWS:
-            cells = [Paragraph(_esc(label), _TT_CELL)]
+        group("Expected — receipts issued this window")
+        for key, label, paid_key, strong in _TILL_INFO_ROWS:
+            cells = [
+                Paragraph(
+                    f"<b>{_esc(label)}</b>" if strong else _esc(label),
+                    _TT_CELL,
+                )
+            ]
             for m in modes:
                 v = (
                     _num(paid_by_mode.get(paid_key, {}).get(m))
@@ -3052,13 +3089,13 @@ def build_till_session_pdf(
                     else _dash(_TT_NUM)
                 ),
                 ncp(
-                    f'<font color="{_h(SLATE_LIGHT)}"><b>'
-                    f"{_fmt_num(info.get(key))}</b></font>",
+                    f'<font color="{_h(INK if strong else SLATE_LIGHT)}">'
+                    f"<b>{_fmt_num(info.get(key))}</b></font>",
                     _TT_CELL_R,
                 ),
             ]
             matrix.append(cells)
-            kinds.append("info")
+            kinds.append("info_total" if strong else "info")
 
         issued = _num(
             info.get("sold_to_date")
@@ -3088,28 +3125,6 @@ def build_till_session_pdf(
             ]
         )
         kinds.append("info")
-        matrix.append(
-            [Paragraph("<b>Should end up in till</b>", _TT_CELL)]
-            + [expected_cell(m) for m in modes]
-            + [
-                ncp(
-                    f'<font color="{_h(AMBER)}"><b>'
-                    f"{_fmt_num(pending_owed)}</b></font>"
-                ),
-                ncp(
-                    f'<font color="{_h(AMBER)}"><b>'
-                    f"{_fmt_num(credits_owed)}</b></font>"
-                ),
-                _dash(_TT_NUM),
-            ]
-            + [
-                ncp(
-                    f"<b>{_fmt_num(row_total('expected') + pending_owed + credits_owed)}</b>",
-                    _TT_CELL_R,
-                )
-            ]
-        )
-        kinds.append("due")
 
         # Actual money movement through the till.
         matrix.append(
@@ -3123,9 +3138,12 @@ def build_till_session_pdf(
         group("Money in")
         for key, label in _TILL_MONEY_IN:
             flow_row(key, label, 1)
+        sum_row("collected", "Total collected")
         group("Money out")
         for key, label in _TILL_MONEY_OUT:
             flow_row(key, label, -1)
+        sum_row("revenue", "Revenue", "revenue")
+        flow_row("banking", "Banking / owner drawing", -1)
         matrix.append(
             [Paragraph("<b>Expected in till</b>", _TT_CELL)]
             + [expected_cell(m) for m in modes]
@@ -3268,8 +3286,11 @@ def build_till_session_pdf(
             "in": _TILL_IN_BG,
             "out": _TILL_OUT_BG,
             "expect": _TILL_HEAD_BG,
+            "sum": _TILL_HEAD_BG,
+            "revenue": _TILL_REV_BG,
             "due": _TILL_DUE_BG,
             "info": _TILL_INFO_BG,
+            "info_total": _TILL_INFO_BG,
             "counted": _TILL_COUNT_BG,
             "diff": _TILL_INFO_BG,
         }
@@ -3288,6 +3309,10 @@ def build_till_session_pdf(
             style.append(
                 ("LINEBELOW", (0, r), (-1, r), 0.35, _TILL_ROW_LINE)
             )
+            if kind in ("sum", "revenue", "info_total"):
+                style.append(
+                    ("LINEABOVE", (0, r), (-1, r), 0.35, _TILL_HEAD_LINE)
+                )
             if kind == "expect":
                 style.append(
                     ("LINEABOVE", (0, r), (-1, r), 0.9, _TILL_HEAD_LINE)
@@ -3298,15 +3323,16 @@ def build_till_session_pdf(
         story.append(
             Paragraph(
                 _esc(
-                    "The expected side sits on top — total sold covers "
-                    "every issued receipt: sales, credits and gifts. "
-                    "Expected in till = float + money in − money out. The "
-                    "amber columns show money still to collect — the "
-                    "unpaid part of each paper row, and on the till "
-                    "totals everything owed from all days (unpaid sales "
-                    "pile onto Sales collected, credit balances onto "
-                    "Credit payments collected). Gifts is what was given "
-                    "away this till."
+                    "The paper side sits on top — Confirmed + Pending + "
+                    "Credits + Gifts = Total sold for every receipt "
+                    "issued this window. Money in adds up to Total "
+                    "collected; Revenue = collected − returns − "
+                    "expenses (banking isn't a cost — it's money moved "
+                    "to the bank, still yours). Expected in till = "
+                    "float + revenue − banked. The amber columns show "
+                    "money still to collect — each paper row's unpaid "
+                    "slice, and on the collection rows everything owed "
+                    "from all days."
                 ),
                 FOOT,
             )

@@ -2267,6 +2267,39 @@ def _session_flow(session, end=None, start=None, rows_only=False):
         if m in modes:
             rows["opening_float"][m] += Decimal(str(amount))
 
+    def _flow_totals():
+        """The three bottom lines every renderer (page / print / PDF)
+        shows: `collected` = all money in (receipt collections +
+        prepayments), `revenue` = collected − returns − expenses (the
+        window's earnings — banking stays company money, the float was
+        already there), `expected` = float + revenue − banking (what
+        the drawer should physically hold)."""
+        collected = {
+            m: (
+                rows["sales"][m]
+                + rows["pending_collected"][m]
+                + rows["credits"][m]
+                + rows["prepayments"][m]
+            )
+            for m in modes
+        }
+        revenue = {
+            m: collected[m] - rows["returns"][m] - rows["expenses"][m]
+            for m in modes
+        }
+        expected = {
+            m: rows["opening_float"][m]
+            + revenue[m]
+            - rows["banking"][m]
+            for m in modes
+        }
+        return {
+            **rows,
+            "collected": collected,
+            "revenue": revenue,
+            "expected": expected,
+        }
+
     transactions = []
     lists = {
         "pending": [],
@@ -2527,18 +2560,7 @@ def _session_flow(session, end=None, start=None, rows_only=False):
         )
 
     if rows_only:
-        expected = {
-            m: rows["opening_float"][m]
-            + rows["sales"][m]
-            + rows["pending_collected"][m]
-            + rows["credits"][m]
-            + rows["prepayments"][m]
-            - rows["returns"][m]
-            - rows["expenses"][m]
-            - rows["banking"][m]
-            for m in modes
-        }
-        return {**rows, "expected": expected}, None, None, start, None
+        return _flow_totals(), None, None, start, None
 
     # Receipts issued inside the coverage window — values, not money.
     sale_window = Sale.objects.filter(
@@ -2567,6 +2589,12 @@ def _session_flow(session, end=None, start=None, rows_only=False):
         "0"
     )
     credits_owed_win = Decimal("0")
+    # Window SALE receipts split by payment status — feeds the paper
+    # side's Confirmed / Pending rows (value in each bucket) and the
+    # per-channel paid maps below.
+    confirmed_win = Decimal("0")
+    pending_win_total = Decimal("0")
+    confirmed_ids, pending_ids = [], []
 
     def receipt_row(s):
         return {
@@ -2615,6 +2643,12 @@ def _session_flow(session, end=None, start=None, rows_only=False):
         balance = s.total - s.paid_to
         if s.kind == Sale.Kind.SALE:
             sales_value += s.total
+            if s.total > 0 and s.paid_to >= s.total:
+                confirmed_win += s.total
+                confirmed_ids.append(s.pk)
+            else:
+                pending_win_total += s.total
+                pending_ids.append(s.pk)
             if balance > 0:
                 pending_win += balance
                 lists["pending"].append(receipt_row(s))
@@ -2926,6 +2960,12 @@ def _session_flow(session, end=None, start=None, rows_only=False):
                 )
             )
         ),
+        "confirmed_win": paid_map(
+            pay_cum.filter(sale_id__in=confirmed_ids)
+        ),
+        "pending_win_paid": paid_map(
+            pay_cum.filter(sale_id__in=pending_ids)
+        ),
         "credits_win": paid_map(
             pay_cum.filter(
                 sale__in=sale_window.filter(kind=Sale.Kind.CREDIT)
@@ -2944,6 +2984,10 @@ def _session_flow(session, end=None, start=None, rows_only=False):
         "credits_sold": credits_sold,
         "credits_balance": owed.get(Sale.Kind.CREDIT, Decimal("0")),
         "pending_receipts": owed.get(Sale.Kind.SALE, Decimal("0")),
+        # Window SALE receipts split by status — Confirmed / Pending
+        # paper rows. `confirmed_win` + `pending_win_total` = sales_value.
+        "confirmed_win": confirmed_win,
+        "pending_win_total": pending_win_total,
         # Outstanding parts of THIS window's issued receipts — the
         # unpaid side of the paper rows so each matrix row adds up
         # (paid-by-mode + unpaid + gifts = total sold).
@@ -2954,18 +2998,7 @@ def _session_flow(session, end=None, start=None, rows_only=False):
     }
 
     transactions.sort(key=lambda t: t["created_at"])
-    expected = {
-        m: rows["opening_float"][m]
-        + rows["sales"][m]
-        + rows["pending_collected"][m]
-        + rows["credits"][m]
-        + rows["prepayments"][m]
-        - rows["returns"][m]
-        - rows["expenses"][m]
-        - rows["banking"][m]
-        for m in modes
-    }
-    return {**rows, "expected": expected}, transactions, info, start, lists
+    return _flow_totals(), transactions, info, start, lists
 
 
 class TillSessionLastView(APIView):
@@ -3282,7 +3315,14 @@ def _till_session_payload(request, pk):
     # Paid-by-mode maps the matrix renders per channel — a payment under
     # a channel with no row money (e.g. a since-disabled mode on a
     # carried receipt) must still get a column or it renders nowhere.
-    for pm_key in ("sold_win", "credits_win", "pending", "credits_owed"):
+    for pm_key in (
+        "sold_win",
+        "confirmed_win",
+        "pending_win_paid",
+        "credits_win",
+        "pending",
+        "credits_owed",
+    ):
         pm = (info or {}).get("paid_by_mode", {}).get(pm_key) or {}
         used.update(m for m, v in pm.items() if v)
     modes = [m for m in SalePayment.Mode.values if m in enabled | used]
