@@ -1,14 +1,9 @@
-import {
-  ArrowRight,
-  Boxes,
-  FlaskConical,
-  ShoppingBasket,
-} from "lucide-react";
+import { ArrowRight, Boxes, ShoppingBasket } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import DashboardLayout from "../components/DashboardLayout";
 import PageHero from "../components/PageHero";
-import { Badge, Button, Card, ErrorState, Spinner } from "../components/ui";
+import { Badge, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useStockFeed } from "../context/StockFeedContext";
 import { useToast } from "../context/ToastContext";
@@ -27,13 +22,14 @@ const MOVE_META = {
 
 const moveMeta = (m) => MOVE_META[m.kind] ?? MOVE_META.TRADE_OUT;
 
-function firstErr(d) {
-  if (!d) return null;
-  if (typeof d === "string") return d;
-  if (Array.isArray(d)) return firstErr(d[0]);
-  if (typeof d === "object") return firstErr(Object.values(d)[0]);
-  return String(d);
-}
+const moveDetail = (m) =>
+  m.kind === "PRODUCED"
+    ? m.batch?.shelf_item_name
+      ? `${m.reason ?? "PRODUCED"} · from ${m.batch.shelf_item_name}`
+      : m.reason
+    : m.kind === "TRADE_IN"
+      ? m.reason
+      : (m.trade_party_name ?? "—");
 
 export default function ProductionDetail({ section = "SHELF" }) {
   const { user } = useAuth();
@@ -51,18 +47,16 @@ export default function ProductionDetail({ section = "SHELF" }) {
   const [soldMap, setSoldMap] = useState({});
   const [soldTodayMap, setSoldTodayMap] = useState({});
   const [prodMap, setProdMap] = useState({});
+  const [batches, setBatches] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
-
-  const [submitting, setSubmitting] = useState(false);
-  const [formError, setFormError] = useState(null);
 
   const load = useCallback(
     async ({ silent = false } = {}) => {
       if (!silent) setLoading(true);
       const today = iso(new Date());
       try {
-        const [itemData, linkData, sales, salesToday, report, produced, traded, returned] =
+        const [itemData, linkData, sales, salesToday, report, produced, traded, returned, batchData] =
           await Promise.all([
             api("/items/"),
             api("/production-links/"),
@@ -76,6 +70,7 @@ export default function ProductionDetail({ section = "SHELF" }) {
             api(
               `/stock-movements/?kind=TRADE_IN&trade_reason=PRODUCTION&item=${id}`
             ),
+            isShelf ? Promise.resolve([]) : api("/production-batches/"),
           ]);
         setItems(itemData);
         setLinks(linkData);
@@ -91,6 +86,7 @@ export default function ProductionDetail({ section = "SHELF" }) {
             (a, b) => new Date(b.created_at) - new Date(a.created_at)
           )
         );
+        setBatches(batchData);
         setLoadError(null);
       } catch (err) {
         setLoadError(err.message);
@@ -99,7 +95,7 @@ export default function ProductionDetail({ section = "SHELF" }) {
         setLoading(false);
       }
     },
-    [id, toast]
+    [id, isShelf, toast]
   );
 
   useEffect(() => {
@@ -131,83 +127,94 @@ export default function ProductionDetail({ section = "SHELF" }) {
   const soldToday = isShelf ? 0 : soldTodayMap[id] ?? 0;
   const stockedIn = Number(prodMap[id]?.produced ?? 0);
   const inStock = Number(item?.stock_qty ?? 0);
-  // Counter items: portions needed to cover today's sales, spread evenly
-  // across the linked shelf items — each row's "use" is share / yield
-  // (no manual input), so a run produces exactly `needed` portions.
-  const needed = isShelf ? 0 : Math.max(0, soldToday - inStock);
-  const neededShare = itemLinks.length ? needed / itemLinks.length : 0;
 
-  // Breakdown rows — one per link, viewed from this item's side.
-  const rows = useMemo(
-    () =>
-      itemLinks.map((l) => {
-        const otherId = isShelf ? l.counter_item : l.shelf_item;
+  // Shelf usage per shelf item that produced this counter item — every
+  // batch whose PRODUCED lines include it, so shelf items with no
+  // current ProductionLink still show up as "used to prepare it".
+  const usedBy = useMemo(() => {
+    if (isShelf) return {};
+    const map = {};
+    for (const b of batches) {
+      if (!b.shelf_item) continue;
+      const producedQty = (b.produced ?? [])
+        .filter((p) => p.item === id)
+        .reduce((s, p) => s + Number(p.qty), 0);
+      if (!producedQty) continue;
+      const e = (map[b.shelf_item] ??= {
+        produced: 0,
+        used: 0,
+        runs: 0,
+        name: b.shelf_item_name,
+        unit: b.shelf_unit,
+      });
+      e.produced += producedQty;
+      e.used += Number(b.qty_used) || 0;
+      e.runs += 1;
+    }
+    return map;
+  }, [batches, id, isShelf]);
+
+  // Breakdown rows — shelf view: one per linked counter item; counter
+  // view: one per shelf item that produced it (linked + recorded).
+  const rows = useMemo(() => {
+    if (isShelf) {
+      return itemLinks.map((l) => {
+        const otherId = l.counter_item;
         const other = itemsById[otherId];
-        const sold = isShelf ? soldMap[l.counter_item] ?? 0 : soldQty;
+        const sold = soldMap[l.counter_item] ?? 0;
         const yieldQty = Number(l.yield_qty) || 0;
         return {
           link: l,
           other,
           otherId,
           sold,
-          // linked counter item's stock / produced totals (shelf view)
+          // linked counter item's stock / produced totals
           otherStock: Number(other?.stock_qty ?? 0),
           otherProduced: Number(prodMap[l.counter_item]?.produced ?? 0),
           // shelf units implied by the sold portions via this link
           usage: yieldQty ? sold / yieldQty : 0,
-          qty: isShelf ? 0 : yieldQty ? neededShare / yieldQty : 0,
         };
-      }),
-    [itemLinks, itemsById, isShelf, soldMap, soldQty, neededShare, prodMap]
-  );
+      });
+    }
+    const linkedIds = new Set(itemLinks.map((l) => l.shelf_item));
+    const mk = (sid, link) => {
+      const use = usedBy[sid];
+      const other = itemsById[sid];
+      return {
+        link,
+        other,
+        otherId: sid,
+        name: other?.name ?? link?.shelf_item_name ?? use?.name,
+        unit: link?.shelf_unit ?? use?.unit ?? other?.unit_of_measure,
+        stockQty: Number(other?.stock_qty ?? 0),
+        producedQty: use?.produced ?? 0,
+        usedQty: use?.used ?? 0,
+        runs: use?.runs ?? 0,
+      };
+    };
+    return [
+      ...itemLinks.map((l) => mk(l.shelf_item, l)),
+      ...Object.keys(usedBy)
+        .map(Number)
+        .filter((sid) => !linkedIds.has(sid))
+        .map((sid) => mk(sid, null)),
+    ];
+  }, [itemLinks, itemsById, isShelf, soldMap, prodMap, usedBy]);
 
-  const totalUsage = rows.reduce((s, r) => s + r.usage, 0);
-  const totalProduced = rows.reduce(
-    (s, r) => s + r.qty * Number(r.link.yield_qty),
-    0
-  );
+  const totalUsage = rows.reduce((s, r) => s + (r.usage ?? 0), 0);
   // Shelf view is read-only — the issued stock traded in from the store
   // against what production generated (Σ stocked-in ÷ link yield).
   const issuedQty = Number(prodMap[id]?.issued ?? 0);
-  const generatedQty = rows.reduce(
-    (s, r) =>
-      s +
-      (Number(r.link.yield_qty)
-        ? r.otherProduced / Number(r.link.yield_qty)
-        : 0),
-    0
-  );
-  const overStock =
-    !isShelf &&
-    rows.some(
-      (r) => r.other?.track_stock && r.qty > Number(r.other?.stock_qty ?? 0)
-    );
-  const canSubmit = rows.some((r) => r.qty > 0) && !overStock;
-
-  const submit = async () => {
-    setFormError(null);
-    const lines = rows
-      .filter((r) => r.qty > 0)
-      .map((r) => ({
-        shelf_item: isShelf ? id : r.link.shelf_item,
-        qty: r.qty,
-      }));
-    if (lines.length === 0) {
-      setFormError("Nothing to produce — no portions are needed.");
-      return;
-    }
-    setSubmitting(true);
-    try {
-      await api("/production-runs/", { method: "POST", body: { lines } });
-      toast.success("Production recorded — counter stock updated.");
-      await load();
-      feed?.refresh();
-    } catch (err) {
-      setFormError(firstErr(err.data) ?? err.message);
-    } finally {
-      setSubmitting(false);
-    }
-  };
+  const generatedQty = isShelf
+    ? rows.reduce(
+        (s, r) =>
+          s +
+          (Number(r.link.yield_qty)
+            ? r.otherProduced / Number(r.link.yield_qty)
+            : 0),
+        0
+      )
+    : rows.reduce((s, r) => s + r.producedQty, 0);
 
   const title = item?.name ?? "Production Detail";
 
@@ -254,168 +261,228 @@ export default function ProductionDetail({ section = "SHELF" }) {
           </Card>
         ) : (
           <>
-            {/* Breakdown of linked items */}
+            {/* Shelf items that produced this item / items it produces */}
             <Card className="overflow-hidden">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 px-4 py-4 sm:px-5 dark:border-white/5">
-                <div>
-                  <h3 className="font-display font-semibold">
-                    {isShelf
-                      ? `1 ${item.unit_of_measure} produces`
-                      : "Produced from"}
-                  </h3>
-                  {!isShelf && (
-                    <p className="mt-0.5 text-xs text-slate-400">
-                      {fmtNum(soldToday)} sold today − {fmtNum(inStock)} in
-                      stock →{" "}
-                      {needed > 0
-                        ? `${fmtNum(needed)} ${item.unit_of_measure} to produce`
-                        : "nothing to produce"}
-                    </p>
-                  )}
-                </div>
-                <div className="flex items-center gap-2">
-                  <Badge tone="amber">{rows.length}</Badge>
-                </div>
+                <h3 className="font-display font-semibold">
+                  {isShelf
+                    ? `1 ${item.unit_of_measure} produces`
+                    : "Produced from"}
+                </h3>
+                <Badge tone="amber">{rows.length}</Badge>
               </div>
 
               {rows.length === 0 ? (
                 <p className="px-6 py-12 text-center text-sm text-slate-400">
-                  No linked {isShelf ? "counter" : "shelf"} items. Set up links
-                  in Production Settings.
+                  {isShelf
+                    ? "No linked counter items. Set up links in Production Settings."
+                    : `No shelf items have produced ${item.name} yet.`}
                 </p>
               ) : (
-                <ul className="divide-y divide-slate-100 dark:divide-white/5">
-                  {rows.map(
-                    ({
-                      link,
-                      other,
-                      otherId,
-                      sold,
-                      otherStock,
-                      otherProduced,
-                      usage,
-                      qty,
-                    }) => {
-                    const over =
-                      !isShelf &&
-                      other?.track_stock &&
-                      qty > Number(other?.stock_qty ?? 0);
-                    const produced = isShelf
-                      ? otherProduced
-                      : qty * Number(link.yield_qty);
-                    return (
-                      <li
-                        key={link.id}
-                        className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3.5 sm:px-5"
-                      >
-                        <Link
-                          to={`${base}/production-management/${
-                            isShelf ? "counter" : "shelf"
-                          }/${otherId}`}
-                          className="group min-w-0 flex-1"
+                <div className="overflow-x-auto scroll-slim">
+                  <table className="w-full min-w-[34rem] text-left text-sm">
+                    <thead>
+                      <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
+                        <th className="px-5 py-3 font-semibold">
+                          {isShelf ? "Counter item" : "Shelf item"}
+                        </th>
+                        <th className="px-4 py-3 text-right font-semibold">
+                          {isShelf ? `Per ${item.unit_of_measure}` : "Yield"}
+                        </th>
+                        {isShelf ? (
+                          <>
+                            <th className="px-4 py-3 text-right font-semibold">
+                              In stock
+                            </th>
+                            <th className="px-4 py-3 text-right font-semibold">
+                              Sold
+                            </th>
+                            <th className="px-5 py-3 text-right font-semibold">
+                              {item.unit_of_measure} used
+                            </th>
+                          </>
+                        ) : (
+                          <>
+                            <th className="px-4 py-3 text-right font-semibold">
+                              Available
+                            </th>
+                            <th className="px-4 py-3 text-right font-semibold">
+                              Used
+                            </th>
+                            <th className="px-5 py-3 text-right font-semibold">
+                              Produced
+                            </th>
+                          </>
+                        )}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+                      {rows.map((r) => (
+                        <tr
+                          key={r.link?.id ?? `s-${r.otherId}`}
+                          className="transition-colors hover:bg-slate-50/70 dark:hover:bg-white/[0.03]"
                         >
-                          <p className="truncate text-sm font-semibold group-hover:text-amber-600 dark:group-hover:text-amber-400">
-                            {other?.name ??
-                              (isShelf
-                                ? link.counter_item_name
-                                : link.shelf_item_name)}
-                          </p>
-                          <p className="truncate text-xs text-slate-400">
-                            {isShelf ? (
+                          <td className="px-5 py-3.5">
+                            <Link
+                              to={`${base}/production-management/${
+                                isShelf ? "counter" : "shelf"
+                              }/${r.otherId}`}
+                              className="block truncate text-sm font-semibold transition-colors hover:text-amber-600 dark:hover:text-amber-400"
+                            >
+                              {isShelf
+                                ? (r.other?.name ?? r.link.counter_item_name)
+                                : r.name}
+                            </Link>
+                            {!isShelf && !r.link && (
+                              <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                                not linked
+                              </p>
+                            )}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3.5 text-right">
+                            {r.link ? (
                               <>
-                                {fmtNum(link.yield_qty)} {link.counter_unit} per{" "}
-                                {link.shelf_unit} · {fmtNum(otherStock)} in
-                                stock · {fmtNum(otherProduced)} stocked in ·{" "}
-                                {fmtNum(sold)} sold → {fmtNum(usage)}{" "}
-                                {link.shelf_unit} used
+                                <span className="font-display font-bold tabular-nums text-amber-600 dark:text-amber-400">
+                                  {fmtNum(r.link.yield_qty)}
+                                </span>{" "}
+                                <span className="text-[10px] font-semibold uppercase text-slate-400">
+                                  {isShelf
+                                    ? r.link.counter_unit
+                                    : `${r.link.counter_unit}/${r.link.shelf_unit}`}
+                                </span>
                               </>
                             ) : (
-                              <>
-                                {fmtNum(link.yield_qty)} {link.counter_unit}/
-                                {link.shelf_unit} ·{" "}
-                                {`${fmtNum(other?.stock_qty ?? 0)} ${link.shelf_unit} available`}
-                                {soldQty > 0 &&
-                                  ` · sold used ${fmtNum(usage)} ${link.shelf_unit}`}
-                              </>
+                              <span className="text-slate-300 dark:text-slate-600">
+                                —
+                              </span>
                             )}
-                          </p>
-                        </Link>
-
-                        {!isShelf && (
-                          <div
-                            className="flex items-center gap-2 text-xs text-slate-400"
-                            title={`${fmtNum(neededShare)} ${item.unit_of_measure} needed ÷ ${fmtNum(link.yield_qty)} ${link.counter_unit}/${link.shelf_unit}`}
-                          >
-                            <span className="font-semibold uppercase tracking-wide">
-                              Use
-                            </span>
-                            <span
-                              className={`rounded-lg bg-slate-100 px-2.5 py-1 font-display text-sm font-bold tabular-nums dark:bg-white/10 ${
-                                over
-                                  ? "text-rose-500"
-                                  : "text-slate-700 dark:text-slate-200"
-                              }`}
-                            >
-                              {fmtNum(qty)}
-                            </span>
-                            <span className="truncate font-semibold text-slate-500 dark:text-slate-300">
-                              {link.shelf_unit}
-                            </span>
-                          </div>
+                          </td>
+                          {isShelf ? (
+                            <>
+                              <td className="whitespace-nowrap px-4 py-3.5 text-right">
+                                <span
+                                  className={`font-display font-bold tabular-nums ${
+                                    r.otherStock <= 0
+                                      ? "text-rose-600 dark:text-rose-400"
+                                      : "text-sky-600 dark:text-sky-400"
+                                  }`}
+                                >
+                                  {fmtNum(r.otherStock)}
+                                </span>{" "}
+                                <span className="text-[10px] font-semibold uppercase text-slate-400">
+                                  {r.link.counter_unit}
+                                </span>
+                              </td>
+                              <td className="whitespace-nowrap px-4 py-3.5 text-right">
+                                <span className="font-display font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
+                                  {fmtNum(r.sold)}
+                                </span>{" "}
+                                <span className="text-[10px] font-semibold uppercase text-slate-400">
+                                  {r.link.counter_unit}
+                                </span>
+                              </td>
+                              <td className="whitespace-nowrap px-5 py-3.5 text-right">
+                                <span className="font-display font-bold tabular-nums text-amber-600 dark:text-amber-400">
+                                  {fmtNum(r.usage)}
+                                </span>{" "}
+                                <span className="text-[10px] font-semibold uppercase text-slate-400">
+                                  {r.link.shelf_unit}
+                                </span>
+                              </td>
+                            </>
+                          ) : (
+                            <>
+                              <td className="whitespace-nowrap px-4 py-3.5 text-right">
+                                <span
+                                  className={`font-display font-bold tabular-nums ${
+                                    r.stockQty <= 0
+                                      ? "text-rose-600 dark:text-rose-400"
+                                      : "text-sky-600 dark:text-sky-400"
+                                  }`}
+                                >
+                                  {fmtNum(r.stockQty)}
+                                </span>{" "}
+                                <span className="text-[10px] font-semibold uppercase text-slate-400">
+                                  {r.unit}
+                                </span>
+                              </td>
+                              <td className="whitespace-nowrap px-4 py-3.5 text-right">
+                                <span
+                                  className="font-display font-bold tabular-nums text-amber-600 dark:text-amber-400"
+                                  title={`${r.runs} production run${
+                                    r.runs === 1 ? "" : "s"
+                                  }`}
+                                >
+                                  {fmtNum(r.usedQty)}
+                                </span>{" "}
+                                <span className="text-[10px] font-semibold uppercase text-slate-400">
+                                  {r.unit}
+                                </span>
+                              </td>
+                              <td className="whitespace-nowrap px-5 py-3.5 text-right">
+                                <span
+                                  className={`font-display text-sm font-bold tabular-nums ${
+                                    r.producedQty > 0
+                                      ? "text-emerald-600 dark:text-emerald-400"
+                                      : "text-slate-400"
+                                  }`}
+                                >
+                                  +{fmtNum(r.producedQty)}{" "}
+                                  {item.unit_of_measure}
+                                  <ArrowRight className="ml-1 inline h-3.5 w-3.5" />
+                                </span>
+                              </td>
+                            </>
+                          )}
+                        </tr>
+                      ))}
+                    </tbody>
+                    <tfoot>
+                      <tr className="border-t-2 border-slate-200 bg-slate-100/70 dark:border-white/10 dark:bg-white/[0.05]">
+                        <td className="px-5 py-3 font-display text-sm font-bold">
+                          TOTALS
+                        </td>
+                        <td className="px-4 py-3" />
+                        {isShelf ? (
+                          <>
+                            <td className="whitespace-nowrap px-4 py-3 text-right font-display font-bold tabular-nums">
+                              {fmtNum(
+                                rows.reduce((s, r) => s + r.otherStock, 0)
+                              )}
+                            </td>
+                            <td className="whitespace-nowrap px-4 py-3 text-right font-display font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
+                              {fmtNum(rows.reduce((s, r) => s + r.sold, 0))}
+                            </td>
+                            <td className="whitespace-nowrap px-5 py-3 text-right font-display font-bold tabular-nums text-amber-600 dark:text-amber-400">
+                              {fmtNum(totalUsage)} {item.unit_of_measure}
+                            </td>
+                          </>
+                        ) : (
+                          <>
+                            <td className="px-4 py-3" />
+                            <td className="whitespace-nowrap px-4 py-3 text-right font-display font-bold tabular-nums text-amber-600 dark:text-amber-400">
+                              {fmtNum(
+                                rows.reduce((s, r) => s + r.usedQty, 0)
+                              )}
+                            </td>
+                            <td className="whitespace-nowrap px-5 py-3 text-right font-display font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
+                              +{fmtNum(generatedQty)} {item.unit_of_measure}
+                            </td>
+                          </>
                         )}
-
-                        <span
-                          className={`w-full text-left font-display text-sm font-bold tabular-nums sm:w-32 sm:text-right ${
-                            produced > 0
-                              ? "text-emerald-600 dark:text-emerald-400"
-                              : "text-slate-400"
-                          }`}
-                        >
-                          +{fmtNum(produced)} {link.counter_unit}
-                          <ArrowRight className="ml-1 inline h-3.5 w-3.5" />
-                        </span>
-                      </li>
-                    );
-                  })}
-                </ul>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
               )}
 
               {rows.length > 0 && (
-                <div className="flex flex-wrap items-center gap-3 border-t border-slate-200/80 bg-slate-50/60 px-4 py-4 sm:px-5 dark:border-white/5 dark:bg-white/[0.02]">
-                  <div className="min-w-0 flex-1">
-                    {isShelf ? (
-                      <p className="text-xs text-slate-400">
-                        {fmtNum(issuedQty)} {item.unit_of_measure} traded in
-                        from the store · {fmtNum(generatedQty)}{" "}
-                        {item.unit_of_measure} generated
-                      </p>
-                    ) : overStock ? (
-                      <p className="text-xs font-medium text-rose-500">
-                        Not enough shelf stock for the required quantities.
-                      </p>
-                    ) : formError ? (
-                      <p className="text-xs font-medium text-rose-500">
-                        {formError}
-                      </p>
-                    ) : (
-                      <p className="text-xs text-slate-400">
-                        {needed > 0
-                          ? `${fmtNum(soldToday)} sold today − ${fmtNum(inStock)} in stock — deducts the shelf items and produces +${fmtNum(totalProduced)} ${item.unit_of_measure} of ${item.name}.`
-                          : `Counter stock already covers today's sales — nothing to produce.`}
-                      </p>
-                    )}
-                  </div>
-                  {!isShelf && (
-                    <Button
-                      size="sm"
-                      onClick={submit}
-                      loading={submitting}
-                      disabled={!canSubmit}
-                      className="bg-gradient-to-r from-amber-500 to-orange-600 shadow-amber-600/30 hover:from-amber-400 hover:to-orange-500 hover:shadow-amber-600/40"
-                    >
-                      <FlaskConical className="h-4 w-4" /> Run Production
-                    </Button>
-                  )}
+                <div className="border-t border-slate-200/80 bg-slate-50/60 px-4 py-4 sm:px-5 dark:border-white/5 dark:bg-white/[0.02]">
+                  <p className="text-xs text-slate-400">
+                    {isShelf
+                      ? `${fmtNum(issuedQty)} ${item.unit_of_measure} traded in from the store · ${fmtNum(generatedQty)} ${item.unit_of_measure} generated`
+                      : `${fmtNum(stockedIn)} ${item.unit_of_measure} generated · ${fmtNum(soldQty)} ${item.unit_of_measure} sold`}
+                  </p>
                 </div>
               )}
             </Card>
@@ -445,9 +512,7 @@ export default function ProductionDetail({ section = "SHELF" }) {
                               {moveMeta(m).label}
                             </Badge>
                             <p className="truncate text-xs text-slate-400">
-                              {m.kind === "PRODUCED" || m.kind === "TRADE_IN"
-                                ? m.reason
-                                : (m.trade_party_name ?? "—")}
+                              {moveDetail(m)}
                             </p>
                           </div>
                           <p className="mt-0.5 truncate text-[11px] text-slate-400">
@@ -509,9 +574,7 @@ export default function ProductionDetail({ section = "SHELF" }) {
                             </span>
                           </td>
                           <td className="px-4 py-3.5 text-xs text-slate-500 dark:text-slate-400">
-                            {m.kind === "PRODUCED" || m.kind === "TRADE_IN"
-                              ? m.reason
-                              : (m.trade_party_name ?? "—")}
+                            {moveDetail(m)}
                           </td>
                           <td className="px-5 py-3.5 text-slate-500 dark:text-slate-400">
                             {m.created_by_name ?? "—"}

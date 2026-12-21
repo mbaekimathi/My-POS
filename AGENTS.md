@@ -914,20 +914,22 @@ legacy unbatched rows render flat).
 `/{role}/production-management/shelf/:itemId` and
 `/{role}/production-management/counter/:itemId` share
 `ProductionDetail.jsx` (`section` prop decides which side of the
-`ProductionLink`s is shown). Shelf pages are read-only — each linked
-counter item shows its stock, all-time stocked-in (`produced` from
-`/production-report/`, rendered as the row's `+N` chip) and all-time
-sold, and the footer sets the generated equivalent (Σ stocked-in ÷ link
-`yield_qty`) against the shelf item's `issued` (stock traded in from
-the store). Counter pages have NO qty
-inputs — the portions to produce are derived: `max(0, sold today −
-stock_qty)`, split evenly across the linked shelf items and converted to
-shelf units via `÷ yield_qty`, so a run produces exactly the needed
-portions. "Sold today" comes from `GET /api/branches/sales-summary/`,
-which accepts optional `?from=&to=` (YYYY-MM-DD) date filtering. Every
-run line is recorded as a `ProductionBatch` (see Product stock in) —
-the counter page sends no `produces`, so it keeps the all-links
-behaviour and records full utilisation per link.
+`ProductionLink`s is shown). Both pages are read-only — no production
+is recorded from them (`POST /api/production-runs/` is API-only; see
+Product stock in). Shelf pages show each linked counter item's stock,
+all-time stocked-in (`produced` from `/production-report/`) and
+all-time sold, and the footer sets the generated equivalent (Σ
+stocked-in ÷ link `yield_qty`) against the shelf item's `issued`
+(stock traded in from the store). Counter pages list EVERY shelf item
+that produced the item — `ProductionLink` sources plus any other
+`shelf_item` on `/production-batches/` whose `produced` lines include
+it (unlinked sources are tagged "not linked"). Each row shows the link
+yield, current shelf stock, Σ `qty_used` across its runs and a `+N`
+chip of portions produced for this item; the footer totals stocked-in
+vs all-time sold. "Sold today" in the counter hero comes from
+`GET /api/branches/sales-summary/`, which accepts optional `?from=&to=`
+(YYYY-MM-DD) date filtering. The activity feed's PRODUCED detail
+appends "· from {shelf_item}" via `movement.batch.shelf_item_name`.
 
 ### Production report
 
