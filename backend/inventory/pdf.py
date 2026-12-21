@@ -188,11 +188,12 @@ def _stock_cell(stock, qty):
     )
 
 
-def _story(req):
+def _story(req, show_money=None):
     story = []
     theme = THEMES["requisition"]
     # Production requisitions carry no money — item/qty columns only.
-    show_money = not getattr(req, "is_production", False)
+    if show_money is None:
+        show_money = not getattr(req, "is_production", False)
 
     # ---- Stat cards ----
     meta = [
@@ -1581,9 +1582,12 @@ def build_movement_report_pdf(movements, mv_type=None, start=None, end=None):
     )
 
 
-def build_requisition_pdf(req):
+def build_requisition_pdf(req, production=False):
     theme = THEMES["requisition"]
-    is_prod = getattr(req, "is_production", False)
+    # Flagged production requisitions never print money; a production-page
+    # caller can also force the qty-only layout for older unflagged rows.
+    is_prod = bool(getattr(req, "is_production", False) or production)
+    show_money = not is_prod
     heading = "PRODUCTION REQUISITION" if is_prod else "STORE REQUISITION"
     doc_title = (
         f"{'Production' if is_prod else 'Store'} Requisition "
@@ -1602,7 +1606,7 @@ def build_requisition_pdf(req):
         probe, "requisition", theme, heading, right,
         chrome=False,
     ).build(
-        [NextPageTemplate("later"), *_story(req)],
+        [NextPageTemplate("later"), *_story(req, show_money)],
         canvasmaker=_CountingCanvas,
     )
     total_pages = max(_CountingCanvas.pages, 1)
@@ -1623,7 +1627,8 @@ def build_requisition_pdf(req):
         chrome=False,
     )
     doc.build(
-        [NextPageTemplate("later"), *_story(req)], canvasmaker=maker
+        [NextPageTemplate("later"), *_story(req, show_money)],
+        canvasmaker=maker,
     )
     buf.seek(0)
     return buf

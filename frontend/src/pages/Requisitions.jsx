@@ -174,7 +174,8 @@ export default function Requisitions({ production = false }) {
     }
   };
 
-  const reqPath = (req) => `/requisitions/${req.id}/pdf/`;
+  const reqPath = (req) =>
+    `/requisitions/${req.id}/pdf/${production ? "?production=1" : ""}`;
   const reqFile = (req) => `${reqNo(req.id)}.pdf`;
 
   const downloadReq = (req) =>

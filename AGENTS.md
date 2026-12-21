@@ -811,7 +811,10 @@ can't flip it), and the flag strips money everywhere: the list's
 Amount column, the detail table's Price/Total columns + grand total,
 the mobile `qty × price` line, the share text's "Total", and the PDF
 (`_story` drops UNIT PRICE/AMOUNT columns and the ESTIMATED VALUE
-summary cell; heading reads "PRODUCTION REQUISITION"). Each line still
+summary cell; heading reads "PRODUCTION REQUISITION"). The production
+page also requests PDFs as `/requisitions/<id>/pdf/?production=1` —
+`RequisitionPdfView` forces the qty-only layout for older requisitions
+created before the flag existed. Each line still
 submits the item's `last_buying_price` silently (0 for custom items)
 so store-side reports keep their value estimates.
 

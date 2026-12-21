@@ -162,10 +162,16 @@ class RequisitionPdfView(APIView):
         except Requisition.DoesNotExist:
             raise Http404
 
+        production_view = request.GET.get("production") in (
+            "1",
+            "true",
+            "yes",
+        )
+
         def build():
             from .pdf import build_requisition_pdf
 
-            return build_requisition_pdf(req)
+            return build_requisition_pdf(req, production=production_view)
 
         return _pdf_response(f"REQ-{req.pk:04d}.pdf", build)
 
