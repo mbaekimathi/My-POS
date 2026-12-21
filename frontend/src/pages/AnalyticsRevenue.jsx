@@ -29,19 +29,19 @@ const DAILY_COLUMNS = [
   { key: "date", label: "Date" },
   {
     key: "sales",
-    label: "From same-day sales",
-    right: true,
-    className: CLS_COLLECTED,
-  },
-  {
-    key: "credits",
-    label: "From credit sales",
+    label: "From confirmed receipts",
     right: true,
     className: CLS_COLLECTED,
   },
   {
     key: "previous",
-    label: "From earlier receipts",
+    label: "From earlier pending",
+    right: true,
+    className: CLS_COLLECTED,
+  },
+  {
+    key: "credits",
+    label: "From paid credits",
     right: true,
     className: CLS_COLLECTED,
   },
@@ -105,9 +105,9 @@ function RevenueVisual({ revenue }) {
         />
         <StatCard
           icon={HandCoins}
-          label="Net flow"
-          value={fmtNum(revenue.net)}
-          sub="Collected − returns − expenses"
+          label="Revenue"
+          value={fmtNum(revenue.revenue)}
+          sub="Collected + prepayments − returns − expenses"
           tone="violet"
         />
       </div>
@@ -186,7 +186,9 @@ function RevenueRaw({ revenue }) {
     previous: 0,
     total: 0,
     prepayments: 0,
+    returns: 0,
     expenses: 0,
+    revenue: 0,
   };
   for (const d of days) {
     for (const k of Object.keys(sum)) sum[k] += Number(d[k] ?? 0);
@@ -201,7 +203,7 @@ function RevenueRaw({ revenue }) {
       <Panel
         icon={Table2}
         title="Daily collections"
-        sub="Money received per day — by channel and by source: the day's own sales, credit sales or earlier receipts"
+        sub="Money received per day — by channel and by source: the period's receipts, earlier pending receipts or paid credits; revenue = collected + prepayments − returns − expenses"
         tone="from-indigo-600 to-violet-600"
       >
         <RawTable
@@ -227,24 +229,24 @@ function RevenueRaw({ revenue }) {
             })),
             {
               key: "sales",
-              label: "From same-day sales",
+              label: "From confirmed receipts",
               right: true,
               className: CLS_COLLECTED,
               render: num("sales"),
             },
             {
-              key: "credits",
-              label: "From credit sales",
-              right: true,
-              className: CLS_COLLECTED,
-              render: num("credits"),
-            },
-            {
               key: "previous",
-              label: "From earlier receipts",
+              label: "From earlier pending",
               right: true,
               className: CLS_COLLECTED,
               render: num("previous"),
+            },
+            {
+              key: "credits",
+              label: "From paid credits",
+              right: true,
+              className: CLS_COLLECTED,
+              render: num("credits"),
             },
             {
               key: "total",
@@ -261,11 +263,25 @@ function RevenueRaw({ revenue }) {
               render: num("prepayments"),
             },
             {
+              key: "returns",
+              label: "Returns",
+              right: true,
+              className: CLS_UNPAID,
+              render: num("returns"),
+            },
+            {
               key: "expenses",
               label: "Expenses",
               right: true,
               className: CLS_UNPAID,
               render: num("expenses"),
+            },
+            {
+              key: "revenue",
+              label: "Revenue",
+              right: true,
+              className: CLS_COLLECTED,
+              render: num("revenue"),
             },
           ]}
           rows={[
@@ -280,7 +296,9 @@ function RevenueRaw({ revenue }) {
               previous: d.previous,
               total: d.total,
               prepayments: d.prepayments,
+              returns: d.returns,
               expenses: d.expenses,
+              revenue: d.revenue,
             })),
             ...(days.length
               ? [
@@ -297,7 +315,9 @@ function RevenueRaw({ revenue }) {
                     previous: sum.previous,
                     total: sum.total,
                     prepayments: sum.prepayments,
+                    returns: sum.returns,
                     expenses: sum.expenses,
+                    revenue: sum.revenue,
                   },
                 ]
               : []),

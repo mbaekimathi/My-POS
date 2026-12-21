@@ -10,7 +10,6 @@ import {
 import {
   AnalyticsShell,
   CLS_COLLECTED,
-  CLS_PARTIAL,
   CLS_UNPAID,
   ColChart,
   Empty,
@@ -26,19 +25,22 @@ import { PAYMENT_MODES } from "../components/DrawingModal";
 import { StatCard } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 
+// Sales side: value of receipts issued in the filtered period —
+// confirmed + pending (partially paid + unpaid) receipts + credits +
+// gifts = total sales. Revenue side: money received in the period —
+// collections on the period's sale receipts + earlier pending receipts
+// paid + credit payments = total collected, then + prepayments
+// − returns − expenses = revenue.
 const SALES_KEYS = [
   "receipts",
   "confirmed",
-  "partial",
-  "pending",
-  "credit_paid",
-  "credit_partial",
-  "credit_unpaid",
+  "pending_sales",
+  "credits_issued",
   "gift",
   "issued",
 ];
-const REV_KEYS = ["rev_sales", "rev_credits", "rev_previous", "rev_total"];
-const MOVEMENT_KEYS = ["prepayments", "expenses"];
+const REV_KEYS = ["rev_sales", "rev_previous", "rev_credits", "rev_total"];
+const MOVEMENT_KEYS = ["prepayments", "returns", "expenses", "revenue"];
 
 function dayRows(sales, revenue, modes) {
   const salesDays = new Map((sales.daily ?? []).map((d) => [d.date, d]));
@@ -54,22 +56,24 @@ function dayRows(sales, revenue, modes) {
       date: fmtDay(dt),
       receipts: s?.receipts,
       confirmed: s?.confirmed,
-      partial: s?.partial,
-      pending: s?.pending,
-      credit_paid: s?.credit_paid,
-      credit_partial: s?.credit_partial,
-      credit_unpaid: s?.credit_unpaid,
+      pending_sales: Number(s?.partial ?? 0) + Number(s?.pending ?? 0),
+      credits_issued:
+        Number(s?.credit_paid ?? 0) +
+        Number(s?.credit_partial ?? 0) +
+        Number(s?.credit_unpaid ?? 0),
       gift: s?.gift,
       issued: s?.total,
       ...Object.fromEntries(
         modes.map((m) => [`mode_${m}`, r?.modes?.[m] ?? 0]),
       ),
       rev_sales: r?.sales,
-      rev_credits: r?.credits,
       rev_previous: r?.previous,
+      rev_credits: r?.credits,
       rev_total: r?.total,
       prepayments: r?.prepayments,
+      returns: r?.returns,
       expenses: r?.expenses,
+      revenue: r?.revenue,
     };
   });
 }
@@ -78,7 +82,7 @@ function OverviewVisual({ sales, revenue }) {
   if (!sales || !revenue) return null;
   return (
     <>
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
         <StatCard
           icon={ReceiptText}
           label="Receipts"
@@ -88,9 +92,9 @@ function OverviewVisual({ sales, revenue }) {
         />
         <StatCard
           icon={ShoppingCart}
-          label="Sales value"
+          label="Total sales"
           value={fmtNum(sales.total)}
-          sub="Value of issued receipts"
+          sub="Confirmed + pending + credits + gifts"
           tone="violet"
         />
         <StatCard
@@ -106,6 +110,13 @@ function OverviewVisual({ sales, revenue }) {
           value={fmtNum(revenue.outstanding)}
           sub="Unpaid balance on those receipts"
           tone="amber"
+        />
+        <StatCard
+          icon={Wallet}
+          label="Revenue"
+          value={fmtNum(revenue.revenue)}
+          sub="Collected + prepayments − returns − expenses"
+          tone="emerald"
         />
       </div>
 
@@ -177,7 +188,7 @@ function OverviewRaw({ sales, revenue }) {
       <Panel
         icon={Table2}
         title="Sales & revenue per day"
-        sub="Receipts issued vs money received — per-day kind, payment status and channel split"
+        sub="Total sales = confirmed + pending receipts + credits + gifts · Revenue = collections (period receipts + earlier pending + credits) + prepayments − returns − expenses"
         tone="from-indigo-600 to-violet-600"
       >
         <RawTable
@@ -202,52 +213,58 @@ function OverviewRaw({ sales, revenue }) {
             },
             {
               key: "confirmed",
-              label: "Sales fully paid",
+              label: "Confirmed receipts",
               right: true,
               className: CLS_COLLECTED,
               render: num("confirmed"),
             },
             {
-              key: "partial",
-              label: "Sales partially paid",
-              right: true,
-              className: CLS_PARTIAL,
-              render: num("partial"),
-            },
-            {
-              key: "pending",
-              label: "Sales unpaid",
+              key: "pending_sales",
+              label: "Pending receipts",
               right: true,
               className: CLS_UNPAID,
-              render: num("pending"),
+              render: num("pending_sales"),
             },
             {
-              key: "credit_paid",
-              label: "Credits fully paid",
+              key: "credits_issued",
+              label: "Credits",
               right: true,
-              className: CLS_COLLECTED,
-              render: num("credit_paid"),
-            },
-            {
-              key: "credit_partial",
-              label: "Credits partially paid",
-              right: true,
-              className: CLS_PARTIAL,
-              render: num("credit_partial"),
-            },
-            {
-              key: "credit_unpaid",
-              label: "Credits unpaid",
-              right: true,
-              className: CLS_UNPAID,
-              render: num("credit_unpaid"),
+              render: num("credits_issued"),
             },
             { key: "gift", label: "Gifts", right: true, render: num("gift") },
             {
               key: "issued",
-              label: "Total issued",
+              label: "Total sales",
               right: true,
               render: num("issued"),
+            },
+            {
+              key: "rev_sales",
+              label: "From confirmed receipts",
+              right: true,
+              className: CLS_COLLECTED,
+              render: num("rev_sales"),
+            },
+            {
+              key: "rev_previous",
+              label: "From earlier pending",
+              right: true,
+              className: CLS_COLLECTED,
+              render: num("rev_previous"),
+            },
+            {
+              key: "rev_credits",
+              label: "From paid credits",
+              right: true,
+              className: CLS_COLLECTED,
+              render: num("rev_credits"),
+            },
+            {
+              key: "rev_total",
+              label: "Total collected",
+              right: true,
+              className: CLS_COLLECTED,
+              render: num("rev_total"),
             },
             ...modes.map((m) => ({
               key: `mode_${m}`,
@@ -257,34 +274,6 @@ function OverviewRaw({ sales, revenue }) {
               render: num(`mode_${m}`),
             })),
             {
-              key: "rev_sales",
-              label: "From same-day sales",
-              right: true,
-              className: CLS_COLLECTED,
-              render: num("rev_sales"),
-            },
-            {
-              key: "rev_credits",
-              label: "From credit sales",
-              right: true,
-              className: CLS_COLLECTED,
-              render: num("rev_credits"),
-            },
-            {
-              key: "rev_previous",
-              label: "From earlier receipts",
-              right: true,
-              className: CLS_COLLECTED,
-              render: num("rev_previous"),
-            },
-            {
-              key: "rev_total",
-              label: "Total collected",
-              right: true,
-              className: CLS_COLLECTED,
-              render: num("rev_total"),
-            },
-            {
               key: "prepayments",
               label: "Prepayments",
               right: true,
@@ -292,11 +281,25 @@ function OverviewRaw({ sales, revenue }) {
               render: num("prepayments"),
             },
             {
+              key: "returns",
+              label: "Returns",
+              right: true,
+              className: CLS_UNPAID,
+              render: num("returns"),
+            },
+            {
               key: "expenses",
               label: "Expenses",
               right: true,
               className: CLS_UNPAID,
               render: num("expenses"),
+            },
+            {
+              key: "revenue",
+              label: "Revenue",
+              right: true,
+              className: CLS_COLLECTED,
+              render: num("revenue"),
             },
           ]}
           rows={[

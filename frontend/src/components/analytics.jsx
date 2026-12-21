@@ -410,8 +410,8 @@ export function MoneyMovementTable({ revenue }) {
           })),
           {
             _key: "net",
-            label: "Net flow — collected − returns − expenses",
-            amount: revenue.net,
+            label: "Revenue — collected + prepayments − returns − expenses",
+            amount: revenue.revenue,
           },
         ]}
       />

@@ -1488,22 +1488,30 @@ payment-status split, daily series — each day also carries
 fully-paid/partially-paid/unpaid sales and credit values plus gifts
 for the sales page's raw table — by-branch), `revenue` (payments
 received in range by mode + daily — each day split into `sales`
-money on same-day sales, `credits` payments on credit sales and
-`previous` money on earlier receipts, plus a per-channel `modes`
-map, all summing to `total`;
+money on sale receipts issued inside the range, `previous` money
+collected on receipts issued before the range (earlier pending
+receipts being confirmed) and `credits` payments on credit sales,
+plus a per-channel `modes` map, all summing to `total`;
 the revenue page's raw table renders one row per day with one
 column per used channel (hidden when `modes` is absent, e.g. a
 stale backend) — issued, outstanding,
-expenses, prepayments, returns, net), `items` (top 15 by amount/qty + by-category),
+expenses, prepayments, returns, revenue), `items` (top 15 by amount/qty + by-category),
 `employees` (per-`served_by` receipts/items/value/collected/avg), and
 `time` (weekday + hour buckets + 7×24 heatmap matrix) — plus `branches`
 for the filter dropdown. Each `revenue.daily` row also carries
-`expenses`/`prepayments` for that day — the overview's
-"Sales & revenue per day" and the revenue page's "Daily collections"
-raw tables render them as columns (days with movement but no
-collections still get a row). Prepayments sit next to expenses/returns
+`expenses`/`prepayments`/`returns` (returns dated by the receipt's
+cancellation day) plus a `revenue` bottom line = `total` collected +
+prepayments − returns − expenses — the overview's
+"Sales & revenue per day" table leads with the issued-sales split
+(confirmed receipts, pending receipts = partial + unpaid, credits,
+gifts → **Total sales**) then the collections split
+(from confirmed receipts, from earlier pending, from paid credits →
+**Total collected** + per-channel columns), then prepayments, returns,
+expenses and the **Revenue** column; the revenue page's
+"Daily collections" raw table renders the same money-side columns
+(days with movement but no collections still get a row). Prepayments sit next to expenses/returns
 via the shared `MoneyMovementPanel` (Visual tabs) / `MoneyMovementTable`
-(Raw tabs — prepayments, expenses, returns + a net-flow row) in
+(Raw tabs — prepayments, expenses, returns + a revenue row) in
 `components/analytics.jsx` — rendered on the overview (`Analytics.jsx`)
 and revenue (`AnalyticsRevenue.jsx`) pages; the Prepayments/Expenses
 figures link to `/{role}/accounts/clients` (prepaid balances) and

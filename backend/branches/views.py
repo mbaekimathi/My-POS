@@ -4275,9 +4275,10 @@ class AnalyticsView(APIView):
         }
         collected = sum(by_mode.values(), Decimal("0"))
         # Per-day collections split by where the money came from —
-        # same-day sales, credit receipts paid and pending sale
-        # receipts issued earlier confirmed — the three sum to the
-        # day's total (same kind split as the daily report).
+        # `sales` money on sale receipts issued inside the filtered
+        # range, `previous` money collected on receipts issued before
+        # it (earlier pending receipts being confirmed) and `credits`
+        # payments on credit sales — the three sum to the day's total.
         collected_map = {}
         for r in (
             pay_qs.annotate(
@@ -4300,6 +4301,8 @@ class AnalyticsView(APIView):
                     "total": Decimal("0"),
                     "expenses": Decimal("0"),
                     "prepayments": Decimal("0"),
+                    "returns": Decimal("0"),
+                    "revenue": Decimal("0"),
                 },
             )
             d["total"] += r["total"]
@@ -4308,10 +4311,10 @@ class AnalyticsView(APIView):
             ) + r["total"]
             if r["sale__kind"] == Sale.Kind.CREDIT:
                 d["credits"] += r["total"]
-            elif r["sale_day"] == r["day"]:
-                d["sales"] += r["total"]
-            else:
+            elif start and r["sale_day"] < start:
                 d["previous"] += r["total"]
+            else:
+                d["sales"] += r["total"]
         issued = live.filter(kind__in=money_kinds).aggregate(
             t=Coalesce(
                 Sum("total"), Decimal("0"), output_field=DecimalField()
@@ -4345,10 +4348,12 @@ class AnalyticsView(APIView):
             # Live-only matches ⇒ returns on cancelled receipts fall to 0.
             ret_qs = ret_qs.filter(sale_id__in=matching.values("pk"))
 
-        # Fold each day's expenses/prepayments into the collections rows
-        # so a day with money movement but no collections still appears —
-        # the analytics raw tables show per-day prepayment/expense
-        # columns from these.
+        # Fold each day's expenses/prepayments/returns into the
+        # collections rows so a day with money movement but no
+        # collections still appears — the analytics raw tables show
+        # per-day prepayment/expense/return columns from these. Returns
+        # are dated by the receipt's cancellation day (when the money
+        # was paid back out), not the original payment day.
         def _movement_day(day):
             return {
                 "date": str(day),
@@ -4359,6 +4364,8 @@ class AnalyticsView(APIView):
                 "total": Decimal("0"),
                 "expenses": Decimal("0"),
                 "prepayments": Decimal("0"),
+                "returns": Decimal("0"),
+                "revenue": Decimal("0"),
             }
 
         for qs, field in ((exp_qs, "expenses"), (pre_qs, "prepayments")):
@@ -4371,6 +4378,22 @@ class AnalyticsView(APIView):
                     str(r["day"]), _movement_day(r["day"])
                 )
                 d[field] += r["total"]
+        for r in (
+            ret_qs.annotate(day=TruncDate("sale__cancelled_at"))
+            .values("day")
+            .annotate(total=Sum("amount"))
+        ):
+            d = collected_map.setdefault(
+                str(r["day"]), _movement_day(r["day"])
+            )
+            d["returns"] += r["total"]
+        # The day's revenue: money collected + prepayments taken −
+        # refunds paid out − expenses — every column of the row feeds
+        # this bottom line.
+        for d in collected_map.values():
+            d["revenue"] = (
+                d["total"] + d["prepayments"] - d["returns"] - d["expenses"]
+            )
         collected_daily = sorted(
             collected_map.values(), key=lambda d: d["date"]
         )
@@ -4398,7 +4421,7 @@ class AnalyticsView(APIView):
             "expenses": expenses,
             "prepayments": prepayments,
             "returns": returns,
-            "net": collected - returns - expenses,
+            "revenue": collected + prepayments - returns - expenses,
             "by_mode": by_mode,
             "daily": collected_daily,
         }

@@ -108,8 +108,11 @@ $backendIsApp = $backendListener -and
 $frontendIsApp = $frontendListener -and
     ($frontendListener.CommandLine -match "vite")
 
-$conflicts = @($backendListener, $frontendListener) | Where-Object { $null -ne $_ }
-if ($conflicts -and -not ($backendIsApp -and $frontendIsApp)) {
+$conflicts = @(
+    if ($backendListener -and -not $backendIsApp) { $backendListener }
+    if ($frontendListener -and -not $frontendIsApp) { $frontendListener }
+)
+if ($conflicts) {
     Write-Host "Cannot start MY-ACCOUNTANT because required ports are already in use:" -ForegroundColor Yellow
     foreach ($conflict in $conflicts) {
         Write-Host "  Port $($conflict.Port): $($conflict.Name) (PID $($conflict.Pid))"
@@ -176,41 +179,52 @@ $backend = $null
 $frontend = $null
 
 try {
-    # Waitress thread pool — concurrent tills on the LAN. runserver
-    # --nothreading serialised every request (one report blocked all
-    # devices); threads runserver pays a fresh MySQL handshake per
-    # connection. Waitress threads persist, so DB connections stay warm.
-    $backend = Start-Process `
-        -FilePath $python `
-        -ArgumentList @("serve.py") `
-        -WorkingDirectory $backendDir `
-        -NoNewWindow `
-        -PassThru
+    if ($backendIsApp) {
+        Write-Host "Backend: already running on :8000"
+    }
+    else {
+        # Waitress thread pool — concurrent tills on the LAN. runserver
+        # --nothreading serialised every request (one report blocked all
+        # devices); threads runserver pays a fresh MySQL handshake per
+        # connection. Waitress threads persist, so DB connections stay warm.
+        $backend = Start-Process `
+            -FilePath $python `
+            -ArgumentList @("serve.py") `
+            -WorkingDirectory $backendDir `
+            -NoNewWindow `
+            -PassThru
 
-    if (-not (Wait-LocalPort 8000 20)) {
-        throw "Django backend did not start listening on port 8000."
+        if (-not (Wait-LocalPort 8000 20)) {
+            throw "Django backend did not start listening on port 8000."
+        }
     }
 
-    # --host (0.0.0.0) so tills on other devices can load the app over
-    # the LAN — the frontend auto-points the API at the same hostname.
-    $frontend = Start-Process `
-        -FilePath "cmd.exe" `
-        -ArgumentList @("/c", "npm run dev -- --host") `
-        -WorkingDirectory $frontendDir `
-        -NoNewWindow `
-        -PassThru
+    if ($frontendIsApp) {
+        Write-Host "Frontend: already running on :5173"
+    }
+    else {
+        # --host (0.0.0.0) so tills on other devices can load the app over
+        # the LAN — the frontend auto-points the API at the same hostname.
+        $frontend = Start-Process `
+            -FilePath "cmd.exe" `
+            -ArgumentList @("/c", "npm run dev -- --host") `
+            -WorkingDirectory $frontendDir `
+            -NoNewWindow `
+            -PassThru
 
-    if (-not (Wait-LocalPort 5173 30)) {
-        throw "Vite frontend did not start listening on port 5173."
+        if (-not (Wait-LocalPort 5173 30)) {
+            throw "Vite frontend did not start listening on port 5173."
+        }
     }
 
     Start-Process $frontendUrl
 
     Write-Host ""
     Write-Host "MY-ACCOUNTANT is ready: $frontendUrl" -ForegroundColor Green
-    Write-Host "Press Ctrl+C to stop the frontend and backend. The database stays running."
+    Write-Host "Press Ctrl+C to stop the processes started here. The database stays running."
 
-    while (-not $backend.HasExited -and -not $frontend.HasExited) {
+    while (($backend -and -not $backend.HasExited) -or
+           ($frontend -and -not $frontend.HasExited)) {
         Start-Sleep -Milliseconds 500
     }
 }
