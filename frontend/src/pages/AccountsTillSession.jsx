@@ -24,6 +24,7 @@ import TillCloseModal from "../components/TillCloseModal";
 import TillEditModal from "../components/TillEditModal";
 import TillEditsModal from "../components/TillEditsModal";
 import TillTargetModal from "../components/TillTargetModal";
+import TillReportOptions from "../components/TillReportOptions";
 import {
   TillSessionBody,
   TillSessionTitle,
@@ -65,6 +66,7 @@ export default function AccountsTillSession() {
   const [editsOpen, setEditsOpen] = useState(false);
   const [targetOpen, setTargetOpen] = useState(false);
   const [flowView, setFlowView] = useState("expected");
+  const [reportAct, setReportAct] = useState(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -116,14 +118,24 @@ export default function AccountsTillSession() {
 
   // The printable report mirrors this page — same components, same
   // data — so what you see is what prints. It honours the active date
-  // filter and `act=` runs an action as soon as the report is ready.
-  const reportUrl = (act) => {
+  // filter and `act=` runs an action as soon as the report is ready;
+  // `sections=`/`paper=` carry the picker's choices.
+  const reportUrl = (act, { sections, paper } = {}) => {
     const q = withRange(range);
     if (act) q.set("act", act);
+    if (sections?.length) q.set("sections", sections.join(","));
+    if (paper && paper !== "a4") q.set("paper", paper);
     const s = q.toString();
     return `${base}/accounts/till/${id}/report${s ? `?${s}` : ""}`;
   };
-  const openReport = (act) => () => window.open(reportUrl(act), "_blank");
+  const confirmReport = ({ sections, paper }) => {
+    const act = reportAct;
+    setReportAct(null);
+    window.open(
+      reportUrl(act === "open" ? null : act, { sections, paper }),
+      "_blank"
+    );
+  };
 
   const nav = tillActionsNav({
     onExpense: () => setModal("expense"),
@@ -189,7 +201,7 @@ export default function AccountsTillSession() {
                     {
                       icon: ExternalLink,
                       label: "Open",
-                      act: null,
+                      act: "open",
                       tip: "Open the printable report view",
                     },
                     { icon: Share2, label: "Share", act: "share" },
@@ -200,7 +212,7 @@ export default function AccountsTillSession() {
                       key={label}
                       type="button"
                       title={tip ?? label}
-                      onClick={openReport(act)}
+                      onClick={() => setReportAct(act)}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-semibold text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 active:bg-slate-100 dark:text-slate-300 dark:hover:bg-white/10 dark:hover:text-white"
                     >
                       <Icon className="h-4 w-4" />
@@ -315,6 +327,13 @@ export default function AccountsTillSession() {
           toast.success("Daily target saved.");
           load();
         }}
+      />
+      <TillReportOptions
+        open={reportAct != null}
+        action={reportAct ?? "open"}
+        showStore={stock != null}
+        onClose={() => setReportAct(null)}
+        onConfirm={confirmReport}
       />
     </DashboardLayout>
   );

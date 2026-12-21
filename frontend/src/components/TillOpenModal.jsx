@@ -7,7 +7,7 @@ import { initialBranchPick, useBranchPick } from "../lib/branchPick";
 import {
   modalBranch,
   PAYMENT_MODES,
-  paymentMethodsOf,
+  usePaymentMethods,
 } from "./DrawingModal";
 import { Button, Card, Input } from "./ui";
 
@@ -90,9 +90,12 @@ export default function TillOpenModal({ open, onClose, onSaved }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
 
+  const methods = usePaymentMethods(
+    modalBranch(branches, null, branch)
+  );
+
   if (!open) return null;
 
-  const methods = paymentMethodsOf(modalBranch(branches, null, branch));
   const channels = PAYMENT_MODES.filter(([m]) => methods.includes(m));
 
   // A till is already open for the picked branch (null branch = the

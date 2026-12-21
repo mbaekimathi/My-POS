@@ -2619,15 +2619,42 @@ def _till_table(headers, aligns, widths, body, extra=None):
     return tbl
 
 
-def build_till_session_pdf(report, stock_rows=None, range_label=None):
+# Selectable blocks of the till-session report — the report page's
+# checkbox picker (TILL_REPORT_SECTIONS in frontend
+# components/TillReportOptions.jsx — keep the keys in sync). `?sections=`
+# on the PDF endpoint carries the ticked keys; absent renders all.
+TILL_REPORT_SECTIONS = (
+    "target",
+    "flow",
+    "pending",
+    "credits",
+    "gifts",
+    "cancelled",
+    "banking",
+    "items",
+    "collected_credits",
+    "collected_pending",
+    "store",
+)
+
+
+def build_till_session_pdf(
+    report, stock_rows=None, range_label=None, sections=None
+):
     """Till-session report mirroring the printable page — the same
     sections in the same order and the same table layout the browser
     prints, so Download/Share match Print. `report` is the
     GET /till/sessions/<pk>/ payload; `stock_rows` is the SHELF slice of
     stock_report_rows() (None for roles without store access, mirroring
-    the page)."""
+    the page). `sections` limits the report to those keys (the picker's
+    checked boxes); None renders everything."""
     from branches.models import SalePayment
 
+    show = (
+        set(TILL_REPORT_SECTIONS)
+        if sections is None
+        else set(sections) & set(TILL_REPORT_SECTIONS)
+    )
     theme = PLAIN_THEME
     session = report["session"]
     session_id = session.get("id")
@@ -2741,513 +2768,521 @@ def build_till_session_pdf(report, stock_rows=None, range_label=None):
     story.append(Spacer(1, 2.8 * mm))
 
     # ---- Daily target (+ employee performance) --------------------------
-    employees = lists.get("employees") or []
-    target = _num(session.get("target")) or None
-    issued_base = _num(info.get("sales_issued"))
-    story.append(
-        _section_heading("Daily target", None, None, theme, compact=True)
-    )
-    if target is None:
+    if "target" in show:
+        employees = lists.get("employees") or []
+        target = _num(session.get("target")) or None
+        issued_base = _num(info.get("sales_issued"))
         story.append(
-            Paragraph("No daily target set on this till.", _TT_EMPTY)
+            _section_heading("Daily target", None, None, theme, compact=True)
         )
-    else:
-        pct = issued_base / target * 100
-        pct_col = EMERALD if pct >= 100 else INDIGO
-        story.append(
-            Table(
-                [
+        if target is None:
+            story.append(
+                Paragraph("No daily target set on this till.", _TT_EMPTY)
+            )
+        else:
+            pct = issued_base / target * 100
+            pct_col = EMERALD if pct >= 100 else INDIGO
+            story.append(
+                Table(
                     [
-                        Paragraph(
-                            "Sales issued "
-                            f"<b>{_fmt_num(issued_base)}</b> of "
-                            f"<b>{_fmt_num(target)}</b>",
-                            _TT_CELL,
-                        ),
-                        Paragraph(
-                            f'<font color="{_h(pct_col)}">'
-                            f"{pct:.1f}%</font>",
-                            _TT_BAR,
-                        ),
-                    ]
-                ],
-                colWidths=[CONTENT_W * 0.78, CONTENT_W * 0.22],
-                style=TableStyle(
-                    [
-                        ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-                        ("TOPPADDING", (0, 0), (-1, -1), 1),
-                        ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
-                        ("VALIGN", (0, 0), (-1, -1), "BOTTOM"),
-                    ]
+                        [
+                            Paragraph(
+                                "Sales issued "
+                                f"<b>{_fmt_num(issued_base)}</b> of "
+                                f"<b>{_fmt_num(target)}</b>",
+                                _TT_CELL,
+                            ),
+                            Paragraph(
+                                f'<font color="{_h(pct_col)}">'
+                                f"{pct:.1f}%</font>",
+                                _TT_BAR,
+                            ),
+                        ]
+                    ],
+                    colWidths=[CONTENT_W * 0.78, CONTENT_W * 0.22],
+                    style=TableStyle(
+                        [
+                            ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                            ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                            ("TOPPADDING", (0, 0), (-1, -1), 1),
+                            ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+                            ("VALIGN", (0, 0), (-1, -1), "BOTTOM"),
+                        ]
+                    ),
+                )
+            )
+            frac = min(max(pct, 0.0), 100.0) / 100.0
+            bar_cols = [CONTENT_W]
+            bar_style = [
+                ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                ("TOPPADDING", (0, 0), (-1, -1), 0),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+                (
+                    "BACKGROUND",
+                    (0, 0),
+                    (0, 0),
+                    EMERALD if pct >= 100 else INDIGO,
                 ),
+            ]
+            if frac < 1:
+                bar_cols = [CONTENT_W * frac, CONTENT_W * (1 - frac)]
+                bar_style.append(
+                    ("BACKGROUND", (1, 0), (1, 0), _TILL_HEAD_BG)
+                )
+            story.append(Spacer(1, 1.2 * mm))
+            story.append(
+                Table(
+                    [[""] * len(bar_cols)],
+                    colWidths=bar_cols,
+                    rowHeights=[2.2 * mm],
+                    style=TableStyle(bar_style),
+                )
             )
-        )
-        frac = min(max(pct, 0.0), 100.0) / 100.0
-        bar_cols = [CONTENT_W]
-        bar_style = [
-            ("LEFTPADDING", (0, 0), (-1, -1), 0),
-            ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-            ("TOPPADDING", (0, 0), (-1, -1), 0),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
-            (
-                "BACKGROUND",
-                (0, 0),
-                (0, 0),
-                EMERALD if pct >= 100 else INDIGO,
-            ),
-        ]
-        if frac < 1:
-            bar_cols = [CONTENT_W * frac, CONTENT_W * (1 - frac)]
-            bar_style.append(
-                ("BACKGROUND", (1, 0), (1, 0), _TILL_HEAD_BG)
+            story.append(Spacer(1, 1 * mm))
+            story.append(
+                Paragraph(
+                    _esc(
+                        f"Target exceeded by {_fmt_num(issued_base - target)}"
+                        if pct >= 100
+                        else f"{_fmt_num(target - issued_base)} short of target"
+                    ),
+                    FOOT,
+                )
             )
-        story.append(Spacer(1, 1.2 * mm))
+        if employees:
+            story.append(Spacer(1, 2 * mm))
+            story.append(
+                Paragraph(
+                    f'<font size="6.2" color="{_h(SLATE_LIGHT)}">'
+                    "<b>EMPLOYEE PERFORMANCE</b></font>",
+                    _TT_CELL,
+                )
+            )
+            emp_rows = []
+            for e in employees:
+                em = (
+                    f"{e['receipts']} receipts · issued "
+                    f"{_fmt_num(e['sales_total'])}"
+                )
+                if e.get("target_share") is not None:
+                    em += f" · share {_fmt_num(e['target_share'])}"
+                share_p = target_p = ""
+                if e.get("target_pct") is not None:
+                    ep = _num(e["target_pct"])
+                    ec = (
+                        EMERALD if ep >= 100 else AMBER if ep >= 50 else ROSE
+                    )
+                    share_p = Paragraph(
+                        f'<font color="{_h(ec)}"><b>{e["target_pct"]}%</b>'
+                        f'</font><br/><font size="5.4" '
+                        f'color="{_h(SLATE_LIGHT)}">OF SHARE</font>',
+                        _TT_CELL_R,
+                    )
+                if e.get("target_pct_total") is not None:
+                    target_p = Paragraph(
+                        f'<font color="{_h(INDIGO)}"><b>'
+                        f'{e["target_pct_total"]}%</b></font><br/>'
+                        f'<font size="5.4" color="{_h(SLATE_LIGHT)}">'
+                        "OF TARGET</font>",
+                        _TT_CELL_R,
+                    )
+                emp_rows.append(
+                    [_li_para(_esc(e["name"]), _esc(em)), share_p, target_p]
+                )
+            emp = Table(
+                emp_rows,
+                colWidths=[
+                    CONTENT_W * 0.72,
+                    CONTENT_W * 0.14,
+                    CONTENT_W * 0.14,
+                ],
+            )
+            estyle = [
+                ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+                ("TOPPADDING", (0, 0), (-1, -1), 1.6),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 1.6),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ]
+            for r in range(len(emp_rows) - 1):
+                estyle.append(
+                    ("LINEBELOW", (0, r), (-1, r), 0.35, _TILL_ROW_LINE)
+                )
+            emp.setStyle(TableStyle(estyle))
+            story.append(emp)
+        story.append(Spacer(1, 2.4 * mm))
+
+    # ---- Money flow — the page's matrix: one column per channel plus the
+    # still-to-collect / gifts / total columns ----------------------------
+    if "flow" in show:
         story.append(
-            Table(
-                [[""] * len(bar_cols)],
-                colWidths=bar_cols,
-                rowHeights=[2.2 * mm],
-                style=TableStyle(bar_style),
-            )
+            _section_heading("Money flow", None, None, theme, compact=True)
         )
+        n_m = len(modes)
+        ncol = n_m + 5  # flow + channels + unpaid + credit + gifts + total
+        widths = (
+            [0.15] + [0.50 / max(n_m, 1)] * n_m + [0.09, 0.09, 0.065, 0.105]
+        )
+
+        def row_total(key):
+            return sum(_num(rows.get(key, {}).get(m)) for m in modes)
+
+        # Carried balances land in their own columns on the flow they belong
+        # to — unpaid sale balances under sales, credit balances under credit.
+        carried_key = {
+            "sales": "pending_receipts",
+            "credits": "credits_balance",
+        }
+
+        def carried_cells(key):
+            out = []
+            for col in ("sales", "credits"):
+                v = _num(info.get(carried_key[col])) if col == key else 0
+                out.append(
+                    ncp(
+                        f'<font color="{_h(AMBER)}"><b>{_fmt_num(v)}</b>'
+                        "</font>"
+                    )
+                    if v
+                    else _dash(_TT_NUM)
+                )
+            out.append(_dash(_TT_NUM))  # gifts column — no flow row fills it
+            return out
+
+        matrix = []
+        kinds = []  # per-row style tag, parallel to `matrix`
+
+        def group(label):
+            matrix.append(
+                [
+                    Paragraph(
+                        f'<font size="6.2" color="{_h(SLATE_LIGHT)}">'
+                        f"<b>{_esc(label)}</b></font>",
+                        _TT_CELL,
+                    )
+                ]
+                + [""] * (ncol - 1)
+            )
+            kinds.append("group")
+
+        def flow_row(key, label, sign):
+            total = row_total(key)
+            matrix.append(
+                [Paragraph(f"<b>{_esc(label)}</b>", _TT_CELL)]
+                + [num_cell(key, m, sign) for m in modes]
+                + carried_cells(key)
+                + [
+                    ncp(
+                        f'<font color="'
+                        f'{_h(ROSE if sign < 0 and total else EMERALD)}">'
+                        f"<b>{'−' if sign < 0 and total else ''}"
+                        f"{_fmt_num(total)}</b></font>",
+                        _TT_CELL_R,
+                    )
+                ]
+            )
+            kinds.append("out" if sign < 0 else "in")
+
+        pending_owed = _num(info.get("pending_receipts"))
+        credits_owed = _num(info.get("credits_balance"))
+        paid_by_mode = info.get("paid_by_mode") or {}
+
+        def expected_cell(m):
+            v = _num(rows.get("expected", {}).get(m))
+            return (
+                ncp(f"<b>{_fmt_num(v)}</b>")
+                if v
+                else _dash(_TT_NUM)
+            )
+
+        # Expected side first — the paper totals the till is expected
+        # to account for (gifts included in the total sold), then the
+        # actual money movement below.
+        group("Sold on paper — no money taken")
+        for key, label, paid_key in _TILL_INFO_ROWS:
+            cells = [Paragraph(_esc(label), _TT_CELL)]
+            for m in modes:
+                v = (
+                    _num(paid_by_mode.get(paid_key, {}).get(m))
+                    if paid_key
+                    else 0
+                )
+                cells.append(
+                    ncp(_fmt_num(v), _TT_CELL_R) if v else _dash(_TT_NUM)
+                )
+            gv = _num(info.get("gifts")) if key == "gifts" else 0
+            cells += [
+                _dash(_TT_NUM),
+                _dash(_TT_NUM),
+                (
+                    ncp(
+                        f'<font color="{_h(VIOLET)}"><b>{_fmt_num(gv)}</b>'
+                        "</font>",
+                        _TT_CELL_R,
+                    )
+                    if gv
+                    else _dash(_TT_NUM)
+                ),
+                ncp(
+                    f'<font color="{_h(SLATE_LIGHT)}"><b>'
+                    f"{_fmt_num(info.get(key))}</b></font>",
+                    _TT_CELL_R,
+                ),
+            ]
+            matrix.append(cells)
+            kinds.append("info")
+
+        issued = _num(
+            info.get("sold_to_date")
+            or _num(info.get("sales_all")) - _num(info.get("gifts"))
+        )
+        collected_to_date = sum(
+            _num(v) for v in (paid_by_mode.get("sold") or {}).values()
+        )
+        check_diff = issued - collected_to_date - pending_owed - credits_owed
+        if abs(check_diff) < 0.005:
+            check_txt, check_col = "✓ adds up", EMERALD
+        elif check_diff > 0:
+            check_txt = f"+{_fmt_num(check_diff)} paid after close"
+            check_col = AMBER
+        else:
+            check_txt = f"{_fmt_num(check_diff)} missing"
+            check_col = ROSE
+        matrix.append(
+            [Paragraph(_esc("Check — sold = collected + owed"), _TT_CELL)]
+            + [_dash(_TT_NUM)] * (ncol - 2)
+            + [
+                ncp(
+                    f'<font color="{_h(check_col)}"><b>'
+                    f"{_esc(check_txt)}</b></font>",
+                    _TT_CELL_R,
+                )
+            ]
+        )
+        kinds.append("info")
+        matrix.append(
+            [Paragraph("<b>Should end up in till</b>", _TT_CELL)]
+            + [expected_cell(m) for m in modes]
+            + [
+                ncp(
+                    f'<font color="{_h(AMBER)}"><b>'
+                    f"{_fmt_num(pending_owed)}</b></font>"
+                ),
+                ncp(
+                    f'<font color="{_h(AMBER)}"><b>'
+                    f"{_fmt_num(credits_owed)}</b></font>"
+                ),
+                _dash(_TT_NUM),
+            ]
+            + [
+                ncp(
+                    f"<b>{_fmt_num(row_total('expected') + pending_owed + credits_owed)}</b>",
+                    _TT_CELL_R,
+                )
+            ]
+        )
+        kinds.append("due")
+
+        # Actual money movement through the till.
+        matrix.append(
+            [Paragraph("<b>Opening float</b>", _TT_CELL)]
+            + [num_cell("opening_float", m, 1) for m in modes]
+            + carried_cells("opening_float")
+            + [ncp(f"<b>{_fmt_num(row_total('opening_float'))}</b>",
+                   _TT_CELL_R)]
+        )
+        kinds.append("plain")
+        group("Money in")
+        for key, label in _TILL_MONEY_IN:
+            flow_row(key, label, 1)
+        group("Money out")
+        for key, label in _TILL_MONEY_OUT:
+            flow_row(key, label, -1)
+        matrix.append(
+            [Paragraph("<b>Expected in till</b>", _TT_CELL)]
+            + [expected_cell(m) for m in modes]
+            + [_dash(_TT_NUM), _dash(_TT_NUM), _dash(_TT_NUM)]
+            + [
+                ncp(
+                    f"<b>{_fmt_num(row_total('expected'))}</b>", _TT_CELL_R
+                )
+            ]
+        )
+        kinds.append("expect")
+
+        if counts:
+            matrix.append(
+                [
+                    Paragraph(
+                        f'<font color="{_h(_SKY_DEEP)}"><b>'
+                        "Money counted at close</b></font>",
+                        _TT_CELL,
+                    )
+                ]
+                + [
+                    (
+                        ncp(
+                            f'<font color="{_h(_SKY_DEEP)}"><b>'
+                            f"{_fmt_num(counts[m])}</b></font>"
+                        )
+                        if counts.get(m) is not None
+                        else _dash(_TT_NUM)
+                    )
+                    for m in modes
+                ]
+                + [_dash(_TT_NUM), _dash(_TT_NUM), _dash(_TT_NUM)]
+                + [
+                    ncp(
+                        f'<font color="{_h(_SKY_DEEP)}"><b>'
+                        f"{_fmt_num(counted_total)}</b></font>",
+                        _TT_CELL_R,
+                    )
+                ]
+            )
+            kinds.append("counted")
+            diff_cells = [Paragraph(_esc("Difference"), _TT_CELL)]
+            for m in modes:
+                if counts.get(m) is not None:
+                    d = _num(counts[m]) - _num(
+                        rows.get("expected", {}).get(m)
+                    )
+                    dc = (
+                        EMERALD
+                        if d > 0
+                        else ROSE if d < 0 else SLATE_LIGHT
+                    )
+                    diff_cells.append(
+                        ncp(
+                            f'<font color="{_h(dc)}"><b>'
+                            f'{"+" if d > 0 else ""}{_fmt_num(d)}</b></font>'
+                        )
+                    )
+                else:
+                    diff_cells.append(_dash(_TT_NUM))
+            diff_cells += [_dash(_TT_NUM), _dash(_TT_NUM), _dash(_TT_NUM)]
+            dv = _num(variance)
+            dvc = EMERALD if dv > 0 else ROSE if dv < 0 else SLATE
+            diff_cells.append(
+                ncp(
+                    f'<font color="{_h(dvc)}"><b>'
+                    f'{"+" if dv > 0 else ""}{_fmt_num(dv)}</b></font>',
+                    _TT_CELL_R,
+                )
+            )
+            matrix.append(diff_cells)
+            kinds.append("diff")
+
+        head0 = (
+            [Paragraph("FLOW", _TT_HEAD)]
+            + [
+                Paragraph(
+                    _esc(mode_labels.get(m, m).upper()).replace(
+                        " ", "<br/>"
+                    ),
+                    _TT_HEAD_R,
+                )
+                for m in modes
+            ]
+            + [
+                Paragraph(
+                    f'<font size="5.6" color="{_h(AMBER)}">'
+                    "STILL TO COLLECT · ALL DAYS</font>",
+                    ParagraphStyle(
+                        "tt_head_c", parent=_TT_HEAD, alignment=1
+                    ),
+                ),
+                "",
+                Paragraph(
+                    f'<font color="{_h(VIOLET)}">GIFTS</font>', _TT_HEAD_R
+                ),
+                Paragraph("TOTAL", _TT_HEAD_R),
+            ]
+        )
+        head1 = (
+            [""] * (1 + n_m)
+            + [
+                Paragraph(
+                    f'<font color="{_h(AMBER)}">UNPAID SALES</font>',
+                    _TT_HEAD_R,
+                ),
+                Paragraph(
+                    f'<font color="{_h(AMBER)}">ON CREDIT</font>', _TT_HEAD_R
+                ),
+            ]
+            + ["", ""]
+        )
+        data = [head0, head1, *matrix]
+        tbl = LongTable(
+            data,
+            colWidths=[CONTENT_W * w for w in widths],
+            repeatRows=2,
+        )
+        style = [
+            ("BACKGROUND", (0, 0), (-1, 1), _TILL_HEAD_BG),
+            ("LINEBELOW", (0, 1), (-1, 1), 0.6, _TILL_HEAD_LINE),
+            ("SPAN", (0, 0), (0, 1)),
+            ("SPAN", (1 + n_m, 0), (2 + n_m, 0)),
+            ("SPAN", (3 + n_m, 0), (3 + n_m, 1)),
+            ("SPAN", (4 + n_m, 0), (4 + n_m, 1)),
+            ("ALIGN", (1 + n_m, 0), (2 + n_m, 0), "CENTER"),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 2.5),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 2.5),
+            ("TOPPADDING", (0, 0), (-1, 1), 3),
+            ("BOTTOMPADDING", (0, 0), (-1, 0), 1),
+            ("BOTTOMPADDING", (0, 1), (-1, 1), 3),
+            ("TOPPADDING", (0, 2), (-1, -1), 2.6),
+            ("BOTTOMPADDING", (0, 2), (-1, -1), 2.6),
+        ]
+        for i in range(n_m):
+            style.append(("SPAN", (1 + i, 0), (1 + i, 1)))
+        kind_bg = {
+            "in": _TILL_IN_BG,
+            "out": _TILL_OUT_BG,
+            "expect": _TILL_HEAD_BG,
+            "due": _TILL_DUE_BG,
+            "info": _TILL_INFO_BG,
+            "counted": _TILL_COUNT_BG,
+            "diff": _TILL_INFO_BG,
+        }
+        for r, kind in enumerate(kinds, start=2):
+            if kind == "group":
+                style += [
+                    ("SPAN", (0, r), (-1, r)),
+                    ("TOPPADDING", (0, r), (-1, r), 5),
+                    ("BOTTOMPADDING", (0, r), (-1, r), 1),
+                ]
+                continue
+            if kind in kind_bg:
+                style.append(
+                    ("BACKGROUND", (0, r), (-1, r), kind_bg[kind])
+                )
+            style.append(
+                ("LINEBELOW", (0, r), (-1, r), 0.35, _TILL_ROW_LINE)
+            )
+            if kind == "expect":
+                style.append(
+                    ("LINEABOVE", (0, r), (-1, r), 0.9, _TILL_HEAD_LINE)
+                )
+        tbl.setStyle(TableStyle(style))
+        story.append(tbl)
         story.append(Spacer(1, 1 * mm))
         story.append(
             Paragraph(
                 _esc(
-                    f"Target exceeded by {_fmt_num(issued_base - target)}"
-                    if pct >= 100
-                    else f"{_fmt_num(target - issued_base)} short of target"
+                    "The expected side sits on top — total sold covers "
+                    "every issued receipt: sales, credits and gifts. "
+                    "Expected in till = float + money in − money out. The "
+                    "amber columns show money still owed from all previous "
+                    "days — unpaid sales pile onto Sales collected, credit "
+                    "balances onto Credit payments collected. Gifts is what "
+                    "was given away this till."
                 ),
                 FOOT,
             )
         )
-    if employees:
-        story.append(Spacer(1, 2 * mm))
-        story.append(
-            Paragraph(
-                f'<font size="6.2" color="{_h(SLATE_LIGHT)}">'
-                "<b>EMPLOYEE PERFORMANCE</b></font>",
-                _TT_CELL,
-            )
-        )
-        emp_rows = []
-        for e in employees:
-            em = (
-                f"{e['receipts']} receipts · issued "
-                f"{_fmt_num(e['sales_total'])}"
-            )
-            if e.get("target_share") is not None:
-                em += f" · share {_fmt_num(e['target_share'])}"
-            share_p = target_p = ""
-            if e.get("target_pct") is not None:
-                ep = _num(e["target_pct"])
-                ec = (
-                    EMERALD if ep >= 100 else AMBER if ep >= 50 else ROSE
-                )
-                share_p = Paragraph(
-                    f'<font color="{_h(ec)}"><b>{e["target_pct"]}%</b>'
-                    f'</font><br/><font size="5.4" '
-                    f'color="{_h(SLATE_LIGHT)}">OF SHARE</font>',
-                    _TT_CELL_R,
-                )
-            if e.get("target_pct_total") is not None:
-                target_p = Paragraph(
-                    f'<font color="{_h(INDIGO)}"><b>'
-                    f'{e["target_pct_total"]}%</b></font><br/>'
-                    f'<font size="5.4" color="{_h(SLATE_LIGHT)}">'
-                    "OF TARGET</font>",
-                    _TT_CELL_R,
-                )
-            emp_rows.append(
-                [_li_para(_esc(e["name"]), _esc(em)), share_p, target_p]
-            )
-        emp = Table(
-            emp_rows,
-            colWidths=[
-                CONTENT_W * 0.72,
-                CONTENT_W * 0.14,
-                CONTENT_W * 0.14,
-            ],
-        )
-        estyle = [
-            ("LEFTPADDING", (0, 0), (-1, -1), 0),
-            ("RIGHTPADDING", (0, 0), (-1, -1), 4),
-            ("TOPPADDING", (0, 0), (-1, -1), 1.6),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 1.6),
-            ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ]
-        for r in range(len(emp_rows) - 1):
-            estyle.append(
-                ("LINEBELOW", (0, r), (-1, r), 0.35, _TILL_ROW_LINE)
-            )
-        emp.setStyle(TableStyle(estyle))
-        story.append(emp)
-    story.append(Spacer(1, 2.4 * mm))
-
-    # ---- Money flow — the page's matrix: one column per channel plus the
-    # still-to-collect / gifts / total columns ----------------------------
-    story.append(
-        _section_heading("Money flow", None, None, theme, compact=True)
-    )
-    n_m = len(modes)
-    ncol = n_m + 5  # flow + channels + unpaid + credit + gifts + total
-    widths = (
-        [0.15] + [0.50 / max(n_m, 1)] * n_m + [0.09, 0.09, 0.065, 0.105]
-    )
-
-    def row_total(key):
-        return sum(_num(rows.get(key, {}).get(m)) for m in modes)
-
-    # Carried balances land in their own columns on the flow they belong
-    # to — unpaid sale balances under sales, credit balances under credit.
-    carried_key = {
-        "sales": "pending_receipts",
-        "credits": "credits_balance",
-    }
-
-    def carried_cells(key):
-        out = []
-        for col in ("sales", "credits"):
-            v = _num(info.get(carried_key[col])) if col == key else 0
-            out.append(
-                ncp(
-                    f'<font color="{_h(AMBER)}"><b>{_fmt_num(v)}</b>'
-                    "</font>"
-                )
-                if v
-                else _dash(_TT_NUM)
-            )
-        out.append(_dash(_TT_NUM))  # gifts column — no flow row fills it
-        return out
-
-    matrix = []
-    kinds = []  # per-row style tag, parallel to `matrix`
-
-    def group(label):
-        matrix.append(
-            [
-                Paragraph(
-                    f'<font size="6.2" color="{_h(SLATE_LIGHT)}">'
-                    f"<b>{_esc(label)}</b></font>",
-                    _TT_CELL,
-                )
-            ]
-            + [""] * (ncol - 1)
-        )
-        kinds.append("group")
-
-    def flow_row(key, label, sign):
-        total = row_total(key)
-        matrix.append(
-            [Paragraph(f"<b>{_esc(label)}</b>", _TT_CELL)]
-            + [num_cell(key, m, sign) for m in modes]
-            + carried_cells(key)
-            + [
-                ncp(
-                    f'<font color="'
-                    f'{_h(ROSE if sign < 0 and total else EMERALD)}">'
-                    f"<b>{'−' if sign < 0 and total else ''}"
-                    f"{_fmt_num(total)}</b></font>",
-                    _TT_CELL_R,
-                )
-            ]
-        )
-        kinds.append("out" if sign < 0 else "in")
-
-    matrix.append(
-        [Paragraph("<b>Opening float</b>", _TT_CELL)]
-        + [num_cell("opening_float", m, 1) for m in modes]
-        + carried_cells("opening_float")
-        + [ncp(f"<b>{_fmt_num(row_total('opening_float'))}</b>",
-               _TT_CELL_R)]
-    )
-    kinds.append("plain")
-    group("Money in")
-    for key, label in _TILL_MONEY_IN:
-        flow_row(key, label, 1)
-    group("Money out")
-    for key, label in _TILL_MONEY_OUT:
-        flow_row(key, label, -1)
-
-    pending_owed = _num(info.get("pending_receipts"))
-    credits_owed = _num(info.get("credits_balance"))
-
-    def expected_cell(m):
-        v = _num(rows.get("expected", {}).get(m))
-        return (
-            ncp(f"<b>{_fmt_num(v)}</b>")
-            if v
-            else _dash(_TT_NUM)
-        )
-
-    matrix.append(
-        [Paragraph("<b>Expected in till</b>", _TT_CELL)]
-        + [expected_cell(m) for m in modes]
-        + [_dash(_TT_NUM), _dash(_TT_NUM), _dash(_TT_NUM)]
-        + [
-            ncp(
-                f"<b>{_fmt_num(row_total('expected'))}</b>", _TT_CELL_R
-            )
-        ]
-    )
-    kinds.append("expect")
-    matrix.append(
-        [Paragraph("<b>Should end up in till</b>", _TT_CELL)]
-        + [expected_cell(m) for m in modes]
-        + [
-            ncp(
-                f'<font color="{_h(AMBER)}"><b>'
-                f"{_fmt_num(pending_owed)}</b></font>"
-            ),
-            ncp(
-                f'<font color="{_h(AMBER)}"><b>'
-                f"{_fmt_num(credits_owed)}</b></font>"
-            ),
-            _dash(_TT_NUM),
-        ]
-        + [
-            ncp(
-                f"<b>{_fmt_num(row_total('expected') + pending_owed + credits_owed)}</b>",
-                _TT_CELL_R,
-            )
-        ]
-    )
-    kinds.append("due")
-    group("Sold on paper — no money taken")
-    paid_by_mode = info.get("paid_by_mode") or {}
-    for key, label, paid_key in _TILL_INFO_ROWS:
-        cells = [Paragraph(_esc(label), _TT_CELL)]
-        for m in modes:
-            v = (
-                _num(paid_by_mode.get(paid_key, {}).get(m))
-                if paid_key
-                else 0
-            )
-            cells.append(
-                ncp(_fmt_num(v), _TT_CELL_R) if v else _dash(_TT_NUM)
-            )
-        gv = _num(info.get("gifts")) if key == "gifts" else 0
-        cells += [
-            _dash(_TT_NUM),
-            _dash(_TT_NUM),
-            (
-                ncp(
-                    f'<font color="{_h(VIOLET)}"><b>{_fmt_num(gv)}</b>'
-                    "</font>",
-                    _TT_CELL_R,
-                )
-                if gv
-                else _dash(_TT_NUM)
-            ),
-            ncp(
-                f'<font color="{_h(SLATE_LIGHT)}"><b>'
-                f"{_fmt_num(info.get(key))}</b></font>",
-                _TT_CELL_R,
-            ),
-        ]
-        matrix.append(cells)
-        kinds.append("info")
-
-    issued = _num(
-        info.get("sold_to_date")
-        or _num(info.get("sales_all")) - _num(info.get("gifts"))
-    )
-    collected_to_date = sum(
-        _num(v) for v in (paid_by_mode.get("sold") or {}).values()
-    )
-    check_diff = issued - collected_to_date - pending_owed - credits_owed
-    if abs(check_diff) < 0.005:
-        check_txt, check_col = "✓ adds up", EMERALD
-    elif check_diff > 0:
-        check_txt = f"+{_fmt_num(check_diff)} paid after close"
-        check_col = AMBER
-    else:
-        check_txt = f"{_fmt_num(check_diff)} missing"
-        check_col = ROSE
-    matrix.append(
-        [Paragraph(_esc("Check — sold = collected + owed"), _TT_CELL)]
-        + [_dash(_TT_NUM)] * (ncol - 2)
-        + [
-            ncp(
-                f'<font color="{_h(check_col)}"><b>'
-                f"{_esc(check_txt)}</b></font>",
-                _TT_CELL_R,
-            )
-        ]
-    )
-    kinds.append("info")
-
-    if counts:
-        matrix.append(
-            [
-                Paragraph(
-                    f'<font color="{_h(_SKY_DEEP)}"><b>'
-                    "Money counted at close</b></font>",
-                    _TT_CELL,
-                )
-            ]
-            + [
-                (
-                    ncp(
-                        f'<font color="{_h(_SKY_DEEP)}"><b>'
-                        f"{_fmt_num(counts[m])}</b></font>"
-                    )
-                    if counts.get(m) is not None
-                    else _dash(_TT_NUM)
-                )
-                for m in modes
-            ]
-            + [_dash(_TT_NUM), _dash(_TT_NUM), _dash(_TT_NUM)]
-            + [
-                ncp(
-                    f'<font color="{_h(_SKY_DEEP)}"><b>'
-                    f"{_fmt_num(counted_total)}</b></font>",
-                    _TT_CELL_R,
-                )
-            ]
-        )
-        kinds.append("counted")
-        diff_cells = [Paragraph(_esc("Difference"), _TT_CELL)]
-        for m in modes:
-            if counts.get(m) is not None:
-                d = _num(counts[m]) - _num(
-                    rows.get("expected", {}).get(m)
-                )
-                dc = (
-                    EMERALD
-                    if d > 0
-                    else ROSE if d < 0 else SLATE_LIGHT
-                )
-                diff_cells.append(
-                    ncp(
-                        f'<font color="{_h(dc)}"><b>'
-                        f'{"+" if d > 0 else ""}{_fmt_num(d)}</b></font>'
-                    )
-                )
-            else:
-                diff_cells.append(_dash(_TT_NUM))
-        diff_cells += [_dash(_TT_NUM), _dash(_TT_NUM), _dash(_TT_NUM)]
-        dv = _num(variance)
-        dvc = EMERALD if dv > 0 else ROSE if dv < 0 else SLATE
-        diff_cells.append(
-            ncp(
-                f'<font color="{_h(dvc)}"><b>'
-                f'{"+" if dv > 0 else ""}{_fmt_num(dv)}</b></font>',
-                _TT_CELL_R,
-            )
-        )
-        matrix.append(diff_cells)
-        kinds.append("diff")
-
-    head0 = (
-        [Paragraph("FLOW", _TT_HEAD)]
-        + [
-            Paragraph(
-                _esc(mode_labels.get(m, m).upper()).replace(
-                    " ", "<br/>"
-                ),
-                _TT_HEAD_R,
-            )
-            for m in modes
-        ]
-        + [
-            Paragraph(
-                f'<font size="5.6" color="{_h(AMBER)}">'
-                "STILL TO COLLECT · ALL DAYS</font>",
-                ParagraphStyle(
-                    "tt_head_c", parent=_TT_HEAD, alignment=1
-                ),
-            ),
-            "",
-            Paragraph(
-                f'<font color="{_h(VIOLET)}">GIFTS</font>', _TT_HEAD_R
-            ),
-            Paragraph("TOTAL", _TT_HEAD_R),
-        ]
-    )
-    head1 = (
-        [""] * (1 + n_m)
-        + [
-            Paragraph(
-                f'<font color="{_h(AMBER)}">UNPAID SALES</font>',
-                _TT_HEAD_R,
-            ),
-            Paragraph(
-                f'<font color="{_h(AMBER)}">ON CREDIT</font>', _TT_HEAD_R
-            ),
-        ]
-        + ["", ""]
-    )
-    data = [head0, head1, *matrix]
-    tbl = LongTable(
-        data,
-        colWidths=[CONTENT_W * w for w in widths],
-        repeatRows=2,
-    )
-    style = [
-        ("BACKGROUND", (0, 0), (-1, 1), _TILL_HEAD_BG),
-        ("LINEBELOW", (0, 1), (-1, 1), 0.6, _TILL_HEAD_LINE),
-        ("SPAN", (0, 0), (0, 1)),
-        ("SPAN", (1 + n_m, 0), (2 + n_m, 0)),
-        ("SPAN", (3 + n_m, 0), (3 + n_m, 1)),
-        ("SPAN", (4 + n_m, 0), (4 + n_m, 1)),
-        ("ALIGN", (1 + n_m, 0), (2 + n_m, 0), "CENTER"),
-        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("LEFTPADDING", (0, 0), (-1, -1), 2.5),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 2.5),
-        ("TOPPADDING", (0, 0), (-1, 1), 3),
-        ("BOTTOMPADDING", (0, 0), (-1, 0), 1),
-        ("BOTTOMPADDING", (0, 1), (-1, 1), 3),
-        ("TOPPADDING", (0, 2), (-1, -1), 2.6),
-        ("BOTTOMPADDING", (0, 2), (-1, -1), 2.6),
-    ]
-    for i in range(n_m):
-        style.append(("SPAN", (1 + i, 0), (1 + i, 1)))
-    kind_bg = {
-        "in": _TILL_IN_BG,
-        "out": _TILL_OUT_BG,
-        "expect": _TILL_HEAD_BG,
-        "due": _TILL_DUE_BG,
-        "info": _TILL_INFO_BG,
-        "counted": _TILL_COUNT_BG,
-        "diff": _TILL_INFO_BG,
-    }
-    for r, kind in enumerate(kinds, start=2):
-        if kind == "group":
-            style += [
-                ("SPAN", (0, r), (-1, r)),
-                ("TOPPADDING", (0, r), (-1, r), 5),
-                ("BOTTOMPADDING", (0, r), (-1, r), 1),
-            ]
-            continue
-        if kind in kind_bg:
-            style.append(
-                ("BACKGROUND", (0, r), (-1, r), kind_bg[kind])
-            )
-        style.append(
-            ("LINEBELOW", (0, r), (-1, r), 0.35, _TILL_ROW_LINE)
-        )
-        if kind == "expect":
-            style.append(
-                ("LINEABOVE", (0, r), (-1, r), 0.9, _TILL_HEAD_LINE)
-            )
-    tbl.setStyle(TableStyle(style))
-    story.append(tbl)
-    story.append(Spacer(1, 1 * mm))
-    story.append(
-        Paragraph(
-            _esc(
-                "Expected in till = float + money in − money out. The "
-                "amber columns show money still owed from all previous "
-                "days — unpaid sales pile onto Sales collected, credit "
-                "balances onto Credit payments collected. Gifts is what "
-                "was given away this till."
-            ),
-            FOOT,
-        )
-    )
-    story.append(Spacer(1, 2.4 * mm))
+        story.append(Spacer(1, 2.4 * mm))
 
     # ---- Itemized sections — same tables/columns as the printed page ----
     def ref_para(r):
@@ -3453,8 +3488,10 @@ def build_till_session_pdf(report, stock_rows=None, range_label=None):
             ncp(f"<b>{_fmt_num(r.get('closing'))}</b>", _TT_CELL_R),
         ]
 
-    def section(title, rows_data, heads, aligns, ws, render,
+    def section(skey, title, rows_data, heads, aligns, ws, render,
                 empty_msg, footer_html=None):
+        if skey not in show:
+            return
         story.append(
             _section_heading(
                 title, len(rows_data), None, theme, compact=True
@@ -3493,24 +3530,26 @@ def build_till_session_pdf(report, stock_rows=None, range_label=None):
     collected_pending = lists.get("collected_pending") or []
 
     section(
-        "Pending receipts (this till's)", pending, due_heads, due_align,
-        due_w, due_row, "No pending receipts in this window.",
+        "pending", "Pending receipts (this till's)", pending,
+        due_heads, due_align, due_w, due_row,
+        "No pending receipts in this window.",
         due_footer(pending),
     )
     section(
-        "Credit receipts (this till's)", credits, due_heads, due_align,
-        due_w, due_row, "No credit receipts issued in this window.",
+        "credits", "Credit receipts (this till's)", credits,
+        due_heads, due_align, due_w, due_row,
+        "No credit receipts issued in this window.",
         due_footer(credits),
     )
     section(
-        "Gifts", gifts,
+        "gifts", "Gifts", gifts,
         ["Receipt", "Client", "Issued", "Value"],
         ["LEFT", "LEFT", "LEFT", "RIGHT"],
         [0.28, 0.32, 0.25, 0.15], gift_row,
         "No gifts issued in this window.",
     )
     section(
-        "Cancelled receipts (returned)", cancelled,
+        "cancelled", "Cancelled receipts (returned)", cancelled,
         [
             "Receipt", "Kind", "Client", "Issued", "Cancelled",
             "Cancelled by", "Total",
@@ -3520,7 +3559,7 @@ def build_till_session_pdf(report, stock_rows=None, range_label=None):
         cancelled_row, "No receipts cancelled in this window.",
     )
     section(
-        "Banking", banking,
+        "banking", "Banking", banking,
         [
             "Time", "Type", "Channels", "Received by", "Note", "By",
             "Amount",
@@ -3530,7 +3569,7 @@ def build_till_session_pdf(report, stock_rows=None, range_label=None):
         banking_row, "No banking or drawings in this window.",
     )
     section(
-        "Items sold", items,
+        "items", "Items sold", items,
         [
             "Item", "Unit", "Opening", "Production", "Total production",
             "Sold", "Closing balance", "Value",
@@ -3542,7 +3581,7 @@ def build_till_session_pdf(report, stock_rows=None, range_label=None):
         [0.22, 0.07, 0.11, 0.12, 0.14, 0.11, 0.13, 0.10],
         item_row, "No items sold in this window.",
     )
-    if combos:
+    if combos and "items" in show:
         story.append(
             Paragraph(
                 f'<font size="6.2" color="{_h(SLATE_LIGHT)}">'
@@ -3574,12 +3613,14 @@ def build_till_session_pdf(report, stock_rows=None, range_label=None):
         0.09, 0.10, 0.10, 0.08, 0.08, 0.09, 0.10, 0.08, 0.08, 0.10, 0.10,
     ]
     section(
+        "collected_credits",
         "Collected here for other tills (credit receipts)",
         collected_credits, coll_heads, coll_align, coll_w, collected_row,
         "No other tills' credit receipts collected.",
         collected_footer(collected_credits),
     )
     section(
+        "collected_pending",
         "Collected here for other tills (pending receipts)",
         collected_pending, coll_heads, coll_align, coll_w, collected_row,
         "No other tills' receipts collected.",
@@ -3605,7 +3646,7 @@ def build_till_session_pdf(report, stock_rows=None, range_label=None):
             else None
         )
         section(
-            "Store report — shelf", stock_rows,
+            "store", "Store report — shelf", stock_rows,
             ["Item", "Opening", "Requested", "Purchases", "Used",
              "Closing"],
             ["LEFT", "RIGHT", "RIGHT", "RIGHT", "RIGHT", "RIGHT"],

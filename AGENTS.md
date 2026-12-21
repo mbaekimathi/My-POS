@@ -649,9 +649,14 @@ detail. `payment_methods` scopes every payment-channel picker: the
 POS checkout select (`BranchDashboard`), the payment tiles + split rows in
 `ReceiptDetailModal` (branch fetched staff-side there), the `ModeSelect`
 in `ExpenseModal`/`PrepaymentModal`/`DrawingModal` and the float channels
-in `TillOpenModal` — shared helper `paymentMethodsOf(branch)` +
-`modalBranch()` in `components/DrawingModal.jsx` (empty/unconfigured →
-all modes). `Branch.payment_modes` is the backend mirror;
+in `TillOpenModal` — shared helpers `paymentMethodsOf(branch, fallback)` +
+`modalBranch()` in `components/DrawingModal.jsx`; the entry modals call
+`usePaymentMethods(branch)` which falls back to the global defaults'
+`payment_methods` via `useDefaultPosSettings()` (`GET
+/branches/pos-defaults/`, module-cached — all modes until it lands) so
+the branchless "general" till only offers the activated channels.
+`ReceiptDetailModal` uses `useDefaultPosSettings()` directly for
+branchless sales. `Branch.payment_modes` is the backend mirror;
 `TillSessionDetailView` scopes its `modes` to enabled ∪ used channels so
 money in a disabled channel is never hidden (also drives the till flow
 matrix + `TillCloseModal` channels) — the branchless (general) till
@@ -1394,7 +1399,26 @@ own components so the on-screen view matches the data behind the PDF
 (letterhead from `pos-defaults` `company`, honours the page's active
 `?from`/`?to` filter, forced light theme while mounted, responsive on
 any device). `?act=print|pdf|share` auto-runs an action once data loads
-(the param is then stripped). Print runs `window.print()` on the
+(the param is then stripped). Every report action first opens
+`components/TillReportOptions.jsx` — a checkbox picker of the report's
+sections (`TILL_REPORT_SECTIONS`: target/flow/pending/credits/gifts/
+cancelled/banking/items/collected_credits/collected_pending/store —
+all ticked by default, ≥1 required; "store" hidden when the viewer
+can't see it) that becomes `?sections=a,b,c` on the report URL, and for
+print a paper picker (`?paper=80|58`; A4 is the default and omits the
+param). The report page honours both: `TillSessionBody` takes a
+`sections` Set prop gating each block, the PDF endpoint forwards
+`sections` (`build_till_session_pdf(..., sections=)` wraps the
+target/flow blocks in `if "<key>" in show:` and `section()` early-returns
+on its `skey`), and `?paper=80|58` narrows the `.till-report` preview
+(`tr-narrow` CSS flips Tailwind's sm:/md: variants to the mobile layout
+— in print the roll-width page box does the same on its own) and
+injects `@page till-report { size: <W>mm <measured>mm; margin: 0 }` so
+window.print() emits one continuous slip sized like the POS receipts.
+The report toolbar's Sections/Print/Share/Download buttons re-open the
+same modal (action "view" only updates the URL/preview); confirmed
+choices persist in `?sections`/`?paper` so later actions reuse them.
+Print runs `window.print()` on the
 `.till-report` DOM (`@page till-report` + `@media print` rules in
 index.css); Share/Download fetch
 `GET /api/till/sessions/<id>/pdf/` (`TillSessionPdfView`, same
@@ -1404,9 +1428,11 @@ detail view) via `lib/pdf.js` — `build_till_session_pdf()` in
 shared with `TillSessionDetailView`) in the **same format the page
 prints**: session title + status/edited badges + meta line, the Daily
 target block (progress bar + employee performance), the money-flow
-matrix (one column per channel + still-to-collect/gifts/total,
-money-in/out groups, expected/should-end-up rows, sold-on-paper check,
-counted/difference rows), then the itemized light-header tables with
+matrix (one column per channel + still-to-collect/gifts/total — the
+expected side first: sold-on-paper totals incl. gifts in `sales_all` +
+check + should-end-up, then the actual money movement: float,
+money-in/out groups, expected-in-till and counted/difference rows),
+then the itemized light-header tables with
 the page's exact columns (pending/credit receipts incl. Money +
 Collections cells and per-till footers, gifts, cancelled, banking,
 items sold + combos, collected-for-other-tills, shelf stock when
@@ -1451,9 +1477,13 @@ Everywhere else uses `accountsNav(base)` — navigation links only.
 `to` defaults to today, omitting `from` means all time; `BRANCH_*` users
 are scoped to their allocated branches) returns five blocks —
 `sales` (receipts/total/avg basket/items qty, by-kind, cancelled,
-payment-status split, daily series, by-branch), `revenue` (payments
-received in range by mode + daily, issued, outstanding, expenses,
-prepayments, returns, net), `items` (top 15 by amount/qty + by-category),
+payment-status split, daily series — each day also carries
+confirmed/pending sales, paid/unpaid credits and gift values for the
+sales page's raw table — by-branch), `revenue` (payments
+received in range by mode + daily — each day split into same-day
+`sales`, `credits` paid and `previous` pending-sale receipts
+confirmed, the three summing to `total` — issued, outstanding,
+expenses, prepayments, returns, net), `items` (top 15 by amount/qty + by-category),
 `employees` (per-`served_by` receipts/items/value/collected/avg), and
 `time` (weekday + hour buckets + 7×24 heatmap matrix) — plus `branches`
 for the filter dropdown. Frontend: `/{role}/analytics` (`Analytics.jsx`)
@@ -1463,8 +1493,15 @@ is a hub (cards, like `/accounts`); each block is its own page —
 Employees,Time}.jsx`) — sidebar links come from `analyticsNav(base)` in
 `lib/analyticsNav.js`. Every page is wrapped in `AnalyticsShell`
 (`components/analytics.jsx`): range presets 7D/30D/90D/All + custom dates
-+ branch filter + a **Visual / Raw data** tab switch (persisted as
-`?tab=raw`); `visual`/`raw` are render props receiving the payload. The
++ branch filter + a **Raw data / Visual** tab switch — Raw data is the
+default, `?tab=visual` switches to charts); `visual`/`raw` are render
+props receiving the payload. `AnalyticsShell.defaultRangeDays` seeds the
+DateFilter with a trailing-N-day period when nothing is persisted —
+defaults to 30 on every analytics page; per-day tables sort newest
+date first while charts stay chronological (`analytics/sales`' raw tab is a
+single per-day table: date, receipts,
+confirmed/pending sales, credits unpaid/paid, gifts, total + a totals
+row; partially-paid receipts count toward the unpaid bucket). The
 same file holds the shared chart primitives (`Panel`, `ColChart`, `HBar`,
 `Heatmap`, `Empty`, `fmtNum`/`fmtDay`, `RawTable` for raw tabs); charts
 are hand-rolled Tailwind (no chart lib).
@@ -1632,6 +1669,15 @@ Bump the `VERSION` const in `sw.js` when changing precached assets.
   0.0.0.0 for LAN tills; `--host 127.0.0.1` for same-machine only)
 - Verify: `npx vite build` in `frontend/`
 - Verify: `npx vite build` in `frontend/`
+- **Importing a deployed DB dump locally**: the deployed server runs
+  MariaDB ≥10.7, where `branches_sale.client_ref` is a native `uuid`
+  column and exports as dashed 36-char values; local XAMPP MariaDB 10.4
+  has no `uuid` type (import dies with "Unrecognized data type").
+  Run `python backend/localize_dump.py <dump.sql>` — it emits
+  `<dump>-local.sql` with `char(32)` + 32-hex values (Django's local
+  storage format). phpMyAdmin exports lack `DROP TABLE` unless "Add
+  DROP TABLE" is ticked at export — without it, import into an EMPTY
+  database only.
 
 ## Performance / concurrency notes (Dec 2025 pass)
 

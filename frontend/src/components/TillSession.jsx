@@ -1,4 +1,10 @@
-import { FileDiff, Vault } from "lucide-react";
+import {
+  CalendarClock,
+  FileDiff,
+  MoveRight,
+  UserRound,
+  Vault,
+} from "lucide-react";
 import { PAYMENT_METHOD_MODES } from "../lib/posSettings";
 import { Badge, Card } from "./ui";
 
@@ -174,58 +180,41 @@ function ListSection({ title, cols, rows, empty, mob, footer }) {
   );
 }
 
-/** Session header — icon, branch name, status/edited badges and the
- *  opened/closed/float/coverage meta line. `onEdits` makes the EDITED
- *  badge a button; without it the badge renders as a static label. */
+/** Session header — icon, branch name, status/edited badges, then one
+ *  compact meta line: the till owner in bold, its open→close window with
+ *  a duration chip, and labelled bits for the float, coverage window and
+ *  opening variance. `onEdits` makes the EDITED badge a button; without
+ *  it the badge renders as a static label. */
+const fmtDur = (a, b) => {
+  const mins = Math.max(0, Math.round((new Date(b) - new Date(a)) / 60000));
+  const d = Math.floor(mins / 1440);
+  const h = Math.floor((mins % 1440) / 60);
+  const m = mins % 60;
+  if (d) return h ? `${d}d ${h}h` : `${d}d`;
+  if (h) return m ? `${h}h ${m}m` : `${h}h`;
+  return `${m}m`;
+};
+
 function MetaBit({ label, children }) {
   return (
     <span className="inline-flex items-baseline gap-1.5">
       <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
         {label}
       </span>
-      <span className="text-slate-600 dark:text-slate-300">{children}</span>
+      <span className="font-semibold text-slate-600 dark:text-slate-300">
+        {children}
+      </span>
     </span>
   );
 }
 
 export function TillSessionTitle({ session, data, onEdits }) {
-  const meta = session && (
-    <div className="mt-1.5 flex flex-wrap items-baseline gap-x-5 gap-y-1 text-sm text-slate-500 dark:text-slate-400">
-      <MetaBit label="Opened">
-        {fmtDT(session.opened_at)}
-        {session.opened_by_name ? ` · ${session.opened_by_name}` : ""}
-      </MetaBit>
-      {session.closed_at && (
-        <MetaBit label="Closed">
-          {fmtDT(session.closed_at)}
-          {session.closed_by_name ? ` · ${session.closed_by_name}` : ""}
-        </MetaBit>
-      )}
-      <MetaBit label="Float">{fmtFloats(session.floats)}</MetaBit>
-      <MetaBit label="Covers">
-        {data?.window_start
-          ? `activity since ${fmtDT(data.window_start)}`
-          : "all earlier activity"}
-      </MetaBit>
-      {data?.opening_variance != null && (
-        <MetaBit label="Opening variance">
-          <span
-            className={`font-semibold tabular-nums ${
-              Number(data.opening_variance) > 0
-                ? "text-emerald-600 dark:text-emerald-400"
-                : Number(data.opening_variance) < 0
-                  ? "text-rose-600 dark:text-rose-400"
-                  : ""
-            }`}
-          >
-            {Number(data.opening_variance) > 0 ? "+" : ""}
-            {fmtNum(data.opening_variance)}
-          </span>
-          {session.variance_reason ? ` (${session.variance_reason})` : ""}
-        </MetaBit>
-      )}
-    </div>
-  );
+  const closed = session?.closed_at;
+  const owner = session?.opened_by_name;
+  const closedByOther =
+    session?.closed_by_name && session.closed_by_name !== owner;
+  const variance =
+    data?.opening_variance != null ? Number(data.opening_variance) : null;
   return (
     <>
       <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/25">
@@ -233,7 +222,7 @@ export function TillSessionTitle({ session, data, onEdits }) {
       </span>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2.5">
-          <h2 className="font-display text-xl font-bold sm:text-2xl">
+          <h2 className="font-display text-xl font-extrabold tracking-tight sm:text-2xl">
             {session ? (session.branch_name ?? "GENERAL") : "Till"}
           </h2>
           {session && (
@@ -259,7 +248,68 @@ export function TillSessionTitle({ session, data, onEdits }) {
               </span>
             ))}
         </div>
-        {meta}
+        {session && (
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
+            {/* Till owner */}
+            <span className="inline-flex items-center gap-1.5 font-bold text-slate-800 dark:text-slate-100">
+              <UserRound className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
+              {owner ?? "Unknown user"}
+              {owner && (
+                <span className="font-medium text-slate-400 dark:text-slate-500">
+                  &rsquo;s till
+                </span>
+              )}
+            </span>
+            {/* From → to window + duration */}
+            <span className="inline-flex items-center gap-1.5 font-bold tabular-nums text-slate-800 dark:text-slate-100">
+              <CalendarClock className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
+              {fmtDT(session.opened_at)}
+              <MoveRight className="h-3.5 w-3.5 shrink-0 text-slate-300 dark:text-slate-600" />
+              {closed ? (
+                fmtDT(closed)
+              ) : (
+                <span className="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400">
+                  <span className="relative flex h-2 w-2">
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+                    <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
+                  </span>
+                  running
+                </span>
+              )}
+              <span className="rounded-md bg-indigo-50 px-1.5 py-px text-[10px] font-extrabold uppercase tracking-wide text-indigo-600 ring-1 ring-inset ring-indigo-200/70 dark:bg-indigo-500/10 dark:text-indigo-300 dark:ring-indigo-400/20">
+                {fmtDur(session.opened_at, closed ?? Date.now())}
+              </span>
+            </span>
+            <MetaBit label="Float">{fmtFloats(session.floats)}</MetaBit>
+            <MetaBit label="Covers">
+              {data?.window_start
+                ? `since ${fmtDT(data.window_start)}`
+                : "all earlier activity"}
+            </MetaBit>
+            {variance != null && (
+              <MetaBit label="Variance">
+                <span
+                  className={`tabular-nums ${
+                    variance > 0
+                      ? "text-emerald-600 dark:text-emerald-400"
+                      : variance < 0
+                        ? "text-rose-600 dark:text-rose-400"
+                        : ""
+                  }`}
+                >
+                  {variance > 0 ? "+" : ""}
+                  {fmtNum(variance)}
+                </span>
+                {session.variance_reason
+                  ? ` (${session.variance_reason})`
+                  : ""}
+              </MetaBit>
+            )}
+            {closedByOther && (
+              <MetaBit label="Closed by">{session.closed_by_name}</MetaBit>
+            )}
+          </div>
+        )}
       </div>
     </>
   );
@@ -278,6 +328,9 @@ export function TillSessionTitle({ session, data, onEdits }) {
  *    onFlowView  — when set, the "Collected + expected / Collected
  *                  only" toggle renders (hidden in print)
  *    targetAction — optional node for the Daily target card header
+ *    sections    — optional Set of section keys (TILL_REPORT_SECTIONS)
+ *                  limiting which blocks render; null shows everything
+ *                  (the report page's checkbox picker)
  */
 export function TillSessionBody({
   sessionId,
@@ -286,7 +339,9 @@ export function TillSessionBody({
   flowView = "expected",
   onFlowView = null,
   targetAction = null,
+  sections = null,
 }) {
+  const show = (k) => !sections || sections.has(k);
   const session = data?.session;
   const hasCounts =
     session?.closing_counts &&
@@ -885,6 +940,7 @@ export function TillSessionBody({
 
   return (
     <div className="space-y-5">
+      {show("target") && (
       <SectionCard title="Daily target" action={targetAction}>
         {target == null ? (
           <p className="px-5 py-6 text-center text-sm text-slate-400 dark:text-slate-500">
@@ -995,7 +1051,9 @@ export function TillSessionBody({
           </div>
         )}
       </SectionCard>
+      )}
 
+      {show("flow") && (
       <SectionCard
         title="Money flow"
         action={
@@ -1022,33 +1080,23 @@ export function TillSessionBody({
           )
         }
       >
-        {/* Mobile: stacked flow rows — no sideways scroll */}
+        {/* Mobile: stacked flow rows — no sideways scroll. Expected
+            (paper) figures first, then the actual money movement. */}
         <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
-          {mFlowRow(["opening_float", "Opening float", 1])}
-          {mGroup("Money in")}
-          {MONEY_IN.map(mFlowRow)}
-          {mGroup("Money out")}
-          {MONEY_OUT.map(mFlowRow)}
-          <li className="border-t-2 border-slate-200 bg-slate-50/60 px-5 py-3 dark:border-white/10 dark:bg-white/[0.03]">
-            <div className="flex items-baseline justify-between gap-3">
-              <p className="font-display font-bold">Expected in till</p>
-              <p className="font-display font-bold tabular-nums">
-                {fmtNum(rowTotal("expected"))}
-              </p>
-            </div>
-            <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-slate-400">
-              {modes.map((m) => (
-                <span key={m}>
-                  {MODE_LABELS[m] ?? m}{" "}
-                  <span className="font-semibold text-slate-600 dark:text-slate-300">
-                    {fmtNum(rows.expected?.[m] ?? 0)}
-                  </span>
-                </span>
-              ))}
-            </p>
-          </li>
           {flowView === "expected" && (
             <>
+              {mGroup("Sold on paper — no money taken")}
+              {INFO_ROWS.map(([key, label, paidKey]) =>
+                mInfoRow(key, label, "", paidKey)
+              )}
+              <li
+                className={`flex items-baseline justify-between gap-3 px-5 py-3 ${INFO_ROW_BG}`}
+              >
+                <p className="text-sm font-medium text-slate-600 dark:text-slate-300">
+                  Check — sold = collected + owed
+                </p>
+                <p className="tabular-nums">{checkCell}</p>
+              </li>
               {mGroup("Still to collect")}
               {mInfoRow(
                 "pending_receipts",
@@ -1074,20 +1122,31 @@ export function TillSessionBody({
                   )}
                 </p>
               </li>
-              {mGroup("Sold on paper — no money taken")}
-              {INFO_ROWS.map(([key, label, paidKey]) =>
-                mInfoRow(key, label, "", paidKey)
-              )}
-              <li
-                className={`flex items-baseline justify-between gap-3 px-5 py-3 ${INFO_ROW_BG}`}
-              >
-                <p className="text-sm font-medium text-slate-600 dark:text-slate-300">
-                  Check — sold = collected + owed
-                </p>
-                <p className="tabular-nums">{checkCell}</p>
-              </li>
             </>
           )}
+          {mFlowRow(["opening_float", "Opening float", 1])}
+          {mGroup("Money in")}
+          {MONEY_IN.map(mFlowRow)}
+          {mGroup("Money out")}
+          {MONEY_OUT.map(mFlowRow)}
+          <li className="border-t-2 border-slate-200 bg-slate-50/60 px-5 py-3 dark:border-white/10 dark:bg-white/[0.03]">
+            <div className="flex items-baseline justify-between gap-3">
+              <p className="font-display font-bold">Expected in till</p>
+              <p className="font-display font-bold tabular-nums">
+                {fmtNum(rowTotal("expected"))}
+              </p>
+            </div>
+            <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-slate-400">
+              {modes.map((m) => (
+                <span key={m}>
+                  {MODE_LABELS[m] ?? m}{" "}
+                  <span className="font-semibold text-slate-600 dark:text-slate-300">
+                    {fmtNum(rows.expected?.[m] ?? 0)}
+                  </span>
+                </span>
+              ))}
+            </p>
+          </li>
           {hasCounts && (
             <>
               <li className={`px-5 py-3 ${COUNTED_ROW_BG}`}>
@@ -1211,75 +1270,8 @@ export function TillSessionBody({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-white/5">
-              <tr>
-                <td className="px-4 py-2 pl-5 font-medium">
-                  Opening float
-                </td>
-                {modes.map((m) => (
-                  <td key={m} className="px-4 py-2 text-right">
-                    <MoneyCell
-                      value={rows.opening_float?.[m]}
-                      sign={1}
-                    />
-                  </td>
-                ))}
-                {carriedCells("opening_float")}
-                <td className="px-4 py-2 pr-5 text-right font-semibold tabular-nums">
-                  {fmtNum(rowTotal("opening_float"))}
-                </td>
-              </tr>
-              {groupRow("Money in")}
-              {MONEY_IN.map(moneyRow)}
-              {groupRow("Money out")}
-              {MONEY_OUT.map(moneyRow)}
-              <tr className="border-t-2 border-slate-200 bg-slate-50/60 dark:border-white/10 dark:bg-white/[0.03]">
-                <td className="px-4 py-2.5 pl-5 font-display font-bold">
-                  Expected in till
-                </td>
-                {modes.map((m) => (
-                  <td
-                    key={m}
-                    className="px-4 py-2.5 text-right font-display font-bold tabular-nums"
-                  >
-                    {fmtNum(rows.expected?.[m] ?? 0)}
-                  </td>
-                ))}
-                {carriedCells("expected")}
-                <td className="px-4 py-2.5 pr-5 text-right font-display font-bold tabular-nums">
-                  {fmtNum(rowTotal("expected"))}
-                </td>
-              </tr>
               {flowView === "expected" && (
                 <>
-                  <tr className="border-t border-slate-200 bg-amber-50/60 dark:border-white/10 dark:bg-amber-500/5">
-                    <td className="px-4 py-2.5 pl-5 font-display font-bold">
-                      Should end up in till
-                    </td>
-                    {modes.map((m) => (
-                      <td
-                        key={m}
-                        className="px-4 py-2.5 text-right font-display font-bold tabular-nums"
-                      >
-                        {fmtNum(rows.expected?.[m] ?? 0)}
-                      </td>
-                    ))}
-                    <td className="px-4 py-2.5 text-right font-display font-bold tabular-nums text-amber-600 dark:text-amber-400">
-                      {fmtNum(info.pending_receipts ?? 0)}
-                    </td>
-                    <td className="px-4 py-2.5 text-right font-display font-bold tabular-nums text-amber-600 dark:text-amber-400">
-                      {fmtNum(info.credits_balance ?? 0)}
-                    </td>
-                    <td className="px-4 py-2.5 text-right text-slate-300 dark:text-slate-600">
-                      —
-                    </td>
-                    <td className="px-4 py-2.5 pr-5 text-right font-display font-bold tabular-nums">
-                      {fmtNum(
-                        rowTotal("expected") +
-                          Number(info.pending_receipts ?? 0) +
-                          Number(info.credits_balance ?? 0)
-                      )}
-                    </td>
-                  </tr>
                   {groupRow("Sold on paper — no money taken")}
                   {INFO_ROWS.map(([key, label, paidKey]) => (
                     <tr key={key} className={INFO_ROW_BG}>
@@ -1345,8 +1337,75 @@ export function TillSessionBody({
                       {checkCell}
                     </td>
                   </tr>
+                  <tr className="border-t border-slate-200 bg-amber-50/60 dark:border-white/10 dark:bg-amber-500/5">
+                    <td className="px-4 py-2.5 pl-5 font-display font-bold">
+                      Should end up in till
+                    </td>
+                    {modes.map((m) => (
+                      <td
+                        key={m}
+                        className="px-4 py-2.5 text-right font-display font-bold tabular-nums"
+                      >
+                        {fmtNum(rows.expected?.[m] ?? 0)}
+                      </td>
+                    ))}
+                    <td className="px-4 py-2.5 text-right font-display font-bold tabular-nums text-amber-600 dark:text-amber-400">
+                      {fmtNum(info.pending_receipts ?? 0)}
+                    </td>
+                    <td className="px-4 py-2.5 text-right font-display font-bold tabular-nums text-amber-600 dark:text-amber-400">
+                      {fmtNum(info.credits_balance ?? 0)}
+                    </td>
+                    <td className="px-4 py-2.5 text-right text-slate-300 dark:text-slate-600">
+                      —
+                    </td>
+                    <td className="px-4 py-2.5 pr-5 text-right font-display font-bold tabular-nums">
+                      {fmtNum(
+                        rowTotal("expected") +
+                          Number(info.pending_receipts ?? 0) +
+                          Number(info.credits_balance ?? 0)
+                      )}
+                    </td>
+                  </tr>
                 </>
               )}
+              <tr>
+                <td className="px-4 py-2 pl-5 font-medium">
+                  Opening float
+                </td>
+                {modes.map((m) => (
+                  <td key={m} className="px-4 py-2 text-right">
+                    <MoneyCell
+                      value={rows.opening_float?.[m]}
+                      sign={1}
+                    />
+                  </td>
+                ))}
+                {carriedCells("opening_float")}
+                <td className="px-4 py-2 pr-5 text-right font-semibold tabular-nums">
+                  {fmtNum(rowTotal("opening_float"))}
+                </td>
+              </tr>
+              {groupRow("Money in")}
+              {MONEY_IN.map(moneyRow)}
+              {groupRow("Money out")}
+              {MONEY_OUT.map(moneyRow)}
+              <tr className="border-t-2 border-slate-200 bg-slate-50/60 dark:border-white/10 dark:bg-white/[0.03]">
+                <td className="px-4 py-2.5 pl-5 font-display font-bold">
+                  Expected in till
+                </td>
+                {modes.map((m) => (
+                  <td
+                    key={m}
+                    className="px-4 py-2.5 text-right font-display font-bold tabular-nums"
+                  >
+                    {fmtNum(rows.expected?.[m] ?? 0)}
+                  </td>
+                ))}
+                {carriedCells("expected")}
+                <td className="px-4 py-2.5 pr-5 text-right font-display font-bold tabular-nums">
+                  {fmtNum(rowTotal("expected"))}
+                </td>
+              </tr>
               {hasCounts && (
                 <>
                   <tr className={COUNTED_ROW_BG}>
@@ -1449,13 +1508,17 @@ export function TillSessionBody({
           </table>
         </div>
         <p className="hidden border-t border-slate-100 px-5 py-3 text-xs text-slate-400 md:block dark:border-white/5 dark:text-slate-500">
-          Expected in till = float + money in − money out. The amber
-          columns show money still owed from all previous days — unpaid
-          sales pile onto Sales collected, credit balances onto Credit
-          payments collected. Gifts is what was given away this till.
+          The expected side sits on top — total sold covers every
+          issued receipt: sales, credits and gifts. Expected in till =
+          float + money in − money out. The amber columns show money
+          still owed from all previous days — unpaid sales pile onto
+          Sales collected, credit balances onto Credit payments
+          collected. Gifts is what was given away this till.
         </p>
       </SectionCard>
+      )}
 
+      {show("pending") && (
       <ListSection
         title="Pending receipts (this till's)"
         cols={dueCols}
@@ -1464,6 +1527,8 @@ export function TillSessionBody({
         footer={dueFooter(lists.pending ?? [])}
         empty="No pending receipts in this window."
       />
+      )}
+      {show("credits") && (
       <ListSection
         title="Credit receipts (this till's)"
         cols={dueCols}
@@ -1472,6 +1537,8 @@ export function TillSessionBody({
         footer={dueFooter(lists.credits ?? [])}
         empty="No credit receipts issued in this window."
       />
+      )}
+      {show("gifts") && (
       <ListSection
         title="Gifts"
         cols={giftCols}
@@ -1479,6 +1546,8 @@ export function TillSessionBody({
         mob={giftMob}
         empty="No gifts issued in this window."
       />
+      )}
+      {show("cancelled") && (
       <ListSection
         title="Cancelled receipts (returned)"
         cols={cancelledCols}
@@ -1486,6 +1555,8 @@ export function TillSessionBody({
         mob={cancelledMob}
         empty="No receipts cancelled in this window."
       />
+      )}
+      {show("banking") && (
       <ListSection
         title="Banking"
         cols={bankingCols}
@@ -1493,6 +1564,8 @@ export function TillSessionBody({
         mob={bankingMob}
         empty="No banking or drawings in this window."
       />
+      )}
+      {show("items") && (
       <ListSection
         title="Items sold"
         cols={itemCols}
@@ -1524,6 +1597,8 @@ export function TillSessionBody({
           )
         }
       />
+      )}
+      {show("collected_credits") && (
       <ListSection
         title="Collected here for other tills (credit receipts)"
         cols={collectedCols}
@@ -1532,6 +1607,8 @@ export function TillSessionBody({
         footer={collectedFooter(lists.collected_credits ?? [])}
         empty="No other tills' credit receipts collected."
       />
+      )}
+      {show("collected_pending") && (
       <ListSection
         title="Collected here for other tills (pending receipts)"
         cols={collectedCols}
@@ -1540,7 +1617,8 @@ export function TillSessionBody({
         footer={collectedFooter(lists.collected_pending ?? [])}
         empty="No other tills' receipts collected."
       />
-      {storeReport != null && (
+      )}
+      {storeReport != null && show("store") && (
         <ListSection
           title="Store report — shelf"
           cols={storeCols}

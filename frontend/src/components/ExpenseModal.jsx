@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import { useAuth } from "../context/AuthContext";
 import { api, BRANCH_ROLES } from "../lib/api";
 import { initialBranchPick, useBranchPick } from "../lib/branchPick";
-import { modalBranch, ModeSelect, paymentMethodsOf } from "./DrawingModal";
+import { modalBranch, ModeSelect, usePaymentMethods } from "./DrawingModal";
 import LiveSuggestInput from "./LiveSuggestInput";
 import { Button, Card, Input } from "./ui";
 
@@ -62,7 +62,7 @@ export default function ExpenseModal({
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
 
-  const methods = paymentMethodsOf(
+  const methods = usePaymentMethods(
     modalBranch(branches, lockedBranch, branch)
   );
   const activeMode = methods.includes(mode) ? mode : methods[0];

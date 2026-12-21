@@ -10,7 +10,7 @@ import DashboardLayout from "./DashboardLayout";
 import DateFilter from "./DateFilter";
 import KraViewToggle from "./KraViewToggle";
 import SampleReport, { SampleBanner } from "./SampleReport";
-import { useDateRange } from "../lib/dateRange";
+import { iso, useDateRange } from "../lib/dateRange";
 import { useKraSample, useKraView } from "../lib/kraView";
 import { PAYMENT_MODES } from "./DrawingModal";
 import { Card, ErrorState, Spinner } from "./ui";
@@ -34,8 +34,8 @@ export const KIND_LABELS = {
 };
 
 const TABS = [
-  { key: "visual", label: "Visual", icon: ChartColumn },
   { key: "raw", label: "Raw data", icon: Table2 },
+  { key: "visual", label: "Visual", icon: ChartColumn },
 ];
 
 const thCls = "px-4 py-3 text-left";
@@ -256,7 +256,10 @@ export function RawTable({
 
 /** Shared page frame for the analytics sub-pages: sidebar nav, header,
  *  range/branch filters, Visual/Raw tab switch and the fetch lifecycle.
- *  `visual`/`raw` are render props receiving the analytics payload. */
+ *  `visual`/`raw` are render props receiving the payload — Raw data is
+ *  the default tab (the switch persists `?tab=visual`); `defaultRangeDays`
+ *  seeds the DateFilter with a trailing-N-day period when nothing is
+ *  persisted (defaults to the last 30 days; stays fully adjustable). */
 export function AnalyticsShell({
   icon: Icon,
   title,
@@ -268,24 +271,32 @@ export function AnalyticsShell({
   filterPersistKey = null,
   sampleView = false,
   sampleKeys = null,
+  defaultRangeDays = 30,
 }) {
   const { user } = useAuth();
   const toast = useToast();
   const nav = navProp ?? analyticsNav(roleBase(user));
 
   const [searchParams, setSearchParams] = useSearchParams();
-  const tab = searchParams.get("tab") === "raw" ? "raw" : "visual";
+  const tab = searchParams.get("tab") === "visual" ? "visual" : "raw";
   const setTab = (t) =>
     setSearchParams(
       (prev) => {
         const p = new URLSearchParams(prev);
-        if (t === "raw") p.set("tab", "raw");
+        if (t === "visual") p.set("tab", "visual");
         else p.delete("tab");
         return p;
       },
       { replace: true }
     );
 
+  const [defaultPeriod] = useState(() => {
+    if (!defaultRangeDays) return null;
+    const to = new Date();
+    const from = new Date();
+    from.setDate(from.getDate() - (defaultRangeDays - 1));
+    return { from: iso(from), to: iso(to) };
+  });
   const { range, onRange } = useDateRange();
   const { view, selectView } = useKraView();
   const [branch, setBranch] = useBranchPick(user);
@@ -350,7 +361,13 @@ export function AnalyticsShell({
         </div>
 
         <Card className="mb-6 flex flex-wrap items-center gap-3 p-4">
-          <DateFilter onChange={onRange} persistKey={filterPersistKey} />
+          <DateFilter
+            onChange={onRange}
+            persistKey={filterPersistKey}
+            defaultMode={defaultPeriod ? "period" : "all"}
+            defaultFrom={defaultPeriod?.from}
+            defaultTo={defaultPeriod?.to}
+          />
           {sampleView && (
             <KraViewToggle view={view} onChange={selectView} />
           )}

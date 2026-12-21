@@ -3,6 +3,7 @@ import {
   FileDown,
   Printer,
   Share2,
+  SlidersHorizontal,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
@@ -12,6 +13,9 @@ import {
   fmtD,
   fmtDT,
 } from "../components/TillSession";
+import TillReportOptions, {
+  TILL_REPORT_SECTIONS,
+} from "../components/TillReportOptions";
 import { Button, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
@@ -27,7 +31,10 @@ import { posSettingsOf } from "../lib/posSettings";
 // server-side reportlab PDF (`/till/sessions/<id>/pdf/`), which is
 // built to mirror this page's layout. Always
 // rendered light; `?act=print|pdf|share` runs an action as soon as
-// the data is ready.
+// the data is ready. `?sections=a,b,c` limits the report to those
+// blocks (the picker's checked boxes — absent means everything) and
+// `?paper=80|58` narrows the preview + printout to a continuous
+// roll-width slip (the mobile layout takes over under 640px).
 export default function AccountsTillSessionReport() {
   const { user } = useAuth();
   const toast = useToast();
@@ -37,6 +44,13 @@ export default function AccountsTillSessionReport() {
   const from = params.get("from") ?? "";
   const to = params.get("to") ?? "";
   const act = params.get("act");
+  const sectionsParam = params.get("sections");
+  const only = sectionsParam
+    ? new Set(sectionsParam.split(",").filter(Boolean))
+    : null;
+  const paperParam = params.get("paper");
+  const paper = ["80", "58"].includes(paperParam) ? paperParam : "a4";
+  const narrow = paper !== "a4";
 
   const [data, setData] = useState(null);
   const [stock, setStock] = useState(null);
@@ -45,6 +59,8 @@ export default function AccountsTillSessionReport() {
   const [loading, setLoading] = useState(true);
   const [flowView, setFlowView] = useState("expected");
   const [busy, setBusy] = useState(null);
+  const [optAction, setOptAction] = useState(null);
+  const [pendingAct, setPendingAct] = useState(null);
   const acted = useRef(false);
 
   // Paper is white — drop dark mode while the report is mounted and
@@ -65,15 +81,11 @@ export default function AccountsTillSessionReport() {
       if (from) qs.set("from", from);
       if (to) qs.set("to", to);
       const s = qs.toString();
-      const [sessionData, defaults, stockRows] = await Promise.all([
+      const [sessionData, defaults] = await Promise.all([
         api(`/till/sessions/${id}/${s ? `?${s}` : ""}`),
         api("/branches/pos-defaults/").catch(() => null),
-        // Same shelf stock ledger as the session page — hidden for
-        // roles without store access (the fetch 403s and we hide it).
-        api(`/stock-report/${s ? `?${s}` : ""}`).catch(() => null),
       ]);
       setData(sessionData);
-      setStock(stockRows?.filter((i) => i.section === "SHELF") ?? null);
       setCompany(posSettingsOf({ settings: defaults?.settings }).company);
       setError(null);
     } catch (err) {
@@ -88,6 +100,25 @@ export default function AccountsTillSessionReport() {
     load();
   }, [load]);
 
+  // Same shelf stock ledger as the session page — skipped entirely
+  // when the picker excluded the store section, and roles without
+  // store access get a 403 (the section then just hides).
+  useEffect(() => {
+    if (only && !only.has("store")) {
+      setStock(null);
+      return;
+    }
+    const qs = new URLSearchParams();
+    if (from) qs.set("from", from);
+    if (to) qs.set("to", to);
+    const s = qs.toString();
+    api(`/stock-report/${s ? `?${s}` : ""}`)
+      .then((rows) =>
+        setStock(rows?.filter((i) => i.section === "SHELF") ?? null)
+      )
+      .catch(() => setStock(null));
+  }, [id, from, to, sectionsParam]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const session = data?.session;
   const day = session
     ? iso(new Date(session.closed_at ?? Date.now()))
@@ -96,11 +127,13 @@ export default function AccountsTillSessionReport() {
   const title = `Till session #${id}`;
   // The downloadable/shareable PDF is generated server-side (reportlab)
   // and mirrors this page's print layout — same sections, same tables —
-  // with real text instead of a rasterized screenshot.
+  // with real text instead of a rasterized screenshot. `sections` is
+  // forwarded so the PDF drops the same unticked blocks.
   const pdfPath = () => {
     const qs = new URLSearchParams();
     if (from) qs.set("from", from);
     if (to) qs.set("to", to);
+    if (sectionsParam) qs.set("sections", sectionsParam);
     const s = qs.toString();
     return `/till/sessions/${id}/pdf/${s ? `?${s}` : ""}`;
   };
@@ -151,10 +184,35 @@ export default function AccountsTillSessionReport() {
   // Print = the browser prints this page's .till-report DOM directly
   // (window.print + @page till-report / @media print rules in
   // index.css) — the on-screen rows and columns are the printout.
-  // Download/Share still use the server-side reportlab PDF.
+  // Roll widths get one continuous slip: an injected @page sizes the
+  // named till-report page to the measured content height (the same
+  // approach the POS receipt uses), and the mobile layout takes over
+  // because the page box is under 640px wide.
   const onPrint = () => {
     if (!data) return;
+    let tag = document.getElementById("till-report-page-style");
+    if (!tag) {
+      tag = document.createElement("style");
+      tag.id = "till-report-page-style";
+      document.head.appendChild(tag);
+    }
+    const el = document.querySelector(".till-report");
+    if (narrow && el) {
+      const hMm = Math.max(
+        (el.scrollHeight * 25.4) / 96 + 2,
+        Number(paper)
+      ).toFixed(1);
+      tag.textContent = `@page till-report { size: ${paper}mm ${hMm}mm; margin: 0; }`;
+    } else {
+      tag.textContent = "";
+    }
     window.print();
+  };
+
+  const runAction = (a) => {
+    if (a === "print") onPrint();
+    else if (a === "pdf") onDownload();
+    else if (a === "share") onShare();
   };
 
   // One-tap actions linked from the session page (`?act=`). Cleared
@@ -165,15 +223,36 @@ export default function AccountsTillSessionReport() {
     const next = new URLSearchParams(params);
     next.delete("act");
     setParams(next, { replace: true });
-    if (act === "print") {
-      onPrint();
-    } else if (act === "pdf") {
-      onDownload();
-    } else if (act === "share") {
-      onShare();
-    }
+    runAction(act);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data]);
+
+  // Actions confirmed in the options modal — run after the URL change
+  // (and the re-render it causes) so a new paper size / section set is
+  // already reflected in the DOM when we measure or fetch.
+  useEffect(() => {
+    if (!pendingAct || !data) return;
+    setPendingAct(null);
+    runAction(pendingAct);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingAct, params]);
+
+  // The options modal on the toolbar — confirm persists the choice in
+  // the URL (preview follows live) and runs the picked action.
+  const onOptions = ({ sections: chosen, paper: p }) => {
+    const a = optAction;
+    setOptAction(null);
+    const available = TILL_REPORT_SECTIONS.filter(
+      ([k]) => stock != null || k !== "store"
+    ).map(([k]) => k);
+    const next = new URLSearchParams(params);
+    if (chosen.length >= available.length) next.delete("sections");
+    else next.set("sections", chosen.join(","));
+    if (p && p !== "a4") next.set("paper", p);
+    else next.delete("paper");
+    setParams(next, { replace: true });
+    if (a && a !== "view") setPendingAct(a);
+  };
 
   const sub = [company.tagline, company.address].filter(Boolean).join(" · ");
   const bits = [
@@ -199,7 +278,19 @@ export default function AccountsTillSessionReport() {
           <p className="ml-1 mr-auto hidden font-display text-sm font-bold sm:block">
             Till session report
           </p>
-          <Button variant="secondary" size="sm" onClick={onPrint}>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => setOptAction("view")}
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            Sections
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => setOptAction("print")}
+          >
             <Printer className="h-3.5 w-3.5" />
             Print
           </Button>
@@ -207,7 +298,7 @@ export default function AccountsTillSessionReport() {
             variant="secondary"
             size="sm"
             loading={busy === "share"}
-            onClick={onShare}
+            onClick={() => setOptAction("share")}
           >
             <Share2 className="h-3.5 w-3.5" />
             Share
@@ -215,7 +306,7 @@ export default function AccountsTillSessionReport() {
           <Button
             size="sm"
             loading={busy === "pdf"}
-            onClick={onDownload}
+            onClick={() => setOptAction("pdf")}
           >
             <FileDown className="h-3.5 w-3.5" />
             Download PDF
@@ -235,7 +326,23 @@ export default function AccountsTillSessionReport() {
         </div>
       ) : data ? (
         <div className="mx-auto max-w-5xl px-3 py-6 sm:px-6 print:max-w-none print:p-0">
-          <div className="till-report mx-auto w-full max-w-4xl bg-white p-5 shadow-md shadow-slate-900/5 sm:p-8 print:max-w-none print:p-0 print:shadow-none">
+          <div
+            className={`till-report mx-auto w-full max-w-4xl bg-white p-5 shadow-md shadow-slate-900/5 sm:p-8 print:max-w-none print:p-0 print:shadow-none ${
+              narrow ? "tr-narrow" : ""
+            }`}
+            style={
+              narrow
+                ? {
+                    width: `${paper}mm`,
+                    maxWidth: "100%",
+                    padding:
+                      paper === "58"
+                        ? "2mm 10mm 2mm 4mm"
+                        : "2mm 8mm 2mm 4mm",
+                  }
+                : undefined
+            }
+          >
             {/* Company letterhead */}
             <div className="flex flex-wrap items-end justify-between gap-4 border-b-2 border-slate-900 pb-4">
               <div>
@@ -272,6 +379,7 @@ export default function AccountsTillSessionReport() {
                 storeReport={stock}
                 flowView={flowView}
                 onFlowView={setFlowView}
+                sections={only}
               />
             </div>
 
@@ -282,6 +390,16 @@ export default function AccountsTillSessionReport() {
           </div>
         </div>
       ) : null}
+
+      <TillReportOptions
+        open={optAction != null}
+        action={optAction ?? "open"}
+        showStore={stock != null}
+        initialSections={only ? [...only] : null}
+        initialPaper={paper}
+        onClose={() => setOptAction(null)}
+        onConfirm={onOptions}
+      />
     </div>
   );
 }

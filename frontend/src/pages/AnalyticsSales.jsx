@@ -8,7 +8,6 @@ import {
   Store,
   Table2,
   Timer,
-  UsersRound,
 } from "lucide-react";
 import {
   AnalyticsShell,
@@ -186,213 +185,63 @@ function SalesVisual({ sales }) {
   );
 }
 
-function SalesRaw({ sales, employees }) {
-  const totalValue = (employees ?? []).reduce(
-    (sum, e) => sum + Number(e.total),
-    0
-  );
+function SalesRaw({ sales }) {
   if (!sales) return null;
+  const days = [...(sales.daily ?? [])].sort((a, b) =>
+    b.date.localeCompare(a.date)
+  );
+  const sum = {
+    receipts: 0,
+    confirmed: 0,
+    pending: 0,
+    credit_unpaid: 0,
+    credit_paid: 0,
+    gift: 0,
+    total: 0,
+  };
+  for (const d of days) {
+    for (const k of Object.keys(sum)) sum[k] += Number(d[k] ?? 0);
+  }
+  const num = (key) => (r) => (
+    <span className={r._key === "total" ? "font-bold" : undefined}>
+      {fmtNum(r[key] ?? 0)}
+    </span>
+  );
   return (
-    <>
-      <Panel
-        icon={Table2}
-        title="Summary"
-        sub="Headline figures for the selected range"
-        tone="from-indigo-600 to-violet-600"
-      >
-        <RawTable
-          minWidth="20rem"
-          columns={[
-            { key: "metric", label: "Metric" },
-            { key: "value", label: "Value", right: true },
-          ]}
-          rows={[
-            { metric: "Receipts", value: fmtNum(sales.receipts) },
-            { metric: "Sales value", value: fmtNum(sales.total) },
-            { metric: "Avg. basket", value: fmtNum(sales.avg_basket) },
-            { metric: "Items sold", value: fmtNum(sales.items_qty) },
-            {
-              metric: "Cancelled receipts",
-              value: fmtNum(sales.cancelled.count),
-            },
-            {
-              metric: "Cancelled value",
-              value: fmtNum(sales.cancelled.total),
-            },
-          ]}
-        />
-      </Panel>
-
-      <div className="grid gap-4 lg:grid-cols-2">
-        <Panel
-          icon={Table2}
-          title="By transaction type"
-          sub="Receipts issued, by kind"
-          tone="from-violet-500 to-purple-600"
-        >
-          <RawTable
-            minWidth="20rem"
-            columns={[
-              { key: "kind", label: "Type" },
-              { key: "count", label: "Receipts", right: true },
-              { key: "total", label: "Value", right: true },
-            ]}
-            rows={[
-              ...sales.by_kind.map((k) => ({
-                _key: k.kind,
-                kind: KIND_LABELS[k.kind] ?? k.kind,
-                count: fmtNum(k.count),
-                total: fmtNum(k.total),
-              })),
-              {
-                _key: "CANCELLED",
-                kind: "Cancelled",
-                count: fmtNum(sales.cancelled.count),
-                total: fmtNum(sales.cancelled.total),
-              },
-            ]}
-          />
-        </Panel>
-
-        <Panel
-          icon={Table2}
-          title="Payment status"
-          sub="Sale & credit receipts in range"
-          tone="from-amber-500 to-orange-600"
-        >
-          <RawTable
-            minWidth="20rem"
-            columns={[
-              { key: "status", label: "Status" },
-              { key: "count", label: "Receipts", right: true },
-              { key: "balance", label: "Outstanding", right: true },
-            ]}
-            rows={[
-              {
-                status: "Confirmed",
-                count: fmtNum(sales.status.confirmed),
-                balance: "—",
-              },
-              {
-                status: "Partial",
-                count: fmtNum(sales.status.partial.count),
-                balance: fmtNum(sales.status.partial.balance),
-              },
-              {
-                status: "Pending",
-                count: fmtNum(sales.status.pending.count),
-                balance: fmtNum(sales.status.pending.balance),
-              },
-            ]}
-          />
-        </Panel>
-      </div>
-
-      <Panel
-        icon={Table2}
-        title="Daily sales"
-        sub="Value of receipts issued per day"
-        tone="from-indigo-600 to-violet-600"
-      >
-        <RawTable
-          empty="No receipts issued in this range."
-          columns={[
-            { key: "date", label: "Date" },
-            { key: "receipts", label: "Receipts", right: true },
-            { key: "total", label: "Value", right: true },
-          ]}
-          rows={sales.daily.map((d) => ({
-            _key: d.date,
-            date: d.date,
-            receipts: fmtNum(d.receipts),
-            total: fmtNum(d.total),
-          }))}
-        />
-      </Panel>
-
-      <Panel
-        icon={Table2}
-        title="Sales by branch"
-        sub="Receipt value per branch"
-        tone="from-emerald-500 to-teal-600"
-      >
-        <RawTable
-          empty="No branch activity in this range."
-          columns={[
-            { key: "branch", label: "Branch" },
-            { key: "receipts", label: "Receipts", right: true },
-            { key: "total", label: "Value", right: true },
-          ]}
-          rows={sales.by_branch.map((b) => ({
-            _key: b.branch_id,
-            branch: b.branch__name ?? "—",
-            receipts: fmtNum(b.receipts),
-            total: fmtNum(b.total),
-          }))}
-        />
-      </Panel>
-
-      <Panel
-        icon={UsersRound}
-        title="Employee sales"
-        sub="Receipts served per employee in this range"
-        tone="from-indigo-600 to-violet-600"
-      >
-        <RawTable
-          minWidth="50rem"
-          empty="No employee activity in this range."
-          columns={[
-            { key: "rank", label: "#", render: (r, i) => i + 1 },
-            { key: "name", label: "Employee", className: "font-semibold" },
-            {
-              key: "receipts",
-              label: "Receipts",
-              right: true,
-              render: (r) => fmtNum(r.receipts),
-            },
-            {
-              key: "items_qty",
-              label: "Items",
-              right: true,
-              render: (r) => fmtNum(r.items_qty),
-            },
-            {
-              key: "total",
-              label: "Sales value",
-              right: true,
-              render: (r) => fmtNum(r.total),
-            },
-            {
-              key: "collected",
-              label: "Collected",
-              right: true,
-              render: (r) => fmtNum(r.collected),
-            },
-            {
-              key: "avg_basket",
-              label: "Avg. basket",
-              right: true,
-              render: (r) => fmtNum(r.avg_basket),
-            },
-            {
-              key: "share",
-              label: "Share",
-              right: true,
-              render: (r) =>
-                `${
-                  totalValue > 0
-                    ? ((Number(r.total) / totalValue) * 100).toFixed(1)
-                    : "0.0"
-                }%`,
-            },
-          ]}
-          rows={(employees ?? []).map((e) => ({
-            ...e,
-            _key: e.id ?? "none",
-          }))}
-        />
-      </Panel>
-    </>
+    <Panel
+      icon={Table2}
+      title="Daily sales"
+      sub="Receipts issued per day — confirmed and pending sales, credit paid status and gifts"
+      tone="from-indigo-600 to-violet-600"
+    >
+      <RawTable
+        minWidth="54rem"
+        empty="No receipts issued in this range."
+        columns={[
+          {
+            key: "date",
+            label: "Date",
+            render: (r) =>
+              r._key === "total" ? (
+                <span className="font-bold">Total</span>
+              ) : (
+                r.date
+              ),
+          },
+          { key: "receipts", label: "Receipts", right: true, render: num("receipts") },
+          { key: "confirmed", label: "Confirmed sales", right: true, render: num("confirmed") },
+          { key: "pending", label: "Pending sales", right: true, render: num("pending") },
+          { key: "credit_unpaid", label: "Credits not paid", right: true, render: num("credit_unpaid") },
+          { key: "credit_paid", label: "Credits paid", right: true, render: num("credit_paid") },
+          { key: "gift", label: "Gifts", right: true, render: num("gift") },
+          { key: "total", label: "Total sales", right: true, render: num("total") },
+        ]}
+        rows={[
+          ...days.map((d) => ({ ...d, _key: d.date })),
+          ...(days.length ? [{ ...sum, _key: "total" }] : []),
+        ]}
+      />
+    </Panel>
   );
 }
 
@@ -417,7 +266,7 @@ export default function AnalyticsSales({
           : "Receipt volume, value, transaction mix and branch split."
       }
       visual={(d) => <SalesVisual sales={d.sales} />}
-      raw={(d) => <SalesRaw sales={d.sales} employees={d.employees} />}
+      raw={(d) => <SalesRaw sales={d.sales} />}
     />
   );
 }

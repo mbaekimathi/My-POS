@@ -21,6 +21,34 @@ import { PAYMENT_MODES } from "../components/DrawingModal";
 import { StatCard } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 
+const DAILY_COLUMNS = [
+  { key: "date", label: "Date" },
+  { key: "sales", label: "Sales collected", right: true },
+  { key: "credits", label: "Credits paid", right: true },
+  { key: "previous", label: "Prev. receipts confirmed", right: true },
+  { key: "total", label: "Total", right: true },
+];
+
+function DailyTable({ daily }) {
+  return (
+    <RawTable
+      minWidth="34rem"
+      empty="No payments received in this range."
+      columns={DAILY_COLUMNS}
+      rows={[...daily]
+        .sort((a, b) => b.date.localeCompare(a.date))
+        .map((d) => ({
+          _key: d.date,
+          date: fmtDay(d.date),
+          sales: fmtNum(d.sales),
+          credits: fmtNum(d.credits),
+          previous: fmtNum(d.previous),
+          total: fmtNum(d.total),
+        }))}
+    />
+  );
+}
+
 function RevenueVisual({ revenue }) {
   const maxMode = Math.max(
     ...Object.values(revenue?.by_mode ?? {}).map(Number),
@@ -71,13 +99,16 @@ function RevenueVisual({ revenue }) {
             {revenue.daily.length === 0 ? (
               <Empty text="No payments received in this range." />
             ) : (
-              <ColChart
-                data={revenue.daily.map((d) => ({
-                  label: fmtDay(d.date),
-                  value: d.total,
-                }))}
-                tone="from-emerald-500 to-teal-500"
-              />
+              <>
+                <ColChart
+                  data={revenue.daily.map((d) => ({
+                    label: fmtDay(d.date),
+                    value: d.total,
+                  }))}
+                  tone="from-emerald-500 to-teal-500"
+                />
+                <DailyTable daily={revenue.daily} />
+              </>
             )}
           </Panel>
         </div>
@@ -206,19 +237,7 @@ function RevenueRaw({ revenue }) {
           sub="Money received per day"
           tone="from-indigo-600 to-violet-600"
         >
-          <RawTable
-            minWidth="20rem"
-            empty="No payments received in this range."
-            columns={[
-              { key: "date", label: "Date" },
-              { key: "total", label: "Amount", right: true },
-            ]}
-            rows={revenue.daily.map((d) => ({
-              _key: d.date,
-              date: d.date,
-              total: fmtNum(d.total),
-            }))}
-          />
+          <DailyTable daily={revenue.daily} />
         </Panel>
       </div>
     </>

@@ -28,10 +28,46 @@ export const MOBILE_MODES = new Set([
 
 export const ALL_MODE_KEYS = PAYMENT_MODES.map(([m]) => m);
 
-// Payment modes enabled for a branch (from its POS settings) — all
-// modes when no branch is picked or none are configured.
-export function paymentMethodsOf(branch) {
-  return branch ? posSettingsOf(branch).payment_methods : ALL_MODE_KEYS;
+// The global POS defaults — they drive the branchless "general" till,
+// which has no branch settings of its own (the same source the
+// backend's _enabled_payment_modes(None) reads). Kept in a module
+// cache so repeat opens reuse it; every mounted consumer refetches on
+// mount so settings saved mid-session still reach the forms.
+let _posDefaults = null;
+
+export function useDefaultPosSettings() {
+  const [cfg, setCfg] = useState(() =>
+    posSettingsOf({ settings: _posDefaults ?? {} })
+  );
+  useEffect(() => {
+    let live = true;
+    api("/branches/pos-defaults/")
+      .then((d) => {
+        _posDefaults = d?.settings ?? {};
+        if (live) setCfg(posSettingsOf({ settings: _posDefaults }));
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, []);
+  return cfg;
+}
+
+// Payment modes enabled for a branch (from its POS settings) — the
+// caller's fallback when no branch is picked; pass the global
+// defaults' list so the general till only offers activated channels.
+export function paymentMethodsOf(branch, fallback = ALL_MODE_KEYS) {
+  return branch ? posSettingsOf(branch).payment_methods : fallback;
+}
+
+// The activated channels an entry surface should offer — the picked
+// branch's own list, or the global defaults' for the general till
+// (all modes until the defaults land, so a failed fetch never
+// removes options).
+export function usePaymentMethods(branch) {
+  const defCfg = useDefaultPosSettings();
+  return paymentMethodsOf(branch, defCfg.payment_methods);
 }
 
 function fieldError(err, field) {
@@ -128,7 +164,7 @@ export default function DrawingModal({
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
 
-  const methods = paymentMethodsOf(
+  const methods = usePaymentMethods(
     modalBranch(branches, lockedBranch, branch)
   );
   const channels = PAYMENT_MODES.filter(([m]) => methods.includes(m));

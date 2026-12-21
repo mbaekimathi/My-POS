@@ -351,3 +351,25 @@ input[type="number"] {
     break-after: avoid;
   }
 }
+
+/* Narrow till report — when a thermal roll width (80/58mm) is picked
+   the on-screen preview flips to the mobile layout so it matches the
+   printout (in print the roll-width page box does this on its own). */
+@media (min-width: 640px) {
+  .till-report.tr-narrow .sm\:hidden {
+    display: block;
+  }
+  .till-report.tr-narrow .sm\:block {
+    display: none;
+  }
+  .till-report.tr-narrow .sm\:text-2xl {
+    font-size: 1.25rem;
+    line-height: 1.75rem;
+  }
+}
+
+@media (min-width: 768px) {
+  .till-report.tr-narrow .md\:block {
+    display: none;
+  }
+}

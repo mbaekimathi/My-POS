@@ -32,6 +32,7 @@ import {
   ALL_MODE_KEYS,
   MOBILE_MODES,
   PAYMENT_MODES,
+  useDefaultPosSettings,
 } from "./DrawingModal";
 import { QRCodeSVG } from "qrcode.react";
 import { KIND_TITLES } from "./ReceiptModal";
@@ -214,7 +215,9 @@ export default function ReceiptDetailModal({
       (kindClient.name.trim() && kindClient.phone.trim()));
 
   // Per-branch POS settings: receipt layout + enabled payment methods.
-  const bcfg = posSettingsOf(branch);
+  // A branchless sale follows the global defaults instead.
+  const defaultCfg = useDefaultPosSettings();
+  const bcfg = branch ? posSettingsOf(branch) : defaultCfg;
   const rc = bcfg.receipt;
   const payThrough = payThroughLines(bcfg);
   const splitModes = SPLIT_MODES.filter((m) =>

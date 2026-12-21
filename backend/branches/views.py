@@ -12,6 +12,8 @@ from decimal import Decimal, InvalidOperation
 from django.core.cache import cache
 from django.db import OperationalError, transaction
 from django.db.models import (
+    BooleanField,
+    Case,
     Count,
     DecimalField,
     Exists,
@@ -21,6 +23,7 @@ from django.db.models import (
     Subquery,
     Sum,
     Value,
+    When,
 )
 from django.db.models.functions import Coalesce, TruncDate
 from django.http import Http404
@@ -3307,10 +3310,21 @@ class TillSessionPdfView(APIView):
     def get(self, request, pk):
         payload = _till_session_payload(request, pk)
         start, end = date_range(request)
+        # ?sections=a,b,c limits the PDF to the picker's checked blocks
+        # (same keys as the report page); absent renders everything.
+        sections = request.query_params.get("sections")
+        sections = (
+            [s.strip() for s in sections.split(",") if s.strip()]
+            if sections
+            else None
+        )
         # Shelf stock mirrors the page's optional section — only roles
-        # that can see the store section get it (same as /stock-report/).
+        # that can see the store section get it (same as /stock-report/),
+        # and only when the picker kept the section ticked.
         stock_rows = None
-        if section_allowed(request.user, "store"):
+        if section_allowed(request.user, "store") and (
+            sections is None or "store" in sections
+        ):
             from inventory.views import stock_report_rows
 
             stock_rows = [
@@ -3334,7 +3348,10 @@ class TillSessionPdfView(APIView):
             from inventory.pdf import build_till_session_pdf
 
             return build_till_session_pdf(
-                payload, stock_rows=stock_rows, range_label=range_label
+                payload,
+                stock_rows=stock_rows,
+                range_label=range_label,
+                sections=sections,
             )
 
         return _pdf_response(f"till-session-{pk}-{day}.pdf", build)
@@ -4031,14 +4048,14 @@ class AnalyticsView(APIView):
         # as the receipts list). Matching goes through a pk subquery:
         # annotating `sales` itself would leak the annotation into the
         # GROUP BY of the values().annotate() aggregations below.
+        paid_sq = (
+            SalePayment.objects.filter(sale=OuterRef("pk"))
+            .values("sale")
+            .annotate(t=Sum("amount"))
+            .values("t")
+        )
         matching = None
         if pay_status in Sale.PaymentStatus.values:
-            paid_sq = (
-                SalePayment.objects.filter(sale=OuterRef("pk"))
-                .values("sale")
-                .annotate(t=Sum("amount"))
-                .values("t")
-            )
             matching = Sale.objects.filter(
                 cancelled_at__isnull=True
             ).annotate(
@@ -4091,14 +4108,57 @@ class AnalyticsView(APIView):
                 Sum("total"), Decimal("0"), output_field=DecimalField()
             ),
         )
-        daily = [
-            {"date": str(r["day"]), "receipts": r["receipts"],
-             "total": r["total"]}
-            for r in activity.annotate(day=TruncDate("created_at"))
-            .values("day")
+        # Per-day rows for the raw tab: receipt count + the day's value
+        # split by kind/status — confirmed vs still-pending sales, paid
+        # vs unpaid credits and gifts. A receipt is "cleared" once its
+        # payments reach its total (the CONFIRMED rule); partially-paid
+        # receipts land in the unpaid bucket.
+        daily_map = {}
+        for r in (
+            activity.annotate(
+                day=TruncDate("created_at"),
+                paid=Coalesce(
+                    Subquery(paid_sq, output_field=DecimalField()),
+                    Decimal("0"),
+                    output_field=DecimalField(),
+                ),
+            )
+            .annotate(
+                cleared=Case(
+                    When(total__gt=0, paid__gte=F("total"), then=True),
+                    default=False,
+                    output_field=BooleanField(),
+                )
+            )
+            .values("day", "kind", "cleared")
             .annotate(receipts=Count("id"), total=Sum("total"))
             .order_by("day")
-        ]
+        ):
+            key = str(r["day"])
+            d = daily_map.setdefault(
+                key,
+                {
+                    "date": key,
+                    "receipts": 0,
+                    "confirmed": Decimal("0"),
+                    "pending": Decimal("0"),
+                    "credit_unpaid": Decimal("0"),
+                    "credit_paid": Decimal("0"),
+                    "gift": Decimal("0"),
+                    "total": Decimal("0"),
+                },
+            )
+            d["receipts"] += r["receipts"]
+            d["total"] += r["total"]
+            if r["kind"] == Sale.Kind.GIFT:
+                d["gift"] += r["total"]
+            elif r["kind"] == Sale.Kind.CREDIT:
+                d["credit_paid" if r["cleared"] else "credit_unpaid"] += r[
+                    "total"
+                ]
+            else:
+                d["confirmed" if r["cleared"] else "pending"] += r["total"]
+        daily = list(daily_map.values())
         by_branch = list(
             activity.values("branch_id", "branch__name")
             .annotate(receipts=Count("id"), total=Sum("total"))
@@ -4183,13 +4243,39 @@ class AnalyticsView(APIView):
             for r in pay_qs.values("mode").annotate(total=Sum("amount"))
         }
         collected = sum(by_mode.values(), Decimal("0"))
-        collected_daily = [
-            {"date": str(r["day"]), "total": r["total"]}
-            for r in pay_qs.annotate(day=TruncDate("created_at"))
-            .values("day")
+        # Per-day collections split by where the money came from —
+        # same-day sales, credit receipts paid and pending sale
+        # receipts issued earlier confirmed — the three sum to the
+        # day's total (same kind split as the daily report).
+        collected_map = {}
+        for r in (
+            pay_qs.annotate(
+                day=TruncDate("created_at"),
+                sale_day=TruncDate("sale__created_at"),
+            )
+            .values("day", "sale_day", "sale__kind")
             .annotate(total=Sum("amount"))
             .order_by("day")
-        ]
+        ):
+            key = str(r["day"])
+            d = collected_map.setdefault(
+                key,
+                {
+                    "date": key,
+                    "sales": Decimal("0"),
+                    "credits": Decimal("0"),
+                    "previous": Decimal("0"),
+                    "total": Decimal("0"),
+                },
+            )
+            d["total"] += r["total"]
+            if r["sale__kind"] == Sale.Kind.CREDIT:
+                d["credits"] += r["total"]
+            elif r["sale_day"] == r["day"]:
+                d["sales"] += r["total"]
+            else:
+                d["previous"] += r["total"]
+        collected_daily = list(collected_map.values())
         issued = live.filter(kind__in=money_kinds).aggregate(
             t=Coalesce(
                 Sum("total"), Decimal("0"), output_field=DecimalField()
