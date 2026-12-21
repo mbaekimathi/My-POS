@@ -1160,6 +1160,16 @@ also updates `StoreItem.last_buying_price`), `stock_out_reason`
 `trade_party` ("Picked up by" on Trade — additionally required for
 `OTHER` trades unless OFF). Defaults preserve the old behaviour:
 supplier/buying_price/stock_out_reason REQUIRED, trade_party OPTIONAL.
+On the Trade form an `OTHER` reason swaps the optional "Picked up by"
+pair for required **Trader's name** + **Trader's phone number**
+`LiveSuggestInput`s (both live-search `/trade-parties/` by name or
+contact, `pickValue` fills the contact) and the backend rejects OTHER
+trades without a phone (stored party contact counts); each party is a
+trader account tracked under Accounts → Traders (`GET
+/api/trade-accounts/` + `/api/trade-accounts/<id>/` mirror the
+supplier-account views — trades/returns counts, units and
+`traded_value` priced at `buying_price ?? item.last_buying_price`;
+`SectionAccess("accounts")`).
 `stock_settings(section)` merges stored values over
 `STOCK_SETTINGS_DEFAULTS`. `GET|PATCH /api/stock-settings/`
 (`StockSettingsView`, `SectionAccess("store")`; PATCH merges per-key and
@@ -1573,7 +1583,9 @@ list w/ totals) → `accounts/clients/:id` (`AccountsClientDetail` — portal:
 stat header, receipts [click → `ReceiptDetailModal`], payments,
 prepayments). "Suppliers" → `accounts/suppliers` (`AccountsSuppliers`)
 → `accounts/suppliers/:id` (`AccountsSupplierDetail` — deliveries +
-expenses). "Credits" → `accounts/credits` (`AccountsCredits` — credit
+expenses). "Traders" → `accounts/traders` (`AccountsTraders`)
+→ `accounts/traders/:id` (`AccountsTraderDetail` — the party's
+TRADE_OUT/TRADE_IN movements valued at cost). "Credits" → `accounts/credits` (`AccountsCredits` — credit
 receipts grouped per client, Outstanding/All filter) → rows open the
 client portal. All are wired in `accountsNav(base)`.
 
@@ -1617,7 +1629,22 @@ via the shared `MoneyMovementPanel` (Visual tabs) / `MoneyMovementTable`
 and revenue (`AnalyticsRevenue.jsx`) pages; the Prepayments/Expenses
 figures link to `/{role}/accounts/clients` (prepaid balances) and
 `/{role}/accounts/expenses` — hidden for roles without `accounts`
-section access (BRANCH_EMPLOYEE). Frontend: `/{role}/analytics` (`Analytics.jsx`)
+section access (BRANCH_EMPLOYEE).
+**Day-column drill-down**: every day column — `ColChart` bars and
+`RawTable` cells — links to the page its figure derives from.
+Receipts-issued figures → `/{role}/accounts/receipts?day=<date>`
+(`&kind=`/`&status=`/`&branch=` pre-pick those filters); money-received
+figures (collections, channel splits, prepayments, returns, expenses,
+revenue, and the Date cell) → `/{role}/accounts/reports/<date>`
+(`?branch=` passes the picked branch — the daily report reads it).
+`useDayDrill(branch)` (`components/analytics.jsx`) builds the URLs —
+null for roles without `accounts` access, leaving plain cells; `byDay(fn)`
+wraps them for `RawTable` column `to` props so the floating total row
+never links. `AnalyticsShell` creates the drill and passes it as the
+second arg to the `visual`/`raw` render props. `DateFilter` seeds its
+selection from `?day=`/`?from=`/`&to=` URL params — they beat any
+persisted selection, so drill-down links land already filtered (and the
+receipts page seeds branch/kind/status the same way). Frontend: `/{role}/analytics` (`Analytics.jsx`)
 is a hub (cards, like `/accounts`); each block is its own page —
 `analytics/sales`, `analytics/revenue`, `analytics/items`,
 `analytics/employees`, `analytics/time` (`Analytics{Sales,Revenue,Items,

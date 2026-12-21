@@ -10,6 +10,7 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import DashboardLayout from "../components/DashboardLayout";
 import DateFilter from "../components/DateFilter";
 import KraViewToggle from "../components/KraViewToggle";
@@ -73,14 +74,24 @@ export default function Receipts({
 
   const nav = navProp ?? accountsNav(base);
 
+  const [searchParams] = useSearchParams();
   const [receipts, setReceipts] = useState([]);
   const [selected, setSelected] = useState(null);
   const [branches, setBranches] = useState([]);
   // Default is every branch + every kind — the accountant's branch is
-  // not pre-picked here; the select can still filter to it.
-  const [branch, setBranch] = useState("");
-  const [kind, setKind] = useState("");
-  const [status, setStatus] = useState("");
+  // not pre-picked here; the select can still filter to it. Drill-down
+  // links (analytics day columns) can pre-pick branch/kind/status.
+  const [branch, setBranch] = useState(
+    () => searchParams.get("branch") || ""
+  );
+  const [kind, setKind] = useState(() => {
+    const k = searchParams.get("kind") || "";
+    return KIND_TABS.some((t) => t.key === k) ? k : "";
+  });
+  const [status, setStatus] = useState(() => {
+    const s = searchParams.get("status") || "";
+    return ["PENDING", "PARTIAL", "CONFIRMED"].includes(s) ? s : "";
+  });
   const [conflictOnly, setConflictOnly] = useState(false);
   const [q, setQ] = useState("");
   const [qLive, setQLive] = useState("");

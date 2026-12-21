@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import {
   AnalyticsShell,
+  byDay,
   CLS_COLLECTED,
   CLS_PARTIAL,
   CLS_UNPAID,
@@ -26,7 +27,7 @@ import {
 import { Badge, StatCard } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 
-function SalesVisual({ sales }) {
+function SalesVisual({ sales, drill }) {
   const maxBranch = Math.max(
     ...(sales?.by_branch ?? []).map((b) => Number(b.total)),
     0
@@ -83,6 +84,7 @@ function SalesVisual({ sales }) {
               label: fmtDay(d.date),
               title: `${fmtDay(d.date)} · ${d.receipts} receipts`,
               value: d.total,
+              to: drill.receipts(d.date),
             }))}
           />
         )}
@@ -188,7 +190,7 @@ function SalesVisual({ sales }) {
   );
 }
 
-function SalesRaw({ sales }) {
+function SalesRaw({ sales, drill }) {
   if (!sales) return null;
   const days = [...(sales.daily ?? [])].sort((a, b) =>
     b.date.localeCompare(a.date)
@@ -226,6 +228,7 @@ function SalesRaw({ sales }) {
           {
             key: "date",
             label: "Date",
+            to: byDay(drill.report),
             render: (r) =>
               r._key === "total" ? (
                 <span className="font-bold">Total</span>
@@ -233,15 +236,15 @@ function SalesRaw({ sales }) {
                 r.date
               ),
           },
-          { key: "receipts", label: "Receipts", right: true, render: num("receipts") },
-          { key: "confirmed", label: "Sales fully paid", right: true, className: CLS_COLLECTED, render: num("confirmed") },
-          { key: "partial", label: "Sales partially paid", right: true, className: CLS_PARTIAL, render: num("partial") },
-          { key: "pending", label: "Sales unpaid", right: true, className: CLS_UNPAID, render: num("pending") },
-          { key: "credit_paid", label: "Credits fully paid", right: true, className: CLS_COLLECTED, render: num("credit_paid") },
-          { key: "credit_partial", label: "Credits partially paid", right: true, className: CLS_PARTIAL, render: num("credit_partial") },
-          { key: "credit_unpaid", label: "Credits unpaid", right: true, className: CLS_UNPAID, render: num("credit_unpaid") },
-          { key: "gift", label: "Gifts", right: true, render: num("gift") },
-          { key: "total", label: "Total issued", right: true, render: num("total") },
+          { key: "receipts", label: "Receipts", right: true, to: byDay(drill.receipts), render: num("receipts") },
+          { key: "confirmed", label: "Sales fully paid", right: true, className: CLS_COLLECTED, to: byDay((d) => drill.receipts(d, "&kind=SALE&status=CONFIRMED")), render: num("confirmed") },
+          { key: "partial", label: "Sales partially paid", right: true, className: CLS_PARTIAL, to: byDay((d) => drill.receipts(d, "&kind=SALE&status=PARTIAL")), render: num("partial") },
+          { key: "pending", label: "Sales unpaid", right: true, className: CLS_UNPAID, to: byDay((d) => drill.receipts(d, "&kind=SALE&status=PENDING")), render: num("pending") },
+          { key: "credit_paid", label: "Credits fully paid", right: true, className: CLS_COLLECTED, to: byDay((d) => drill.receipts(d, "&kind=CREDIT&status=CONFIRMED")), render: num("credit_paid") },
+          { key: "credit_partial", label: "Credits partially paid", right: true, className: CLS_PARTIAL, to: byDay((d) => drill.receipts(d, "&kind=CREDIT&status=PARTIAL")), render: num("credit_partial") },
+          { key: "credit_unpaid", label: "Credits unpaid", right: true, className: CLS_UNPAID, to: byDay((d) => drill.receipts(d, "&kind=CREDIT&status=PENDING")), render: num("credit_unpaid") },
+          { key: "gift", label: "Gifts", right: true, to: byDay((d) => drill.receipts(d, "&kind=GIFT")), render: num("gift") },
+          { key: "total", label: "Total issued", right: true, to: byDay(drill.receipts), render: num("total") },
         ]}
         rows={[
           ...days.map((d) => ({ ...d, _key: d.date })),
@@ -272,8 +275,8 @@ export default function AnalyticsSales({
           ? "Receipts you've served — volume, value and status."
           : "Receipt volume, value, transaction mix and branch split."
       }
-      visual={(d) => <SalesVisual sales={d.sales} />}
-      raw={(d) => <SalesRaw sales={d.sales} />}
+      visual={(d, drill) => <SalesVisual sales={d.sales} drill={drill} />}
+      raw={(d, drill) => <SalesRaw sales={d.sales} drill={drill} />}
     />
   );
 }

@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import {
   AnalyticsShell,
+  byDay,
   CLS_COLLECTED,
   CLS_UNPAID,
   ColChart,
@@ -25,40 +26,46 @@ import { PAYMENT_MODES } from "../components/DrawingModal";
 import { StatCard } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 
-const DAILY_COLUMNS = [
-  { key: "date", label: "Date" },
+// Every column derives from money received on the day — clicking any
+// cell opens that day's report (payment-by-payment breakdown).
+const dailyColumns = (drill) => [
+  { key: "date", label: "Date", to: byDay(drill.report) },
   {
     key: "sales",
     label: "From confirmed receipts",
     right: true,
     className: CLS_COLLECTED,
+    to: byDay(drill.report),
   },
   {
     key: "previous",
     label: "From earlier pending",
     right: true,
     className: CLS_COLLECTED,
+    to: byDay(drill.report),
   },
   {
     key: "credits",
     label: "From paid credits",
     right: true,
     className: CLS_COLLECTED,
+    to: byDay(drill.report),
   },
   {
     key: "total",
     label: "Total collected",
     right: true,
     className: CLS_COLLECTED,
+    to: byDay(drill.report),
   },
 ];
 
-function DailyTable({ daily }) {
+function DailyTable({ daily, drill }) {
   return (
     <RawTable
       minWidth="34rem"
       empty="No payments received in this range."
-      columns={DAILY_COLUMNS}
+      columns={dailyColumns(drill)}
       rows={[...daily]
         .sort((a, b) => b.date.localeCompare(a.date))
         .map((d) => ({
@@ -73,7 +80,7 @@ function DailyTable({ daily }) {
   );
 }
 
-function RevenueVisual({ revenue }) {
+function RevenueVisual({ revenue, drill }) {
   const maxMode = Math.max(
     ...Object.values(revenue?.by_mode ?? {}).map(Number),
     0,
@@ -128,10 +135,11 @@ function RevenueVisual({ revenue }) {
                   data={revenue.daily.map((d) => ({
                     label: fmtDay(d.date),
                     value: d.total,
+                    to: drill.report(d.date),
                   }))}
                   tone="from-emerald-500 to-teal-500"
                 />
-                <DailyTable daily={revenue.daily} />
+                <DailyTable daily={revenue.daily} drill={drill} />
               </>
             )}
           </Panel>
@@ -170,7 +178,7 @@ function RevenueVisual({ revenue }) {
   );
 }
 
-function RevenueRaw({ revenue }) {
+function RevenueRaw({ revenue, drill }) {
   if (!revenue) return null;
   const days = [...(revenue.daily ?? [])].sort((a, b) =>
     b.date.localeCompare(a.date),
@@ -213,6 +221,7 @@ function RevenueRaw({ revenue }) {
             {
               key: "date",
               label: "Date",
+              to: byDay(drill.report),
               render: (r) =>
                 r._key === "total" ? (
                   <span className="font-bold">Total</span>
@@ -225,6 +234,7 @@ function RevenueRaw({ revenue }) {
               label: MODE_LABELS[m] ?? m,
               right: true,
               className: CLS_COLLECTED,
+              to: byDay(drill.report),
               render: num(`mode_${m}`),
             })),
             {
@@ -232,6 +242,7 @@ function RevenueRaw({ revenue }) {
               label: "From confirmed receipts",
               right: true,
               className: CLS_COLLECTED,
+              to: byDay(drill.report),
               render: num("sales"),
             },
             {
@@ -239,6 +250,7 @@ function RevenueRaw({ revenue }) {
               label: "From earlier pending",
               right: true,
               className: CLS_COLLECTED,
+              to: byDay(drill.report),
               render: num("previous"),
             },
             {
@@ -246,6 +258,7 @@ function RevenueRaw({ revenue }) {
               label: "From paid credits",
               right: true,
               className: CLS_COLLECTED,
+              to: byDay(drill.report),
               render: num("credits"),
             },
             {
@@ -253,6 +266,7 @@ function RevenueRaw({ revenue }) {
               label: "Total collected",
               right: true,
               className: CLS_COLLECTED,
+              to: byDay(drill.report),
               render: num("total"),
             },
             {
@@ -260,6 +274,7 @@ function RevenueRaw({ revenue }) {
               label: "Prepayments",
               right: true,
               className: CLS_COLLECTED,
+              to: byDay(drill.report),
               render: num("prepayments"),
             },
             {
@@ -267,6 +282,7 @@ function RevenueRaw({ revenue }) {
               label: "Returns",
               right: true,
               className: CLS_UNPAID,
+              to: byDay(drill.report),
               render: num("returns"),
             },
             {
@@ -274,6 +290,7 @@ function RevenueRaw({ revenue }) {
               label: "Expenses",
               right: true,
               className: CLS_UNPAID,
+              to: byDay(drill.report),
               render: num("expenses"),
             },
             {
@@ -281,6 +298,7 @@ function RevenueRaw({ revenue }) {
               label: "Revenue",
               right: true,
               className: CLS_COLLECTED,
+              to: byDay(drill.report),
               render: num("revenue"),
             },
           ]}
@@ -350,8 +368,10 @@ export default function AnalyticsRevenue({
           : "Collections, issued value, outstanding balances and net money flow."
       }
       tone="from-emerald-600 to-teal-600 shadow-emerald-600/25"
-      visual={(d) => <RevenueVisual revenue={d.revenue} />}
-      raw={(d) => <RevenueRaw revenue={d.revenue} />}
+      visual={(d, drill) => (
+        <RevenueVisual revenue={d.revenue} drill={drill} />
+      )}
+      raw={(d, drill) => <RevenueRaw revenue={d.revenue} drill={drill} />}
     />
   );
 }

@@ -1,5 +1,6 @@
 import { CalendarDays } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { EMPTY_RANGE, iso } from "../lib/dateRange";
 
 const MODES = [
@@ -35,8 +36,21 @@ export default function DateFilter({
   defaultTo = null,
   persistKey = null,
 }) {
+  const [searchParams] = useSearchParams();
   const [today] = useState(() => iso(new Date()));
   const [stored] = useState(() => {
+    // URL params seed the selection — drill-down links (analytics day
+    // columns → receipts/reports) land here as ?day= or ?from=&to= and
+    // take precedence over any persisted selection.
+    const urlDay = searchParams.get("day");
+    if (urlDay && /^\d{4}-\d{2}-\d{2}$/.test(urlDay)) {
+      return { mode: "day", day: urlDay };
+    }
+    const urlFrom = searchParams.get("from") || "";
+    const urlTo = searchParams.get("to") || "";
+    if (urlFrom || urlTo) {
+      return { mode: "period", from: urlFrom, to: urlTo };
+    }
     if (!persistKey) return null;
     try {
       const s = JSON.parse(localStorage.getItem(persistKey));

@@ -1,5 +1,5 @@
 import { ChartColumn, HandCoins, Table2 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
@@ -95,6 +95,10 @@ export function Empty({ text }) {
   );
 }
 
+/** Daily column chart. A datum's `to` makes the whole column a link —
+ *  analytics day columns drill into the page their total derives from
+ *  (receipts issued → the receipts list, money received → the daily
+ *  report). */
 export function ColChart({
   data,
   format = fmtNum,
@@ -108,12 +112,10 @@ export function ColChart({
         {data.map((d, i) => {
           const v = Number(d.value);
           const pct = max > 0 && v > 0 ? Math.max((v / max) * 100, 3) : 0;
-          return (
-            <div
-              key={i}
-              className="flex min-w-[14px] flex-1 flex-col"
-              title={`${d.title ?? d.label}: ${format(v)}`}
-            >
+          const title = `${d.title ?? d.label}: ${format(v)}`;
+          const cls = "flex min-w-[14px] flex-1 flex-col";
+          const body = (
+            <>
               <div className="flex flex-1 items-end">
                 <div
                   className={`w-full rounded-t-md bg-gradient-to-t ${tone}`}
@@ -123,6 +125,20 @@ export function ColChart({
               <span className="mt-1.5 truncate text-center text-[9px] font-semibold text-slate-400 dark:text-slate-500">
                 {data.length <= 15 || i % step === 0 ? d.label : ""}
               </span>
+            </>
+          );
+          return d.to ? (
+            <Link
+              key={i}
+              to={d.to}
+              className={`${cls} rounded-md transition-colors hover:bg-indigo-50/70 dark:hover:bg-white/5`}
+              title={`${title} — click to see the records`}
+            >
+              {body}
+            </Link>
+          ) : (
+            <div key={i} className={cls} title={title}>
+              {body}
             </div>
           );
         })}
@@ -250,22 +266,38 @@ export function RawTable({
             const isTotal = r._key === "total";
             return (
               <tr key={r._key ?? i}>
-                {columns.map((c, j) => (
-                  <td
-                    key={c.label}
-                    className={`${c.right ? numCls : "px-4 py-3"}${
-                      j === 0 ? " pl-5 sticky left-0" : ""
-                    }${j === last ? " pr-5" : ""}${
-                      isTotal
-                        ? " sticky bottom-0 z-20 border-t border-slate-200/80 bg-slate-100 dark:border-white/10 dark:bg-[#0a0f1e]"
-                        : j === 0
-                          ? " z-10 bg-white dark:bg-[#0a0f1e]"
-                          : ""
-                    }${c.className ? ` ${c.className}` : ""}`}
-                  >
-                    {c.render ? c.render(r, i) : r[c.key]}
-                  </td>
-                ))}
+                {columns.map((c, j) => {
+                  // A column's `to` makes its cells drill into the page
+                  // the figure derives from — never on the total row.
+                  const dest = !isTotal && c.to ? c.to(r) : null;
+                  const content = c.render ? c.render(r, i) : r[c.key];
+                  return (
+                    <td
+                      key={c.label}
+                      className={`${c.right ? numCls : "px-4 py-3"}${
+                        j === 0 ? " pl-5 sticky left-0" : ""
+                      }${j === last ? " pr-5" : ""}${
+                        isTotal
+                          ? " sticky bottom-0 z-20 border-t border-slate-200/80 bg-slate-100 dark:border-white/10 dark:bg-[#0a0f1e]"
+                          : j === 0
+                            ? " z-10 bg-white dark:bg-[#0a0f1e]"
+                            : ""
+                      }${c.className ? ` ${c.className}` : ""}`}
+                    >
+                      {dest ? (
+                        <Link
+                          to={dest}
+                          className="underline-offset-2 hover:underline hover:decoration-indigo-400 dark:hover:decoration-indigo-300"
+                          title="See the records behind this figure"
+                        >
+                          {content}
+                        </Link>
+                      ) : (
+                        content
+                      )}
+                    </td>
+                  );
+                })}
               </tr>
             );
           })}
@@ -304,6 +336,32 @@ function useMovementLink() {
   const canSee = canAccessSection(user, "accounts");
   return (to) => (canSee && to ? `${base}${to}` : null);
 }
+
+/** Drill-down targets for a day column: figures derived from receipts
+ *  issued that day link to the receipts list (`?day=` seeds its
+ *  DateFilter; `&kind=`/`&branch=` pre-pick those filters); figures
+ *  derived from money received/paid link to the day's report. All null
+ *  for roles without accounts access — cells stay plain text. */
+export function useDayDrill(branch = "") {
+  const { user } = useAuth();
+  const base = roleBase(user);
+  const canSee = canAccessSection(user, "accounts");
+  return useMemo(() => {
+    const b = branch ? `&branch=${branch}` : "";
+    return {
+      receipts: (date, extra = "") =>
+        canSee ? `${base}/accounts/receipts?day=${date}${extra}${b}` : null,
+      report: (date) =>
+        canSee
+          ? `${base}/accounts/reports/${date}${branch ? `?branch=${branch}` : ""}`
+          : null,
+    };
+  }, [canSee, base, branch]);
+}
+
+/** Wrap a (date) => path drill for RawTable column `to` props — the
+ *  floating total row never links. */
+export const byDay = (fn) => (r) => (r._key === "total" ? null : fn(r._key));
 
 /** "Other money movement" — client prepayments recorded next to expenses
  *  and returns for the same range. The split-card variant is used on the
@@ -421,7 +479,8 @@ export function MoneyMovementTable({ revenue }) {
 
 /** Shared page frame for the analytics sub-pages: sidebar nav, header,
  *  range/branch filters, Visual/Raw tab switch and the fetch lifecycle.
- *  `visual`/`raw` are render props receiving the payload — Raw data is
+ *  `visual`/`raw` are render props receiving (payload, drill) — `drill`
+ *  builds the day-column links (see useDayDrill). Raw data is
  *  the default tab (the switch persists `?tab=visual`); `defaultRangeDays`
  *  seeds the DateFilter with a trailing-N-day period when nothing is
  *  persisted (defaults to the last 30 days; stays fully adjustable). */
@@ -465,6 +524,7 @@ export function AnalyticsShell({
   const { range, onRange } = useDateRange();
   const { view, selectView } = useKraView();
   const [branch, setBranch] = useBranchPick(user);
+  const drill = useDayDrill(branch);
   const [status, setStatus] = useState("");
   const [branches, setBranches] = useState([]);
   const sampleMode = sampleView && view === "sample";
@@ -620,7 +680,7 @@ export function AnalyticsShell({
           </Card>
         ) : data ? (
           <div className="space-y-4">
-            {tab === "raw" ? raw(data) : visual(data)}
+            {tab === "raw" ? raw(data, drill) : visual(data, drill)}
           </div>
         ) : null}
       </div>

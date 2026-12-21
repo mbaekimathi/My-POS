@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import {
   AnalyticsShell,
+  byDay,
   CLS_COLLECTED,
   CLS_UNPAID,
   ColChart,
@@ -78,7 +79,7 @@ function dayRows(sales, revenue, modes) {
   });
 }
 
-function OverviewVisual({ sales, revenue }) {
+function OverviewVisual({ sales, revenue, drill }) {
   if (!sales || !revenue) return null;
   return (
     <>
@@ -135,6 +136,7 @@ function OverviewVisual({ sales, revenue }) {
                 label: fmtDay(d.date),
                 title: `${fmtDay(d.date)} · ${d.receipts} receipts`,
                 value: d.total,
+                to: drill.receipts(d.date),
               }))}
             />
           )}
@@ -153,6 +155,7 @@ function OverviewVisual({ sales, revenue }) {
               data={revenue.daily.map((d) => ({
                 label: fmtDay(d.date),
                 value: d.total,
+                to: drill.report(d.date),
               }))}
               tone="from-emerald-500 to-teal-500"
             />
@@ -165,7 +168,7 @@ function OverviewVisual({ sales, revenue }) {
   );
 }
 
-function OverviewRaw({ sales, revenue }) {
+function OverviewRaw({ sales, revenue, drill }) {
   if (!sales || !revenue) return null;
   const modes = PAYMENT_MODES.map(([m]) => m).filter(
     (m) =>
@@ -198,6 +201,7 @@ function OverviewRaw({ sales, revenue }) {
             {
               key: "date",
               label: "Date",
+              to: byDay(drill.report),
               render: (r) =>
                 r._key === "total" ? (
                   <span className="font-bold">Total</span>
@@ -209,6 +213,7 @@ function OverviewRaw({ sales, revenue }) {
               key: "receipts",
               label: "Receipts",
               right: true,
+              to: byDay(drill.receipts),
               render: num("receipts"),
             },
             {
@@ -216,6 +221,9 @@ function OverviewRaw({ sales, revenue }) {
               label: "Confirmed receipts",
               right: true,
               className: CLS_COLLECTED,
+              to: byDay((d) =>
+                drill.receipts(d, "&kind=SALE&status=CONFIRMED"),
+              ),
               render: num("confirmed"),
             },
             {
@@ -223,19 +231,28 @@ function OverviewRaw({ sales, revenue }) {
               label: "Pending receipts",
               right: true,
               className: CLS_UNPAID,
+              to: byDay((d) => drill.receipts(d, "&kind=SALE")),
               render: num("pending_sales"),
             },
             {
               key: "credits_issued",
               label: "Credits",
               right: true,
+              to: byDay((d) => drill.receipts(d, "&kind=CREDIT")),
               render: num("credits_issued"),
             },
-            { key: "gift", label: "Gifts", right: true, render: num("gift") },
+            {
+              key: "gift",
+              label: "Gifts",
+              right: true,
+              to: byDay((d) => drill.receipts(d, "&kind=GIFT")),
+              render: num("gift"),
+            },
             {
               key: "issued",
               label: "Total sales",
               right: true,
+              to: byDay(drill.receipts),
               render: num("issued"),
             },
             {
@@ -243,6 +260,7 @@ function OverviewRaw({ sales, revenue }) {
               label: "From confirmed receipts",
               right: true,
               className: CLS_COLLECTED,
+              to: byDay(drill.report),
               render: num("rev_sales"),
             },
             {
@@ -250,6 +268,7 @@ function OverviewRaw({ sales, revenue }) {
               label: "From earlier pending",
               right: true,
               className: CLS_COLLECTED,
+              to: byDay(drill.report),
               render: num("rev_previous"),
             },
             {
@@ -257,6 +276,7 @@ function OverviewRaw({ sales, revenue }) {
               label: "From paid credits",
               right: true,
               className: CLS_COLLECTED,
+              to: byDay(drill.report),
               render: num("rev_credits"),
             },
             {
@@ -264,6 +284,7 @@ function OverviewRaw({ sales, revenue }) {
               label: "Total collected",
               right: true,
               className: CLS_COLLECTED,
+              to: byDay(drill.report),
               render: num("rev_total"),
             },
             ...modes.map((m) => ({
@@ -271,6 +292,7 @@ function OverviewRaw({ sales, revenue }) {
               label: MODE_LABELS[m] ?? m,
               right: true,
               className: CLS_COLLECTED,
+              to: byDay(drill.report),
               render: num(`mode_${m}`),
             })),
             {
@@ -278,6 +300,7 @@ function OverviewRaw({ sales, revenue }) {
               label: "Prepayments",
               right: true,
               className: CLS_COLLECTED,
+              to: byDay(drill.report),
               render: num("prepayments"),
             },
             {
@@ -285,6 +308,7 @@ function OverviewRaw({ sales, revenue }) {
               label: "Returns",
               right: true,
               className: CLS_UNPAID,
+              to: byDay(drill.report),
               render: num("returns"),
             },
             {
@@ -292,6 +316,7 @@ function OverviewRaw({ sales, revenue }) {
               label: "Expenses",
               right: true,
               className: CLS_UNPAID,
+              to: byDay(drill.report),
               render: num("expenses"),
             },
             {
@@ -299,6 +324,7 @@ function OverviewRaw({ sales, revenue }) {
               label: "Revenue",
               right: true,
               className: CLS_COLLECTED,
+              to: byDay(drill.report),
               render: num("revenue"),
             },
           ]}
@@ -343,8 +369,12 @@ export default function Analytics() {
           ? "Your personal sales performance — receipts you've served."
           : "Sales issued and money received, per day — receipt mix, payment status and channel split."
       }
-      visual={(d) => <OverviewVisual sales={d.sales} revenue={d.revenue} />}
-      raw={(d) => <OverviewRaw sales={d.sales} revenue={d.revenue} />}
+      visual={(d, drill) => (
+        <OverviewVisual sales={d.sales} revenue={d.revenue} drill={drill} />
+      )}
+      raw={(d, drill) => (
+        <OverviewRaw sales={d.sales} revenue={d.revenue} drill={drill} />
+      )}
     />
   );
 }
