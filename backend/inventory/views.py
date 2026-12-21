@@ -1466,12 +1466,15 @@ def fifo_issued_costs(start, end):
     buying price (unpriced rows fall back to the item's last buying
     price), supplier and paid flag — and outflows drain the oldest
     layers first. Returns ``{item_id: {"value", "payable", "suppliers",
-    "allocations"}}`` where ``value`` is the FIFO cost of units issued
-    inside the window, while ``payable`` and ``suppliers`` keep only the
-    share drawn from supplier deliveries on credit (``paid`` false) —
-    the money still owed for stock already issued. ``allocations``
-    breaks that payable down per delivery: ``{movement_id: [qty,
-    cost]}``.
+    "allocations", "prod_value", "prod_payable"}}`` where ``value`` is
+    the FIFO cost of units issued inside the window, while ``payable``
+    and ``suppliers`` keep only the share drawn from supplier deliveries
+    on credit (``paid`` false) — the money still owed for stock already
+    issued. ``allocations`` breaks that payable down per delivery:
+    ``{movement_id: [qty, cost]}``. ``prod_value``/``prod_payable`` are
+    the same two figures restricted to PRODUCTION trade-outs — the
+    payable production generates for the item, and the part of it still
+    owed to suppliers.
     """
     zero = Decimal("0")
     lower = day_start(start) if start else None
@@ -1491,6 +1494,7 @@ def fifo_issued_costs(start, end):
             "buying_price",
             "supplier_id",
             "paid",
+            "trade_reason",
             "created_at",
         )
         .iterator()
@@ -1511,6 +1515,11 @@ def fifo_issued_costs(start, end):
                 ]
             )
         elif mv["kind"] in _FIFO_OUT_KINDS:
+            is_prod = (
+                mv["kind"] == StockMovement.Kind.TRADE_OUT
+                and mv["trade_reason"]
+                == StockMovement.TradeReason.PRODUCTION
+            )
             remaining = mv["qty"]
             value = zero
             payable = zero
@@ -1548,12 +1557,17 @@ def fifo_issued_costs(start, end):
                     {
                         "value": zero,
                         "payable": zero,
+                        "prod_value": zero,
+                        "prod_payable": zero,
                         "suppliers": {},
                         "allocations": {},
                     },
                 )
                 rec["value"] += value
                 rec["payable"] += payable
+                if is_prod:
+                    rec["prod_value"] += value
+                    rec["prod_payable"] += payable
                 for sid, amount in by_supplier.items():
                     rec["suppliers"][sid] = (
                         rec["suppliers"].get(sid, zero) + amount
@@ -1692,6 +1706,12 @@ def stock_report_rows(start, end):
                 "closing": closing,
                 "issued_value": issued["value"] if issued else zero,
                 "supplier_payable": issued["payable"] if issued else zero,
+                "production_cost": (
+                    issued["prod_value"] if issued else zero
+                ),
+                "production_payable": (
+                    issued["prod_payable"] if issued else zero
+                ),
             }
         )
     return data

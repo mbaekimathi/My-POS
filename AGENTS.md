@@ -1091,9 +1091,17 @@ only the share drawn from supplier deliveries on credit (`paid` false —
 same "owed" convention as the suppliers report PDF, so payable ⊆
 balance) and `allocations` breaks that payable down per delivery
 (`{movement_id: [qty, cost]}`).
-`stock_report_rows` adds `issued_value` + `supplier_payable` per item;
-the SHELF report (`StockReport.jsx`) shows `supplier_payable` as a last
-"Supplier Payable" column whose eye icon deep-links to
+`fifo_issued_costs` also returns `prod_value`/`prod_payable` per item —
+the same cost/owed figures restricted to TRADE_OUT(PRODUCTION) rows.
+`stock_report_rows` adds `issued_value` + `supplier_payable` +
+`production_cost` + `production_payable` per item; the SHELF report
+(`StockReport.jsx`) shows `production_cost` as a "Production Payable"
+column (the FIFO cost of shelf stock issued to production in the range —
+what production owes the store — with the unpaid-supplier share as an
+"owed" sub-line when nonzero; its eye icon deep-links to
+`{base}/production-management/shelf/<id>`) followed by the last
+"Supplier Payable" column showing `supplier_payable`, whose eye icon
+deep-links to
 `{base}/store-management/shelf-suppliers?item=<id>&name=<name>` (the
 `?item=` param auto-opens that item's supplier-account view).
 `GET /api/supplier-payables/` (`SupplierPayablesView`,

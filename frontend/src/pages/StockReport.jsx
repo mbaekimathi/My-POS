@@ -139,6 +139,14 @@ export default function StockReport({ section = "COUNTER" }) {
     (s, i) => s + Number(i.supplier_payable ?? 0),
     0
   );
+  const totalProdCost = visible.reduce(
+    (s, i) => s + Number(i.production_cost ?? 0),
+    0
+  );
+  const totalProdOwed = visible.reduce(
+    (s, i) => s + Number(i.production_payable ?? 0),
+    0
+  );
 
   return (
     <DashboardLayout nav={nav} title={`${sectionName}-Stock Report`}>
@@ -219,7 +227,7 @@ export default function StockReport({ section = "COUNTER" }) {
                   <table
                     className={`w-full text-left text-sm ${
                       section === "SHELF"
-                        ? "min-w-[56rem]"
+                        ? "min-w-[64rem]"
                         : "min-w-[76rem]"
                     }`}
                   >
@@ -236,6 +244,14 @@ export default function StockReport({ section = "COUNTER" }) {
                             {col.label}
                           </th>
                         ))}
+                        {section === "SHELF" && (
+                          <th
+                            className="px-3 py-3.5 text-right font-semibold"
+                            title="FIFO cost of shelf stock issued to production in range — 'owed' is the part still owed to unpaid supplier deliveries"
+                          >
+                            Production Payable
+                          </th>
+                        )}
                         {section === "SHELF" && (
                           <th
                             className="px-5 py-3.5 text-right font-semibold"
@@ -284,6 +300,37 @@ export default function StockReport({ section = "COUNTER" }) {
                             </td>
                           ))}
                           {section === "SHELF" && (
+                            <td className="px-3 py-3 text-right">
+                              <div className="flex items-center justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    navigate(
+                                      `${base}/production-management/shelf/${item.id}`
+                                    )
+                                  }
+                                  title="View production detail"
+                                  aria-label={`View production detail for ${item.name}`}
+                                  className="rounded-md p-1 text-slate-400 transition-colors hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-indigo-500/10 dark:hover:text-indigo-400"
+                                >
+                                  <Eye className="h-4 w-4" />
+                                </button>
+                                <div>
+                                  <span className="font-display font-bold tabular-nums">
+                                    {fmtMoney(item.production_cost ?? 0)}
+                                  </span>
+                                  {Number(item.production_payable ?? 0) >
+                                    0 && (
+                                    <p className="text-[10px] tabular-nums text-slate-400">
+                                      owed{" "}
+                                      {fmtMoney(item.production_payable)}
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
+                            </td>
+                          )}
+                          {section === "SHELF" && (
                             <td className="px-5 py-3 text-right">
                               <div className="flex items-center justify-end gap-1.5">
                                 <button
@@ -321,6 +368,16 @@ export default function StockReport({ section = "COUNTER" }) {
                             {fmtNum(totals[col.key])}
                           </td>
                         ))}
+                        {section === "SHELF" && (
+                          <td className="px-3 py-3.5 text-right font-display font-bold tabular-nums">
+                            {fmtMoney(totalProdCost)}
+                            {totalProdOwed > 0 && (
+                              <p className="text-[10px] font-normal tabular-nums text-slate-400">
+                                owed {fmtMoney(totalProdOwed)}
+                              </p>
+                            )}
+                          </td>
+                        )}
                         {section === "SHELF" && (
                           <td className="px-5 py-3.5 text-right font-display font-bold tabular-nums">
                             {fmtMoney(totalPayable)}
