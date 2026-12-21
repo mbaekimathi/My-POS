@@ -57,8 +57,10 @@ const reqShort = (line) =>
   line.in_stock != null &&
   Number(line.in_stock) < Number(line.qty);
 
-const LINE_GRID =
-  "sm:grid-cols-[2rem_minmax(0,1fr)_4.5rem_5.5rem_4.5rem_5rem_6rem]";
+const lineGridCols = (production) =>
+  production
+    ? "sm:grid-cols-[2rem_minmax(0,1fr)_4.5rem_5.5rem_4.5rem]"
+    : "sm:grid-cols-[2rem_minmax(0,1fr)_4.5rem_5.5rem_4.5rem_5rem_6rem]";
 
 const STAMP_TONES = {
   indigo:
@@ -121,6 +123,7 @@ export default function Requisitions({ production = false }) {
   const section = production
     ? "SHELF"
     : sessionStorage.getItem(LAST_STORE_SECTION_KEY) ?? "COUNTER";
+  const lineGrid = lineGridCols(production);
 
   const nav = [
     {
@@ -189,9 +192,9 @@ export default function Requisitions({ production = false }) {
 
   const shareReq = (req) => {
     const no = reqNo(req.id);
-    const text = `${no} · ${req.department || "—"} · ${req.status} · Total ${fmtNum(
-      reqTotal(req)
-    )} · Generated ${fmtDT(req.created_at)}`;
+    const text = `${no} · ${req.department || "—"} · ${req.status}${
+      production ? "" : ` · Total ${fmtNum(reqTotal(req))}`
+    } · Generated ${fmtDT(req.created_at)}`;
     return runPdf(
       "share",
       () => sharePdf(reqPath(req), reqFile(req), { title: no, text }),
@@ -273,7 +276,7 @@ export default function Requisitions({ production = false }) {
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 bg-gradient-to-r from-indigo-600 to-violet-600 px-4 py-4 text-white sm:px-6 sm:py-5">
             <div>
               <p className="font-display text-lg font-bold tracking-wide">
-                STORE REQUISITION
+                {production ? "PRODUCTION REQUISITION" : "STORE REQUISITION"}
               </p>
               <p className="text-xs text-indigo-100">
                 MY-ACCOUNTANT · Store Management System
@@ -307,14 +310,18 @@ export default function Requisitions({ production = false }) {
           {/* Lines */}
           <div className="px-4 py-4 sm:px-6">
             <div className="overflow-hidden rounded-xl border border-slate-200 dark:border-white/10">
-              <div className={`hidden ${LINE_GRID} gap-2 bg-gradient-to-r from-indigo-600 to-violet-600 px-3 py-2 text-[10px] font-bold uppercase tracking-wide text-white sm:grid`}>
+              <div className={`hidden ${lineGrid} gap-2 bg-gradient-to-r from-indigo-600 to-violet-600 px-3 py-2 text-[10px] font-bold uppercase tracking-wide text-white sm:grid`}>
                 <span>#</span>
                 <span>Item</span>
                 <span className="text-center">UOM</span>
                 <span className="text-right">Current in stock</span>
                 <span className="text-right">Qty</span>
-                <span className="text-right">Price</span>
-                <span className="text-right">Total</span>
+                {!production && (
+                  <>
+                    <span className="text-right">Price</span>
+                    <span className="text-right">Total</span>
+                  </>
+                )}
               </div>
               <ul className="divide-y divide-slate-100 dark:divide-white/5">
                 {req.lines.map((line, i) => (
@@ -334,7 +341,9 @@ export default function Requisitions({ production = false }) {
                           )}
                         </p>
                         <p className="shrink-0 text-sm font-semibold tabular-nums">
-                          {fmtNum(line.line_total ?? 0)}
+                          {production
+                            ? `×${fmtNum(line.qty)}`
+                            : fmtNum(line.line_total ?? 0)}
                         </p>
                       </div>
                       <p className="mt-0.5 text-xs tabular-nums text-slate-400">
@@ -351,13 +360,17 @@ export default function Requisitions({ production = false }) {
                             ? "—"
                             : fmtNum(line.in_stock)}
                         </span>
-                        {" · "}
-                        {fmtNum(line.qty)} ×{" "}
-                        {fmtNum(line.buying_price ?? 0)}
+                        {!production && (
+                          <>
+                            {" · "}
+                            {fmtNum(line.qty)} ×{" "}
+                            {fmtNum(line.buying_price ?? 0)}
+                          </>
+                        )}
                       </p>
                     </div>
                     {/* sm+: table row */}
-                    <div className={`hidden ${LINE_GRID} items-center gap-2 text-sm sm:grid`}>
+                    <div className={`hidden ${lineGrid} items-center gap-2 text-sm sm:grid`}>
                       <span className="text-xs text-slate-400">{i + 1}</span>
                       <span className="min-w-0 truncate font-semibold">
                         {line.item_name}
@@ -382,24 +395,30 @@ export default function Requisitions({ production = false }) {
                       <span className="text-right tabular-nums">
                         {fmtNum(line.qty)}
                       </span>
-                      <span className="text-right tabular-nums">
-                        {fmtNum(line.buying_price ?? 0)}
-                      </span>
-                      <span className="text-right font-semibold tabular-nums">
-                        {fmtNum(line.line_total ?? 0)}
-                      </span>
+                      {!production && (
+                        <>
+                          <span className="text-right tabular-nums">
+                            {fmtNum(line.buying_price ?? 0)}
+                          </span>
+                          <span className="text-right font-semibold tabular-nums">
+                            {fmtNum(line.line_total ?? 0)}
+                          </span>
+                        </>
+                      )}
                     </div>
                   </li>
                 ))}
               </ul>
-              <div className="flex items-center justify-between border-t border-slate-200/80 bg-indigo-50/60 px-3 py-2.5 dark:border-white/5 dark:bg-indigo-500/10">
-                <span className="text-xs font-bold uppercase tracking-wide text-slate-400">
-                  Grand total
-                </span>
-                <span className="font-display text-base font-bold tabular-nums text-indigo-600 dark:text-indigo-400">
-                  {fmtNum(total)}
-                </span>
-              </div>
+              {!production && (
+                <div className="flex items-center justify-between border-t border-slate-200/80 bg-indigo-50/60 px-3 py-2.5 dark:border-white/5 dark:bg-indigo-500/10">
+                  <span className="text-xs font-bold uppercase tracking-wide text-slate-400">
+                    Grand total
+                  </span>
+                  <span className="font-display text-base font-bold tabular-nums text-indigo-600 dark:text-indigo-400">
+                    {fmtNum(total)}
+                  </span>
+                </div>
+              )}
             </div>
 
             {req.notes && (
@@ -487,9 +506,11 @@ export default function Requisitions({ production = false }) {
                       {fmtD(req.supply_date)}
                     </p>
                   </div>
-                  <p className="shrink-0 text-sm font-semibold tabular-nums">
-                    {fmtNum(reqTotal(req))}
-                  </p>
+                  {!production && (
+                    <p className="shrink-0 text-sm font-semibold tabular-nums">
+                      {fmtNum(reqTotal(req))}
+                    </p>
+                  )}
                   <ChevronRight className="h-4 w-4 shrink-0 text-slate-300 dark:text-slate-600" />
                 </button>
               </li>
@@ -501,7 +522,9 @@ export default function Requisitions({ production = false }) {
               <thead>
                 <tr className="border-b border-slate-200/80 bg-slate-50/60 text-left text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
                   <th className="px-5 py-3">Requisition</th>
-                  <th className="px-5 py-3 text-right">Amount</th>
+                  {!production && (
+                    <th className="px-5 py-3 text-right">Amount</th>
+                  )}
                   <th className="px-5 py-3">Status</th>
                   <th className="px-5 py-3">Date generated</th>
                   <th className="px-5 py-3">Date to be used</th>
@@ -518,9 +541,11 @@ export default function Requisitions({ production = false }) {
                     <td className="px-5 py-3.5 font-display font-bold">
                       {reqNo(req.id)}
                     </td>
-                    <td className="px-5 py-3.5 text-right font-semibold tabular-nums">
-                      {fmtNum(reqTotal(req))}
-                    </td>
+                    {!production && (
+                      <td className="px-5 py-3.5 text-right font-semibold tabular-nums">
+                        {fmtNum(reqTotal(req))}
+                      </td>
+                    )}
                     <td className="px-5 py-3.5">
                       <Badge tone={STATUS_TONES[req.status] ?? "slate"}>
                         {req.status}

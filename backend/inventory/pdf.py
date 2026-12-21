@@ -191,6 +191,8 @@ def _stock_cell(stock, qty):
 def _story(req):
     story = []
     theme = THEMES["requisition"]
+    # Production requisitions carry no money — item/qty columns only.
+    show_money = not getattr(req, "is_production", False)
 
     # ---- Stat cards ----
     meta = [
@@ -245,17 +247,19 @@ def _story(req):
             if custom
             else _esc(name)
         )
-        body.append(
-            [
-                str(i),
-                Paragraph(label, BODY),
-                uom,
-                _stock_cell(stock, line.qty),
-                Paragraph(_fmt_num(line.qty), qty_req),
+        row = [
+            str(i),
+            Paragraph(label, BODY),
+            uom,
+            _stock_cell(stock, line.qty),
+            Paragraph(_fmt_num(line.qty), qty_req),
+        ]
+        if show_money:
+            row += [
                 _fmt_num(line.buying_price),
                 Paragraph(_fmt_num(lt), amt_b),
             ]
-        )
+        body.append(row)
 
     # ---- Items table — in-table title row + grouped header ----
     group_lbl = ParagraphStyle(
@@ -266,6 +270,7 @@ def _story(req):
         "tbl_title", fontName="Helvetica-Bold", fontSize=10.5,
         textColor=theme.deep, leading=13,
     )
+    n_cols = 7 if show_money else 5
     rows = [
         [
             Paragraph(
@@ -274,21 +279,23 @@ def _story(req):
                 f"· {len(lines)} lines</font>",
                 title_lbl,
             ),
-            "",
-            "",
-            "",
-            "",
-            "",
-            Paragraph(_fmt_num(total), _SECTION_TOTAL),
+            *([""] * (n_cols - (2 if show_money else 1))),
+            *(
+                [Paragraph(_fmt_num(total), _SECTION_TOTAL)]
+                if show_money
+                else []
+            ),
         ],
         [
             "",
             Paragraph("ITEM", group_lbl),
             "",
             Paragraph("STOCK POSITION", group_lbl),
-            "",
-            Paragraph("COSTING", group_lbl),
-            "",
+            *(
+                ["", Paragraph("COSTING", group_lbl), ""]
+                if show_money
+                else [""]
+            ),
         ],
         [
             _head_para("#", "CENTER", theme.deep),
@@ -296,36 +303,38 @@ def _story(req):
             _head_para("UOM", "CENTER", theme.deep),
             _head_para("CURRENT STOCK", "RIGHT", theme.deep),
             _head_para("REQUESTED", "RIGHT", theme.deep),
-            _head_para("UNIT PRICE", "RIGHT", theme.deep),
-            _head_para("AMOUNT", "RIGHT", theme.deep),
+            *(
+                [
+                    _head_para("UNIT PRICE", "RIGHT", theme.deep),
+                    _head_para("AMOUNT", "RIGHT", theme.deep),
+                ]
+                if show_money
+                else []
+            ),
         ],
         *body,
     ]
     tbl = Table(
         rows,
         colWidths=[
-            CONTENT_W * 0.05,
-            CONTENT_W * 0.34,
-            CONTENT_W * 0.07,
-            CONTENT_W * 0.14,
-            CONTENT_W * 0.13,
-            CONTENT_W * 0.11,
-            CONTENT_W * 0.16,
+            CONTENT_W * w
+            for w in (
+                [0.05, 0.34, 0.07, 0.14, 0.13, 0.11, 0.16]
+                if show_money
+                else [0.05, 0.50, 0.10, 0.15, 0.20]
+            )
         ],
         repeatRows=3,
     )
     style = [
         ("SPAN", (0, 0), (4, 0)),
-        ("SPAN", (5, 0), (6, 0)),
         ("SPAN", (0, 1), (0, 2)),
         ("SPAN", (1, 1), (2, 1)),
         ("SPAN", (3, 1), (4, 1)),
-        ("SPAN", (5, 1), (6, 1)),
         ("LINEBELOW", (0, 0), (-1, 0), 0.4, theme.line),
         ("BACKGROUND", (0, 1), (-1, 1), theme.deep),
         ("BACKGROUND", (0, 2), (-1, 2), theme.light),
         ("LINEBEFORE", (3, 1), (3, 1), 0.4, theme.on_band),
-        ("LINEBEFORE", (5, 1), (5, 1), 0.4, theme.on_band),
         ("LINEBELOW", (0, 2), (-1, 2), 1.1, theme.primary),
         ("FONTNAME", (0, 3), (-1, -1), "Helvetica"),
         ("FONTSIZE", (0, 3), (-1, -1), 8.5),
@@ -334,7 +343,6 @@ def _story(req):
         ("ALIGN", (3, 2), (-1, -1), "RIGHT"),
         ("ALIGN", (0, 2), (0, -1), "CENTER"),
         ("LINEAFTER", (2, 2), (2, -1), 0.4, theme.line),
-        ("LINEAFTER", (4, 2), (4, -1), 0.4, theme.line),
         ("LEFTPADDING", (0, 0), (-1, -1), 7),
         ("RIGHTPADDING", (0, 0), (-1, -1), 7),
         ("TOPPADDING", (0, 0), (-1, 0), 2),
@@ -347,6 +355,13 @@ def _story(req):
         ("BOTTOMPADDING", (0, 3), (-1, -1), 5),
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
     ]
+    if show_money:
+        style += [
+            ("SPAN", (5, 0), (6, 0)),
+            ("SPAN", (5, 1), (6, 1)),
+            ("LINEBEFORE", (5, 1), (5, 1), 0.4, theme.on_band),
+            ("LINEAFTER", (4, 2), (4, -1), 0.4, theme.line),
+        ]
     for r in range(3, len(rows)):
         i = r - 2  # 1-based line index
         if i in short_idx:
@@ -385,30 +400,37 @@ def _story(req):
             ParagraphStyle("sum", parent=BODY, leading=13.5),
         )
 
+    sum_cells = [
+        _sum_cell("REQUESTED LINES", str(len(lines))),
+        _sum_cell("TOTAL UNITS", _fmt_num(total_units)),
+        _sum_cell(
+            "LINES SHORT OF STOCK",
+            str(len(short_lines)),
+            ROSE if short_lines else SLATE_LIGHT,
+        ),
+    ]
+    if show_money:
+        sum_cells.append(
+            _sum_cell(
+                '<font color="#c7d2fe">ESTIMATED VALUE</font>',
+                _fmt_num(total),
+                colors.white,
+            )
+        )
+    n_sum = len(sum_cells)
     story.append(
         Table(
-            [
-                [
-                    _sum_cell("REQUESTED LINES", str(len(lines))),
-                    _sum_cell("TOTAL UNITS", _fmt_num(total_units)),
-                    _sum_cell(
-                        "LINES SHORT OF STOCK",
-                        str(len(short_lines)),
-                        ROSE if short_lines else SLATE_LIGHT,
-                    ),
-                    _sum_cell(
-                        '<font color="#c7d2fe">ESTIMATED VALUE</font>',
-                        _fmt_num(total),
-                        colors.white,
-                    ),
-                ]
-            ],
-            colWidths=[CONTENT_W * 0.25] * 4,
+            [sum_cells],
+            colWidths=[CONTENT_W / n_sum] * n_sum,
             style=TableStyle(
                 [
                     ("BOX", (0, 0), (-1, -1), 0.6, theme.line),
-                    ("BACKGROUND", (3, 0), (3, 0), theme.deep),
-                    ("LINEAFTER", (0, 0), (2, 0), 0.4, theme.line),
+                    *(
+                        [("BACKGROUND", (n_sum - 1, 0), (n_sum - 1, 0), theme.deep)]
+                        if show_money
+                        else []
+                    ),
+                    ("LINEAFTER", (0, 0), (n_sum - 2, 0), 0.4, theme.line),
                     ("LEFTPADDING", (0, 0), (-1, -1), 9),
                     ("RIGHTPADDING", (0, 0), (-1, -1), 7),
                     ("TOPPADDING", (0, 0), (-1, -1), 5.5),
@@ -1561,6 +1583,12 @@ def build_movement_report_pdf(movements, mv_type=None, start=None, end=None):
 
 def build_requisition_pdf(req):
     theme = THEMES["requisition"]
+    is_prod = getattr(req, "is_production", False)
+    heading = "PRODUCTION REQUISITION" if is_prod else "STORE REQUISITION"
+    doc_title = (
+        f"{'Production' if is_prod else 'Store'} Requisition "
+        f"REQ-{req.pk:04d}"
+    )
     right = {
         "big": f"REQ-{req.pk:04d}",
         "pill": req.status,
@@ -1571,7 +1599,7 @@ def build_requisition_pdf(req):
     _CountingCanvas.pages = 0
     probe = io.BytesIO()
     _themed_doc(
-        probe, "requisition", theme, "STORE REQUISITION", right,
+        probe, "requisition", theme, heading, right,
         chrome=False,
     ).build(
         [NextPageTemplate("later"), *_story(req)],
@@ -1588,9 +1616,9 @@ def build_requisition_pdf(req):
 
     doc = _themed_doc(
         buf,
-        f"Store Requisition REQ-{req.pk:04d}",
+        doc_title,
         theme,
-        "STORE REQUISITION",
+        heading,
         right,
         chrome=False,
     )

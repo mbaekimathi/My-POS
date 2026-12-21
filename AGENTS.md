@@ -804,9 +804,16 @@ section forced to SHELF, since production requisitions draw on
 raw-material items; page title becomes "Production Requisition").
 `production` is passed through to `RequisitionModal`, which then hides
 the buying-price/total columns, the grand total and the "LAST price"
-search hint — production staff enter only the qty; each line still
+search hint — production staff enter only the qty. Creating from that
+page also sets `Requisition.is_production` (migration `0026`; fixed at
+creation — the serializer ignores it on update so a store-page edit
+can't flip it), and the flag strips money everywhere: the list's
+Amount column, the detail table's Price/Total columns + grand total,
+the mobile `qty × price` line, the share text's "Total", and the PDF
+(`_story` drops UNIT PRICE/AMOUNT columns and the ESTIMATED VALUE
+summary cell; heading reads "PRODUCTION REQUISITION"). Each line still
 submits the item's `last_buying_price` silently (0 for custom items)
-so downstream totals/reports keep their value estimates.
+so store-side reports keep their value estimates.
 
 Statuses: DRAFT → PENDING → APPROVED (REJECTED exists
 in choices; approval is the final authorised state — an approved

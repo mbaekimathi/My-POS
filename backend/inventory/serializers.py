@@ -1202,6 +1202,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "status",
+            "is_production",
             "department",
             "supply_date",
             "notes",
@@ -1298,6 +1299,9 @@ class RequisitionSerializer(serializers.ModelSerializer):
 
     def update(self, instance, validated_data):
         lines = validated_data.pop("lines", None)
+        # The production flag is fixed at creation — a cross-page edit
+        # must not flip it.
+        validated_data.pop("is_production", None)
         code = validated_data.pop("requested_by_code", None)
         if code:
             instance.requested_by = user_from_code(code)

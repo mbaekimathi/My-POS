@@ -363,6 +363,7 @@ export default function RequisitionModal({
           method: editing ? "PATCH" : "POST",
           body: {
             status: targetStatus,
+            is_production: production,
             department: department.trim(),
             supply_date: supplyDate || null,
             requested_by_code: signCode,
