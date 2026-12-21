@@ -22,9 +22,6 @@ const fmtNum = (v) =>
 const selectCls =
   "w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 shadow-sm transition-all hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-4 focus:ring-indigo-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:hover:border-white/20 dark:focus:border-indigo-400";
 
-const lineFieldLabel =
-  "mb-0.5 block text-[10px] font-bold uppercase tracking-wide text-slate-400 sm:hidden";
-
 const lineGridCols = (production) =>
   production
     ? "sm:grid-cols-[minmax(0,1fr)_4.5rem_5rem_2rem]"
@@ -407,7 +404,7 @@ export default function RequisitionModal({
       />
       <div className="scroll-slim relative max-h-[94dvh] w-full max-w-3xl animate-menu-pop overflow-y-auto sm:max-h-[90dvh]">
         <Card>
-          <div className="flex items-center justify-between border-b border-slate-200/80 px-4 py-4 sm:px-5 dark:border-white/5">
+          <div className="flex items-center justify-between border-b border-slate-200/80 px-4 py-3 sm:px-5 sm:py-4 dark:border-white/5">
             <div className="flex items-center gap-2.5">
               <ClipboardPlus className="h-4.5 w-4.5 text-indigo-600 dark:text-indigo-400" />
               <h3 className="font-display font-semibold">
@@ -434,7 +431,7 @@ export default function RequisitionModal({
             </button>
           </div>
 
-          <form onSubmit={submit} className="space-y-4 p-4 sm:p-5">
+          <form onSubmit={submit} className="space-y-3 p-3 sm:space-y-4 sm:p-5">
             {/* Request details */}
             <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 p-4 sm:grid-cols-2 dark:border-white/10">
               <div className="space-y-1.5">
@@ -644,39 +641,42 @@ export default function RequisitionModal({
                       return (
                       <li
                         key={key}
-                        className={`grid grid-cols-2 gap-x-2 gap-y-2.5 px-3 py-3 sm:items-center sm:gap-2 sm:py-2.5 ${gridCols} ${
+                        className={
                           checked
                             ? "bg-indigo-50/60 dark:bg-indigo-500/10"
                             : ""
-                        }`}
+                        }
                       >
-                        <div className="col-span-2 flex min-w-0 items-start gap-2 sm:col-span-1 sm:items-center">
+                        {/* Mobile: compact list row */}
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 sm:hidden">
                           <input
                             type="checkbox"
                             checked={checked}
                             onChange={() => toggleSelected(key)}
-                            className="mt-1 h-3.5 w-3.5 shrink-0 cursor-pointer accent-indigo-600 sm:mt-0"
+                            className="h-3.5 w-3.5 shrink-0 cursor-pointer accent-indigo-600"
                             aria-label={`Select ${line.name}`}
                           />
-                          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-                            <p className="break-words text-sm font-semibold">
-                              {line.name}
-                            </p>
-                            {line.custom && (
-                              <Badge tone="amber">CUSTOM</Badge>
-                            )}
-                            {line.lowStock && (
-                              <Badge
-                                tone={line.lowStock.out ? "rose" : "amber"}
-                              >
-                                {line.lowStock.out
-                                  ? "OUT OF STOCK"
-                                  : `LOW · ${fmtNum(line.lowStock.qty)} LEFT`}
-                              </Badge>
-                            )}
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-x-1.5">
+                              <p className="break-words text-sm font-semibold">
+                                {line.name}
+                              </p>
+                              {line.custom && (
+                                <Badge tone="amber">CUSTOM</Badge>
+                              )}
+                              {line.lowStock && (
+                                <Badge
+                                  tone={line.lowStock.out ? "rose" : "amber"}
+                                >
+                                  {line.lowStock.out
+                                    ? "OUT OF STOCK"
+                                    : `LOW · ${fmtNum(line.lowStock.qty)} LEFT`}
+                                </Badge>
+                              )}
+                            </div>
                             {line.item != null && (
                               <p
-                                className={`w-full text-[10px] tabular-nums ${
+                                className={`text-[10px] tabular-nums ${
                                   line.stock != null &&
                                   Number(line.qty) > Number(line.stock)
                                     ? "font-semibold text-rose-500"
@@ -693,88 +693,184 @@ export default function RequisitionModal({
                               </p>
                             )}
                           </div>
+                          <div className="ml-auto flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              list="req-unit-suggestions"
+                              value={line.unit}
+                              onChange={(e) =>
+                                setLine(idx, {
+                                  unit: e.target.value.toUpperCase(),
+                                })
+                              }
+                              placeholder="UNIT"
+                              autoComplete="off"
+                              className={`${selectCls} w-14 px-1.5 py-1.5 text-xs uppercase`}
+                              aria-label={`Unit of measure for ${line.name}`}
+                            />
+                            <input
+                              type="number"
+                              min="0.01"
+                              step="0.01"
+                              value={line.qty}
+                              onChange={(e) =>
+                                setLine(idx, { qty: e.target.value })
+                              }
+                              required
+                              className={`${selectCls} w-16 px-1.5 py-1.5 text-right text-xs`}
+                              aria-label={`Quantity for ${line.name}`}
+                            />
+                            {!production && (
+                              <>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="0.01"
+                                  value={line.buying_price}
+                                  onChange={(e) =>
+                                    setLine(idx, {
+                                      buying_price: e.target.value,
+                                    })
+                                  }
+                                  placeholder="0.00"
+                                  required
+                                  className={`${selectCls} w-20 px-1.5 py-1.5 text-right text-xs`}
+                                  aria-label={`Buying price for ${line.name}`}
+                                />
+                                <span className="w-14 shrink-0 text-right text-xs font-semibold tabular-nums">
+                                  {fmtNum(
+                                    (Number(line.qty) || 0) *
+                                      (Number(line.buying_price) || 0)
+                                  )}
+                                </span>
+                              </>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => removeLine(idx)}
+                              className="shrink-0 rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-500 dark:hover:bg-rose-500/10"
+                              aria-label={`Remove ${line.name}`}
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
+                        </div>
+                        {/* sm+: table row */}
+                        <div
+                          className={`hidden items-center gap-2 px-3 py-2.5 sm:grid ${gridCols}`}
+                        >
+                          <div className="flex min-w-0 items-center gap-2">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleSelected(key)}
+                              className="h-3.5 w-3.5 shrink-0 cursor-pointer accent-indigo-600"
+                              aria-label={`Select ${line.name}`}
+                            />
+                            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                              <p className="break-words text-sm font-semibold">
+                                {line.name}
+                              </p>
+                              {line.custom && (
+                                <Badge tone="amber">CUSTOM</Badge>
+                              )}
+                              {line.lowStock && (
+                                <Badge
+                                  tone={line.lowStock.out ? "rose" : "amber"}
+                                >
+                                  {line.lowStock.out
+                                    ? "OUT OF STOCK"
+                                    : `LOW · ${fmtNum(line.lowStock.qty)} LEFT`}
+                                </Badge>
+                              )}
+                              {line.item != null && (
+                                <p
+                                  className={`w-full text-[10px] tabular-nums ${
+                                    line.stock != null &&
+                                    Number(line.qty) > Number(line.stock)
+                                      ? "font-semibold text-rose-500"
+                                      : "text-slate-400"
+                                  }`}
+                                >
+                                  In stock{" "}
+                                  {line.stock == null
+                                    ? "—"
+                                    : fmtNum(line.stock)}
+                                  {line.stock != null &&
+                                    Number(line.qty) > Number(line.stock) &&
+                                    " · qty exceeds stock"}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                          <div className="min-w-0">
+                            <input
+                              type="text"
+                              list="req-unit-suggestions"
+                              value={line.unit}
+                              onChange={(e) =>
+                                setLine(idx, {
+                                  unit: e.target.value.toUpperCase(),
+                                })
+                              }
+                              placeholder="UNIT"
+                              autoComplete="off"
+                              className={`${selectCls} px-2 py-1.5 uppercase`}
+                              aria-label={`Unit of measure for ${line.name}`}
+                            />
+                          </div>
+                          <div className="min-w-0">
+                            <input
+                              type="number"
+                              min="0.01"
+                              step="0.01"
+                              value={line.qty}
+                              onChange={(e) =>
+                                setLine(idx, { qty: e.target.value })
+                              }
+                              required
+                              className={`${selectCls} px-2 py-1.5 text-right`}
+                              aria-label={`Quantity for ${line.name}`}
+                            />
+                          </div>
+                          {!production && (
+                            <>
+                              <div className="min-w-0">
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="0.01"
+                                  value={line.buying_price}
+                                  onChange={(e) =>
+                                    setLine(idx, {
+                                      buying_price: e.target.value,
+                                    })
+                                  }
+                                  placeholder="0.00"
+                                  required
+                                  className={`${selectCls} px-2 py-1.5 text-right`}
+                                  aria-label={`Buying price for ${line.name}`}
+                                />
+                              </div>
+                              <div className="min-w-0 text-right">
+                                <p className="text-sm font-semibold tabular-nums">
+                                  {fmtNum(
+                                    (Number(line.qty) || 0) *
+                                      (Number(line.buying_price) || 0)
+                                  )}
+                                </p>
+                              </div>
+                            </>
+                          )}
                           <button
                             type="button"
                             onClick={() => removeLine(idx)}
-                            className="shrink-0 rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-500 sm:hidden dark:hover:bg-rose-500/10"
+                            className="justify-self-end rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-500 dark:hover:bg-rose-500/10"
                             aria-label={`Remove ${line.name}`}
                           >
                             <Trash2 className="h-4 w-4" />
                           </button>
                         </div>
-                        <div className="min-w-0">
-                          <span className={lineFieldLabel}>Unit</span>
-                          <input
-                            type="text"
-                            list="req-unit-suggestions"
-                            value={line.unit}
-                            onChange={(e) =>
-                              setLine(idx, {
-                                unit: e.target.value.toUpperCase(),
-                              })
-                            }
-                            placeholder="UNIT"
-                            autoComplete="off"
-                            className={`${selectCls} px-2 py-1.5 uppercase`}
-                            aria-label={`Unit of measure for ${line.name}`}
-                          />
-                        </div>
-                        <div className="min-w-0">
-                          <span className={lineFieldLabel}>Qty</span>
-                          <input
-                            type="number"
-                            min="0.01"
-                            step="0.01"
-                            value={line.qty}
-                            onChange={(e) =>
-                              setLine(idx, { qty: e.target.value })
-                            }
-                            required
-                            className={`${selectCls} px-2 py-1.5 text-right`}
-                            aria-label={`Quantity for ${line.name}`}
-                          />
-                        </div>
-                        {!production && (
-                          <>
-                            <div className="min-w-0">
-                              <span className={lineFieldLabel}>
-                                Buying price
-                              </span>
-                              <input
-                                type="number"
-                                min="0"
-                                step="0.01"
-                                value={line.buying_price}
-                                onChange={(e) =>
-                                  setLine(idx, {
-                                    buying_price: e.target.value,
-                                  })
-                                }
-                                placeholder="0.00"
-                                required
-                                className={`${selectCls} px-2 py-1.5 text-right`}
-                                aria-label={`Buying price for ${line.name}`}
-                              />
-                            </div>
-                            <div className="min-w-0 sm:text-right">
-                              <span className={lineFieldLabel}>Total</span>
-                              <p className="py-1 text-sm font-semibold tabular-nums sm:py-0">
-                                {fmtNum(
-                                  (Number(line.qty) || 0) *
-                                    (Number(line.buying_price) || 0)
-                                )}
-                              </p>
-                            </div>
-                          </>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => removeLine(idx)}
-                          className="hidden justify-self-end rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-500 sm:block dark:hover:bg-rose-500/10"
-                          aria-label={`Remove ${line.name}`}
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
                       </li>
                       );
                     })}
