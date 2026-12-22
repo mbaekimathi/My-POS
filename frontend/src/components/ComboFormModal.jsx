@@ -1,4 +1,4 @@
-import { ChevronDown, Layers, Plus, Trash2, X } from "lucide-react";
+import { ChevronDown, ImagePlus, Layers, Plus, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../lib/api";
@@ -141,8 +141,21 @@ export default function ComboFormModal({
   const [price, setPrice] = useState("");
   const [lines, setLines] = useState([{ item: "", portions: "" }]);
   const [code, setCode] = useState("");
+  const [image, setImage] = useState(null);
+  const [preview, setPreview] = useState(null);
+  const [clearImage, setClearImage] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState(null);
+  const fileRef = useRef(null);
+
+  const pickImage = (file) => {
+    setImage(file ?? null);
+    setClearImage(false);
+    setPreview((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return file ? URL.createObjectURL(file) : null;
+    });
+  };
 
   // Reset and prefill each time the modal opens
   useEffect(() => {
@@ -150,6 +163,9 @@ export default function ComboFormModal({
     setCategoryName(editing?.category?.name ?? "");
     setName(editing?.name ?? "");
     setPrice(editing?.min_selling_price ?? "");
+    setClearImage(false);
+    pickImage(null);
+    if (fileRef.current) fileRef.current.value = "";
     setLines(
       editing?.components?.length
         ? editing.components.map((c) => ({
@@ -166,6 +182,8 @@ export default function ComboFormModal({
       .catch(() => setCategories([]));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
+
+  useEffect(() => () => preview && URL.revokeObjectURL(preview), [preview]);
 
   useEffect(() => {
     if (!open) return;
@@ -231,20 +249,23 @@ export default function ComboFormModal({
       return;
     }
 
-    const body = {
-      section,
-      category_name: categoryName.trim(),
-      name: name.trim(),
-      unit_of_measure: "COMBO",
-      for_sale: true,
-      track_stock: true,
-      min_selling_price: price,
-      components: chosen.map((l) => ({
-        item: Number(l.item),
-        portions: Number(l.portions),
-      })),
-    };
-    if (editing) body.code = code;
+    const fd = new FormData();
+    fd.append("section", section);
+    fd.append("category_name", categoryName.trim());
+    fd.append("name", name.trim());
+    fd.append("unit_of_measure", "COMBO");
+    fd.append("for_sale", "true");
+    fd.append("track_stock", "true");
+    fd.append("min_selling_price", price);
+    // Multipart can't nest — DRF expands components[0]item keys into the
+    // components list.
+    chosen.forEach((l, i) => {
+      fd.append(`components[${i}]item`, l.item);
+      fd.append(`components[${i}]portions`, l.portions);
+    });
+    if (image) fd.append("image", image);
+    else if (editing && clearImage) fd.append("image", "");
+    if (editing) fd.append("code", code);
 
     setSubmitting(true);
     try {
@@ -253,7 +274,7 @@ export default function ComboFormModal({
           editing ? `/items/${editing.id}/` : "/items/",
           stockBranch
         ),
-        { method: editing ? "PATCH" : "POST", body }
+        { method: editing ? "PATCH" : "POST", body: fd }
       );
       onSaved?.(saved);
     } catch (err) {
@@ -262,6 +283,8 @@ export default function ComboFormModal({
       setSubmitting(false);
     }
   };
+
+  const thumbnail = preview || (!clearImage ? editing?.image : null);
 
   if (!open) return null;
 
@@ -430,6 +453,66 @@ export default function ComboFormModal({
               {fieldError(formError, "components") && (
                 <p className="text-xs text-rose-500">
                   {fieldError(formError, "components")}
+                </p>
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              <span className="block text-sm font-semibold text-slate-700 dark:text-slate-300">
+                Combination image{" "}
+                <span className="font-normal text-slate-400">(optional)</span>
+              </span>
+              <input
+                ref={fileRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => pickImage(e.target.files?.[0])}
+              />
+              {thumbnail ? (
+                <div className="flex items-center gap-3 rounded-xl border border-slate-200 p-3 dark:border-white/10">
+                  <img
+                    src={thumbnail}
+                    alt="Preview"
+                    className="h-16 w-16 rounded-lg object-cover ring-1 ring-slate-200 dark:ring-white/10"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-medium">
+                      {image ? image.name : "CURRENT IMAGE"}
+                    </p>
+                    <p className="text-xs text-slate-400">
+                      {image ? `${(image.size / 1024).toFixed(0)} KB` : "SAVED"}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      pickImage(null);
+                      if (!preview) setClearImage(true);
+                      if (fileRef.current) fileRef.current.value = "";
+                    }}
+                    className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-white/10"
+                    aria-label="Remove image"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => fileRef.current?.click()}
+                  className="flex w-full flex-col items-center gap-1.5 rounded-xl border-2 border-dashed border-slate-200 px-4 py-6 text-sm text-slate-400 transition-colors hover:border-indigo-400 hover:text-indigo-500 dark:border-white/10 dark:hover:border-indigo-500"
+                >
+                  <ImagePlus className="h-6 w-6" />
+                  Click to upload an image
+                </button>
+              )}
+              <p className="text-xs text-slate-400 dark:text-slate-500">
+                Shown on this combination&apos;s button on the selling screen.
+              </p>
+              {fieldError(formError, "image") && (
+                <p className="text-xs text-rose-500">
+                  {fieldError(formError, "image")}
                 </p>
               )}
             </div>

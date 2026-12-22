@@ -157,6 +157,10 @@ class StoreItemSerializer(serializers.ModelSerializer):
         return value.strip().upper()
 
     def validate_image(self, value):
+        # Multipart clears a saved image with an empty value, which
+        # resolves to None before this hook runs.
+        if value is None:
+            return value
         try:
             return optimize_item_image(value)
         except Exception:

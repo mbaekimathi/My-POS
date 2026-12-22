@@ -874,7 +874,15 @@ Frontend: `components/ComboFormModal.jsx`, opened from the "New
 Combination" sidebar link on `/{role}/store-management/counter-items`
 (the pencil on a combo row opens it for editing); combos show the same
 stock-tracking toggle as other items in `ItemManagement.jsx` and are
-included in the bulk `/items/track-stock/` toggle.
+included in the bulk `/items/track-stock/` toggle. The form also takes
+an optional image (same `StoreItem.image` upload as `ItemFormModal`) —
+it posts `multipart/form-data`, so `components` is sent as flattened
+`components[<i>]item`/`components[<i>]portions` keys which DRF's
+`parse_html_list` expands back into the nested list; `image=""` clears
+a saved image (`validate_image` passes `None` through — without that
+guard clearing 400s). The picture then shows on the combo's POS
+card/search row (`it.image` in `BranchDashboard.jsx`) like any item
+image.
 
 Receipts: the POS sidebar "Receipts" link opens
 `/{role}/my-branches/:branchId/receipts` (public variant
