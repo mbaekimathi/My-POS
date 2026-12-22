@@ -25,6 +25,7 @@ const FIELD_LABELS = {
   variance_reason: "Variance reason",
   target: "Daily target",
   drawing: "Drawing",
+  expected: "Expected in till",
 };
 
 const changeLabel = (c) => {

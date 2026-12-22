@@ -168,7 +168,7 @@ function OverviewVisual({ sales, revenue, drill }) {
   );
 }
 
-function OverviewRaw({ sales, revenue, drill }) {
+function OverviewRaw({ sales, revenue, drill, query }) {
   if (!sales || !revenue) return null;
   const modes = PAYMENT_MODES.map(([m]) => m).filter(
     (m) =>
@@ -351,7 +351,7 @@ function OverviewRaw({ sales, revenue, drill }) {
           ]}
         />
       </Panel>
-      <MoneyMovementTable revenue={revenue} />
+      <MoneyMovementTable revenue={revenue} query={query} />
     </>
   );
 }
@@ -372,8 +372,13 @@ export default function Analytics() {
       visual={(d, drill) => (
         <OverviewVisual sales={d.sales} revenue={d.revenue} drill={drill} />
       )}
-      raw={(d, drill) => (
-        <OverviewRaw sales={d.sales} revenue={d.revenue} drill={drill} />
+      raw={(d, drill, ctx) => (
+        <OverviewRaw
+          sales={d.sales}
+          revenue={d.revenue}
+          drill={drill}
+          query={ctx}
+        />
       )}
     />
   );

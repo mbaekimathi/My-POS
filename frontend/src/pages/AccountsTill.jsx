@@ -28,6 +28,7 @@ import { useToast } from "../context/ToastContext";
 import { accountsNav } from "../lib/accountsNav";
 import { api, roleBase } from "../lib/api";
 import { useBranchPick } from "../lib/branchPick";
+import { PAYMENT_METHOD_MODES } from "../lib/posSettings";
 
 const fmtNum = (v) =>
   Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
@@ -100,7 +101,18 @@ function BranchTile({ name, className = "" }) {
   );
 }
 
-function VariancePill({ value }) {
+const MODE_LABELS = Object.fromEntries(PAYMENT_METHOD_MODES);
+
+// The list's variance mirrors the session report's Difference row —
+// counted minus expected recomputed live (`live_variance`), since the
+// figure frozen at close (`variance`) can drift on post-close
+// corrections. The frozen value survives as a tooltip when it differs.
+const liveVariance = (s) => {
+  const v = s.live_variance ?? s.variance;
+  return v == null ? null : Number(v);
+};
+
+function VariancePill({ value, recorded }) {
   if (value == null) {
     return <span className="text-slate-300 dark:text-slate-600">—</span>;
   }
@@ -114,9 +126,45 @@ function VariancePill({ value }) {
   return (
     <span
       className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums ring-1 ring-inset ${cls}`}
+      title={
+        recorded != null && Math.abs(Number(recorded) - n) > 0.005
+          ? `Recorded at close: ${
+              Number(recorded) > 0 ? "+" : ""
+            }${fmtNum(recorded)}`
+          : undefined
+      }
     >
       {n > 0 ? "+" : ""}
       {fmtNum(n)}
+    </span>
+  );
+}
+
+// Per-channel variance chips — only channels whose difference isn't
+// zero arrive in `variance_modes` (an uncounted channel reads as 0).
+function VarianceModes({ modes, className = "" }) {
+  const parts = Object.entries(modes ?? {});
+  if (!parts.length) return null;
+  return (
+    <span
+      className={`flex flex-wrap items-center gap-x-2 gap-y-0.5 ${className}`}
+    >
+      {parts.map(([m, v]) => {
+        const n = Number(v);
+        return (
+          <span
+            key={m}
+            className={`text-[10px] font-semibold tabular-nums ${
+              n > 0
+                ? "text-emerald-600 dark:text-emerald-400"
+                : "text-rose-600 dark:text-rose-400"
+            }`}
+          >
+            {MODE_LABELS[m] ?? m} {n > 0 ? "+" : ""}
+            {fmtNum(n)}
+          </span>
+        );
+      })}
     </span>
   );
 }
@@ -180,6 +228,7 @@ export default function AccountsTill() {
     setLoading(true);
     try {
       const params = withRange(range);
+      params.set("live_variance", "1");
       if (branch) params.set("branch", branch);
       const qs = params.toString();
       setSessions(await api(`/till/sessions/${qs ? `?${qs}` : ""}`));
@@ -203,8 +252,9 @@ export default function AccountsTill() {
     let edited = 0;
     for (const s of sessions) {
       if (s.edits?.length) edited += 1;
-      if (s.is_open || s.variance == null) continue;
-      const n = Number(s.variance);
+      if (s.is_open) continue;
+      const n = liveVariance(s);
+      if (n == null) continue;
       if (n > 0) over += n;
       else short += n;
     }
@@ -368,7 +418,10 @@ export default function AccountsTill() {
                                   {fmtD(s.opened_at)} {fmtT(s.opened_at)}
                                 </p>
                               </div>
-                              <VariancePill value={s.variance} />
+                              <VariancePill
+                                value={liveVariance(s)}
+                                recorded={s.variance}
+                              />
                               <ChevronRight className="h-4 w-4 shrink-0 text-slate-300 transition-transform group-hover:translate-x-0.5 group-hover:text-indigo-400 dark:text-slate-600" />
                             </div>
                             <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 pl-11 text-[11px] text-slate-400">
@@ -394,6 +447,7 @@ export default function AccountsTill() {
                                   open var <VariancePill value={s.opening_variance} />
                                 </span>
                               )}
+                              <VarianceModes modes={s.variance_modes} />
                             </div>
                           </li>
                         ))}
@@ -477,7 +531,14 @@ export default function AccountsTill() {
                                   <VariancePill value={s.opening_variance} />
                                 </td>
                                 <td className="px-4 py-3 text-right">
-                                  <VariancePill value={s.variance} />
+                                  <VariancePill
+                                    value={liveVariance(s)}
+                                    recorded={s.variance}
+                                  />
+                                  <VarianceModes
+                                    modes={s.variance_modes}
+                                    className="mt-1 justify-end"
+                                  />
                                 </td>
                                 <td className="px-4 py-3">
                                   <span className="inline-flex items-center gap-1.5">

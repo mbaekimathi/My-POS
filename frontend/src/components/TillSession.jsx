@@ -376,6 +376,16 @@ export function TillSessionBody({
   const lists = data?.lists ?? {};
   const rowTotal = (key) =>
     modes.reduce((s, m) => s + Number(rows[key]?.[m] ?? 0), 0);
+  // Difference = counted − expected, computed live so the row stays
+  // consistent with the matrix above it — `session.variance` is the
+  // figure frozen at close, which post-close corrections (a drawing
+  // edit re-freezing expected_amounts, a backdated sync) can move
+  // off the live recompute.
+  const countedTotal = Object.values(session?.closing_counts ?? {}).reduce(
+    (s, v) => s + Number(v),
+    0
+  );
+  const liveVariance = countedTotal - rowTotal("expected");
 
   const groupRow = (label) => (
     <tr key={`group-${label}`}>
@@ -388,38 +398,15 @@ export function TillSessionBody({
     </tr>
   );
 
-  // Carried balances land in their own columns on the flow they
-  // belong to: unpaid sale balances under sales, credit balances
-  // under credit collections — amber because the money isn't in yet.
-  const carriedCells = (key) => (
+  // The still-to-collect and gifts columns only carry figures on the
+  // paper rows — a still-owed balance isn't money that moved, so no
+  // flow row fills them (the filtered window's unpaid slices already
+  // show on the Pending/Credit receipts rows above).
+  const noCarried = (
     <>
-      <td className="px-4 py-2 text-right">
-        {key === "sales" && Number(info.pending_receipts) ? (
-          <span className="font-semibold tabular-nums text-amber-600 dark:text-amber-400">
-            {fmtNum(info.pending_receipts)}
-          </span>
-        ) : (
-          dash
-        )}
-      </td>
-      <td className="px-4 py-2 text-right">
-        {key === "credits" && Number(info.credits_balance) ? (
-          <span className="font-semibold tabular-nums text-amber-600 dark:text-amber-400">
-            {fmtNum(info.credits_balance)}
-          </span>
-        ) : (
-          dash
-        )}
-      </td>
-      <td className="px-4 py-2 text-right">
-        {key === "gifts" && Number(info.gifts) ? (
-          <span className="font-semibold tabular-nums text-violet-600 dark:text-violet-400">
-            {fmtNum(info.gifts)}
-          </span>
-        ) : (
-          dash
-        )}
-      </td>
+      <td className="px-4 py-2 text-right">{dash}</td>
+      <td className="px-4 py-2 text-right">{dash}</td>
+      <td className="px-4 py-2 text-right">{dash}</td>
     </>
   );
 
@@ -431,7 +418,7 @@ export function TillSessionBody({
           <MoneyCell value={rows[key]?.[m]} sign={sign} />
         </td>
       ))}
-      {carriedCells(key)}
+      {noCarried}
       <td className="px-4 py-2 pr-5 text-right font-semibold tabular-nums">
         <span
           className={
@@ -463,7 +450,7 @@ export function TillSessionBody({
           {fmtNum(rows[key]?.[m] ?? 0)}
         </td>
       ))}
-      {carriedCells(key)}
+      {noCarried}
       <td className="px-4 py-2 pr-5 text-right font-display font-bold tabular-nums">
         {fmtNum(rowTotal(key))}
       </td>
@@ -1048,6 +1035,16 @@ export function TillSessionBody({
         )}
       </div>
     );
+  const paidLaterFooter = (rows) =>
+    rows.length > 0 && (
+      <div className="border-t border-slate-200/80 px-5 py-3 text-xs dark:border-white/10">
+        {footStat(
+          "Settled after this window — money this till never held:",
+          sumRows(rows, (r) => Number(r.amount)),
+          "text-amber-600 dark:text-amber-400"
+        )}
+      </div>
+    );
   const storeFooter = (rows) =>
     rows.length > 0 && (
       <div className="flex flex-wrap gap-x-6 gap-y-1 border-t border-slate-200/80 px-5 py-3 text-xs dark:border-white/10">
@@ -1272,6 +1269,22 @@ export function TillSessionBody({
                 PAPER_TOTAL[3],
                 true
               )}
+              {Number(info.cancelled_value) > 0 &&
+                mInfoRow(
+                  "cancelled_value",
+                  "Voided receipts",
+                  "",
+                  "cancelled_win",
+                  null
+                )}
+              {Number(info.paid_later_total) > 0 &&
+                mInfoRow(
+                  "paid_later_total",
+                  "Paid later (other days)",
+                  "",
+                  "paid_later",
+                  null
+                )}
               <li
                 className={`flex items-baseline justify-between gap-3 px-5 py-3 ${INFO_ROW_BG}`}
               >
@@ -1343,40 +1356,51 @@ export function TillSessionBody({
                   </p>
                   <p
                     className={`font-display font-bold tabular-nums ${
-                      Number(session.variance) > 0
+                      liveVariance > 0
                         ? "text-emerald-600 dark:text-emerald-400"
-                        : Number(session.variance) < 0
+                        : liveVariance < 0
                           ? "text-rose-600 dark:text-rose-400"
                           : ""
                     }`}
+                    title={
+                      session.variance != null &&
+                      Math.abs(
+                        Number(session.variance) - liveVariance
+                      ) > 0.005
+                        ? `Recorded at close: ${fmtNum(session.variance)}`
+                        : undefined
+                    }
                   >
-                    {Number(session.variance) > 0 ? "+" : ""}
-                    {fmtNum(session.variance ?? 0)}
+                    {liveVariance > 0 ? "+" : ""}
+                    {fmtNum(liveVariance)}
                   </p>
                 </div>
                 <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-slate-400">
                   {modes.map((m) => {
+                    const uncounted = session.closing_counts[m] == null;
                     const v =
-                      session.closing_counts[m] != null
-                        ? Number(session.closing_counts[m]) -
-                          Number(rows.expected?.[m] ?? 0)
-                        : null;
+                      Number(session.closing_counts[m] ?? 0) -
+                      Number(rows.expected?.[m] ?? 0);
+                    if (uncounted && v === 0) return null;
                     return (
-                      v != null && (
-                        <span
-                          key={m}
-                          className={
-                            v > 0
-                              ? "text-emerald-600 dark:text-emerald-400"
-                              : v < 0
-                                ? "text-rose-600 dark:text-rose-400"
-                                : ""
-                          }
-                        >
-                          {MODE_LABELS[m] ?? m} {v > 0 ? "+" : ""}
-                          {fmtNum(v)}
-                        </span>
-                      )
+                      <span
+                        key={m}
+                        title={
+                          uncounted
+                            ? "Not counted at close — treated as 0"
+                            : undefined
+                        }
+                        className={
+                          v > 0
+                            ? "text-emerald-600 dark:text-emerald-400"
+                            : v < 0
+                              ? "text-rose-600 dark:text-rose-400"
+                              : ""
+                        }
+                      >
+                        {MODE_LABELS[m] ?? m} {v > 0 ? "+" : ""}
+                        {fmtNum(v)}
+                      </span>
                     );
                   })}
                 </p>
@@ -1444,6 +1468,28 @@ export function TillSessionBody({
                     PAPER_TOTAL[3],
                     true
                   )}
+                  {/* Receipts voided in-window never made the paper
+                      side, but money collected on them did — it sits
+                      in the money-in rows and comes back out under
+                      Returns paid. The channel cells show what had
+                      been collected on them. */}
+                  {Number(info.cancelled_value) > 0 &&
+                    paperRow(
+                      "cancelled_value",
+                      "Voided receipts",
+                      "cancelled_win",
+                      {}
+                    )}
+                  {/* This till's receipts whose money only arrived on
+                      later days / under other tills — never touched
+                      this drawer, so it's a memo, not a flow row. */}
+                  {Number(info.paid_later_total) > 0 &&
+                    paperRow(
+                      "paid_later_total",
+                      "Paid later (other days)",
+                      "paid_later",
+                      {}
+                    )}
                   <tr className={INFO_ROW_BG}>
                     <td className="px-4 py-2.5 pl-5 font-medium text-slate-600 dark:text-slate-300">
                       Check — sold = collected + owed
@@ -1483,7 +1529,7 @@ export function TillSessionBody({
                     />
                   </td>
                 ))}
-                {carriedCells("opening_float")}
+                {noCarried}
                 <td className="px-4 py-2 pr-5 text-right font-semibold tabular-nums">
                   {fmtNum(rowTotal("opening_float"))}
                 </td>
@@ -1511,7 +1557,7 @@ export function TillSessionBody({
                     {fmtNum(rows.expected?.[m] ?? 0)}
                   </td>
                 ))}
-                {carriedCells("expected")}
+                {noCarried}
                 <td className="px-4 py-2.5 pr-5 text-right font-display font-bold tabular-nums">
                   {fmtNum(rowTotal("expected"))}
                 </td>
@@ -1559,16 +1605,22 @@ export function TillSessionBody({
                       Difference
                     </td>
                     {modes.map((m) => {
+                      const uncounted =
+                        session.closing_counts[m] == null;
                       const v =
-                        session.closing_counts[m] != null
-                          ? Number(session.closing_counts[m]) -
-                            Number(rows.expected?.[m] ?? 0)
-                          : null;
+                        Number(session.closing_counts[m] ?? 0) -
+                        Number(rows.expected?.[m] ?? 0);
+                      const blank = uncounted && v === 0;
                       return (
                         <td
                           key={m}
+                          title={
+                            uncounted && !blank
+                              ? "Not counted at close — treated as 0"
+                              : undefined
+                          }
                           className={`px-4 py-2 text-right font-semibold tabular-nums ${
-                            v == null
+                            blank
                               ? ""
                               : v > 0
                                 ? "text-emerald-600 dark:text-emerald-400"
@@ -1577,7 +1629,7 @@ export function TillSessionBody({
                                   : "text-slate-500 dark:text-slate-400"
                           }`}
                         >
-                          {v == null ? (
+                          {blank ? (
                             <span className="text-slate-300 dark:text-slate-600">
                               —
                             </span>
@@ -1601,15 +1653,23 @@ export function TillSessionBody({
                     </td>
                     <td
                       className={`px-4 py-2 pr-5 text-right font-display font-bold tabular-nums ${
-                        Number(session.variance) > 0
+                        liveVariance > 0
                           ? "text-emerald-600 dark:text-emerald-400"
-                          : Number(session.variance) < 0
+                          : liveVariance < 0
                             ? "text-rose-600 dark:text-rose-400"
                             : ""
                       }`}
+                      title={
+                        session.variance != null &&
+                        Math.abs(
+                          Number(session.variance) - liveVariance
+                        ) > 0.005
+                          ? `Recorded at close: ${fmtNum(session.variance)}`
+                          : undefined
+                      }
                     >
-                      {Number(session.variance) > 0 ? "+" : ""}
-                      {fmtNum(session.variance ?? 0)}
+                      {liveVariance > 0 ? "+" : ""}
+                      {fmtNum(liveVariance)}
                     </td>
                   </tr>
                 </>
@@ -1620,12 +1680,16 @@ export function TillSessionBody({
         <p className="hidden border-t border-slate-100 px-5 py-3 text-xs text-slate-400 md:block dark:border-white/5 dark:text-slate-500">
           The paper side sits on top — Confirmed + Pending + Credits +
           Gifts = Total sold for every receipt issued this window.
-          Money in adds up to Total collected; Revenue = collected −
+          Voided receipts never billed anything, so they sit outside
+          the total — but money collected on them did come in, which
+          is why it shows under Money in and back out under Returns
+          paid. Money in adds up to Total collected; Revenue = collected −
           returns − expenses (banking isn't a cost — it's money moved
           to the bank, still yours). Expected in till = float +
-          revenue − banked. The amber columns show money still to
-          collect — each paper row's unpaid slice, and on the
-          collection rows everything owed from all days.
+          revenue − banked. Difference is counted minus expected —
+          a channel left uncounted at close is treated as zero. The
+          amber columns show money still to collect — each paper
+          row's unpaid slice for this window.
         </p>
       </SectionCard>
       )}
@@ -1677,6 +1741,36 @@ export function TillSessionBody({
         empty="No banking or drawings in this window."
       />
       )}
+      {show("collected_credits") && (
+      <ListSection
+        title="Collected here for other tills (credit receipts)"
+        cols={collectedCols}
+        rows={lists.collected_credits ?? []}
+        mob={collectedMob}
+        footer={collectedFooter(lists.collected_credits ?? [])}
+        empty="No other tills' credit receipts collected."
+      />
+      )}
+      {show("collected_pending") && (
+      <ListSection
+        title="Collected here for other tills (pending receipts)"
+        cols={collectedCols}
+        rows={lists.collected_pending ?? []}
+        mob={collectedMob}
+        footer={collectedFooter(lists.collected_pending ?? [])}
+        empty="No other tills' receipts collected."
+      />
+      )}
+      {show("paid_later") && (
+      <ListSection
+        title="Paid later — this till's receipts settled on other days"
+        cols={collectedCols}
+        rows={lists.paid_later ?? []}
+        mob={collectedMob}
+        footer={paidLaterFooter(lists.paid_later ?? [])}
+        empty="None of this till's receipts were settled after the window."
+      />
+      )}
       {show("items") && (
       <ListSection
         title="Items sold"
@@ -1708,26 +1802,6 @@ export function TillSessionBody({
             </div>
           )
         }
-      />
-      )}
-      {show("collected_credits") && (
-      <ListSection
-        title="Collected here for other tills (credit receipts)"
-        cols={collectedCols}
-        rows={lists.collected_credits ?? []}
-        mob={collectedMob}
-        footer={collectedFooter(lists.collected_credits ?? [])}
-        empty="No other tills' credit receipts collected."
-      />
-      )}
-      {show("collected_pending") && (
-      <ListSection
-        title="Collected here for other tills (pending receipts)"
-        cols={collectedCols}
-        rows={lists.collected_pending ?? []}
-        mob={collectedMob}
-        footer={collectedFooter(lists.collected_pending ?? [])}
-        empty="No other tills' receipts collected."
       />
       )}
       {storeReport != null && show("store") && (

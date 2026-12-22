@@ -1,4 +1,6 @@
 import {
+  BadgeCheck,
+  Banknote,
   ChevronRight,
   CreditCard,
   FileText,
@@ -7,6 +9,7 @@ import {
   ScanBarcode,
   Search,
   ShoppingBag,
+  Smartphone,
   TriangleAlert,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
@@ -15,7 +18,16 @@ import DashboardLayout from "../components/DashboardLayout";
 import DateFilter from "../components/DateFilter";
 import KraViewToggle from "../components/KraViewToggle";
 import { SampleBanner } from "../components/SampleReport";
-import { useDateRange, withRange } from "../lib/dateRange";
+import {
+  SessionCoverageNote,
+  TillSessionSelect,
+  useTillSessionRange,
+} from "../components/TillSessionFilter";
+import {
+  EMPTY_RANGE,
+  useDateRange,
+  withRange,
+} from "../lib/dateRange";
 import { useKraSample, useKraView } from "../lib/kraView";
 import PageHero from "../components/PageHero";
 import ReceiptDetailModal from "../components/ReceiptDetailModal";
@@ -30,6 +42,7 @@ import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { accountsNav } from "../lib/accountsNav";
 import { api, roleBase } from "../lib/api";
+import { PAYMENT_METHOD_MODES } from "../lib/posSettings";
 
 const fmtNum = (v) =>
   Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
@@ -54,6 +67,9 @@ const KIND_TABS = [
   { key: "", label: "All Receipts", icon: ReceiptText },
 ];
 
+const MODE_ICONS = { CASH: Banknote, VISA: CreditCard };
+const modeIcon = (mode) => MODE_ICONS[mode] ?? Smartphone;
+
 export {
   KIND_TONES,
   PAYABLE_KINDS,
@@ -76,6 +92,7 @@ export default function Receipts({
 
   const [searchParams] = useSearchParams();
   const [receipts, setReceipts] = useState([]);
+  const [payTotals, setPayTotals] = useState(null);
   const [selected, setSelected] = useState(null);
   const [branches, setBranches] = useState([]);
   // Default is every branch + every kind — the accountant's branch is
@@ -95,7 +112,39 @@ export default function Receipts({
   const [conflictOnly, setConflictOnly] = useState(false);
   const [q, setQ] = useState("");
   const [qLive, setQLive] = useState("");
-  const { range, onRange } = useDateRange();
+  // URL params seed the range for drill-down links (analytics day
+  // columns → ?day= / ?from=&to=) — they suppress the session
+  // auto-pick below so the deep link wins; a manual session pick
+  // still overrides them.
+  const [urlRange] = useState(() => {
+    const d = searchParams.get("day");
+    if (d && /^\d{4}-\d{2}-\d{2}$/.test(d)) return { from: d, to: d };
+    const from = searchParams.get("from") || "";
+    const to = searchParams.get("to") || "";
+    return from || to ? { from, to } : EMPTY_RANGE;
+  });
+  const { range, onRange } = useDateRange(urlRange);
+  // Accounts receipts filter by till session; KRA pages pass
+  // filterPersistKey and keep the shared calendar (the sessions fetch
+  // is skipped for them entirely).
+  const sessionFilter = !filterPersistKey;
+  const {
+    sessions,
+    session,
+    sessionId,
+    pickSession,
+    ready: sessionsReady,
+  } = useTillSessionRange(
+    onRange,
+    sessionFilter,
+    // A deep-linked ?day=/?from=&to= range wins over the session
+    // auto-pick — the picker still loads ("All sessions" selected).
+    !(urlRange.from || urlRange.to)
+  );
+  // A session's coverage window belongs to its branch — while one is
+  // picked the branch filter follows it (a branch-less "general" till
+  // scopes to all branches).
+  const effBranch = session ? String(session.branch ?? "") : branch;
   const { view, selectView } = useKraView();
   const sampleMode = sampleView && view === "sample";
   const {
@@ -125,12 +174,14 @@ export default function Receipts({
     try {
       const params = withRange(range);
       params.set("summary", "1");
-      if (branch) params.set("branch", branch);
+      if (effBranch) params.set("branch", effBranch);
       if (kind) params.set("kind", kind);
       if (conflictOnly) params.set("conflict", "1");
       if (qLive) params.set("q", qLive);
       const qs = params.toString();
-      setReceipts(await api(`/receipts/${qs ? `?${qs}` : ""}`));
+      const data = await api(`/receipts/${qs ? `?${qs}` : ""}`);
+      setReceipts(data.rows ?? []);
+      setPayTotals(data.payment_totals ?? null);
       setLoadError(null);
     } catch (err) {
       setLoadError(err.message);
@@ -138,7 +189,7 @@ export default function Receipts({
     } finally {
       setLoading(false);
     }
-  }, [branch, kind, conflictOnly, qLive, range, toast]);
+  }, [effBranch, kind, conflictOnly, qLive, range, toast]);
 
   useEffect(() => {
     if (!sampleMode) load();
@@ -218,9 +269,15 @@ export default function Receipts({
             </select>
           )}
           <select
-            value={branch}
+            value={effBranch}
             onChange={(e) => setBranch(e.target.value)}
-            className={`${selectCls} w-full sm:w-auto`}
+            disabled={!!session}
+            title={
+              session
+                ? "Branch comes from the picked till session"
+                : undefined
+            }
+            className={`${selectCls} w-full sm:w-auto disabled:cursor-not-allowed disabled:opacity-60`}
             aria-label="Filter by branch"
           >
             <option value="">All branches</option>
@@ -232,14 +289,130 @@ export default function Receipts({
           </select>
         </PageHero>
 
+        {!sampleMode && statusFilterable && payTotals?.receipts > 0 && (
+          <Card className="mb-4 overflow-hidden p-0">
+            <div className="flex items-stretch overflow-x-auto scroll-slim">
+              <div className="flex shrink-0 flex-col justify-center gap-0.5 bg-gradient-to-br from-indigo-600 to-violet-600 px-5 py-3.5 text-white">
+                <span className="text-[10px] font-bold uppercase tracking-widest text-indigo-200">
+                  Money in
+                </span>
+                <span className="font-display text-xl font-bold leading-tight tabular-nums">
+                  {fmtNum(payTotals.total)}
+                </span>
+                {Number(payTotals.outside_total ?? 0) > 0 && (
+                  <span
+                    className="text-[11px] font-semibold tabular-nums text-amber-300"
+                    title={`${fmtNum(payTotals.outside_total)} paid outside the receipts' till sessions — collected for other sessions`}
+                  >
+                    / {fmtNum(payTotals.outside_total)} other sessions
+                  </span>
+                )}
+                {(Number(payTotals.late?.total ?? 0) > 0 ||
+                  Number(payTotals.prior?.total ?? 0) > 0) && (
+                  <span
+                    className="mt-0.5 max-w-44 text-[10px] font-medium leading-snug text-indigo-100"
+                    title={[
+                      payTotals.late?.receipts > 0 &&
+                        `${payTotals.late.receipts} receipt${
+                          payTotals.late.receipts === 1 ? "" : "s"
+                        } confirmed later in another till`,
+                      payTotals.prior?.receipts > 0 &&
+                        `${payTotals.prior.receipts} earlier receipt${
+                          payTotals.prior.receipts === 1 ? "" : "s"
+                        } collected in this period`,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  >
+                    {[
+                      Number(payTotals.late?.total ?? 0) > 0 &&
+                        `${fmtNum(payTotals.late.total)} confirmed later`,
+                      Number(payTotals.prior?.total ?? 0) > 0 &&
+                        `+${fmtNum(payTotals.prior.total)} for earlier days`,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-1 items-stretch divide-x divide-slate-100 dark:divide-white/5">
+                {PAYMENT_METHOD_MODES.map(([mode, label]) => {
+                  const amt = Number(payTotals.modes?.[mode] ?? 0);
+                  const out = Number(payTotals.outside_modes?.[mode] ?? 0);
+                  const Icon = modeIcon(mode);
+                  return (
+                    <div
+                      key={mode}
+                      className="flex min-w-[7.5rem] flex-1 flex-col justify-center gap-0.5 px-4 py-3"
+                    >
+                      <span className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:text-slate-500">
+                        <Icon className="h-3 w-3" />
+                        {label}
+                      </span>
+                      <span
+                        className={`font-display text-base font-bold tabular-nums ${
+                          amt
+                            ? "text-slate-900 dark:text-slate-100"
+                            : "text-slate-300 dark:text-slate-600"
+                        }`}
+                      >
+                        {fmtNum(amt)}
+                      </span>
+                      {out > 0 && (
+                        <span
+                          className="text-[11px] font-semibold tabular-nums text-amber-600 dark:text-amber-400"
+                          title={`${fmtNum(out)} paid outside the receipt's till session — collected for other sessions`}
+                        >
+                          / {fmtNum(out)} outside
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="flex shrink-0 flex-col justify-center gap-1 border-l border-slate-100 px-5 py-3 dark:border-white/5">
+                <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500">
+                  Receipts
+                </span>
+                <span className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs font-semibold">
+                  <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                    {payTotals.confirmed} confirmed
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400">
+                    <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                    {payTotals.partial} partial
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-slate-400 dark:text-slate-500">
+                    <span className="h-1.5 w-1.5 rounded-full bg-slate-300 dark:bg-slate-600" />
+                    {payTotals.pending} pending
+                  </span>
+                </span>
+              </div>
+            </div>
+          </Card>
+        )}
+
         <div className="mb-4 flex flex-wrap items-center gap-3">
-          <DateFilter onChange={onRange} persistKey={filterPersistKey} />
+          {sessionFilter && (!sessionsReady || sessions.length > 0) ? (
+            <TillSessionSelect
+              sessions={sessions}
+              value={sessionId}
+              onChange={pickSession}
+            />
+          ) : (
+            <DateFilter
+              onChange={onRange}
+              persistKey={filterPersistKey}
+            />
+          )}
           {sampleView && (
             <div className="ml-auto">
               <KraViewToggle view={view} onChange={selectView} />
             </div>
           )}
         </div>
+        <SessionCoverageNote session={session} flat />
 
         {sampleMode && <SampleBanner />}
 
@@ -325,6 +498,17 @@ export default function Receipts({
                       </>
                     )}
                   </div>
+                  {r.is_confirmed && (
+                    <div className="mt-1 flex items-center gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                      <BadgeCheck className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">
+                        Confirmed {fmtDT(r.confirmed_at)}
+                        {r.confirmed_by_name
+                          ? ` · ${r.confirmed_by_name}`
+                          : ""}
+                      </span>
+                    </div>
+                  )}
                   <div className="mt-1.5 flex items-center gap-1.5">
                     <PaymentStatusBadge
                       kind={r.kind}
@@ -351,7 +535,7 @@ export default function Receipts({
 
             {/* Tablet / desktop: table */}
             <div className="hidden overflow-x-auto scroll-slim sm:block">
-              <table className="w-full min-w-[55rem] text-sm">
+              <table className="w-full min-w-[62rem] text-sm">
                 <thead>
                   <tr className="border-b border-slate-200/80 bg-slate-50/60 text-left text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
                     <th className="px-5 py-3">Receipt</th>
@@ -361,6 +545,7 @@ export default function Receipts({
                     <th className="px-4 py-3">Employee</th>
                     <th className="px-4 py-3 text-right">Amount</th>
                     <th className="px-4 py-3">Status</th>
+                    <th className="px-4 py-3">Confirmed by</th>
                     {etimsInvoice && <th className="px-4 py-3">Tax</th>}
                     <th className="w-8 px-3 py-3" />
                   </tr>
@@ -409,6 +594,22 @@ export default function Receipts({
                             <Badge tone="amber">Review stock</Badge>
                           )}
                         </div>
+                      </td>
+                      <td className="px-4 py-3.5">
+                        {r.is_confirmed ? (
+                          <span className="flex flex-col gap-0.5">
+                            <span className="font-semibold text-emerald-700 dark:text-emerald-300">
+                              {r.confirmed_by_name ?? "Confirmed"}
+                            </span>
+                            <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                              {fmtDT(r.confirmed_at)}
+                            </span>
+                          </span>
+                        ) : (
+                          <span className="text-slate-300 dark:text-slate-600">
+                            —
+                          </span>
+                        )}
                       </td>
                       {etimsInvoice && (
                         <td className="px-4 py-3.5">

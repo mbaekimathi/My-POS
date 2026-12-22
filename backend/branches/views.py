@@ -1742,8 +1742,15 @@ class ClientDetailView(APIView):
         billed = sum(
             (s.total for s in sales if not s.is_cancelled), Decimal("0")
         )
+        # Payments on voided receipts came back out as refunds — they
+        # neither bill nor pay, matching the clients list's `pay_qs`.
         paid = sum(
-            (p.amount for s in sales for p in s.payments.all()),
+            (
+                p.amount
+                for s in sales
+                if not s.is_cancelled
+                for p in s.payments.all()
+            ),
             Decimal("0"),
         )
         data = ClientSerializer(client).data
@@ -2369,10 +2376,13 @@ def receipt_queryset():
 class ReceiptListView(APIView):
     """All point-of-sale receipts with their payment status.
 
-    `?summary=1` (the receipts page) returns slim rows — money status is
-    annotated and the nested lines/payments are skipped. The detail
-    modal loads the full receipt via ``/api/receipts/<id>/`` anyway.
-    `?offset=` pages past the 300-row cap.
+    `?summary=1` (the receipts page) returns ``{"rows": [...],
+    "payment_totals": {...}}`` — slim rows with money status annotated
+    (nested lines/payments skipped; the detail modal loads the full
+    receipt via ``/api/receipts/<id>/`` anyway) plus per-payment-mode
+    money-in totals across the filtered payable receipts for the
+    summary strip the page shows at the top. `?offset=` pages past the
+    300-row cap.
     """
 
     permission_classes = [SectionAccess("accounts")]
@@ -2437,6 +2447,10 @@ class ReceiptListView(APIView):
             if digits and not q.upper().startswith("OFF"):
                 cond |= Q(pk=int(digits)) | Q(total=int(digits))
             qs = qs.filter(cond)
+        # `pre_range_qs` keeps the pre-date filter chain for the
+        # window-crossing totals (collections inside the range on
+        # earlier receipts share the same branch/kind/q/conflict scope).
+        pre_range_qs = qs
         qs = filter_date_range(qs, *date_range(request))
         # Latest receipts first; -id makes same-second rows deterministic.
         qs = qs.order_by("-created_at", "-id")
@@ -2444,11 +2458,128 @@ class ReceiptListView(APIView):
             offset = max(0, int(request.query_params.get("offset", "0")))
         except ValueError:
             offset = 0
-        return Response(
-            serializer_class(
-                qs[offset : offset + self.PAGE_SIZE], many=True
-            ).data
-        )
+        page = qs[offset : offset + self.PAGE_SIZE]
+        if serializer_class is SaleSummarySerializer:
+            # Money-in per payment mode across the filtered payable
+            # receipts — every recorded payment counts (confirmed =
+            # fully paid, partial = a portion, pending = none); gifts
+            # and quotations can't hold payments so they never add.
+            # Covers the whole filtered set, not just this page.
+            payable = qs.filter(
+                cancelled_at__isnull=True,
+                kind__in=(Sale.Kind.SALE, Sale.Kind.CREDIT),
+                total__gt=0,
+            )
+            statuses = payable.aggregate(
+                confirmed=Count("id", filter=Q(paid__gte=F("total"))),
+                partial=Count(
+                    "id", filter=Q(paid__gt=0, paid__lt=F("total"))
+                ),
+                pending=Count("id", filter=Q(paid=0)),
+            )
+            payments = list(
+                SalePayment.objects.filter(sale__in=payable).values(
+                    "sale_id",
+                    "mode",
+                    "amount",
+                    "created_at",
+                    "sale__created_at",
+                    "sale__branch_id",
+                )
+            )
+            modes = {m: Decimal("0") for m in SalePayment.Mode.values}
+            outside = dict.fromkeys(SalePayment.Mode.values, Decimal("0"))
+            tills = _till_map(
+                {p["sale__branch_id"] for p in payments}
+            )
+            for p in payments:
+                modes[p["mode"]] += p["amount"]
+                # Paid outside the receipt's own till session: issued
+                # under one open till but collected under a different
+                # covering till (the "Other till receipt collected"
+                # money). Floating receipts — issued while no till was
+                # open — have no owner till, so they're never outside.
+                home = _open_till(
+                    tills, p["sale__branch_id"], p["sale__created_at"]
+                )
+                if home is None:
+                    continue
+                covering = _covering_till(
+                    tills, p["sale__branch_id"], p["created_at"]
+                )
+                if covering is None or covering.id != home.id:
+                    outside[p["mode"]] += p["amount"]
+            # Window-crossing collections — the note under the total:
+            # `late` = payments on these receipts recorded after the
+            # range (issued this period, confirmed another day under a
+            # later till); `prior` = payments recorded inside the range
+            # on receipts issued before it — collected for earlier
+            # days, and NOT part of `total` (the totals key on the
+            # receipt's issue date).
+            start, end = date_range(request)
+            win_start = (
+                day_start(start)
+                if isinstance(start, datetime.date)
+                and not isinstance(start, datetime.datetime)
+                else start
+            )
+            win_end = (
+                day_end(end)
+                if isinstance(end, datetime.date)
+                and not isinstance(end, datetime.datetime)
+                else end
+            )
+            late = {"total": Decimal("0"), "receipts": set()}
+            if win_end is not None:
+                for p in payments:
+                    if p["created_at"] > win_end:
+                        late["total"] += p["amount"]
+                        late["receipts"].add(p["sale_id"])
+            prior = {"total": Decimal("0"), "receipts": set()}
+            if win_start is not None:
+                prior_qs = SalePayment.objects.filter(
+                    sale__in=pre_range_qs.filter(
+                        cancelled_at__isnull=True,
+                        kind__in=(Sale.Kind.SALE, Sale.Kind.CREDIT),
+                        created_at__lt=win_start,
+                    ),
+                    created_at__gte=win_start,
+                )
+                if win_end is not None:
+                    prior_qs = prior_qs.filter(created_at__lte=win_end)
+                for p in prior_qs.values("sale_id", "amount"):
+                    prior["total"] += p["amount"]
+                    prior["receipts"].add(p["sale_id"])
+            return Response(
+                {
+                    "rows": serializer_class(page, many=True).data,
+                    "payment_totals": {
+                        "receipts": (
+                            statuses["confirmed"]
+                            + statuses["partial"]
+                            + statuses["pending"]
+                        ),
+                        "confirmed": statuses["confirmed"],
+                        "partial": statuses["partial"],
+                        "pending": statuses["pending"],
+                        "modes": modes,
+                        "outside_modes": outside,
+                        "total": sum(modes.values(), Decimal("0")),
+                        "outside_total": sum(
+                            outside.values(), Decimal("0")
+                        ),
+                        "late": {
+                            "total": late["total"],
+                            "receipts": len(late["receipts"]),
+                        },
+                        "prior": {
+                            "total": prior["total"],
+                            "receipts": len(prior["receipts"]),
+                        },
+                    },
+                }
+            )
+        return Response(serializer_class(page, many=True).data)
 
 
 class ReceiptDetailView(APIView):
@@ -2870,6 +3001,52 @@ class TillSessionListCreateView(APIView):
             # by this session, same as _session_window_start). None for
             # the branch's first till = coverage from the beginning.
             row["coverage_start"] = cands[i][0] if i >= 0 else None
+        # `?live_variance=1` — the accounts till page lists the same
+        # figure the session report's Difference row computes: counted
+        # minus expected recomputed from the flow at close (the stored
+        # `variance` was frozen then; post-close activity — a backdated
+        # sync, a drawing edit — can drift it off the live recompute).
+        # Opt-in: this endpoint also feeds the session pickers on the
+        # analytics/receipts pages, which don't need per-session flows.
+        if request.query_params.get("live_variance") in ("1", "true"):
+            till_map = _till_map()
+            for session, row in zip(sessions, data):
+                if session.is_open or not session.closing_counts:
+                    row["live_variance"] = None
+                    row["variance_modes"] = {}
+                    continue
+                flow_rows, *_ = _session_flow(
+                    session,
+                    end=session.closed_at,
+                    rows_only=True,
+                    till_by_branch=till_map,
+                )
+                expected = flow_rows["expected"]
+                # An uncounted channel reads as 0 — same as the
+                # session report's per-channel Difference cells.
+                modes_map = {}
+                for m in set(SalePayment.Mode.values) | set(
+                    session.closing_counts
+                ):
+                    diff = Decimal(
+                        str(session.closing_counts.get(m, "0"))
+                    ) - expected.get(m, Decimal("0"))
+                    if diff:
+                        modes_map[m] = str(
+                            diff.quantize(Decimal("0.01"))
+                        )
+                counted = sum(
+                    (
+                        Decimal(str(v))
+                        for v in session.closing_counts.values()
+                    ),
+                    Decimal("0"),
+                )
+                live = counted - sum(expected.values(), Decimal("0"))
+                row["live_variance"] = str(
+                    live.quantize(Decimal("0.01"))
+                )
+                row["variance_modes"] = modes_map
         return Response(data)
 
     def post(self, request):
@@ -2928,7 +3105,46 @@ def _session_window_start(session):
     return prev.closed_at if prev else None
 
 
-def _session_flow(session, end=None, start=None, rows_only=False):
+def _till_map(branch_ids=None):
+    """Till sessions grouped by branch, ordered by opened_at — the
+    lookup table `_open_till`/`_covering_till` scan."""
+    qs = TillSession.objects.select_related("opened_by").order_by(
+        "opened_at"
+    )
+    if branch_ids is not None:
+        qs = qs.filter(branch_id__in=branch_ids)
+    by_branch = {}
+    for ts in qs:
+        by_branch.setdefault(ts.branch_id, []).append(ts)
+    return by_branch
+
+
+def _covering_till(till_by_branch, branch_id, when):
+    """Which till owns money recorded at `when`: the first session to
+    close after it (floating activity is absorbed by the next till to
+    close)."""
+    for ts in till_by_branch.get(branch_id, []):
+        if ts.closed_at is None or ts.closed_at > when:
+            return ts
+    return None
+
+
+def _open_till(till_by_branch, branch_id, when):
+    """Which till a receipt recorded at `when` was SOLD under: the most
+    recently opened session covering it — None when no till was open
+    (the receipt was floating)."""
+    home = None
+    for ts in till_by_branch.get(branch_id, []):
+        if ts.opened_at <= when and (
+            ts.closed_at is None or ts.closed_at > when
+        ):
+            home = ts
+    return home
+
+
+def _session_flow(
+    session, end=None, start=None, rows_only=False, till_by_branch=None
+):
     """Money-flow rows (incl. expected) and the transaction list for a
     till session between its coverage start and `end` (closed_at, or
     now), scoped to the session's branch. Coverage starts where the
@@ -2952,6 +3168,20 @@ def _session_flow(session, end=None, start=None, rows_only=False):
     start = window_start
     limit = session.closed_at or timezone.now()
     end = min(end, limit) if end else limit
+    # Cancellation reads as at `end`, not as at read time — a receipt
+    # voided after the till closed was still a live sale during this
+    # window (the void and its refund are the covering till's event,
+    # not this report's), so the paper side and the owed/paid maps
+    # below keep it; `ret_qs`/`cxl_qs` only ever see voids INSIDE the
+    # window. Without this the report retro-mutates: the paper side
+    # drops the receipt while `pay_qs` keeps its payments — a gap no
+    # row can explain.
+    live_at_end = Q(cancelled_at__isnull=True) | Q(
+        cancelled_at__gt=end
+    )
+    pay_live_at_end = Q(sale__cancelled_at__isnull=True) | Q(
+        sale__cancelled_at__gt=end
+    )
     branch_id = session.branch_id
     opened_at = session.opened_at
     modes = SalePayment.Mode.values
@@ -3016,39 +3246,16 @@ def _session_flow(session, end=None, start=None, rows_only=False):
         "combos": [],
         "collected_credits": [],
         "collected_pending": [],
+        "paid_later": [],
         "employees": [],
     }
 
-    # Till coverage lookups — per-branch sessions ordered by opened_at.
-    # `_covering_till` answers "which till owns money recorded at t":
-    # the first session to close after it (floating activity is
-    # absorbed by the next till to close). `_open_till` answers "which
-    # till was the receipt SOLD under": only a session actually open
-    # at issue time — a receipt recorded while no till was open has
-    # no owner till, so collecting it later is NOT a collection for
-    # another till.
-    till_by_branch = {}
-    for ts in TillSession.objects.select_related("opened_by").order_by(
-        "opened_at"
-    ):
-        till_by_branch.setdefault(ts.branch_id, []).append(ts)
-
-    def _covering_till(branch_id_, when):
-        for ts in till_by_branch.get(branch_id_, []):
-            if ts.closed_at is None or ts.closed_at > when:
-                return ts
-        return None
-
-    def _open_till(branch_id_, when):
-        # The most recently opened session covering `when` — None when
-        # no till was open (the receipt was floating).
-        home = None
-        for ts in till_by_branch.get(branch_id_, []):
-            if ts.opened_at <= when and (
-                ts.closed_at is None or ts.closed_at > when
-            ):
-                home = ts
-        return home
+    # Till coverage lookups — `_open_till`/`_covering_till` semantics
+    # live in the module-level helpers (shared with the receipts
+    # list's paid-outside-session totals). Callers computing many
+    # flows (the sessions list's live variances) pass one shared map.
+    if till_by_branch is None:
+        till_by_branch = _till_map()
 
     def _till_tag(ts):
         if ts is None:
@@ -3070,20 +3277,30 @@ def _session_flow(session, end=None, start=None, rows_only=False):
     if branch_id is not None:
         pay_qs = pay_qs.filter(sale__branch_id=branch_id)
     for p in pay_qs:
-        # A collection is "for another till" only when the receipt was
-        # issued while a different till session was actually open —
-        # pending receipts left in a till that closed unconfirmed.
-        # Receipts recorded while no till was open (floating) have no
-        # owner till; collecting them here is this till's own sale.
-        home = _open_till(p.sale.branch_id, p.sale.created_at)
-        other_till = home is not None and home.id != session.id
+        # A collection is an "earlier receipt" whenever the receipt
+        # was issued outside this till's coverage — under a different
+        # open till (a pending receipt left in a till that closed
+        # unconfirmed), or before the window even began: a floating
+        # receipt has no owner till, but money billed outside the
+        # window still isn't this till's own sale.
+        home = _open_till(
+            till_by_branch, p.sale.branch_id, p.sale.created_at
+        )
+        other_till = (home is not None and home.id != session.id) or (
+            start is not None and p.sale.created_at < start
+        )
+        earlier_label = (
+            "Other till receipt collected"
+            if home is not None and home.id != session.id
+            else "Earlier receipt collected"
+        )
         if p.sale.kind == Sale.Kind.SALE:
             if not other_till:
                 key, label, ttype = "sales", "Sale collected", "SALES"
             else:
                 key, label, ttype = (
                     "pending_collected",
-                    "Other till receipt collected",
+                    earlier_label,
                     "PENDING",
                 )
         elif p.sale.kind == Sale.Kind.CREDIT:
@@ -3092,15 +3309,26 @@ def _session_flow(session, end=None, start=None, rows_only=False):
             else:
                 key, label, ttype = (
                     "pending_collected",
-                    "Other till receipt collected",
+                    earlier_label,
                     "PENDING",
                 )
         else:
             continue
-        rows[key][p.mode] += p.amount
+        # A receipt voided inside the window collected real money and
+        # refunded it — the events stay in the transaction log but net
+        # out of the rows entirely, so the money-in side only holds
+        # collections on live receipts (matching the paper side). The
+        # part of the refund covering money paid BEFORE this window
+        # still leaves via Returns; the Voided row keeps the audit.
+        voided = (
+            p.sale.cancelled_at is not None
+            and p.sale.cancelled_at <= end
+        )
+        if not voided:
+            rows[key][p.mode] += p.amount
         if rows_only:
             continue
-        if other_till:
+        if other_till and not voided:
             # Collection on a receipt issued under a different open
             # till — split by receipt kind for the report lists.
             lists[
@@ -3128,7 +3356,9 @@ def _session_flow(session, end=None, start=None, rows_only=False):
                     ),
                     "cleared_till": _till_tag(
                         _covering_till(
-                            p.sale.branch_id, p.created_at
+                            till_by_branch,
+                            p.sale.branch_id,
+                            p.created_at,
                         )
                     ),
                 }
@@ -3136,7 +3366,7 @@ def _session_flow(session, end=None, start=None, rows_only=False):
         transactions.append(
             {
                 "type": ttype,
-                "label": label,
+                "label": f"{label} — voided" if voided else label,
                 "ref": p.sale.receipt_no,
                 "detail": (
                     p.sale.client.name if p.sale.client else ""
@@ -3144,6 +3374,7 @@ def _session_flow(session, end=None, start=None, rows_only=False):
                 "mode": p.mode,
                 "amount": p.amount,
                 "sign": 1,
+                "voided": voided,
                 "created_at": p.created_at,
                 "carried": p.created_at < opened_at,
             }
@@ -3158,13 +3389,19 @@ def _session_flow(session, end=None, start=None, rows_only=False):
     if branch_id is not None:
         ret_qs = ret_qs.filter(sale__branch_id=branch_id)
     for p in ret_qs:
-        rows["returns"][p.mode] += p.amount
+        # Only the part paid BEFORE this window costs the till — money
+        # collected inside the window netted out of the rows above (it
+        # came in and went back under this same till), so subtracting
+        # it here too would double-count the wash.
+        netted = start is None or p.created_at >= start
+        if not netted:
+            rows["returns"][p.mode] += p.amount
         if rows_only:
             continue
         transactions.append(
             {
                 "type": "RETURN",
-                "label": "Return paid",
+                "label": "Return — netted" if netted else "Return paid",
                 "ref": p.sale.receipt_no,
                 "detail": (
                     p.sale.client.name if p.sale.client else ""
@@ -3275,8 +3512,9 @@ def _session_flow(session, end=None, start=None, rows_only=False):
     # Receipts issued inside the coverage window — values, not money.
     sale_window = Sale.objects.filter(
         created_at__lte=end,
-        cancelled_at__isnull=True,
-    ).select_related("client", "served_by").prefetch_related(
+    ).filter(live_at_end).select_related(
+        "client", "served_by"
+    ).prefetch_related(
         "payments__created_by"
     ).annotate(
         # Position AT the window's end — payments made after `end`
@@ -3328,7 +3566,9 @@ def _session_flow(session, end=None, start=None, rows_only=False):
                         p.created_by.full_name if p.created_by else ""
                     ),
                     "till": _till_tag(
-                        _covering_till(s.branch_id, p.created_at)
+                        _covering_till(
+                            till_by_branch, s.branch_id, p.created_at
+                        )
                     ),
                 }
                 for p in s.payments.all()
@@ -3370,6 +3610,56 @@ def _session_flow(session, end=None, start=None, rows_only=False):
         elif s.kind == Sale.Kind.GIFT:
             gifts_value += s.total
             lists["gifts"].append(receipt_row(s))
+
+    # This till's receipts settled after the window — the mirror of
+    # the `pending_collected`/`collected_*` side: money belonging to
+    # this till's paper side that only arrived on a later day, under
+    # another till (or no till). It never touched this drawer, so it
+    # stays out of the flow rows — the list and the paid_by_mode map
+    # reconcile the window's still-owed slices with what eventually
+    # came in.
+    later_qs = SalePayment.objects.filter(
+        sale__in=sale_window.filter(
+            kind__in=[Sale.Kind.SALE, Sale.Kind.CREDIT]
+        ),
+        created_at__gt=end,
+    ).select_related(
+        "sale", "sale__client", "sale__served_by", "created_by"
+    )
+    paid_later_total = Decimal("0")
+    for p in later_qs:
+        paid_later_total += p.amount
+        home = _open_till(
+            till_by_branch, p.sale.branch_id, p.sale.created_at
+        )
+        lists["paid_later"].append(
+            {
+                "ref": p.sale.receipt_no,
+                "client": (
+                    p.sale.client.name if p.sale.client else ""
+                ),
+                "sale_created_at": p.sale.created_at,
+                "sold_by": (
+                    p.sale.served_by.full_name
+                    if p.sale.served_by
+                    else ""
+                ),
+                "sold_till": _till_tag(home),
+                "mode": p.mode,
+                "amount": p.amount,
+                "created_at": p.created_at,
+                "cleared_by": (
+                    p.created_by.full_name if p.created_by else ""
+                ),
+                "cleared_till": _till_tag(
+                    _covering_till(
+                        till_by_branch,
+                        p.sale.branch_id,
+                        p.created_at,
+                    )
+                ),
+            }
+        )
 
     # Receipts cancelled inside the coverage window.
     cxl_qs = Sale.objects.filter(
@@ -3434,7 +3724,10 @@ def _session_flow(session, end=None, start=None, rows_only=False):
     tally = {}
     combo_tally = {}
     for r, comps in zip(line_rows, eff):
-        cancelled = r["sale__cancelled_at"] is not None
+        cancelled = (
+            r["sale__cancelled_at"] is not None
+            and r["sale__cancelled_at"] <= end
+        )
         parts = list(comp_parts(comps))
         if parts:
             if not cancelled:
@@ -3591,7 +3884,7 @@ def _session_flow(session, end=None, start=None, rows_only=False):
             reverse=True,
         )
     ]
-    for key in ("collected_credits", "collected_pending"):
+    for key in ("collected_credits", "collected_pending", "paid_later"):
         lists[key].sort(key=lambda x: x["created_at"], reverse=True)
     # Outstanding balances pile up across tills — everything recorded
     # at/before `end`, not only this window's receipts — so owed money
@@ -3600,10 +3893,9 @@ def _session_flow(session, end=None, start=None, rows_only=False):
     # the position AT that till, not as of today.
     out_base = (
         Sale.objects.filter(
-            cancelled_at__isnull=True,
             created_at__lte=end,
             kind__in=[Sale.Kind.SALE, Sale.Kind.CREDIT, Sale.Kind.GIFT],
-        )
+        ).filter(live_at_end)
     ).annotate(
         paid_to=Coalesce(
             Sum(
@@ -3635,8 +3927,8 @@ def _session_flow(session, end=None, start=None, rows_only=False):
 
     # Paid-so-far per channel — what has piled into each channel column
     # on these receipt sets (the unpaid part stays in the row total).
-    pay_cum = SalePayment.objects.filter(
-        created_at__lte=end, sale__cancelled_at__isnull=True
+    pay_cum = SalePayment.objects.filter(created_at__lte=end).filter(
+        pay_live_at_end
     )
     if branch_id is not None:
         pay_cum = pay_cum.filter(sale__branch_id=branch_id)
@@ -3683,6 +3975,13 @@ def _session_flow(session, end=None, start=None, rows_only=False):
                 sale__in=sale_window.filter(kind=Sale.Kind.CREDIT)
             )
         ),
+        # Money collected on receipts voided inside the window — the
+        # same set the Returns row subtracts, so the paper side can
+        # show where the voided money had sat per channel.
+        "cancelled_win": paid_map(ret_qs),
+        # This window's receipts paid after `end` — the "paid later"
+        # memo row/list; the drawer never held this money.
+        "paid_later": paid_map(later_qs),
     }
 
     info = {
@@ -3705,6 +4004,15 @@ def _session_flow(session, end=None, start=None, rows_only=False):
         # (paid-by-mode + unpaid + gifts = total sold).
         "pending_win": pending_win,
         "credits_owed_win": credits_owed_win,
+        # Payments on this window's receipts recorded after `end` —
+        # settled on other days/under other tills.
+        "paid_later_total": paid_later_total,
+        # Face value of receipts voided inside the window — collected
+        # money on them stays in the money-in rows and comes back out
+        # under Returns (the paper side never billed them).
+        "cancelled_value": sum(
+            (s["total"] for s in lists["cancelled"]), Decimal("0")
+        ),
         "gifts": gifts_value,
         "paid_by_mode": paid_by_mode,
     }
@@ -4041,6 +4349,7 @@ def _till_session_payload(request, pk):
         "credits_win",
         "pending",
         "credits_owed",
+        "paid_later",
     ):
         pm = (info or {}).get("paid_by_mode", {}).get(pm_key) or {}
         used.update(m for m, v in pm.items() if v)
@@ -4355,6 +4664,34 @@ class TillDrawingEditView(APIView):
         def persist():
             with transaction.atomic():
                 drawing.save(update_fields=update_fields)
+                if not session.is_open:
+                    # The correction rewrites the closed till's money
+                    # flow — re-freeze `expected_amounts` from it so
+                    # the stored variance stays honest (the same
+                    # treatment a post-close float edit gets).
+                    flow_rows, *_ = _session_flow(
+                        session, end=session.closed_at, rows_only=True
+                    )
+                    new_expected = {
+                        m: str(flow_rows["expected"][m])
+                        for m in SalePayment.Mode.values
+                    }
+                    if new_expected != session.expected_amounts:
+                        for m in SalePayment.Mode.values:
+                            old_v = session.expected_amounts.get(m, "0")
+                            if Decimal(str(old_v)) != Decimal(
+                                new_expected[m]
+                            ):
+                                changes.append(
+                                    {
+                                        "field": "expected",
+                                        "channel": m,
+                                        "from": str(old_v),
+                                        "to": new_expected[m],
+                                    }
+                                )
+                        session.expected_amounts = new_expected
+                        session.save(update_fields=["expected_amounts"])
                 TillSessionEdit.objects.create(
                     session=session,
                     edited_by=request.user,
@@ -4998,13 +5335,63 @@ class AnalyticsView(APIView):
         if end is None:
             end = timezone.localdate()
 
+        # Effective instant bounds — a datetime bound applies as-is
+        # (sub-day precision, e.g. a picked till session's coverage
+        # window), a date bound covers the whole local day. The receipt
+        # book is positioned AT `end_dt` — the same convention as the
+        # till-session report: a receipt voided after the window was
+        # still a live sale inside it, and owed/status figures count
+        # only payments recorded by `end_dt` (a receipt cleared under
+        # a later till keeps showing as owed here rather than
+        # retro-mutating).
+        start_dt = (
+            start
+            if isinstance(start, datetime.datetime)
+            else (day_start(start) if start else None)
+        )
+        end_dt = (
+            end
+            if isinstance(end, datetime.datetime)
+            else (day_end(end) if end else None)
+        )
+        live_at_end = Q(cancelled_at__isnull=True) | Q(
+            cancelled_at__gt=end_dt
+        )
+        paid_sq = SalePayment.objects.filter(
+            sale=OuterRef("pk"), created_at__lte=end_dt
+        )
+        paid_sq = paid_sq.values("sale").annotate(t=Sum("amount")).values(
+            "t"
+        )
+        paid_at_end = {
+            "filter": Q(payments__created_at__lte=end_dt)
+        }
+
         def window(qs, field="created_at"):
             # Datetime bounds — see filter_date_range: a `__date` lookup
-            # defeats the index on `field` and forces a full scan.
+            # defeats the index on `field` and forces a full scan. A
+            # bound that is already a datetime applies as-is — same
+            # sub-day precision convention as filter_date_range.
             if start:
-                qs = qs.filter(**{f"{field}__gte": day_start(start)})
+                qs = qs.filter(
+                    **{
+                        f"{field}__gte": (
+                            start
+                            if isinstance(start, datetime.datetime)
+                            else day_start(start)
+                        )
+                    }
+                )
             if end:
-                qs = qs.filter(**{f"{field}__lte": day_end(end)})
+                qs = qs.filter(
+                    **{
+                        f"{field}__lte": (
+                            end
+                            if isinstance(end, datetime.datetime)
+                            else day_end(end)
+                        )
+                    }
+                )
             return qs
 
         user = request.user
@@ -5023,22 +5410,16 @@ class AnalyticsView(APIView):
             sales = sales.filter(served_by=user)
 
         # Receipt payment-status filter (?status=PENDING|PARTIAL|CONFIRMED)
-        # — same rule as Sale.payment_status. Status only exists on live
-        # receipts, so cancelled ones drop out of a filtered view (same
-        # as the receipts list). Matching goes through a pk subquery:
-        # annotating `sales` itself would leak the annotation into the
-        # GROUP BY of the values().annotate() aggregations below.
-        paid_sq = (
-            SalePayment.objects.filter(sale=OuterRef("pk"))
-            .values("sale")
-            .annotate(t=Sum("amount"))
-            .values("t")
-        )
+        # — same rule as Sale.payment_status, positioned at `end_dt`:
+        # payments recorded after the window don't reclassify the
+        # receipt inside it. Status only exists on live receipts, so
+        # voided ones drop out of a filtered view (same as the receipts
+        # list). Matching goes through a pk subquery: annotating `sales`
+        # itself would leak the annotation into the GROUP BY of the
+        # values().annotate() aggregations below.
         matching = None
         if pay_status in Sale.PaymentStatus.values:
-            matching = Sale.objects.filter(
-                cancelled_at__isnull=True
-            ).annotate(
+            matching = Sale.objects.filter(live_at_end).annotate(
                 paid=Coalesce(
                     Subquery(paid_sq, output_field=DecimalField()),
                     Decimal("0"),
@@ -5053,7 +5434,10 @@ class AnalyticsView(APIView):
                 matching = matching.filter(paid__lte=0)
             sales = sales.filter(pk__in=matching.values("pk"))
 
-        live = sales.filter(cancelled_at__isnull=True)
+        # Live at the window's end — a receipt voided afterwards still
+        # counts as issued inside the window (its void and refund are a
+        # later window's event), matching the till-session report.
+        live = sales.filter(live_at_end)
         # Real POS transactions: everything except quotations.
         activity = live.exclude(kind=Sale.Kind.QUOTATION)
         money_kinds = [Sale.Kind.SALE, Sale.Kind.CREDIT]
@@ -5082,17 +5466,76 @@ class AnalyticsView(APIView):
                 ),
             )
         }
-        cancelled = sales.filter(cancelled_at__isnull=False).aggregate(
+        # Voided receipts are windowed on the cancellation day — a
+        # receipt issued before the range still features when it was
+        # voided inside it (same scoping as the returns rows).
+        voided = window(
+            Sale.objects.filter(cancelled_at__isnull=False),
+            "cancelled_at",
+        )
+        if user.is_branch_role:
+            voided = voided.filter(branch__in=branches)
+        if branch_id:
+            voided = voided.filter(branch_id=branch_id)
+        if self_only:
+            voided = voided.filter(served_by=user)
+        if matching is not None:
+            # A payment-status filter matches live receipts only — no
+            # voided receipt can satisfy it.
+            voided = voided.none()
+        cancelled = voided.aggregate(
             count=Count("id"),
             total=Coalesce(
                 Sum("total"), Decimal("0"), output_field=DecimalField()
             ),
         )
+
+        # Money actually received in the window (by payment date) —
+        # same convention as the daily reports: payments on receipts
+        # later voided still count as money-in; their refund is the
+        # `ret_qs` returns row dated by `cancelled_at`, so both legs of
+        # a confirmed-then-cancelled receipt show. Shared by the sales
+        # daily rows below and the revenue block further down.
+        pay_qs = window(
+            SalePayment.objects.filter(sale__kind__in=money_kinds)
+        )
+        if user.is_branch_role:
+            pay_qs = pay_qs.filter(sale__branch__in=branches)
+        if branch_id:
+            pay_qs = pay_qs.filter(sale__branch_id=branch_id)
+        if self_only:
+            pay_qs = pay_qs.filter(sale__served_by=user)
+        if matching is not None:
+            pay_qs = pay_qs.filter(sale_id__in=matching.values("pk"))
+
         # Per-day rows for the raw tab: receipt count + the day's value
         # split by kind/status — fully paid vs partially paid vs unpaid
         # sales and credits, plus gifts. A receipt is "paid" once its
         # payments reach its total (the CONFIRMED rule), "partial" once
         # anything has been paid toward it, otherwise "unpaid".
+        def _sales_day(key):
+            return {
+                "date": key,
+                "receipts": 0,
+                "confirmed": Decimal("0"),
+                "partial": Decimal("0"),
+                "pending": Decimal("0"),
+                "partial_due": Decimal("0"),
+                "credit_paid": Decimal("0"),
+                "credit_partial": Decimal("0"),
+                "credit_unpaid": Decimal("0"),
+                "credit_due": Decimal("0"),
+                "gift": Decimal("0"),
+                "total": Decimal("0"),
+                "collected": Decimal("0"),
+                "collected_other": Decimal("0"),
+                "collected_later": Decimal("0"),
+                "sale_collected": Decimal("0"),
+                "sale_collected_later": Decimal("0"),
+                "credit_collected": Decimal("0"),
+                "credit_collected_later": Decimal("0"),
+            }
+
         daily_map = {}
         for r in (
             activity.annotate(
@@ -5116,25 +5559,17 @@ class AnalyticsView(APIView):
                 )
             )
             .values("day", "kind", "state")
-            .annotate(receipts=Count("id"), total=Sum("total"))
+            .annotate(
+                receipts=Count("id"),
+                total=Sum("total"),
+                paid_amt=Coalesce(
+                    Sum("paid"), Decimal("0"), output_field=DecimalField()
+                ),
+            )
             .order_by("day")
         ):
             key = str(r["day"])
-            d = daily_map.setdefault(
-                key,
-                {
-                    "date": key,
-                    "receipts": 0,
-                    "confirmed": Decimal("0"),
-                    "partial": Decimal("0"),
-                    "pending": Decimal("0"),
-                    "credit_paid": Decimal("0"),
-                    "credit_partial": Decimal("0"),
-                    "credit_unpaid": Decimal("0"),
-                    "gift": Decimal("0"),
-                    "total": Decimal("0"),
-                },
-            )
+            d = daily_map.setdefault(key, _sales_day(key))
             d["receipts"] += r["receipts"]
             d["total"] += r["total"]
             if r["kind"] == Sale.Kind.GIFT:
@@ -5146,20 +5581,55 @@ class AnalyticsView(APIView):
                         "PARTIAL": "credit_partial",
                     }.get(r["state"], "credit_unpaid")
                 ] += r["total"]
+                d["credit_due"] += r["total"] - r["paid_amt"]
             else:
                 d[
                     {"PAID": "confirmed", "PARTIAL": "partial"}.get(
                         r["state"], "pending"
                     )
                 ] += r["total"]
-        daily = list(daily_map.values())
+                if r["state"] == "PARTIAL":
+                    d["partial_due"] += r["total"] - r["paid_amt"]
+        # The day's takings, split by the receipt each payment settled:
+        # `collected` on receipts issued that same day, `collected_other`
+        # on other days' receipts (earlier pending sales and credits
+        # being paid off). The two sum to the day's total collected; a
+        # day with takings but no issued receipts still gets a row.
+        # `collected_later` is the mirror figure booked on the receipt's
+        # ISSUE day — its money that arrived on a different day — so a
+        # day's fully-paid value reconciles as collected + collected_later
+        # (only when the issue day is itself in the table).
+        for r in (
+            pay_qs.annotate(
+                day=TruncDate("created_at"),
+                sale_day=TruncDate("sale__created_at"),
+            )
+            .values("day", "sale_day", "sale__kind")
+            .annotate(total=Sum("amount"))
+        ):
+            key = str(r["day"])
+            d = daily_map.setdefault(key, _sales_day(key))
+            kind = "sale" if r["sale__kind"] == Sale.Kind.SALE else "credit"
+            if r["sale_day"] == r["day"]:
+                d["collected"] += r["total"]
+                d[f"{kind}_collected"] += r["total"]
+            else:
+                d["collected_other"] += r["total"]
+                issued = daily_map.get(str(r["sale_day"]))
+                if issued is not None:
+                    issued["collected_later"] += r["total"]
+                    issued[f"{kind}_collected_later"] += r["total"]
+        daily = sorted(daily_map.values(), key=lambda d: d["date"])
         by_branch = list(
             activity.values("branch_id", "branch__name")
             .annotate(receipts=Count("id"), total=Sum("total"))
             .order_by("-total")
         )
 
-        # Payment status + outstanding on receipts issued in range.
+        # Payment status + outstanding on receipts issued in range,
+        # positioned at `end_dt` — the owed balance the till report
+        # closes on, not today's (a receipt cleared under a later till
+        # stays owed here).
         pending = {"count": 0, "balance": Decimal("0")}
         partial = {"count": 0, "balance": Decimal("0")}
         confirmed = 0
@@ -5168,7 +5638,7 @@ class AnalyticsView(APIView):
             live.filter(kind__in=money_kinds)
             .annotate(
                 paid=Coalesce(
-                    Sum("payments__amount"),
+                    Sum("payments__amount", **paid_at_end),
                     Decimal("0"),
                     output_field=DecimalField(),
                 )
@@ -5215,33 +5685,19 @@ class AnalyticsView(APIView):
         }
 
         # ---- Revenue analytics ----------------------------------------------
-        # Money actually received in the window (by payment date), split
-        # by channel — same convention as the daily reports.
-        pay_qs = window(
-            SalePayment.objects.filter(
-                sale__kind__in=money_kinds,
-                sale__cancelled_at__isnull=True,
-            )
-        )
-        if user.is_branch_role:
-            pay_qs = pay_qs.filter(sale__branch__in=branches)
-        if branch_id:
-            pay_qs = pay_qs.filter(sale__branch_id=branch_id)
-        if self_only:
-            pay_qs = pay_qs.filter(sale__served_by=user)
-        if matching is not None:
-            pay_qs = pay_qs.filter(sale_id__in=matching.values("pk"))
-
+        # The window's payments (pay_qs above) split by channel.
         by_mode = {
             r["mode"]: r["total"]
             for r in pay_qs.values("mode").annotate(total=Sum("amount"))
         }
         collected = sum(by_mode.values(), Decimal("0"))
         # Per-day collections split by where the money came from —
-        # `sales` money on sale receipts issued inside the filtered
-        # range, `previous` money collected on receipts issued before
-        # it (earlier pending receipts being confirmed) and `credits`
-        # payments on credit sales — the three sum to the day's total.
+        # `sales` money on non-credit receipts issued that same day,
+        # `previous` money on earlier days' receipts (pending receipts
+        # from other sessions being settled) and `credits` payments on
+        # credit sales — the three sum to the day's total. Receipt
+        # days are compared, so a receipt sold earlier the same day
+        # still lands in `sales`.
         collected_map = {}
         for r in (
             pay_qs.annotate(
@@ -5261,10 +5717,19 @@ class AnalyticsView(APIView):
                     "credits": Decimal("0"),
                     "previous": Decimal("0"),
                     "modes": {},
+                    "sales_modes": {},
+                    "previous_modes": {},
+                    "credits_modes": {},
                     "total": Decimal("0"),
                     "expenses": Decimal("0"),
                     "prepayments": Decimal("0"),
                     "returns": Decimal("0"),
+                    "banked": Decimal("0"),
+                    "drawings": Decimal("0"),
+                    "banked_modes": {},
+                    "drawings_modes": {},
+                    "banked_est": [],
+                    "txn_costs": Decimal("0"),
                     "revenue": Decimal("0"),
                 },
             )
@@ -5273,11 +5738,16 @@ class AnalyticsView(APIView):
                 r["mode"], Decimal("0")
             ) + r["total"]
             if r["sale__kind"] == Sale.Kind.CREDIT:
-                d["credits"] += r["total"]
-            elif start and r["sale_day"] < start:
-                d["previous"] += r["total"]
+                bucket = "credits"
+            elif r["sale_day"] == r["day"]:
+                bucket = "sales"
             else:
-                d["sales"] += r["total"]
+                bucket = "previous"
+            d[bucket] += r["total"]
+            bucket_modes = d[f"{bucket}_modes"]
+            bucket_modes[r["mode"]] = bucket_modes.get(
+                r["mode"], Decimal("0")
+            ) + r["total"]
         issued = live.filter(kind__in=money_kinds).aggregate(
             t=Coalesce(
                 Sum("total"), Decimal("0"), output_field=DecimalField()
@@ -5290,10 +5760,17 @@ class AnalyticsView(APIView):
             SalePayment.objects.filter(sale__cancelled_at__isnull=False),
             "sale__cancelled_at",
         )
+        # The refund booked inside this window can only hand back money
+        # that was on the books by `end_dt` — a payment recorded later
+        # is a later window's wash, not this range's return.
+        ret_qs = ret_qs.filter(created_at__lte=end_dt)
+        drw_qs = window(TillDrawing.objects.all())
         if self_only:
-            # Expenses / prepayments aren't tied to an employee — hide them.
+            # Expenses / prepayments / drawings aren't tied to an
+            # employee — hide them.
             exp_qs = exp_qs.none()
             pre_qs = pre_qs.none()
+            drw_qs = drw_qs.none()
             ret_qs = ret_qs.filter(sale__served_by=user)
         if user.is_branch_role:
             exp_qs = exp_qs.filter(
@@ -5302,10 +5779,14 @@ class AnalyticsView(APIView):
             pre_qs = pre_qs.filter(
                 Q(branch__in=branches) | Q(branch__isnull=True)
             )
+            drw_qs = drw_qs.filter(
+                Q(branch__in=branches) | Q(branch__isnull=True)
+            )
             ret_qs = ret_qs.filter(sale__branch__in=branches)
         if branch_id:
             exp_qs = exp_qs.filter(branch_id=branch_id)
             pre_qs = pre_qs.filter(branch_id=branch_id)
+            drw_qs = drw_qs.filter(branch_id=branch_id)
             ret_qs = ret_qs.filter(sale__branch_id=branch_id)
         if matching is not None:
             # Live-only matches ⇒ returns on cancelled receipts fall to 0.
@@ -5324,10 +5805,19 @@ class AnalyticsView(APIView):
                 "credits": Decimal("0"),
                 "previous": Decimal("0"),
                 "modes": {},
+                "sales_modes": {},
+                "previous_modes": {},
+                "credits_modes": {},
                 "total": Decimal("0"),
                 "expenses": Decimal("0"),
                 "prepayments": Decimal("0"),
                 "returns": Decimal("0"),
+                "banked": Decimal("0"),
+                "drawings": Decimal("0"),
+                "banked_modes": {},
+                "drawings_modes": {},
+                "banked_est": [],
+                "txn_costs": Decimal("0"),
                 "revenue": Decimal("0"),
             }
 
@@ -5350,6 +5840,50 @@ class AnalyticsView(APIView):
                 str(r["day"]), _movement_day(r["day"])
             )
             d["returns"] += r["total"]
+        # Till withdrawals by day — banking vs owner drawing plus the
+        # fees, each with its payment-channel split (the drawing's
+        # `splits`, or its `mode` on unsplit rows) so the revenue table
+        # can unhide which channels the money left through. Memo
+        # columns only — money moved to the bank/owner, not a cost.
+        for o in drw_qs.annotate(day=TruncDate("created_at")):
+            d = collected_map.setdefault(
+                str(o.day), _movement_day(o.day)
+            )
+            bucket = (
+                "banked"
+                if o.kind == TillDrawing.Kind.BANKING
+                else "drawings"
+            )
+            d[bucket] += o.amount
+            d["txn_costs"] += o.transaction_cost
+            modes = (
+                {m: Decimal(str(v)) for m, v in o.splits.items()}
+                if o.splits
+                else {o.mode: o.amount}
+            )
+            bucket_modes = d[f"{bucket}_modes"]
+            for m, v in modes.items():
+                bucket_modes[m] = bucket_modes.get(
+                    m, Decimal("0")
+                ) + v
+        # M-Pesa money never sits in the cash drawer — it lands in the
+        # till float as it is collected, so on a day where a banking
+        # run was recorded but an M-Pesa channel was left out, the
+        # collected amount stands in as its estimated banking. A day
+        # with no banking recorded at all keeps banked at 0, and
+        # recorded bankings always take precedence.
+        for d in collected_map.values():
+            if not d["banked_modes"]:
+                continue
+            est = {
+                m: v
+                for m, v in d["modes"].items()
+                if m.startswith("MPESA") and m not in d["banked_modes"]
+            }
+            if est:
+                d["banked_modes"].update(est)
+                d["banked"] += sum(est.values(), Decimal("0"))
+                d["banked_est"] = sorted(est)
         # The day's revenue: money collected + prepayments taken −
         # refunds paid out − expenses — every column of the row feeds
         # this bottom line.
@@ -5376,6 +5910,21 @@ class AnalyticsView(APIView):
                 Sum("amount"), Decimal("0"), output_field=DecimalField()
             )
         )["t"]
+        # Money drawn out of the till (banking + owner drawings, incl.
+        # transaction costs) — it stays company money so it isn't part
+        # of revenue, but the till report books it and the money-
+        # movement panel shows it for reconciliation.
+        draw = drw_qs.aggregate(
+            t=Coalesce(
+                Sum("amount"), Decimal("0"), output_field=DecimalField()
+            ),
+            c=Coalesce(
+                Sum("transaction_cost"),
+                Decimal("0"),
+                output_field=DecimalField(),
+            ),
+        )
+        drawings = draw["t"] + draw["c"]
 
         revenue_block = {
             "collected": collected,
@@ -5384,6 +5933,7 @@ class AnalyticsView(APIView):
             "expenses": expenses,
             "prepayments": prepayments,
             "returns": returns,
+            "drawings": drawings,
             "revenue": collected + prepayments - returns - expenses,
             "by_mode": by_mode,
             "daily": collected_daily,
@@ -5613,6 +6163,228 @@ class AnalyticsView(APIView):
                 "time": time_block,
             }
         )
+
+
+class AnalyticsMovementsView(APIView):
+    """The actual records behind the revenue money-movement figures —
+    fetched lazily when a movement row is expanded on the analytics
+    pages.
+
+    ?source=sales|previous|credits|prepayments|expenses|returns|drawings
+    plus the same ?from=&to=&branch=&status= params as /analytics/.
+    Bucketing mirrors the revenue block: `sales` = payments on
+    same-day-issued sale receipts, `previous` = payments settling
+    earlier days' sale receipts, `credits` = payments on credit
+    receipts, `returns` = payments on receipts voided in range. Rows
+    carry a uniform shape (label/ref/detail/mode/amount) — `count` is
+    the full match count, `rows` is capped at LIMIT newest.
+    """
+
+    permission_classes = [SectionAccess("analytics")]
+
+    LIMIT = 300
+
+    def get(self, request):
+        params = request.query_params
+        start, end = date_range(request)
+        if end is None:
+            end = timezone.localdate()
+        end_dt = (
+            end if isinstance(end, datetime.datetime) else day_end(end)
+        )
+        source = params.get("source") or ""
+        user = request.user
+        branches = visible_branches(user)
+        branch_id = params.get("branch") or None
+        self_only = user.role == "BRANCH_EMPLOYEE"
+
+        payment_sources = ("sales", "previous", "credits", "returns")
+        if source in payment_sources:
+            if source == "returns":
+                # Refund money — booked on the receipt's void day (the
+                # day it went back out), capped at what was on the
+                # books by `end_dt`; same convention as `ret_qs`.
+                qs = filter_date_range(
+                    SalePayment.objects.filter(
+                        sale__cancelled_at__isnull=False
+                    ),
+                    start,
+                    end,
+                    "sale__cancelled_at",
+                ).filter(created_at__lte=end_dt)
+            else:
+                qs = filter_date_range(
+                    SalePayment.objects.filter(
+                        sale__kind__in=[
+                            Sale.Kind.SALE,
+                            Sale.Kind.CREDIT,
+                        ]
+                    ),
+                    start,
+                    end,
+                ).annotate(
+                    day=TruncDate("created_at"),
+                    sale_day=TruncDate("sale__created_at"),
+                )
+                if source == "sales":
+                    qs = qs.filter(
+                        sale__kind=Sale.Kind.SALE, day=F("sale_day")
+                    )
+                elif source == "previous":
+                    qs = qs.filter(sale__kind=Sale.Kind.SALE).exclude(
+                        day=F("sale_day")
+                    )
+                else:
+                    qs = qs.filter(sale__kind=Sale.Kind.CREDIT)
+            qs = qs.select_related(
+                "sale", "sale__client", "sale__served_by", "created_by"
+            )
+            if user.is_branch_role:
+                qs = qs.filter(sale__branch__in=branches)
+            if branch_id:
+                qs = qs.filter(sale__branch_id=branch_id)
+            if self_only:
+                qs = qs.filter(sale__served_by=user)
+            # Same payment-status filter the analytics page applies —
+            # live receipts only, state positioned at `end_dt`.
+            pay_status = params.get("status") or ""
+            if pay_status in Sale.PaymentStatus.values:
+                live_at_end = Q(cancelled_at__isnull=True) | Q(
+                    cancelled_at__gt=end_dt
+                )
+                paid_sq = (
+                    SalePayment.objects.filter(
+                        sale=OuterRef("pk"), created_at__lte=end_dt
+                    )
+                    .values("sale")
+                    .annotate(t=Sum("amount"))
+                    .values("t")
+                )
+                matching = Sale.objects.filter(live_at_end).annotate(
+                    paid=Coalesce(
+                        Subquery(paid_sq, output_field=DecimalField()),
+                        Decimal("0"),
+                        output_field=DecimalField(),
+                    )
+                )
+                if pay_status == Sale.PaymentStatus.CONFIRMED:
+                    matching = matching.filter(
+                        total__gt=0, paid__gte=F("total")
+                    )
+                elif pay_status == Sale.PaymentStatus.PARTIAL:
+                    matching = matching.filter(
+                        paid__gt=0, paid__lt=F("total")
+                    )
+                else:
+                    matching = matching.filter(paid__lte=0)
+                qs = qs.filter(sale_id__in=matching.values("pk"))
+            count = qs.count()
+            rows = []
+            for p in qs.order_by("-created_at")[: self.LIMIT]:
+                s = p.sale
+                sale_day = timezone.localtime(s.created_at).date()
+                if source == "returns":
+                    label = "Refund — voided receipt"
+                    detail = (
+                        "voided "
+                        f"{timezone.localtime(s.cancelled_at).date()}"
+                    )
+                else:
+                    label = {
+                        "sales": "Same-day sale payment",
+                        "previous": "Earlier receipt settled",
+                        "credits": "Credit payment",
+                    }[source]
+                    detail = f"issued {sale_day}"
+                rows.append(
+                    {
+                        "id": p.id,
+                        "label": label,
+                        "ref": s.receipt_no or f"#{s.pk}",
+                        "detail": detail,
+                        "client": s.client.name if s.client else "",
+                        "mode": p.mode,
+                        "amount": p.amount,
+                        "created_at": p.created_at,
+                        "sale_day": str(sale_day),
+                        "by": (
+                            p.created_by.full_name
+                            if p.created_by
+                            else ""
+                        ),
+                    }
+                )
+        else:
+            qs_map = {
+                "prepayments": (
+                    CustomerPrepayment,
+                    "client",
+                    "Customer prepayment",
+                ),
+                "expenses": (Expense, "supplier", "Expense"),
+                "drawings": (TillDrawing, None, None),
+            }
+            if source not in qs_map:
+                return Response(
+                    {"detail": "Unknown source."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            model, rel, _ = qs_map[source]
+            qs = filter_date_range(model.objects.all(), start, end)
+            if user.is_branch_role:
+                qs = qs.filter(
+                    Q(branch__in=branches) | Q(branch__isnull=True)
+                )
+            if branch_id:
+                qs = qs.filter(branch_id=branch_id)
+            if self_only:
+                # Expenses/prepayments/drawings aren't tied to an
+                # employee — hidden in the revenue block too.
+                qs = qs.none()
+            if rel:
+                qs = qs.select_related(rel)
+            count = qs.count()
+            rows = []
+            for o in qs.order_by("-created_at")[: self.LIMIT]:
+                if source == "prepayments":
+                    label, ref, detail, mode, amount = (
+                        "Customer prepayment",
+                        o.client.name if o.client else "",
+                        o.note or "",
+                        o.mode,
+                        o.amount,
+                    )
+                elif source == "expenses":
+                    label, ref, detail, mode, amount = (
+                        "Expense",
+                        o.supplier.name if o.supplier else "",
+                        o.description or "",
+                        o.mode,
+                        o.amount,
+                    )
+                else:
+                    label, ref, detail, mode, amount = (
+                        o.get_kind_display(),
+                        o.received_by or "",
+                        o.note or "",
+                        "",
+                        o.total_deducted,
+                    )
+                rows.append(
+                    {
+                        "id": o.id,
+                        "label": label,
+                        "ref": ref,
+                        "detail": detail,
+                        "client": "",
+                        "mode": mode,
+                        "amount": amount,
+                        "created_at": o.created_at,
+                        "sale_day": None,
+                        "by": "",
+                    }
+                )
+        return Response({"count": count, "rows": rows})
 
 
 class CompanyTrendsView(APIView):
@@ -5927,6 +6699,13 @@ class KraComplianceView(APIView):
         if end is None:
             end = timezone.localdate()
         today = timezone.localdate()
+        # `start`/`end` may be aware datetimes (sub-day bounds — see
+        # date_range): queryset filters keep the instant, the calendar
+        # arithmetic below normalises to dates.
+        start_day = (
+            start.date() if isinstance(start, datetime.datetime) else start
+        )
+        end_day = end.date() if isinstance(end, datetime.datetime) else end
 
         user = request.user
         branches = visible_branches(user)
@@ -5964,7 +6743,22 @@ class KraComplianceView(APIView):
             | (Q(kind__in=client_kinds) & Q(client__isnull=True))
         ).count()
         receipts = stats["receipts"]
-        cancelled = sales.filter(cancelled_at__isnull=False).count()
+        # Voided receipts are windowed on the cancellation day — a
+        # receipt issued before the range still features when it was
+        # voided inside it (same scoping as the returns rows).
+        voided = filter_date_range(
+            Sale.objects.filter(cancelled_at__isnull=False),
+            start,
+            end,
+            field="cancelled_at",
+        )
+        if user.is_branch_role:
+            voided = voided.filter(branch__in=branches)
+        if branch_id:
+            voided = voided.filter(branch_id=branch_id)
+        if self_only:
+            voided = voided.filter(served_by=user)
+        cancelled = voided.count()
 
         movements_qs = StockMovement.objects.all()
         if user.is_branch_role:
@@ -6005,9 +6799,7 @@ class KraComplianceView(APIView):
                 ),
             )
         }
-        cancelled_rows = sales.filter(
-            cancelled_at__isnull=False
-        ).aggregate(
+        cancelled_rows = voided.aggregate(
             n=Count("id"),
             t=Coalesce(
                 Sum("total"), Decimal("0"), output_field=DecimalField()
@@ -6015,12 +6807,11 @@ class KraComplianceView(APIView):
         )
 
         # Collections book — payments received, split by channel (same
-        # scoping as the analytics revenue block).
+        # scoping as the analytics revenue block): payments on receipts
+        # later voided stay as money-in; the refund lands in the
+        # payments book under "Return / refund" dated by `cancelled_at`.
         pay_qs = filter_date_range(
-            SalePayment.objects.filter(
-                sale__kind__in=money_kinds,
-                sale__cancelled_at__isnull=True,
-            ),
+            SalePayment.objects.filter(sale__kind__in=money_kinds),
             start,
             end,
         )
@@ -6225,23 +7016,23 @@ class KraComplianceView(APIView):
         # Fixed costs and payroll are monthly figures — a day/week
         # filter gets that month's cost × covered days ÷ days in the
         # month, a full month the whole amount.
-        eff_start = start or (earliest.date() if earliest else end)
+        eff_start = start_day or (earliest.date() if earliest else end_day)
         spans = []  # (year, month, covered_days, days_in_month)
         sy, sm = eff_start.year, eff_start.month
         while True:
             dim = calendar.monthrange(sy, sm)[1]
             m_start = datetime.date(sy, sm, 1)
-            if m_start > end:
+            if m_start > end_day:
                 break
             ov_start = max(eff_start, m_start)
-            ov_end = min(end, datetime.date(sy, sm, dim))
+            ov_end = min(end_day, datetime.date(sy, sm, dim))
             spans.append((sy, sm, (ov_end - ov_start).days + 1, dim))
             sy, sm = (sy + 1, 1) if sm == 12 else (sy, sm + 1)
 
         fixed_rows = list(fixed_qs)
         fixed_prorated = Decimal("0")
         for y, m, days, dim in spans:
-            cutoff = min(end, datetime.date(y, m, dim))
+            cutoff = min(end_day, datetime.date(y, m, dim))
             monthly = sum(
                 (
                     r.amount
@@ -6895,7 +7686,7 @@ class KraComplianceView(APIView):
         # VAT ledger — output/input estimated per calendar month, most
         # recent six months of the filtered range.
         vat_rows = []
-        m_end = end or today
+        m_end = end_day or today
         my, mm = m_end.year, m_end.month
         for _ in range(6):
             first = datetime.date(my, mm, 1)
@@ -6905,7 +7696,7 @@ class KraComplianceView(APIView):
                 else datetime.date(my, mm + 1, 1)
             )
             last = nxt - datetime.timedelta(days=1)
-            if start and last < start:
+            if start_day and last < start_day:
                 break
             v_sales_m = Sale.objects.filter(
                 cancelled_at__isnull=True,
@@ -6990,9 +7781,7 @@ class KraComplianceView(APIView):
         ]
 
         audit_merged = []
-        for s in sales.filter(cancelled_at__isnull=False).select_related(
-            "cancelled_by"
-        ):
+        for s in voided.select_related("cancelled_by"):
             audit_merged.append(
                 (
                     s.cancelled_at,
@@ -7782,16 +8571,22 @@ class KraSampleView(APIView):
 
         # ---- Payroll — employee payslips prorated to the covered days,
         # same factor as the KRA books (a day filter gives daily pay).
-        eff_start = start or datetime.date(end.year, 1, 1)
+        # `start`/`end` may be aware datetimes (sub-day bounds — see
+        # date_range); the span math works on calendar dates.
+        start_day = (
+            start.date() if isinstance(start, datetime.datetime) else start
+        )
+        end_day = end.date() if isinstance(end, datetime.datetime) else end
+        eff_start = start_day or datetime.date(end_day.year, 1, 1)
         span_factor = {}
         sy, sm = eff_start.year, eff_start.month
         while True:
             dim = calendar.monthrange(sy, sm)[1]
             m_start = datetime.date(sy, sm, 1)
-            if m_start > end:
+            if m_start > end_day:
                 break
             ov_start = max(eff_start, m_start)
-            ov_end = min(end, datetime.date(sy, sm, dim))
+            ov_end = min(end_day, datetime.date(sy, sm, dim))
             span_factor[(sy, sm)] = (
                 Decimal((ov_end - ov_start).days + 1) / dim
             )

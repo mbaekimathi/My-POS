@@ -18,6 +18,11 @@ import { useNavigate, useParams } from "react-router-dom";
 import BranchHeader from "../components/BranchHeader";
 import DashboardLayout from "../components/DashboardLayout";
 import DateFilter from "../components/DateFilter";
+import {
+  SessionCoverageNote,
+  TillSessionSelect,
+  useTillSessionRange,
+} from "../components/TillSessionFilter";
 import { iso, useDateRange, withRange } from "../lib/dateRange";
 import ReceiptModal from "../components/ReceiptModal";
 import {
@@ -77,6 +82,29 @@ const KIND_META = {
   GIFT: { label: "Gift", icon: Gift },
 };
 
+// Range bounds are either YYYY-MM-DD dates (the DateFilter — whole-day
+// semantics) or ISO datetimes (a till session's coverage window —
+// sub-day precision); compare each bound at its own granularity.
+const inRange = (createdAt, range) => {
+  const day = createdAt.slice(0, 10);
+  const { from = "", to = "" } = range ?? {};
+  if (
+    from &&
+    (from.length === 10
+      ? day < from
+      : +new Date(createdAt) < +new Date(from))
+  )
+    return false;
+  if (
+    to &&
+    (to.length === 10
+      ? day > to
+      : +new Date(createdAt) > +new Date(to))
+  )
+    return false;
+  return true;
+};
+
 export default function BranchReceipts() {
   const { branchId } = useParams();
   const { user, loading: authLoading } = useAuth();
@@ -129,6 +157,23 @@ export default function BranchReceipts() {
   const [kind, setKind] = useState("");
   const today = iso(new Date());
   const { range, onRange } = useDateRange({ from: today, to: today });
+  // Same till-session filter as the accounts receipts page — a pick
+  // scopes the list to the session's coverage window, pre-picked to
+  // this branch's freshest till (live when open). The sessions
+  // endpoint needs the staff JWT (accounts/production sections), so
+  // branch-token-only sessions keep the calendar — `enabled = false`
+  // skips the fetch entirely, like the KRA pages.
+  const sessionFilter =
+    !!user &&
+    (canAccessSection(user, "accounts") ||
+      canAccessSection(user, "production-management"));
+  const {
+    sessions,
+    session: till,
+    sessionId,
+    pickSession,
+    ready: sessionsReady,
+  } = useTillSessionRange(onRange, sessionFilter, true, branchId);
 
   useEffect(() => {
     const t = setTimeout(() => setDebounced(search), 350);
@@ -186,12 +231,7 @@ export default function BranchReceipts() {
           (r.client_phone ?? "").includes(q)
         );
       })
-      .filter((e) => {
-        const day = e.receipt.created_at.slice(0, 10);
-        if (range?.from && day < range.from) return false;
-        if (range?.to && day > range.to) return false;
-        return true;
-      })
+      .filter((e) => inRange(e.receipt.created_at, range))
       .map((e) => ({
         ...e.receipt,
         id: e.client_ref,
@@ -213,8 +253,7 @@ export default function BranchReceipts() {
             sale.receipt_no?.includes(q) ||
             (sale.client_name ?? "").includes(q) ||
             (sale.client_phone ?? "").includes(q)) &&
-          (!range?.from || sale.created_at.slice(0, 10) >= range.from) &&
-          (!range?.to || sale.created_at.slice(0, 10) <= range.to)
+          inRange(sale.created_at, range)
       )
       .map(({ off_no, sale }) => ({
         ...sale,
@@ -460,7 +499,16 @@ export default function BranchReceipts() {
             </div>
           </div>
           <div className="border-t border-slate-100 pt-3 dark:border-white/5">
-            <DateFilter onChange={onRange} defaultMode="day" />
+            {sessionFilter && (!sessionsReady || sessions.length > 0) ? (
+              <TillSessionSelect
+                sessions={sessions}
+                value={sessionId}
+                onChange={pickSession}
+              />
+            ) : (
+              <DateFilter onChange={onRange} defaultMode="day" />
+            )}
+            <SessionCoverageNote session={till} flat />
           </div>
           <div className="flex flex-wrap gap-1.5 border-t border-slate-100 pt-3 dark:border-white/5">
             {["", ...Object.keys(KIND_META)].map((k) => {

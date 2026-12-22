@@ -76,12 +76,32 @@ export default function AccountsTillSession() {
       const sessionData = await api(
         `/till/sessions/${id}/${qs ? `?${qs}` : ""}`
       );
-      // Shelf stock ledger for the same window — roles without store
-      // access 403 here, so a failure just hides the section.
+      // Shelf stock ledger over the same effective window _session_flow
+      // used — window_start is already max(coverage start, filter-from);
+      // the end is the till's close (unbounded while open) capped by the
+      // filter's to-day. Day-precision bounds would leak edge-of-day
+      // movements outside the session. Roles without store access 403
+      // here, so a failure just hides the section.
+      const sess = sessionData?.session;
+      const sp = new URLSearchParams();
+      if (sessionData?.window_start)
+        sp.set("from", sessionData.window_start);
+      let winTo = range.to || "";
+      if (sess?.closed_at) {
+        const filterEnd = range.to
+          ? new Date(
+              range.to.includes("T") ? range.to : `${range.to}T23:59:59.999`
+            )
+          : null;
+        if (!filterEnd || new Date(sess.closed_at) < filterEnd)
+          winTo = sess.closed_at;
+      }
+      if (winTo) sp.set("to", winTo);
+      const sQs = sp.toString();
       const stockRows = await api(
         withStockBranch(
-          `/stock-report/${qs ? `?${qs}` : ""}`,
-          sessionData?.session?.branch
+          `/stock-report/${sQs ? `?${sQs}` : ""}`,
+          sess?.branch
         )
       ).catch(() => null);
       setData(sessionData);

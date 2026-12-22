@@ -30,8 +30,20 @@ def date_range(request):
 
     start = parse(params.get("from"))
     end = parse(params.get("to"))
-    if start and end and start > end:
-        start, end = end, start
+    if start and end:
+        # A mixed date/datetime pair can't compare directly — order on
+        # the effective instants (a date means its whole local day)
+        # while the originals keep their semantics downstream.
+        s_key = (
+            start
+            if isinstance(start, datetime.datetime)
+            else day_start(start)
+        )
+        e_key = (
+            end if isinstance(end, datetime.datetime) else day_end(end)
+        )
+        if s_key > e_key:
+            start, end = end, start
     return start, end
 
 

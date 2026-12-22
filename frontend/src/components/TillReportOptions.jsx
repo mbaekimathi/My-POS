@@ -23,6 +23,7 @@ export const TILL_REPORT_SECTIONS = [
     "collected_pending",
     "Collected here for other tills (pending receipts)",
   ],
+  ["paid_later", "Paid later — this till's receipts"],
   ["store", "Store report — shelf"],
 ];
 

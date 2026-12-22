@@ -1,6 +1,9 @@
+import { useState } from "react";
 import {
   Ban,
   CalendarDays,
+  Eye,
+  EyeOff,
   PackageOpen,
   ReceiptText,
   ShoppingBasket,
@@ -190,24 +193,43 @@ function SalesVisual({ sales, drill }) {
   );
 }
 
+const CLS_TOTAL = "font-bold text-violet-600 dark:text-violet-400";
+
+// What was sold each day — issue-day value only, nothing about when the
+// money arrived: Cash sales (confirmed + part-paid + pending — the
+// status split stays hidden) + Credit sales + Gifts = Total sales.
+// "Cash breakdown" in the header unhides the status split as three
+// columns next to Cash sales.
 function SalesRaw({ sales, drill }) {
+  const [split, setSplit] = useState(false);
   if (!sales) return null;
-  const days = [...(sales.daily ?? [])].sort((a, b) =>
-    b.date.localeCompare(a.date)
-  );
-  const sum = {
-    receipts: 0,
-    confirmed: 0,
-    partial: 0,
-    pending: 0,
-    credit_paid: 0,
-    credit_partial: 0,
-    credit_unpaid: 0,
-    gift: 0,
-    total: 0,
-  };
-  for (const d of days) {
-    for (const k of Object.keys(sum)) sum[k] += Number(d[k] ?? 0);
+  const days = [...(sales.daily ?? [])]
+    .sort((a, b) => b.date.localeCompare(a.date))
+    .map((d) => ({
+      ...d,
+      _key: d.date,
+      cash_sales:
+        Number(d.confirmed ?? 0) +
+        Number(d.partial ?? 0) +
+        Number(d.pending ?? 0),
+      credit_sales:
+        Number(d.credit_paid ?? 0) +
+        Number(d.credit_partial ?? 0) +
+        Number(d.credit_unpaid ?? 0),
+    }));
+  const keys = [
+    "receipts",
+    "cash_sales",
+    "confirmed",
+    "partial",
+    "pending",
+    "credit_sales",
+    "gift",
+    "total",
+  ];
+  const sum = { _key: "total" };
+  for (const k of keys) {
+    sum[k] = days.reduce((a, d) => a + Number(d[k] ?? 0), 0);
   }
   const num = (key) => (r) => (
     <span className={r._key === "total" ? "font-bold" : undefined}>
@@ -218,11 +240,11 @@ function SalesRaw({ sales, drill }) {
     <Panel
       icon={Table2}
       title="Daily sales"
-      sub="Value of receipts issued per day, split by payment status"
+      sub="What was sold that day only: Cash sales (confirmed + part-paid + pending — the eye on the column unhides the split) + Credit sales + Gifts = Total sales."
       tone="from-indigo-600 to-violet-600"
     >
       <RawTable
-        minWidth="54rem"
+        minWidth="40rem"
         empty="No receipts issued in this range."
         columns={[
           {
@@ -237,19 +259,40 @@ function SalesRaw({ sales, drill }) {
               ),
           },
           { key: "receipts", label: "Receipts", right: true, to: byDay(drill.receipts), render: num("receipts") },
-          { key: "confirmed", label: "Sales fully paid", right: true, className: CLS_COLLECTED, to: byDay((d) => drill.receipts(d, "&kind=SALE&status=CONFIRMED")), render: num("confirmed") },
-          { key: "partial", label: "Sales partially paid", right: true, className: CLS_PARTIAL, to: byDay((d) => drill.receipts(d, "&kind=SALE&status=PARTIAL")), render: num("partial") },
-          { key: "pending", label: "Sales unpaid", right: true, className: CLS_UNPAID, to: byDay((d) => drill.receipts(d, "&kind=SALE&status=PENDING")), render: num("pending") },
-          { key: "credit_paid", label: "Credits fully paid", right: true, className: CLS_COLLECTED, to: byDay((d) => drill.receipts(d, "&kind=CREDIT&status=CONFIRMED")), render: num("credit_paid") },
-          { key: "credit_partial", label: "Credits partially paid", right: true, className: CLS_PARTIAL, to: byDay((d) => drill.receipts(d, "&kind=CREDIT&status=PARTIAL")), render: num("credit_partial") },
-          { key: "credit_unpaid", label: "Credits unpaid", right: true, className: CLS_UNPAID, to: byDay((d) => drill.receipts(d, "&kind=CREDIT&status=PENDING")), render: num("credit_unpaid") },
+          ...(split
+            ? [
+                { key: "confirmed", label: "Paid", right: true, className: CLS_COLLECTED, to: byDay((d) => drill.receipts(d, "&kind=SALE&status=CONFIRMED")), render: num("confirmed") },
+                { key: "partial", label: "Part-paid", right: true, className: CLS_PARTIAL, to: byDay((d) => drill.receipts(d, "&kind=SALE&status=PARTIAL")), render: num("partial") },
+                { key: "pending", label: "Pending", right: true, className: CLS_UNPAID, to: byDay((d) => drill.receipts(d, "&kind=SALE&status=PENDING")), render: num("pending") },
+              ]
+            : []),
+          {
+            key: "cash_sales",
+            label: (
+              <button
+                type="button"
+                onClick={() => setSplit((s) => !s)}
+                className="inline-flex items-center gap-1.5 hover:text-indigo-500 dark:hover:text-indigo-300"
+                title={
+                  split
+                    ? "Hide the paid / part-paid / pending split"
+                    : "Show the paid / part-paid / pending split"
+                }
+              >
+                {split ? (
+                  <EyeOff className="h-3 w-3" />
+                ) : (
+                  <Eye className="h-3 w-3" />
+                )}
+                Cash sales
+              </button>
+            ),
+            right: true, className: CLS_TOTAL, to: byDay((d) => drill.receipts(d, "&kind=SALE")), render: num("cash_sales") },
+          { key: "credit_sales", label: "Credit sales", right: true, to: byDay((d) => drill.receipts(d, "&kind=CREDIT")), render: num("credit_sales") },
           { key: "gift", label: "Gifts", right: true, to: byDay((d) => drill.receipts(d, "&kind=GIFT")), render: num("gift") },
-          { key: "total", label: "Total issued", right: true, to: byDay(drill.receipts), render: num("total") },
+          { key: "total", label: "Total sales", right: true, className: CLS_TOTAL, to: byDay(drill.receipts), render: num("total") },
         ]}
-        rows={[
-          ...days.map((d) => ({ ...d, _key: d.date })),
-          ...(days.length ? [{ ...sum, _key: "total" }] : []),
-        ]}
+        rows={[...days, ...(days.length ? [sum] : [])]}
       />
     </Panel>
   );

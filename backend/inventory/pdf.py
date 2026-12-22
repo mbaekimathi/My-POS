@@ -2745,6 +2745,7 @@ TILL_REPORT_SECTIONS = (
     "items",
     "collected_credits",
     "collected_pending",
+    "paid_later",
     "store",
 )
 
@@ -3039,27 +3040,12 @@ def build_till_session_pdf(
         def row_total(key):
             return sum(_num(rows.get(key, {}).get(m)) for m in modes)
 
-        # Carried balances land in their own columns on the flow they belong
-        # to — unpaid sale balances under sales, credit balances under credit.
-        carried_key = {
-            "sales": "pending_receipts",
-            "credits": "credits_balance",
-        }
-
-        def carried_cells(key):
-            out = []
-            for col in ("sales", "credits"):
-                v = _num(info.get(carried_key[col])) if col == key else 0
-                out.append(
-                    ncp(
-                        f'<font color="{_h(AMBER)}"><b>{_fmt_num(v)}</b>'
-                        "</font>"
-                    )
-                    if v
-                    else _dash(_TT_NUM)
-                )
-            out.append(_dash(_TT_NUM))  # gifts column — no flow row fills it
-            return out
+        # The still-to-collect and gifts columns only carry figures on
+        # the paper rows — a still-owed balance isn't money that
+        # moved, so no flow row fills them (the filtered window's
+        # unpaid slices already show on the paper rows above).
+        def carried_cells():
+            return [_dash(_TT_NUM) for _ in range(3)]
 
         matrix = []
         kinds = []  # per-row style tag, parallel to `matrix`
@@ -3082,7 +3068,7 @@ def build_till_session_pdf(
             matrix.append(
                 [Paragraph(f"<b>{_esc(label)}</b>", _TT_CELL)]
                 + [num_cell(key, m, sign) for m in modes]
-                + carried_cells(key)
+                + carried_cells()
                 + [
                     ncp(
                         f'<font color="'
@@ -3191,6 +3177,39 @@ def build_till_session_pdf(
             matrix.append(cells)
             kinds.append("info_total" if strong else "info")
 
+        # This till's receipts whose money only arrived after the
+        # window (other days / other tills) — a memo row, like the
+        # voided one: the drawer never held it.
+        paid_later_total = _num(info.get("paid_later_total"))
+        if paid_later_total:
+            pl_modes = paid_by_mode.get("paid_later") or {}
+            matrix.append(
+                [
+                    Paragraph(
+                        _esc("Paid later (other days)"), _TT_CELL
+                    )
+                ]
+                + [
+                    (
+                        ncp(
+                            _fmt_num(_num(pl_modes.get(m))), _TT_CELL_R
+                        )
+                        if _num(pl_modes.get(m))
+                        else _dash(_TT_NUM)
+                    )
+                    for m in modes
+                ]
+                + carried_cells()
+                + [
+                    ncp(
+                        f'<font color="{_h(AMBER)}"><b>'
+                        f"{_fmt_num(paid_later_total)}</b></font>",
+                        _TT_CELL_R,
+                    )
+                ]
+            )
+            kinds.append("info")
+
         issued = _num(
             info.get("sold_to_date")
             or _num(info.get("sales_all")) - _num(info.get("gifts"))
@@ -3224,7 +3243,7 @@ def build_till_session_pdf(
         matrix.append(
             [Paragraph("<b>Opening float</b>", _TT_CELL)]
             + [num_cell("opening_float", m, 1) for m in modes]
-            + carried_cells("opening_float")
+            + carried_cells()
             + [ncp(f"<b>{_fmt_num(row_total('opening_float'))}</b>",
                    _TT_CELL_R)]
         )
@@ -3520,6 +3539,15 @@ def build_till_session_pdf(
             f'<font color="{_h(EMERALD)}"><b>{_fmt_num(total)}</b></font>'
         )
 
+    def paid_later_footer(rl):
+        if not rl:
+            return None
+        total = sum(_num(r.get("amount")) for r in rl)
+        return (
+            "Settled after this window — money this till never held: "
+            f'<font color="{_h(AMBER)}"><b>{_fmt_num(total)}</b></font>'
+        )
+
     def due_row(r):
         return [
             ref_para(r),
@@ -3677,6 +3705,7 @@ def build_till_session_pdf(
     combos = lists.get("combos") or []
     collected_credits = lists.get("collected_credits") or []
     collected_pending = lists.get("collected_pending") or []
+    paid_later = lists.get("paid_later") or []
 
     section(
         "pending", "Pending receipts (this till's)", pending,
@@ -3774,6 +3803,13 @@ def build_till_session_pdf(
         collected_pending, coll_heads, coll_align, coll_w, collected_row,
         "No other tills' receipts collected.",
         collected_footer(collected_pending),
+    )
+    section(
+        "paid_later",
+        "Paid later — this till's receipts settled on other days",
+        paid_later, coll_heads, coll_align, coll_w, collected_row,
+        "None of this till's receipts were settled after the window.",
+        paid_later_footer(paid_later),
     )
     if stock_rows is not None:
         store_footer = (

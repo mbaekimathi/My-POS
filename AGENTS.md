@@ -533,8 +533,18 @@ Branch-token endpoints (all under
   STOCK_OUT movements via `_sale_pos_reasons()` (kind × number
   variants — OFF-… backfills included); payments stay on the receipt
   and re-bucket as **returns** dated by `cancelled_at` in
-  `_session_flow`, the daily report and the KRA books — the till's
-  expected cash deducts them.
+  `_session_flow`, the daily report, the analytics revenue block and
+  the KRA books — the till's expected cash deducts them. Both legs
+  stay visible in the daily report and analytics: the collection
+  counts as money-in on its payment date and the refund as a return
+  on the cancellation date (`_session_flow` nets a same-window wash
+  out of its money-in rows instead — see "Netted voids" — but flags
+  both events in its transaction log). A pending receipt cancelled
+  with no payments moves no money anywhere; it still features as a
+  voided/cancelled receipt (till `lists.cancelled` + `cancelled_value`,
+  daily-report `returns` list, `sales.cancelled` count/face value in
+  analytics, "Credit notes (voided)" line + audit-trail rows in the
+  KRA books).
 - `GET target/` — live progress toward today's till target for the POS's
   floating widget: `{has_target, target, issued, pct, expected_pct,
   prev_same_time_pct, prev_days, mood, employees[]}`. `expected_pct` is
@@ -887,6 +897,15 @@ image.
 Receipts: the POS sidebar "Receipts" link opens
 `/{role}/my-branches/:branchId/receipts` (public variant
 `/branch/:branchId/receipts`) — `BranchReceipts.jsx`, same branch-token auth.
+Its filter row shows the same **till-session picker** for staff
+sessions — `useTillSessionRange`'s `branchId` arg scopes
+`GET /api/till/sessions/` to the page's branch via `?branch=` and the
+freshest till is pre-picked (live when open); picked coverage bounds
+are ISO datetimes, so the local queued/synced-receipt merge compares
+each bound at its own granularity (the `inRange` helper — whole-day
+for YYYY-MM-DD, sub-day for datetimes). Branch-token-only sessions (no
+staff JWT) can't list tills — `enabled = false` keeps the `DateFilter`
+day default.
 Clicking a row opens the shared `components/ReceiptModal.jsx` (extracted from
 `BranchDashboard.jsx`) with `reprinted` → prints "*** REPRINTED ***" at the
 top; pass `autoPrint={false}` when viewing history (the post-sale flow still
@@ -899,7 +918,17 @@ post-sale receipt does not. Company side: `/{role}/accounts/receipts` (`Receipts
 lists ALL receipts by default — kind tab starts on "All Receipts" and
 the branch filter on "All branches" (no `useBranchPick` pre-pin on this
 page; `branch_scope_ids` still scope-limits BRANCH_* roles server-side).
-A live search box debounces 250ms into `?q=` — matched server-side
+The range control is the **till-session picker** (same
+`useTillSessionRange` + `TillSessionSelect` + `SessionCoverageNote` as
+the analytics pages — picking a session scopes `?from=`/`?to=` to its
+coverage window and locks the branch select to the session's branch;
+the freshest session (live till when open, else the most recent) is
+pre-picked unless the URL carries `?day=`/`?from=`/
+`?to=` — deep links keep their range with "All sessions" selected via
+the hook's `autoPick` arg; an empty/denied sessions fetch falls
+back to `DateFilter`; `/kra/receipts` passes `filterPersistKey` and
+keeps the shared KRA calendar). A live search box debounces 250ms into
+`?q=` — matched server-side
 against receipt-number digits, client name/phone, serving employee,
 branch, kind, total and payment M-Pesa codes (the code match uses
 `Exists()` — a join would corrupt the `paid` annotation on summary
@@ -1137,10 +1166,9 @@ sales call to the session's branch via `?branch=`
 leaves sales unscoped, matching `_session_flow`). `?from=/to=`
 accept ISO datetimes; open sessions get an open `to` = live; the
 "All sessions" pick resets the range to all-time. Once the
-sessions list loads the pick **defaults to the live (open)
-session** (the API lists newest first, so the first `is_open`
-row is the freshest live till) — no open till leaves "All
-sessions".
+sessions list loads the pick **defaults to the freshest
+session** — the live (open) till when one is open, else the
+most recent (the API lists newest first).
 `GET /api/till/sessions/` is
 `SectionAccess("accounts", read=("production",))` so production roles
 can list (not open) sessions.
@@ -1161,7 +1189,8 @@ is recorded from them (`POST /api/production-runs/` is API-only; see
 Product stock in). Both carry the same **till-session select** as the
 analytics page (`useTillSessionRange` / `TillSessionSelect` /
 `SessionCoverageNote` from `components/TillSessionFilter.jsx`;
-default = the live open session, "All sessions" = all-time):
+default = the freshest session — live till when open, else the
+most recent; "All sessions" = all-time):
 every figure — sold,
 stocked-in, issued, trades, the activity feed — is scoped to the
 picked session's coverage window, and sales are branch-scoped to the
@@ -1192,7 +1221,8 @@ two top-level tabs — **Shelf items** and **Counter items** — and
 carries the same **till-session select** as
 the analytics page (`useTillSessionRange` / `TillSessionSelect` /
 `SessionCoverageNote` — a pick scopes every figure to the session's
-coverage window, default = the live open session, "All sessions" =
+coverage window, default = the freshest session — live till when
+open, else the most recent; "All sessions" =
 all-time; sales stay all-branches
 since `variation` compares them against global stock movements).
 All figures come from `GET /api/production-report/`, with per-table
@@ -1636,7 +1666,11 @@ and `PATCH|DELETE /api/fixed-expenses/<id>/` — both
 
 Till: `TillSession` (branch FK nullable, `floats` JSON `{MODE: amount}`,
 `opening_float` property = total, `expected_amounts` + `closing_counts`
-JSON captured at close, `variance` property = counted − expected,
+JSON captured at close, `variance` property = counted − expected (the
+session report's Difference row instead recomputes counted − **live**
+expected per channel — an uncounted channel reads as 0 — so post-close
+corrections can't leave the row disagreeing with the matrix; the
+frozen figure survives as the total's "Recorded at close" tooltip),
 `is_open`, opened/closed by+at — one open session per branch incl.
 NULL/general, enforced at the DB level by `open_branch_key`: a unique
 nullable column set to `branch_id or 0` while `is_open` and NULL when
@@ -1662,7 +1696,17 @@ by" name input. Endpoints:
 `GET|POST /api/till/sessions/` (`?branch=`, `?open=1`; list rows carry
 `opening_variance` = the session's opening float minus the previous
 same-branch till's closing balance — counted amounts when recorded,
-else expected — via `_previous_session()`/`_closing_balance()`),
+else expected — via `_previous_session()`/`_closing_balance()`);
+`?live_variance=1` additionally recomputes each closed session's
+Difference live (`_session_flow` at `closed_at`, `rows_only`, one
+shared `_till_map`) — rows get `live_variance` (counted − live
+expected; null for open/uncounted sessions) + `variance_modes`
+(non-zero per-channel diffs; uncounted channels read as 0). Opt-in
+because the same endpoint feeds the analytics/receipts session
+pickers, which don't need per-session flows — `AccountsTill` is the
+only caller. `variance` stays the frozen-at-close figure
+(frontend shows it as a "Recorded at close" tooltip when the live
+number differs),
 `POST` accepts optional `variance_reason` (audit note stored on the
 session when the open float doesn't match the last close),
 `GET /api/till/last/` (`?branch=`, omit for the general till) returns
@@ -1674,7 +1718,11 @@ variance_reason}` on an open till; closed tills additionally take
 `{closing_counts}` and require `code` = a DIFFERENT approved user's
 6-digit code (self-code rejected). Open tills may only be edited by
 `opened_by` (or staff); floats edits on closed tills shift
-`expected_amounts` by the per-channel delta so variance stays honest.
+`expected_amounts` by the per-channel delta so variance stays honest,
+and post-close drawing edits (`PATCH /api/till/drawings/<id>/`)
+re-freeze `expected_amounts` by recomputing the flow at `closed_at`
+(audited as `{field: "expected", channel, from, to}` changes) for the
+same reason.
 Every save writes a `TillSessionEdit` (migration `0018`) — session FK
 (`edits`), `edited_by`, `verified_by` (null for open-till self-edits),
 `changes` = `[{field, channel?, from, to}]` — exposed nested on
@@ -1682,9 +1730,11 @@ Every save writes a `TillSessionEdit` (migration `0018`) — session FK
 frontend's opener check),
 `GET|POST /api/till/drawings/`,
 `GET /api/till/sessions/<id>/` — session detail: its money-flow `rows`
-(`_session_flow()` helper — opening_float / sales [payments on this
-till's + floating receipts] / pending_collected [payments on receipts
-issued under ANOTHER open till — the "Earlier receipts" row] / credits /
+(`_session_flow()` helper — opening_float / sales [payments on receipts
+issued inside this till's coverage — own + floating] /
+pending_collected [payments on receipts issued OUTSIDE the window —
+under another open till, or floating before it — the "Earlier
+receipts" row] / credits /
 prepayments / returns / expenses / banking, plus the derived bottom
 lines `collected` [= the four money-in rows], `revenue` [= collected −
 returns − expenses — banking is a transfer, not a cost] and `expected`
@@ -1693,28 +1743,42 @@ the paper side reads Confirmed + Pending + Credits + Gifts = Total
 sold: confirmed_win / pending_win_total [window SALE receipts split
 fully-paid vs still-owed], credits_sold, gifts, sales_all
 [SALE+CREDIT+GIFT]; plus pending_receipts / credits_balance
-[outstanding, all-time — the collection rows' amber cells],
+[outstanding, all-time — only the "sold = collected + owed" check row
+reads them; the money-flow rows show no still-owed cells — a still-owed
+balance isn't money that moved],
 pending_win / credits_owed_win [THIS window's unpaid slices — the
-paper rows' amber cells], and `paid_by_mode` per-channel paid maps:
+paper rows' amber cells], `cancelled_value` [face value of receipts
+voided in-window — the "Voided receipts" paper row under Total sold;
+its per-channel `paid_by_mode.cancelled_win` = the same payment set
+the Returns row subtracts, which is also why money-in rows can exceed
+the paper side], `paid_later_total` [payments on this window's
+receipts recorded AFTER `end` — settled on other days / under other
+tills; the memo "Paid later (other days)" paper row and the
+`lists.paid_later` section], and `paid_by_mode` per-channel paid maps:
 sold [all-time], sold_win / confirmed_win / pending_win_paid /
 credits_win [window sets], pending / credits_owed [all-time owed
-sets]), plus a chronological
+sets], paid_later [the paid-later set]), plus a chronological
 `transactions` list (type/ref/detail/mode/signed amount), plus
 `opening_variance` vs the previous same-branch close.
-`lists.collected_credits` / `lists.collected_pending` rows carry the
+`lists.collected_credits` / `lists.collected_pending` /
+`lists.paid_later` rows carry the
 full provenance: `ref`, `client`, `sale_created_at`, `sold_by`
 (served_by), `sold_till`, `cleared_by` (payment.created_by),
 `cleared_till` — till tags are `{id, by, at}`. `sold_till` is the
 session actually OPEN when the receipt was issued (`_open_till()`);
 `cleared_till` + `collections[].till` use `_covering_till()` (first
 session to close after the event; floating activity belongs to the
-next till). A payment only lands in `pending_collected` / the
-"Collected here for other tills" lists when the receipt's `sold_till`
-is a DIFFERENT session — i.e. a pending receipt left in a till that
-closed unconfirmed. A receipt issued while NO till was open is
-floating: absorbed into the next till's coverage, and a later
-collection counts as the collecting till's own `sales`/`credits`
-money — never an "other till" collection (its `sold_till` is None).
+next till). A payment lands in `pending_collected` / the
+"Collected here for other tills" lists whenever the receipt was issued
+outside the till's coverage window — `sold_till` a DIFFERENT session
+(a pending receipt left in a till that closed unconfirmed, labelled
+"Other till receipt collected") or a floating receipt predating the
+window (`sold_till` None, labelled "Earlier receipt collected"). A
+floating receipt issued inside the window still counts as the
+collecting till's own `sales`/`credits`. `paid_later` is the mirror:
+payments on THIS window's SALE/CREDIT receipts with
+`created_at > end` — money belonging to the till's paper side that
+never touched its drawer (it stays out of the flow rows).
 Issued-receipt rows (`lists.pending` / `lists.credits`) carry
 `sold_by` + `collections` — every payment ever recorded against the
 receipt (`{amount, mode, created_at, by, till}`) so a till can see
@@ -1734,6 +1798,24 @@ So receipts/payments/expenses/etc. recorded while no till was open stay
 remains floating). Transactions pre-dating `opened_at` carry
 `carried: true`; the detail response includes `window_start`; the
 session-open response includes `carried_receipts` (count absorbed).
+
+**As-at-`end` snapshot**: every receipt set in the report (the issued
+lists, the owed/paid maps, the items tally) treats `cancelled_at > end`
+as still live — a receipt voided AFTER the till closed stays billed and
+collected on this till's report (its void and refund are the covering
+till's event: `ret_qs`/`cxl_qs` only catch `cancelled_at` inside the
+window). Without this the paper side retro-mutates on post-close voids
+while `pay_qs` keeps the payments — an unexplained gap between Total
+sold and This till's receipts.
+
+**Netted voids**: payments on receipts voided INSIDE the window net out
+of the money-in rows (the money came in and went back under this same
+till — the events stay in the transaction log flagged `voided`/`—
+netted`); `returns` then only carries the part of the refund covering
+money paid BEFORE the window (`p.created_at < start`), so a receipt
+paid and voided in the same window shows Returns 0 and the Voided row
+carries the collected total. Revenue/expected are unchanged either way
+— this is presentation, the drawer math nets identically.
 
 **Daily target**: `TillSession.target` (nullable Decimal, migration
 `branches/0021`) — the sales amount the till is expected to issue that
@@ -1767,7 +1849,8 @@ Daily reports: `GET /api/reports/daily/` lists every date with activity
 returns the **money flow** — `rows` keyed opening_float / sales / credits /
 prepayments / returns / expenses / banking / expected, each split by payment
 mode — plus `pending_receipts` (outstanding balance of the day's SALE
-receipts) and `credit_balance` (same for CREDIT receipts), and itemized
+receipts) and `credit_balance` (same for CREDIT receipts — both render in
+their own itemized sections, not inside the Money in rows), and itemized
 lists: `items_sold`, `sale_payments`, `pending_sale_receipts`,
 `credit_payments`, `credit_receipts`, `returns` (cancelled receipts),
 `expenses`, `prepayments`, `drawings`, `till_sessions`, `employees`
@@ -1802,9 +1885,29 @@ and "Daily reports", switched via `?tab=reports`; the reports tab
 embeds `components/ReportsList.jsx`, the shared day list also used by
 the standalone `/{role}/accounts/reports` page, kept as a thin
 `AccountsReports` wrapper) → `/{role}/accounts/reports/:date` (money-flow
-matrix + itemized sections). The till tab shows the sessions table:
+matrix + itemized sections). The matrix carries a rightmost **Total**
+column per flow row plus **Total money in** / **Total money out**
+subtotal rows after each group and a grand-total cell on **Expected in
+till** (`FLOW_GROUPS` in `AccountsReportDetail.jsx` — each labelled
+group's `keys` drive its subtotal, same convention as the till-session
+matrix's Total collected / Revenue). Under Expected in
+till, the matrix adds **Money counted at close** + **Variance** rows
+(`countedSessions` = the day's sessions with `closing_counts`) —
+per-channel and total, counted vs each session's recomputed
+`live_expected` (close-time `expected_amounts` fallback; an uncounted
+channel counts as 0, same rule as the till-session Difference row).
+Its till-sessions section shows the same closing figures per till:
+`opened → closed` times, a **Counted** column (Σ `closing_counts`,
+per-channel tooltip) and a **Variance** pill — the same live
+convention as `AccountsTill`, with the close-time `variance` +
+`variance_reason` as the pill tooltip when post-close edits drifted it. The till tab shows the sessions table:
 branch/opened/closed/employee/
-variance/status; clicking a row goes to `/{role}/accounts/till/<id>`
+opening-variance/variance/status — the Variance column is the LIVE
+figure (`?live_variance=1` → `live_variance`, counted − recomputed
+expected like the session report's Difference row) with per-channel
+chips under it (`variance_modes`) and the frozen `variance` on a
+"Recorded at close" tooltip when they differ; the Net variance stat
+card sums the live figures too; clicking a row goes to `/{role}/accounts/till/<id>`
 (`AccountsTillSession`: session's money flow + counted/variance rows +
 transactions). "Open new till" → `TillOpenModal` (per-channel floats; when a previous
 close exists for the branch it live-shows the starting variance and
@@ -1830,7 +1933,8 @@ any device). `?act=print|pdf|share` auto-runs an action once data loads
 (the param is then stripped). Every report action first opens
 `components/TillReportOptions.jsx` — a checkbox picker of the report's
 sections (`TILL_REPORT_SECTIONS`: target/flow/pending/credits/gifts/
-cancelled/banking/items/collected_credits/collected_pending/store —
+cancelled/banking/items/collected_credits/collected_pending/
+paid_later/store —
 all ticked by default, ≥1 required; "store" hidden when the viewer
 can't see it) that becomes `?sections=a,b,c` on the report URL, and for
 print a paper picker (`?paper=80|58`; A4 is the default and omits the
@@ -1907,19 +2011,44 @@ Everywhere else uses `accountsNav(base)` — navigation links only.
 `GET /api/analytics/` (staff JWT; `?from=`/`?to=YYYY-MM-DD`, `?branch=` —
 `to` defaults to today, omitting `from` means all time; `BRANCH_*` users
 are scoped to their allocated branches) returns five blocks —
-`sales` (receipts/total/avg basket/items qty, by-kind, cancelled,
+`sales` (receipts/total/avg basket/items qty, by-kind, cancelled —
+windowed on `cancelled_at`, so a receipt issued before the range
+still counts when it was voided inside it —
 payment-status split, daily series — each day also carries
-fully-paid/partially-paid/unpaid sales and credit values plus gifts
-for the sales page's raw table — by-branch), `revenue` (payments
-received in range by mode + daily — each day split into `sales`
-money on sale receipts issued inside the range, `previous` money
-collected on receipts issued before the range (earlier pending
-receipts being confirmed) and `credits` payments on credit sales,
+fully-paid/partially-paid/unpaid sales and credit values plus gifts,
+plus `collected`/`collected_other`/`collected_later`: the day's
+payments split into money on that day's own receipts vs other days'
+receipts (earlier pending sales and credits being settled; a
+collection-only day still gets a row) — `collected_later` is booked
+on the receipt's issue day for money that arrived on another day, so
+a day's fully-paid value reconciles as collected + collected_later —
+the sales page's raw table renders only that day's own sales story
+(Total issued → "Collected that day" = `collected` → "Paid later" =
+`collected_later`; `collected_other` — other days' money collected
+that day — lives on the revenue page's "Earlier receipts"/"Credits
+paid" columns instead) — by-branch), `revenue` (payments
+received in range by mode + daily — payments on receipts later
+voided still count as money-in on their payment date; the refund
+leaves under `returns` on the cancellation date (only payments
+recorded by the window end count in `returns`), so a
+confirmed-then-cancelled receipt shows both legs and nets to 0 —
+each day split into `sales`
+money on non-credit receipts issued that same day, `previous` money
+on earlier days' receipts (other sessions' pending receipts being
+settled — day-granularity, so receipts sold earlier the same
+calendar day stay in `sales`, matching the till's "earlier receipt
+collected" row) and `credits` payments on
+credit sales,
 plus a per-channel `modes` map, all summing to `total`;
 the revenue page's raw table renders one row per day with one
 column per used channel (hidden when `modes` is absent, e.g. a
-stale backend) — issued, outstanding,
-expenses, prepayments, returns, revenue), `items` (top 15 by amount/qty + by-category),
+stale backend) then the follow-the-money order — `sales` as
+"Collected that day", the day's own issued split merged from
+`sales.daily` ("Pending" = pending + part-paid sale value,
+"Credit sales" = all credit-kind issued, "Gifts"), a
+violet/bold "Total collected", "Earlier receipts" (`previous`),
+"Credits paid" (`credits`) — issued, outstanding,
+expenses, prepayments, returns, drawings, revenue), `items` (top 15 by amount/qty + by-category),
 `employees` (per-`served_by` receipts/items/value/collected/avg), and
 `time` (weekday + hour buckets + 7×24 heatmap matrix) — plus `branches`
 for the filter dropdown. Each `revenue.daily` row also carries
@@ -1933,13 +2062,21 @@ gifts → **Total sales**) then the collections split
 **Total collected** + per-channel columns), then prepayments, returns,
 expenses and the **Revenue** column; the revenue page's
 "Daily collections" raw table renders the same money-side columns
-(days with movement but no collections still get a row). Prepayments sit next to expenses/returns
+(days with movement but no collections still get a row). The receipt
+book is positioned **at the window end** like the till-session
+report: issued/status/outstanding figures treat receipts voided
+after `end` as still live and count only payments recorded by `end`
+— picking a till session in the filter therefore reproduces the
+till page's owed balances instead of today's. Prepayments sit next to
+expenses/returns plus **banked & drawings** (till drawings incl.
+transaction costs — informational, not part of the revenue formula)
 via the shared `MoneyMovementPanel` (Visual tabs) / `MoneyMovementTable`
-(Raw tabs — prepayments, expenses, returns + a revenue row) in
+(Raw tabs — prepayments, expenses, returns, drawings + a revenue row) in
 `components/analytics.jsx` — rendered on the overview (`Analytics.jsx`)
 and revenue (`AnalyticsRevenue.jsx`) pages; the Prepayments/Expenses
 figures link to `/{role}/accounts/clients` (prepaid balances) and
-`/{role}/accounts/expenses` — hidden for roles without `accounts`
+`/{role}/accounts/expenses` (drawings to `/{role}/accounts/till`) —
+hidden for roles without `accounts`
 section access (BRANCH_EMPLOYEE).
 **Day-column drill-down**: every day column — `ColChart` bars and
 `RawTable` cells — links to the page its figure derives from.
@@ -1961,16 +2098,34 @@ is a hub (cards, like `/accounts`); each block is its own page —
 `analytics/employees`, `analytics/time` (`Analytics{Sales,Revenue,Items,
 Employees,Time}.jsx`) — sidebar links come from `analyticsNav(base)` in
 `lib/analyticsNav.js`. Every page is wrapped in `AnalyticsShell`
-(`components/analytics.jsx`): range presets 7D/30D/90D/All + custom dates
-+ branch filter + a **Raw data / Visual** tab switch — Raw data is the
+(`components/analytics.jsx`): the range control is the **till-session
+picker** (`useTillSessionRange` + `TillSessionSelect` +
+`SessionCoverageNote` from `components/TillSessionFilter.jsx`, same as
+the production pages) — a pick scopes `?from=`/`?to=` to the session's
+coverage window (the previous same-branch till's close → this till's
+close, so floating receipts are absorbed), the branch select locks to
+the session's branch (branch-less "general" tills = all branches), the
+freshest session is pre-picked (live till when open, else the most
+recent), and "All sessions" resets to
+all-time. When the `/till/sessions/` fetch settles empty — e.g.
+BRANCH_EMPLOYEE, whose only section is `analytics` and gets a 403 —
+the shell falls back to the `DateFilter` (`ready` flag on the hook).
+KRA pages pass `filterPersistKey` to `AnalyticsShell` (only
+`kra/sales`) and keep the shared calendar; `useTillSessionRange`'s
+`enabled` arg skips the fetch for them — + branch filter +
+status filter + a **Raw data / Visual** tab switch — Raw data is the
 default, `?tab=visual` switches to charts); `visual`/`raw` are render
 props receiving the payload. `AnalyticsShell.defaultRangeDays` seeds the
-DateFilter with a trailing-N-day period when nothing is persisted —
-defaults to 30 on every analytics page; per-day tables sort newest
+initial range with a trailing-N-day period (the DateFilter default
+too) — defaults to 30 on every analytics page; per-day tables sort newest
 date first while charts stay chronological (`analytics/sales`' raw tab is a
 single per-day table: date, receipts,
 sales fully/partially paid/unpaid, credits fully/partially
-paid/unpaid, gifts, total issued + a totals row). Money columns are
+paid/unpaid, gifts → total issued, then the day's takings —
+same-day sales + earlier receipts → total collected, and a trailing
+"Paid later" memo column (that day's own sales settled on other
+days, reconciling the paid-sales value with same-day takings) +
+a totals row). Money columns are
 color-coded by collection status via `CLS_COLLECTED`/`CLS_PARTIAL`/
 `CLS_UNPAID` in `components/analytics.jsx` — green for collected
 (fully-paid sales/credits, channel splits, collected/prepayments),
@@ -2197,9 +2352,30 @@ Bump the `VERSION` const in `sw.js` when changing precached assets.
   `StoreItem(section,for_sale,is_suspended)`,
   `StoreRequest(status,-created_at)`) — migrations
   `branches/0016` + `inventory/0020`.
-- **Receipts list**: `GET /api/receipts/?summary=1` returns slim rows
+- **Receipts list**: `GET /api/receipts/?summary=1` returns
+  `{"rows": [...], "payment_totals": {...}}` — slim rows
   (`SaleSummarySerializer`, `paid` annotated — no nested
-  lines/payments/verification code). `?offset=` pages past the 300 cap;
+  lines/payments/verification code) plus per-mode money-in totals over
+  the filtered payable receipts (SALE/CREDIT, non-cancelled) — every
+  recorded payment counts: confirmed contributes fully, partial its
+  portion, pending nothing; gifts/quotations can't hold payments so
+  they never add. All `SalePayment.Mode` keys are zero-filled and
+  `confirmed`/`partial`/`pending` counts ride along, feeding the
+  "Money in" strip at the top of `Receipts.jsx`.
+  `outside_modes`/`outside_total`
+  mark money paid outside the receipt's own till session — issued under
+  one open till but collected under a different covering till (the
+  `_open_till`/`_covering_till` helpers shared with `_session_flow`;
+  floating receipts have no owner till so they never count) — rendered
+  as an amber `/ amount` under each mode's total. `late`/`prior` are
+  the window-crossing figures shown as a note under the Money-in
+  total: `late` = payments on the filtered receipts recorded after the
+  range (issued this period, confirmed another day under a later
+  till), `prior` = payments recorded inside the range on same-scoped
+  receipts issued before it — money collected for earlier days, NOT in
+  `total` (totals key on the receipt's issue date). Both
+  `{total, receipts}`.
+  `?offset=` pages past the 300 cap;
   `?q=` searches receipt details (never join `payments` for it — see
   the `Exists()` note in `ReceiptListView`).
   `ReceiptDetailModal` refetches `/receipts/<id>/` on open, so rows

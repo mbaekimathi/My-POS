@@ -1,4 +1,10 @@
-import { ChartColumn, HandCoins, Table2 } from "lucide-react";
+import {
+  ChartColumn,
+  ChevronDown,
+  ChevronUp,
+  HandCoins,
+  Table2,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
@@ -10,7 +16,12 @@ import DashboardLayout from "./DashboardLayout";
 import DateFilter from "./DateFilter";
 import KraViewToggle from "./KraViewToggle";
 import SampleReport, { SampleBanner } from "./SampleReport";
-import { iso, useDateRange } from "../lib/dateRange";
+import {
+  SessionCoverageNote,
+  TillSessionSelect,
+  useTillSessionRange,
+} from "./TillSessionFilter";
+import { EMPTY_RANGE, iso, useDateRange } from "../lib/dateRange";
 import { useKraSample, useKraView } from "../lib/kraView";
 import { PAYMENT_MODES } from "./DrawingModal";
 import { Card, ErrorState, Spinner } from "./ui";
@@ -444,6 +455,13 @@ const MONEY_MOVEMENT = [
     label: "Returns",
     cls: CLS_UNPAID,
   },
+  {
+    key: "drawings",
+    label: "Banked & drawings",
+    cls: "text-slate-500 dark:text-slate-300",
+    // The till sessions list is where banking/drawing records live.
+    to: "/accounts/till",
+  },
 ];
 
 // Links into the accounts section — hidden for roles that can't open
@@ -494,7 +512,7 @@ export function MoneyMovementPanel({ revenue }) {
       sub="Recorded in the same range"
       tone="from-amber-500 to-orange-600"
     >
-      <div className="grid grid-cols-3 divide-x divide-slate-100 dark:divide-white/5">
+      <div className="grid grid-cols-2 divide-x divide-slate-100 sm:grid-cols-4 dark:divide-white/5">
         {MONEY_MOVEMENT.map((s) => {
           const to = link(s.to);
           const cell = (
@@ -530,67 +548,251 @@ export function MoneyMovementPanel({ revenue }) {
   );
 }
 
-export function MoneyMovementTable({ revenue }) {
+const fmtDT = (v) =>
+  new Date(v).toLocaleString("en-GB", {
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+
+/** Rows that expand to the actual records behind the figure — the
+ *  receipts/payments fetched lazily from /analytics/movements/ for the
+ *  page's active range (`query` = {range, branch, status}). */
+export function MoneyMovementTable({ revenue, query }) {
   const link = useMovementLink();
+  const [open, setOpen] = useState(null);
+  const [detail, setDetail] = useState({});
+  const qKey = `${query?.range?.from}|${query?.range?.to}|${
+    query?.branch ?? ""
+  }|${query?.status ?? ""}`;
+  useEffect(() => {
+    setOpen(null);
+    setDetail({});
+  }, [qKey]);
   if (!revenue) return null;
+  // Collection-source totals for the whole filtered period, summed from
+  // the per-day rows — they add to `revenue.collected`.
+  const daily = revenue.daily ?? [];
+  const srcSum = (k) =>
+    daily.reduce((a, d) => a + Number(d[k] ?? 0), 0);
+  const movement = Object.fromEntries(
+    MONEY_MOVEMENT.map((s) => [s.key, s]),
+  );
+  const rows = [
+    {
+      _key: "sales",
+      label: "Collected that day",
+      amount: srcSum("sales"),
+      cls: CLS_COLLECTED,
+    },
+    {
+      _key: "previous",
+      label: "Earlier receipts paid",
+      amount: srcSum("previous"),
+      cls: CLS_COLLECTED,
+    },
+    {
+      _key: "credits",
+      label: "Credits paid",
+      amount: srcSum("credits"),
+      cls: CLS_COLLECTED,
+    },
+    {
+      _key: "sub",
+      label: "Total collected",
+      amount: revenue.collected,
+      cls: "font-bold text-slate-700 dark:text-slate-200",
+    },
+    ...["prepayments", "returns", "expenses"].map((k) => ({
+      _key: k,
+      label: `${k === "prepayments" ? "+" : "−"} ${movement[k].label}`,
+      amount: revenue[k],
+      cls: movement[k].cls,
+      to: link(movement[k].to),
+    })),
+    {
+      _key: "net",
+      label:
+        "Total revenue — collected + prepayments − returns − expenses",
+      amount: revenue.revenue,
+    },
+    {
+      _key: "drawings",
+      label: movement.drawings.label,
+      amount: revenue.drawings,
+      cls: movement.drawings.cls,
+      to: link(movement.drawings.to),
+    },
+  ];
+  const toggle = async (key) => {
+    if (open === key) {
+      setOpen(null);
+      return;
+    }
+    setOpen(key);
+    if (detail[key]) return;
+    setDetail((d) => ({ ...d, [key]: { loading: true } }));
+    try {
+      const p = new URLSearchParams({ source: key });
+      if (query?.range?.from) p.set("from", query.range.from);
+      if (query?.range?.to) p.set("to", query.range.to);
+      if (query?.branch) p.set("branch", query.branch);
+      if (query?.status) p.set("status", query.status);
+      const d = await api(`/analytics/movements/?${p}`);
+      setDetail((s) => ({
+        ...s,
+        [key]: { rows: d.rows ?? [], count: d.count ?? 0 },
+      }));
+    } catch (e) {
+      setDetail((s) => ({ ...s, [key]: { error: e.message } }));
+    }
+  };
+  const expandable = (r) =>
+    !["sub", "net"].includes(r._key) && Number(r.amount) !== 0;
   return (
     <Panel
       icon={HandCoins}
       title="Other money movement"
-      sub="Client prepayments, expenses and returns recorded in the same range — not part of the collections above"
+      sub="The filtered period's money story — collected split by source, then the movements; tap a row for the actual records. Banked & drawings is money moved to the bank, not a cost, so it sits outside the revenue line"
       tone="from-amber-500 to-orange-600"
     >
-      <RawTable
-        minWidth="24rem"
-        empty="No money movement recorded in this range."
-        columns={[
-          {
-            key: "label",
-            label: "Movement",
-            render: (r) =>
-              r.to ? (
-                <Link
-                  to={r.to}
-                  className="font-medium text-indigo-600 hover:underline underline-offset-2 dark:text-indigo-400"
-                >
-                  {r.label}
-                </Link>
-              ) : r._key === "net" ? (
-                <span className="font-bold">{r.label}</span>
-              ) : (
-                r.label
-              ),
-          },
-          {
-            key: "amount",
-            label: "Amount",
-            right: true,
-            render: (r) => (
+      <div className="divide-y divide-slate-100 dark:divide-white/5">
+        {rows.map((r) => {
+          const canOpen = expandable(r);
+          const st = detail[r._key];
+          const label = r.to ? (
+            <Link
+              to={r.to}
+              onClick={(e) => e.stopPropagation()}
+              className="font-medium text-indigo-600 hover:underline underline-offset-2 dark:text-indigo-400"
+            >
+              {r.label}
+            </Link>
+          ) : r._key === "net" || r._key === "sub" ? (
+            <span className="font-bold">{r.label}</span>
+          ) : (
+            r.label
+          );
+          const inner = (
+            <>
+              <span className="flex min-w-0 items-center gap-2">
+                {canOpen &&
+                  (open === r._key ? (
+                    <ChevronUp className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                  ))}
+                {label}
+              </span>
               <span
-                className={`${r.cls ?? ""}${
-                  r._key === "net" ? " font-bold" : ""
-                }`}
+                className={`shrink-0 font-semibold tabular-nums ${
+                  r.cls ?? ""
+                }${r._key === "net" ? " font-bold" : ""}`}
               >
                 {fmtNum(r.amount)}
               </span>
-            ),
-          },
-        ]}
-        rows={[
-          ...MONEY_MOVEMENT.map((s) => ({
-            _key: s.key,
-            label: s.label,
-            amount: revenue[s.key],
-            cls: s.cls,
-            to: link(s.to),
-          })),
-          {
-            _key: "net",
-            label: "Revenue — collected + prepayments − returns − expenses",
-            amount: revenue.revenue,
-          },
-        ]}
-      />
+            </>
+          );
+          return (
+            <div key={r._key}>
+              {canOpen ? (
+                <button
+                  type="button"
+                  onClick={() => toggle(r._key)}
+                  className="flex w-full items-center justify-between gap-3 px-5 py-3 text-left text-sm transition-colors hover:bg-slate-50 dark:hover:bg-white/5"
+                >
+                  {inner}
+                </button>
+              ) : (
+                <div className="flex items-center justify-between gap-3 px-5 py-3 text-sm">
+                  {inner}
+                </div>
+              )}
+              {canOpen && open === r._key && (
+                <div className="border-t border-slate-100 bg-slate-50/60 px-5 py-3 dark:border-white/5 dark:bg-white/[0.03]">
+                  {!st || st.loading ? (
+                    <div className="flex justify-center py-3">
+                      <Spinner />
+                    </div>
+                  ) : st.error ? (
+                    <p className="py-2 text-xs text-rose-500">
+                      {st.error}
+                    </p>
+                  ) : st.rows.length === 0 ? (
+                    <p className="py-2 text-xs text-slate-400">
+                      No records in this range.
+                    </p>
+                  ) : (
+                    <>
+                      <table className="w-full text-xs">
+                        <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+                          {st.rows.map((x) => (
+                            <tr key={x.id}>
+                              <td className="whitespace-nowrap py-2 pr-3 text-slate-400">
+                                {fmtDT(x.created_at)}
+                              </td>
+                              <td className="py-2 pr-3">
+                                <span className="font-medium text-slate-600 dark:text-slate-300">
+                                  {x.label}
+                                </span>
+                                {x.ref &&
+                                  (() => {
+                                    const to = x.sale_day
+                                      ? link(
+                                          `/accounts/receipts?day=${x.sale_day}`,
+                                        )
+                                      : null;
+                                    return (
+                                      <>
+                                        {" · "}
+                                        {to ? (
+                                          <Link
+                                            to={to}
+                                            className="font-medium text-indigo-600 hover:underline underline-offset-2 dark:text-indigo-400"
+                                          >
+                                            {x.ref}
+                                          </Link>
+                                        ) : (
+                                          <span className="font-medium">
+                                            {x.ref}
+                                          </span>
+                                        )}
+                                      </>
+                                    );
+                                  })()}
+                                {x.client && ` · ${x.client}`}
+                                {x.detail && (
+                                  <span className="text-slate-400">
+                                    {" "}
+                                    — {x.detail}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="whitespace-nowrap py-2 pr-3 text-slate-400">
+                                {MODE_LABELS[x.mode] ?? x.mode ?? ""}
+                              </td>
+                              <td className="py-2 text-right font-semibold tabular-nums">
+                                {fmtNum(x.amount)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                      {st.count > st.rows.length && (
+                        <p className="pt-2 text-[11px] text-slate-400">
+                          Showing {st.rows.length} of {st.count} records
+                          — narrow the date range for the rest.
+                        </p>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
     </Panel>
   );
 }
@@ -601,7 +803,14 @@ export function MoneyMovementTable({ revenue }) {
  *  builds the day-column links (see useDayDrill). Raw data is
  *  the default tab (the switch persists `?tab=visual`); `defaultRangeDays`
  *  seeds the DateFilter with a trailing-N-day period when nothing is
- *  persisted (defaults to the last 30 days; stays fully adjustable). */
+ *  persisted (defaults to the last 30 days; stays fully adjustable).
+ *  The range control is the till-session picker — a pick scopes the
+ *  range to the session's coverage window (previous same-branch till's
+ *  close → this till's close) and locks the branch filter to the
+ *  session's branch; the live till is pre-picked when one is open.
+ *  KRA pages pass `filterPersistKey` and keep the shared calendar —
+ *  as does any role that can't list till sessions (empty/denied fetch
+ *  falls back to the DateFilter). */
 export function AnalyticsShell({
   icon: Icon,
   title,
@@ -639,10 +848,25 @@ export function AnalyticsShell({
     from.setDate(from.getDate() - (defaultRangeDays - 1));
     return { from: iso(from), to: iso(to) };
   });
-  const { range, onRange } = useDateRange();
+  const { range, onRange } = useDateRange(defaultPeriod ?? EMPTY_RANGE);
   const { view, selectView } = useKraView();
   const [branch, setBranch] = useBranchPick(user);
-  const drill = useDayDrill(branch);
+  // Analytics pages filter by till session; KRA pages pass
+  // filterPersistKey and keep the shared calendar (the sessions fetch
+  // is skipped for them entirely).
+  const sessionFilter = !filterPersistKey;
+  const {
+    sessions,
+    session,
+    sessionId,
+    pickSession,
+    ready: sessionsReady,
+  } = useTillSessionRange(onRange, sessionFilter);
+  // A session's coverage window belongs to its branch — while one is
+  // picked the branch filter follows it (a branch-less "general" till
+  // scopes to all branches).
+  const effBranch = session ? String(session.branch ?? "") : branch;
+  const drill = useDayDrill(effBranch);
   const [status, setStatus] = useState("");
   const [branches, setBranches] = useState([]);
   const sampleMode = sampleView && view === "sample";
@@ -663,7 +887,7 @@ export function AnalyticsShell({
       const params = new URLSearchParams();
       if (range.from) params.set("from", range.from);
       if (range.to) params.set("to", range.to);
-      if (branch) params.set("branch", branch);
+      if (effBranch) params.set("branch", effBranch);
       if (status) params.set("status", status);
       const d = await api(`/analytics/?${params}`);
       setData(d);
@@ -675,7 +899,7 @@ export function AnalyticsShell({
     } finally {
       setLoading(false);
     }
-  }, [range, branch, status, toast]);
+  }, [range, effBranch, status, toast]);
 
   useEffect(() => {
     if (!sampleMode) load();
@@ -703,74 +927,93 @@ export function AnalyticsShell({
           </div>
         </div>
 
-        <Card className="mb-6 flex flex-wrap items-center gap-3 p-4">
-          <DateFilter
-            onChange={onRange}
-            persistKey={filterPersistKey}
-            defaultMode={defaultPeriod ? "period" : "all"}
-            defaultFrom={defaultPeriod?.from}
-            defaultTo={defaultPeriod?.to}
-          />
-          {sampleView && <KraViewToggle view={view} onChange={selectView} />}
-          {!sampleMode && (
-            <div className="ml-auto flex flex-wrap items-center gap-3">
-              <div className="flex rounded-xl bg-slate-100 p-1 dark:bg-white/5">
-                {TABS.map((t) => (
-                  <button
-                    key={t.key}
-                    onClick={() => setTab(t.key)}
-                    className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-all ${
-                      tab === t.key
-                        ? "bg-white text-indigo-600 shadow-sm dark:bg-white/10 dark:text-indigo-300"
-                        : "text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
-                    }`}
-                  >
-                    <t.icon className="h-3.5 w-3.5" />
-                    {t.label}
-                  </button>
-                ))}
+        <Card className="mb-6 overflow-hidden p-0">
+          <div className="flex flex-wrap items-center gap-3 p-4">
+            {sessionFilter && (!sessionsReady || sessions.length > 0) ? (
+              <TillSessionSelect
+                sessions={sessions}
+                value={sessionId}
+                onChange={pickSession}
+              />
+            ) : (
+              <DateFilter
+                onChange={onRange}
+                persistKey={filterPersistKey}
+                defaultMode={defaultPeriod ? "period" : "all"}
+                defaultFrom={defaultPeriod?.from}
+                defaultTo={defaultPeriod?.to}
+              />
+            )}
+            {sampleView && (
+              <KraViewToggle view={view} onChange={selectView} />
+            )}
+            {!sampleMode && (
+              <div className="ml-auto flex flex-wrap items-center gap-3">
+                <div className="flex rounded-xl bg-slate-100 p-1 dark:bg-white/5">
+                  {TABS.map((t) => (
+                    <button
+                      key={t.key}
+                      onClick={() => setTab(t.key)}
+                      className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-all ${
+                        tab === t.key
+                          ? "bg-white text-indigo-600 shadow-sm dark:bg-white/10 dark:text-indigo-300"
+                          : "text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
+                      }`}
+                    >
+                      <t.icon className="h-3.5 w-3.5" />
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+                <select
+                  value={status}
+                  onChange={(e) => setStatus(e.target.value)}
+                  className={dateCls}
+                  aria-label="Filter by receipt status"
+                >
+                  <option value="">All statuses</option>
+                  <option value="CONFIRMED">Confirmed</option>
+                  <option value="PARTIAL">Partial</option>
+                  <option value="PENDING">Pending</option>
+                </select>
+                <select
+                  value={effBranch}
+                  onChange={(e) => setBranch(e.target.value)}
+                  disabled={!!session}
+                  title={
+                    session
+                      ? "Branch comes from the picked till session"
+                      : undefined
+                  }
+                  className={`${dateCls} disabled:cursor-not-allowed disabled:opacity-60`}
+                >
+                  <option value="">All branches</option>
+                  {branches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name} ({b.location})
+                    </option>
+                  ))}
+                </select>
               </div>
-              <select
-                value={status}
-                onChange={(e) => setStatus(e.target.value)}
-                className={dateCls}
-                aria-label="Filter by receipt status"
-              >
-                <option value="">All statuses</option>
-                <option value="CONFIRMED">Confirmed</option>
-                <option value="PARTIAL">Partial</option>
-                <option value="PENDING">Pending</option>
-              </select>
-              <select
-                value={branch}
-                onChange={(e) => setBranch(e.target.value)}
-                className={dateCls}
-              >
-                <option value="">All branches</option>
-                {branches.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name} ({b.location})
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-          {sampleMode && (
-            <div className="ml-auto flex flex-wrap items-center gap-3">
-              <select
-                value={branch}
-                onChange={(e) => setBranch(e.target.value)}
-                className={dateCls}
-              >
-                <option value="">All branches</option>
-                {branches.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name} ({b.location})
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
+            )}
+            {sampleMode && (
+              <div className="ml-auto flex flex-wrap items-center gap-3">
+                <select
+                  value={branch}
+                  onChange={(e) => setBranch(e.target.value)}
+                  className={dateCls}
+                >
+                  <option value="">All branches</option>
+                  {branches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name} ({b.location})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+          <SessionCoverageNote session={session} />
         </Card>
 
         {sampleMode ? (
@@ -798,7 +1041,9 @@ export function AnalyticsShell({
           </Card>
         ) : data ? (
           <div className="space-y-4">
-            {tab === "raw" ? raw(data, drill) : visual(data, drill)}
+            {tab === "raw"
+              ? raw(data, drill, { range, branch: effBranch, status })
+              : visual(data, drill, { range, branch: effBranch, status })}
           </div>
         ) : null}
       </div>

@@ -9,7 +9,6 @@ import {
   HandCoins,
   PackageOpen,
   Pencil,
-  PiggyBank,
   Printer,
   Share2,
   ShoppingCart,
@@ -18,7 +17,7 @@ import {
   Vault,
   Wallet,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import DashboardLayout from "../components/DashboardLayout";
 import { PAYMENT_MODES } from "../components/DrawingModal";
@@ -79,33 +78,45 @@ const fmtFloats = (f) => {
   return parts.length ? parts.join(" · ") : "—";
 };
 
-// sign: +1 money in (emerald), −1 money out (rose), 0 neutral —
-// {group} markers render the section headers between them. Same
-// in/out colour convention as the till-session money flow.
-const FLOW_ROWS = [
-  { key: "opening_float", label: "Opening float", sign: 0 },
-  { group: "Money in" },
-  { key: "sales", label: "Sales collected", sign: 1 },
-  { key: "credits", label: "Credit payments collected", sign: 1 },
-  { key: "prepayments", label: "Customer prepayments collected", sign: 1 },
-  { group: "Money out" },
-  { key: "returns", label: "Returns paid", sign: -1 },
-  { key: "expenses", label: "Expenses paid", sign: -1 },
-  { key: "banking", label: "Banking (Owner drawing)", sign: -1 },
+// sign: +1 money in (emerald), −1 money out (rose), 0 neutral — same
+// in/out colour convention as the till-session money flow. Each
+// labelled group closes with a subtotal row (per-channel sums of its
+// `keys` + the grand total), like the till matrix's Total collected.
+const FLOW_GROUPS = [
+  {
+    label: null,
+    rows: [{ key: "opening_float", label: "Opening float", sign: 0 }],
+  },
+  {
+    label: "Money in",
+    sign: 1,
+    sum: "Total money in",
+    keys: ["sales", "credits", "prepayments"],
+    rows: [
+      { key: "sales", label: "Sales collected", sign: 1 },
+      { key: "credits", label: "Credit payments collected", sign: 1 },
+      { key: "prepayments", label: "Customer prepayments collected", sign: 1 },
+    ],
+  },
+  {
+    label: "Money out",
+    sign: -1,
+    sum: "Total money out",
+    keys: ["returns", "expenses", "banking"],
+    rows: [
+      { key: "returns", label: "Returns paid", sign: -1 },
+      { key: "expenses", label: "Expenses paid", sign: -1 },
+      { key: "banking", label: "Banking (Owner drawing)", sign: -1 },
+    ],
+  },
 ];
 
 const FLOW_IN_BG = "bg-emerald-50/50 dark:bg-emerald-500/[0.04]";
 const FLOW_OUT_BG = "bg-rose-50/50 dark:bg-rose-500/[0.03]";
 const FLOW_IN_TXT = "text-emerald-600 dark:text-emerald-400";
 const FLOW_OUT_TXT = "text-rose-600 dark:text-rose-400";
-
-function Cell({ value, className = "" }) {
-  return Number(value) ? (
-    <span className={`tabular-nums ${className}`}>{fmtNum(value)}</span>
-  ) : (
-    <span className="text-slate-300 dark:text-slate-600">—</span>
-  );
-}
+const COUNTED_BG = "bg-sky-50/70 dark:bg-sky-500/[0.06]";
+const INFO_BG = "bg-slate-50/70 dark:bg-white/[0.03]";
 
 function ReceiptLink({ to, children, cancelled }) {
   return (
@@ -174,6 +185,61 @@ const mamt = "ml-auto shrink-0 font-semibold tabular-nums";
 const mlist =
   "divide-y divide-slate-100 sm:hidden dark:divide-white/5";
 const msep = <span aria-hidden="true">·</span>;
+
+// Closing figures for a till session — counted is the summed
+// closing_counts; variance mirrors the till list's live figure
+// (counted minus the window's expected recomputed now —
+// `live_expected`, falling back to the close-time `expected_amounts`),
+// the frozen `variance` surviving as a tooltip when post-close edits
+// moved the expected.
+const countedTotal = (s) =>
+  Object.values(s.closing_counts ?? {}).reduce(
+    (t, v) => t + Number(v),
+    0
+  );
+
+const sessionVariance = (s) => {
+  if (s.is_open || !Object.keys(s.closing_counts ?? {}).length) {
+    return null;
+  }
+  const expected = Object.values(
+    s.live_expected ?? s.expected_amounts ?? {}
+  ).reduce((t, v) => t + Number(v), 0);
+  return countedTotal(s) - expected;
+};
+
+function VariancePill({ value, recorded, reason }) {
+  if (value == null) {
+    return <span className="text-slate-300 dark:text-slate-600">—</span>;
+  }
+  const n = Number(value);
+  const cls =
+    n === 0
+      ? "bg-slate-100 text-slate-500 ring-slate-500/10 dark:bg-white/5 dark:text-slate-400 dark:ring-white/10"
+      : n > 0
+        ? "bg-emerald-50 text-emerald-700 ring-emerald-600/20 dark:bg-emerald-500/10 dark:text-emerald-400 dark:ring-emerald-400/20"
+        : "bg-rose-50 text-rose-700 ring-rose-600/20 dark:bg-rose-500/10 dark:text-rose-400 dark:ring-rose-400/20";
+  const title =
+    [
+      recorded != null && Math.abs(Number(recorded) - n) > 0.005
+        ? `Recorded at close: ${
+            Number(recorded) > 0 ? "+" : ""
+          }${fmtNum(recorded)}`
+        : null,
+      reason || null,
+    ]
+      .filter(Boolean)
+      .join(" · ") || undefined;
+  return (
+    <span
+      className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums ring-1 ring-inset ${cls}`}
+      title={title}
+    >
+      {n > 0 ? "+" : ""}
+      {fmtNum(n)}
+    </span>
+  );
+}
 
 function PaymentRows({ items, base }) {
   return (
@@ -487,8 +553,52 @@ export default function AccountsReportDetail() {
     load();
   }, [load]);
 
-  const modes = report?.modes ?? [];
   const rows = report?.rows ?? {};
+  // Channels: the payload's activated/used modes, plus any channel a
+  // closed till counted that wouldn't otherwise earn a column.
+  const modes = [...(report?.modes ?? [])];
+  // Sessions that actually counted at close — their per-channel
+  // counts drive the "Money counted at close" / "Variance" rows under
+  // Expected in till.
+  const countedSessions = (report?.till_sessions ?? []).filter(
+    (s) => !s.is_open && Object.keys(s.closing_counts ?? {}).length
+  );
+  for (const s of countedSessions) {
+    for (const m of Object.keys(s.closing_counts)) {
+      if (!modes.includes(m)) modes.push(m);
+    }
+  }
+
+  // Row total across channels, and per-channel / grand sums of a
+  // group's row keys for the subtotal rows.
+  const rowTotal = (key) =>
+    modes.reduce((t, m) => t + Number(rows[key]?.[m] ?? 0), 0);
+  const groupModeSum = (keys, m) =>
+    keys.reduce((t, k) => t + Number(rows[k]?.[m] ?? 0), 0);
+  const groupTotal = (keys) =>
+    modes.reduce((t, m) => t + groupModeSum(keys, m), 0);
+
+  // Counted per channel / total, and the expected side of the same
+  // counted sessions — each session's recomputed `live_expected`
+  // (falling back to the close-time `expected_amounts`), so Variance
+  // follows the till list's live convention.
+  const hasCounts = countedSessions.length > 0;
+  const countedByMode = (m) =>
+    countedSessions.reduce(
+      (t, s) => t + Number(s.closing_counts?.[m] ?? 0),
+      0
+    );
+  const countedExpectedByMode = (m) =>
+    countedSessions.reduce(
+      (t, s) =>
+        t +
+        Number((s.live_expected ?? s.expected_amounts)?.[m] ?? 0),
+      0
+    );
+  const varianceTotal = modes.reduce(
+    (t, m) => t + countedByMode(m) - countedExpectedByMode(m),
+    0
+  );
 
   // Till edit links: the report row lacks the channel list the modal
   // needs, so the session detail is fetched on demand.
@@ -607,95 +717,123 @@ export default function AccountsReportDetail() {
               </div>
               {/* Mobile: stacked flow rows — no sideways scroll */}
               <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
-                {FLOW_ROWS.map((item) => {
-                  if (item.group) {
-                    return (
-                      <li
-                        key={item.group}
-                        className="bg-slate-50/60 px-5 pb-1.5 pt-3 dark:bg-white/[0.02]"
-                      >
+                {FLOW_GROUPS.map((group) => (
+                  <Fragment key={group.label ?? "opening"}>
+                    {group.label && (
+                      <li className="bg-slate-50/60 px-5 pb-1.5 pt-3 dark:bg-white/[0.02]">
                         <p
                           className={`text-[10px] font-bold uppercase tracking-widest ${
-                            item.group === "Money out"
-                              ? FLOW_OUT_TXT
-                              : FLOW_IN_TXT
+                            group.sign < 0 ? FLOW_OUT_TXT : FLOW_IN_TXT
                           }`}
                         >
-                          {item.group}
+                          {group.label}
                         </p>
                       </li>
-                    );
-                  }
-                  const { key, label, sign } = item;
-                  const parts = modes
-                    .map((m) => [m, Number(rows[key]?.[m] ?? 0)])
-                    .filter(([, v]) => v);
-                  const total = parts.reduce((t, [, v]) => t + v, 0);
-                  const extra =
-                    key === "sales"
-                      ? ["Pending receipts", report.pending_receipts]
-                      : key === "credits"
-                        ? ["Credits balance", report.credit_balance]
-                        : null;
-                  return (
-                    <li
-                      key={key}
-                      className={`px-5 py-3 ${
-                        sign < 0
-                          ? FLOW_OUT_BG
-                          : sign > 0
-                            ? FLOW_IN_BG
-                            : ""
-                      }`}
-                    >
-                      <div className="flex items-baseline justify-between gap-3">
-                        <p className="text-sm font-medium">{label}</p>
-                        <p
-                          className={`font-semibold tabular-nums ${
-                            total
-                              ? sign < 0
-                                ? FLOW_OUT_TXT
-                                : sign > 0
-                                  ? FLOW_IN_TXT
-                                  : ""
-                              : ""
+                    )}
+                    {group.rows.map(({ key, label, sign }) => {
+                      const parts = modes
+                        .map((m) => [m, Number(rows[key]?.[m] ?? 0)])
+                        .filter(([, v]) => v);
+                      const total = parts.reduce((t, [, v]) => t + v, 0);
+                      return (
+                        <li
+                          key={key}
+                          className={`px-5 py-3 ${
+                            sign < 0
+                              ? FLOW_OUT_BG
+                              : sign > 0
+                                ? FLOW_IN_BG
+                                : ""
                           }`}
                         >
-                          {sign < 0 && total ? "−" : ""}
-                          {fmtNum(total)}
-                        </p>
-                      </div>
-                      <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-slate-400">
-                        {parts.length ? (
-                          parts.map(([m, v]) => (
-                            <span key={m}>
-                              {MODE_LABELS[m] ?? m}{" "}
-                              <span
-                                className={
-                                  sign < 0
-                                    ? "text-rose-500 dark:text-rose-400"
+                          <div className="flex items-baseline justify-between gap-3">
+                            <p className="text-sm font-medium">{label}</p>
+                            <p
+                              className={`font-semibold tabular-nums ${
+                                total
+                                  ? sign < 0
+                                    ? FLOW_OUT_TXT
                                     : sign > 0
-                                      ? "font-medium text-emerald-600/80 dark:text-emerald-400/80"
-                                      : "font-medium text-slate-500 dark:text-slate-300"
-                                }
-                              >
-                                {sign < 0 ? "−" : ""}
-                                {fmtNum(v)}
+                                      ? FLOW_IN_TXT
+                                      : ""
+                                  : ""
+                              }`}
+                            >
+                              {sign < 0 && total ? "−" : ""}
+                              {fmtNum(total)}
+                            </p>
+                          </div>
+                          <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-slate-400">
+                            {parts.length ? (
+                              parts.map(([m, v]) => (
+                                <span key={m}>
+                                  {MODE_LABELS[m] ?? m}{" "}
+                                  <span
+                                    className={
+                                      sign < 0
+                                        ? "text-rose-500 dark:text-rose-400"
+                                        : sign > 0
+                                          ? "font-medium text-emerald-600/80 dark:text-emerald-400/80"
+                                          : "font-medium text-slate-500 dark:text-slate-300"
+                                    }
+                                  >
+                                    {sign < 0 ? "−" : ""}
+                                    {fmtNum(v)}
+                                  </span>
+                                </span>
+                              ))
+                            ) : (
+                              <span>—</span>
+                            )}
+                          </p>
+                        </li>
+                      );
+                    })}
+                    {group.sum && (
+                      <li
+                        className={`border-t border-slate-200 px-5 py-3 dark:border-white/10 ${
+                          group.sign < 0 ? FLOW_OUT_BG : FLOW_IN_BG
+                        }`}
+                      >
+                        <div className="flex items-baseline justify-between gap-3">
+                          <p className="font-display font-bold">
+                            {group.sum}
+                          </p>
+                          <p
+                            className={`font-display font-bold tabular-nums ${
+                              group.sign < 0 ? FLOW_OUT_TXT : FLOW_IN_TXT
+                            }`}
+                          >
+                            {group.sign < 0 && groupTotal(group.keys)
+                              ? "−"
+                              : ""}
+                            {fmtNum(groupTotal(group.keys))}
+                          </p>
+                        </div>
+                        <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-slate-400">
+                          {modes.map((m) => {
+                            const v = groupModeSum(group.keys, m);
+                            return v ? (
+                              <span key={m}>
+                                {MODE_LABELS[m] ?? m}{" "}
+                                <span
+                                  className={`font-semibold ${
+                                    group.sign < 0
+                                      ? "text-rose-500 dark:text-rose-400"
+                                      : "text-emerald-600/80 dark:text-emerald-400/80"
+                                  }`}
+                                >
+                                  {group.sign < 0 ? "−" : ""}
+                                  {fmtNum(v)}
+                                </span>
                               </span>
-                            </span>
-                          ))
-                        ) : (
-                          <span>—</span>
-                        )}
-                        {extra && Number(extra[1]) ? (
-                          <span className="text-amber-600 dark:text-amber-400">
-                            {extra[0]} {fmtNum(extra[1])}
-                          </span>
-                        ) : null}
-                      </p>
-                    </li>
-                  );
-                })}
+                            ) : null;
+                          })}
+                        </p>
+                      </li>
+                    )}
+                  </Fragment>
+                ))}
                 <li className="border-t-2 border-slate-200 bg-slate-50/60 px-5 py-3 dark:border-white/10 dark:bg-white/[0.03]">
                   <div className="flex items-baseline justify-between gap-3">
                     <p className="font-display font-bold">Expected in till</p>
@@ -719,6 +857,85 @@ export default function AccountsReportDetail() {
                     ))}
                   </p>
                 </li>
+                {hasCounts && (
+                  <>
+                    <li className={`px-5 py-3 ${COUNTED_BG}`}>
+                      <div className="flex items-baseline justify-between gap-3">
+                        <p className="text-sm font-semibold text-sky-700 dark:text-sky-300">
+                          Money counted at close
+                        </p>
+                        <p className="font-semibold tabular-nums">
+                          {fmtNum(
+                            modes.reduce((t, m) => t + countedByMode(m), 0)
+                          )}
+                        </p>
+                      </div>
+                      <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-slate-400">
+                        {modes.map((m) =>
+                          countedSessions.some(
+                            (s) => s.closing_counts?.[m] != null
+                          ) ? (
+                            <span key={m}>
+                              {MODE_LABELS[m] ?? m}{" "}
+                              <span className="font-semibold text-slate-600 dark:text-slate-300">
+                                {fmtNum(countedByMode(m))}
+                              </span>
+                            </span>
+                          ) : null
+                        )}
+                      </p>
+                    </li>
+                    <li className={`px-5 py-3 ${INFO_BG}`}>
+                      <div className="flex items-baseline justify-between gap-3">
+                        <p className="text-sm font-medium text-slate-600 dark:text-slate-300">
+                          Variance
+                        </p>
+                        <p
+                          className={`font-display font-bold tabular-nums ${
+                            varianceTotal > 0
+                              ? "text-emerald-600 dark:text-emerald-400"
+                              : varianceTotal < 0
+                                ? "text-rose-600 dark:text-rose-400"
+                                : ""
+                          }`}
+                        >
+                          {varianceTotal > 0 ? "+" : ""}
+                          {fmtNum(varianceTotal)}
+                        </p>
+                      </div>
+                      <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-slate-400">
+                        {modes.map((m) => {
+                          const v =
+                            countedByMode(m) - countedExpectedByMode(m);
+                          const uncounted = !countedSessions.some(
+                            (s) => s.closing_counts?.[m] != null
+                          );
+                          if (uncounted && v === 0) return null;
+                          return (
+                            <span
+                              key={m}
+                              title={
+                                uncounted
+                                  ? "Not counted at close — treated as 0"
+                                  : undefined
+                              }
+                              className={
+                                v > 0
+                                  ? "text-emerald-600 dark:text-emerald-400"
+                                  : v < 0
+                                    ? "text-rose-600 dark:text-rose-400"
+                                    : ""
+                              }
+                            >
+                              {MODE_LABELS[m] ?? m} {v > 0 ? "+" : ""}
+                              {fmtNum(v)}
+                            </span>
+                          );
+                        })}
+                      </p>
+                    </li>
+                  </>
+                )}
               </ul>
 
               {/* Tablet / desktop: matrix table */}
@@ -732,89 +949,127 @@ export default function AccountsReportDetail() {
                           {MODE_LABELS[m] ?? m}
                         </th>
                       ))}
-                      <th className={thRight}>Pending receipts</th>
-                      <th className={`${thRight} pr-5`}>Credits</th>
+                      <th className={`${thRight} pr-5`}>Total</th>
                     </tr>
                   </thead>
                   <tbody className={tbodyCls}>
-                    {FLOW_ROWS.map((item) =>
-                      item.group ? (
-                        <tr key={item.group}>
-                          <td
-                            colSpan={modes.length + 3}
-                            className={`px-4 pb-1 pl-5 pt-4 text-[10px] font-bold uppercase tracking-widest ${
-                              item.group === "Money out"
-                                ? FLOW_OUT_TXT
-                                : FLOW_IN_TXT
-                            }`}
-                          >
-                            {item.group}
-                          </td>
-                        </tr>
-                      ) : (
-                        <tr
-                          key={item.key}
-                          className={
-                            item.sign < 0
-                              ? FLOW_OUT_BG
-                              : item.sign > 0
-                                ? FLOW_IN_BG
-                                : ""
-                          }
-                        >
-                          <td className="px-4 py-3 pl-5 font-semibold">
-                            {item.label}
-                          </td>
-                          {modes.map((m) => (
+                    {FLOW_GROUPS.map((group) => (
+                      <Fragment key={group.label ?? "opening"}>
+                        {group.label && (
+                          <tr>
                             <td
-                              key={m}
-                              className={`px-4 py-3 text-right ${
-                                item.sign < 0
-                                  ? FLOW_OUT_TXT
-                                  : item.sign > 0
-                                    ? FLOW_IN_TXT
-                                    : ""
+                              colSpan={modes.length + 2}
+                              className={`px-4 pb-1 pl-5 pt-4 text-[10px] font-bold uppercase tracking-widest ${
+                                group.sign < 0 ? FLOW_OUT_TXT : FLOW_IN_TXT
                               }`}
                             >
-                              {Number(rows[item.key]?.[m]) ? (
-                                <span className="tabular-nums">
-                                  {item.sign < 0 ? "−" : ""}
-                                  {fmtNum(rows[item.key][m])}
-                                </span>
-                              ) : (
-                                <span className="text-slate-300 dark:text-slate-600">
-                                  —
-                                </span>
-                              )}
+                              {group.label}
                             </td>
-                          ))}
-                          <td className="px-4 py-3 text-right">
-                            {item.key === "sales" ? (
-                              <Cell
-                                value={report.pending_receipts}
-                                className="font-semibold text-amber-600 dark:text-amber-400"
-                              />
-                            ) : (
-                              <span className="text-slate-300 dark:text-slate-600">
-                                —
-                              </span>
-                            )}
-                          </td>
-                          <td className="px-4 py-3 pr-5 text-right">
-                            {item.key === "credits" ? (
-                              <Cell
-                                value={report.credit_balance}
-                                className="font-semibold text-amber-600 dark:text-amber-400"
-                              />
-                            ) : (
-                              <span className="text-slate-300 dark:text-slate-600">
-                                —
-                              </span>
-                            )}
-                          </td>
-                        </tr>
-                      )
-                    )}
+                          </tr>
+                        )}
+                        {group.rows.map((item) => (
+                          <tr
+                            key={item.key}
+                            className={
+                              item.sign < 0
+                                ? FLOW_OUT_BG
+                                : item.sign > 0
+                                  ? FLOW_IN_BG
+                                  : ""
+                            }
+                          >
+                            <td className="px-4 py-3 pl-5 font-semibold">
+                              {item.label}
+                            </td>
+                            {modes.map((m) => (
+                              <td
+                                key={m}
+                                className={`px-4 py-3 text-right ${
+                                  item.sign < 0
+                                    ? FLOW_OUT_TXT
+                                    : item.sign > 0
+                                      ? FLOW_IN_TXT
+                                      : ""
+                                }`}
+                              >
+                                {Number(rows[item.key]?.[m]) ? (
+                                  <span className="tabular-nums">
+                                    {item.sign < 0 ? "−" : ""}
+                                    {fmtNum(rows[item.key][m])}
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-300 dark:text-slate-600">
+                                    —
+                                  </span>
+                                )}
+                              </td>
+                            ))}
+                            <td
+                              className={`px-4 py-3 pr-5 text-right font-semibold tabular-nums ${
+                                rowTotal(item.key)
+                                  ? item.sign < 0
+                                    ? FLOW_OUT_TXT
+                                    : item.sign > 0
+                                      ? FLOW_IN_TXT
+                                      : "text-slate-600 dark:text-slate-300"
+                                  : "text-slate-300 dark:text-slate-600"
+                              }`}
+                            >
+                              {rowTotal(item.key)
+                                ? `${item.sign < 0 ? "−" : ""}${fmtNum(
+                                    rowTotal(item.key)
+                                  )}`
+                                : "—"}
+                            </td>
+                          </tr>
+                        ))}
+                        {group.sum && (
+                          <tr
+                            className={`border-t border-slate-200 dark:border-white/10 ${
+                              group.sign < 0 ? FLOW_OUT_BG : FLOW_IN_BG
+                            }`}
+                          >
+                            <td className="px-4 py-3 pl-5 font-display font-bold">
+                              {group.sum}
+                            </td>
+                            {modes.map((m) => {
+                              const v = groupModeSum(group.keys, m);
+                              return (
+                                <td
+                                  key={m}
+                                  className={`px-4 py-3 text-right font-semibold tabular-nums ${
+                                    group.sign < 0
+                                      ? FLOW_OUT_TXT
+                                      : FLOW_IN_TXT
+                                  }`}
+                                >
+                                  {v ? (
+                                    <>
+                                      {group.sign < 0 ? "−" : ""}
+                                      {fmtNum(v)}
+                                    </>
+                                  ) : (
+                                    <span className="text-slate-300 dark:text-slate-600">
+                                      —
+                                    </span>
+                                  )}
+                                </td>
+                              );
+                            })}
+                            <td
+                              className={`px-4 py-3 pr-5 text-right font-display font-bold tabular-nums ${
+                                group.sign < 0 ? FLOW_OUT_TXT : FLOW_IN_TXT
+                              }`}
+                            >
+                              {group.sign < 0 && groupTotal(group.keys)
+                                ? "−"
+                                : ""}
+                              {fmtNum(groupTotal(group.keys))}
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
+                    ))}
                   </tbody>
                   <tfoot>
                     <tr className="border-t-2 border-slate-200 bg-slate-50/60 dark:border-white/10 dark:bg-white/[0.03]">
@@ -829,12 +1084,109 @@ export default function AccountsReportDetail() {
                           {fmtNum(rows.expected?.[m] ?? 0)}
                         </td>
                       ))}
-                      <td className="px-4 py-3.5" />
-                      <td className="px-4 py-3.5 pr-5" />
+                      <td className="px-4 py-3.5 pr-5 text-right font-display font-bold tabular-nums">
+                        {fmtNum(rowTotal("expected"))}
+                      </td>
                     </tr>
+                    {hasCounts && (
+                      <>
+                        <tr className={COUNTED_BG}>
+                          <td className="px-4 py-3 pl-5 font-semibold text-sky-700 dark:text-sky-300">
+                            Money counted at close
+                          </td>
+                          {modes.map((m) => (
+                            <td
+                              key={m}
+                              className="px-4 py-3 text-right font-medium tabular-nums text-sky-800 dark:text-sky-200"
+                            >
+                              {countedSessions.some(
+                                (s) => s.closing_counts?.[m] != null
+                              ) ? (
+                                fmtNum(countedByMode(m))
+                              ) : (
+                                <span className="text-slate-300 dark:text-slate-600">
+                                  —
+                                </span>
+                              )}
+                            </td>
+                          ))}
+                          <td className="px-4 py-3 pr-5 text-right font-semibold tabular-nums text-sky-800 dark:text-sky-200">
+                            {fmtNum(
+                              modes.reduce(
+                                (t, m) => t + countedByMode(m),
+                                0
+                              )
+                            )}
+                          </td>
+                        </tr>
+                        <tr className={INFO_BG}>
+                          <td className="px-4 py-3 pl-5 font-medium text-slate-600 dark:text-slate-300">
+                            Variance
+                          </td>
+                          {modes.map((m) => {
+                            const v =
+                              countedByMode(m) - countedExpectedByMode(m);
+                            const uncounted = !countedSessions.some(
+                              (s) => s.closing_counts?.[m] != null
+                            );
+                            const blank = uncounted && v === 0;
+                            return (
+                              <td
+                                key={m}
+                                title={
+                                  uncounted && !blank
+                                    ? "Not counted at close — treated as 0"
+                                    : undefined
+                                }
+                                className={`px-4 py-3 text-right font-semibold tabular-nums ${
+                                  blank
+                                    ? ""
+                                    : v > 0
+                                      ? "text-emerald-600 dark:text-emerald-400"
+                                      : v < 0
+                                        ? "text-rose-600 dark:text-rose-400"
+                                        : "text-slate-500 dark:text-slate-400"
+                                }`}
+                              >
+                                {blank ? (
+                                  <span className="text-slate-300 dark:text-slate-600">
+                                    —
+                                  </span>
+                                ) : (
+                                  <>
+                                    {v > 0 ? "+" : ""}
+                                    {fmtNum(v)}
+                                  </>
+                                )}
+                              </td>
+                            );
+                          })}
+                          <td
+                            className={`px-4 py-3 pr-5 text-right font-display font-bold tabular-nums ${
+                              varianceTotal > 0
+                                ? "text-emerald-600 dark:text-emerald-400"
+                                : varianceTotal < 0
+                                  ? "text-rose-600 dark:text-rose-400"
+                                  : ""
+                            }`}
+                          >
+                            {varianceTotal > 0 ? "+" : ""}
+                            {fmtNum(varianceTotal)}
+                          </td>
+                        </tr>
+                      </>
+                    )}
                   </tfoot>
                 </table>
               </div>
+              {hasCounts && (
+                <p className="hidden border-t border-slate-100 px-5 py-3 text-xs text-slate-400 md:block dark:border-white/5 dark:text-slate-500">
+                  Variance is money counted minus expected — a channel
+                  left uncounted at close is treated as zero. Sessions
+                  still open carry no counts, so they don't feed these
+                  rows.
+                </p>
+              )}
             </Card>
 
             <Section
@@ -876,10 +1228,27 @@ export default function AccountsReportDetail() {
                         <span>by {s.opened_by_name ?? "—"}</span>
                         {msep}
                         <span>{fmtTime(s.opened_at)}</span>
+                        {!s.is_open && s.closed_at && (
+                          <span>→ {fmtTime(s.closed_at)}</span>
+                        )}
                         {s.target != null && (
                           <>
                             {msep}
                             <span>target {fmtNum(s.target)}</span>
+                          </>
+                        )}
+                        {sessionVariance(s) != null && (
+                          <>
+                            {msep}
+                            <span title={fmtFloats(s.closing_counts)}>
+                              counted {fmtNum(countedTotal(s))}
+                            </span>
+                            {msep}
+                            <VariancePill
+                              value={sessionVariance(s)}
+                              recorded={s.variance}
+                              reason={s.variance_reason}
+                            />
                           </>
                         )}
                         {canEditTill(s) && (
@@ -913,6 +1282,8 @@ export default function AccountsReportDetail() {
                   <th className={thCls}>Opened at</th>
                   <th className={thRight}>Float</th>
                   <th className={thRight}>Target</th>
+                  <th className={thRight}>Counted</th>
+                  <th className={thRight}>Variance</th>
                   <th className={`${thCls} pr-5`}></th>
                 </tr>
               </thead>
@@ -946,12 +1317,34 @@ export default function AccountsReportDetail() {
                     <td className={cellCls}>{s.opened_by_name ?? "—"}</td>
                     <td className={`${cellCls} tabular-nums`}>
                       {fmtTime(s.opened_at)}
+                      {!s.is_open && s.closed_at && (
+                        <span className="text-slate-400 dark:text-slate-500">
+                          {" "}
+                          → {fmtTime(s.closed_at)}
+                        </span>
+                      )}
                     </td>
                     <td className={numCls}>
                       {fmtNum(s.opening_float)}
                     </td>
                     <td className={`${numCls} text-slate-500 dark:text-slate-400`}>
                       {s.target != null ? fmtNum(s.target) : "—"}
+                    </td>
+                    <td className={numCls}>
+                      {Object.keys(s.closing_counts ?? {}).length ? (
+                        <span title={fmtFloats(s.closing_counts)}>
+                          {fmtNum(countedTotal(s))}
+                        </span>
+                      ) : (
+                        "—"
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      <VariancePill
+                        value={sessionVariance(s)}
+                        recorded={s.variance}
+                        reason={s.variance_reason}
+                      />
                     </td>
                     <td className="px-4 py-3 pr-5">
                       {canEditTill(s) && (

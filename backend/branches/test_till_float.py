@@ -4,6 +4,9 @@ from decimal import Decimal
 from django.db import IntegrityError, transaction
 from django.test import TestCase
 from django.utils import timezone
+from rest_framework.test import APIClient
+
+from accounts.models import User
 
 from .models import Branch, Sale, SalePayment, TillSession
 from .views import _session_flow, _session_window_start
@@ -148,17 +151,20 @@ class FloatingReceiptsTest(TestCase):
         s1 = self.till(0, 10)
         # Issued while NO till was open — floating; till 2's coverage
         # absorbs it (window starts at till 1's close). When till 3
-        # later collects the payment the receipt was never "sold
-        # under" an open till, so it is NOT an other-till collection
-        # — it counts as this till's own sale collection.
+        # later collects the payment the receipt was billed outside
+        # till 3's window, so it is an "earlier receipt" collection —
+        # pending_collected, not this till's own sale.
         gap = self.sale(15)
         s2 = self.till(20, 30)
         s3 = self.till(40)
         self.pay(gap, 50)
         rows, tx, info, _, lists = _session_flow(s3)
-        self.assertEqual(rows["sales"]["CASH"], Decimal("100"))
-        self.assertEqual(rows["pending_collected"]["CASH"], Decimal("0"))
-        self.assertEqual(lists["collected_pending"], [])
+        self.assertEqual(rows["sales"]["CASH"], Decimal("0"))
+        self.assertEqual(rows["pending_collected"]["CASH"], Decimal("100"))
+        [row] = lists["collected_pending"]
+        # Floating at issue — no owner till — but cleared under till 3.
+        self.assertIsNone(row["sold_till"])
+        self.assertEqual(row["cleared_till"]["id"], s3.id)
 
     def test_open_till_pending_receipt_collected_by_next_till(self):
         s1 = self.till(0, 10)
@@ -220,3 +226,81 @@ class FloatingReceiptsTest(TestCase):
         [row] = lists["pending"]
         self.assertEqual(row["id"], rec.id)
         self.assertEqual(row["balance"], Decimal("100"))
+
+
+class LiveVarianceListTest(TestCase):
+    """`GET /api/till/sessions/?live_variance=1` recomputes each closed
+    session's difference against the live expected — the stored
+    `variance` was frozen at close, so retro-window activity leaves it
+    behind (the session report's live Difference row)."""
+
+    def setUp(self):
+        self.branch = Branch.objects.create(
+            name="Main", location="Town", email="m@x.com", password="x"
+        )
+        self.user = User.objects.create_user(
+            login_code="111111",
+            email="u@x.com",
+            password="pw",
+            first_name="User",
+            last_name="One",
+            status=User.Status.APPROVED,
+            role=User.Role.COMPANY_ACCOUNTANT,
+        )
+        self.client = APIClient()
+        self.client.force_authenticate(self.user)
+
+    def rows(self, qs=""):
+        res = self.client.get(f"/api/till/sessions/{qs}")
+        self.assertEqual(res.status_code, 200)
+        return res.json()
+
+    def test_live_variance_tracks_retro_activity(self):
+        # The 100 collected inside the window is what the close froze
+        # (expected 100, counted 100 → variance 0).
+        sale1 = Sale.objects.create(
+            branch=self.branch, kind=Sale.Kind.SALE, total="100"
+        )
+        set_dt(sale1, "created_at", t(4))
+        pay1 = SalePayment.objects.create(
+            sale=sale1, mode="CASH", amount="100"
+        )
+        set_dt(pay1, "created_at", t(5))
+        s = TillSession.objects.create(
+            branch=self.branch,
+            floats={"CASH": "0"},
+            closing_counts={"CASH": "100"},
+            expected_amounts={"CASH": "100"},
+        )
+        set_dt(s, "opened_at", t(0))
+        s.is_open = False
+        s.closed_at = t(10)
+        s.save(update_fields=["is_open", "closed_at"])
+        # Balanced at close — the frozen variance is 0.
+        self.assertEqual(s.variance, Decimal("0"))
+        # A second in-window payment lands afterwards (backdated
+        # sync) — the live expected moves to 200.
+        sale2 = Sale.objects.create(
+            branch=self.branch, kind=Sale.Kind.SALE, total="100"
+        )
+        set_dt(sale2, "created_at", t(6))
+        pay2 = SalePayment.objects.create(
+            sale=sale2, mode="CASH", amount="100"
+        )
+        set_dt(pay2, "created_at", t(7))
+
+        [row] = self.rows()
+        self.assertEqual(row["variance"], "0.00")
+        self.assertNotIn("live_variance", row)
+        [row] = self.rows("?live_variance=1")
+        self.assertEqual(row["variance"], "0.00")
+        self.assertEqual(row["live_variance"], "-100.00")
+        self.assertEqual(row["variance_modes"], {"CASH": "-100.00"})
+
+    def test_open_till_has_no_live_variance(self):
+        TillSession.objects.create(
+            branch=self.branch, floats={"CASH": "0"}
+        )
+        [row] = self.rows("?live_variance=1")
+        self.assertIsNone(row["live_variance"])
+        self.assertEqual(row["variance_modes"], {})

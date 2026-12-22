@@ -31,28 +31,58 @@ export const sessionCoverageFrom = (s) =>
  *  so receipts sold while no till was open are included, matching the
  *  session report's items tally) and exposes `branch` so sales calls
  *  can be restricted to that branch's till. Once the list loads the
- *  pick defaults to the live (open) session — the API lists newest
- *  first, so the first open row is the freshest live till — applying
- *  the same scoping as a manual pick; with no open till the "All
- *  sessions" pick (and the page's initial range) stays. The "All
- *  sessions" pick resets the range to all-time. */
-export function useTillSessionRange(onRange) {
+ *  pick defaults to the freshest session — the live (open) till when
+ *  one is open, else the most recent (the API lists newest first) —
+ *  applying the same scoping as a manual pick, so pages always open
+ *  on a till window rather than a bare calendar span. The "All
+ *  sessions" pick resets the range to all-time. `enabled = false`
+ *  skips the fetch entirely (pages that keep a different filter);
+ *  `autoPick = false` still loads the list but leaves the pick on
+ *  "All sessions" — for pages whose initial range came from a
+ *  drill-down URL, which a session default must not override.
+ *  `ready` flips once the fetch settles — false forever while
+ *  disabled — so callers can tell an empty list from a still-loading
+ *  or denied one (roles without till access get a 403 → ready, []).
+ *  `branchId` scopes the list server-side (`?branch=`) — for pages
+ *  that only ever show one branch's receipts. */
+export function useTillSessionRange(
+  onRange,
+  enabled = true,
+  autoPick = true,
+  branchId = ""
+) {
   const [sessions, setSessions] = useState([]);
   const [sessionId, setSessionId] = useState("");
+  const [ready, setReady] = useState(false);
 
   useEffect(() => {
-    api("/till/sessions/")
+    if (!enabled) return;
+    let alive = true;
+    api(`/till/sessions/${branchId ? `?branch=${branchId}` : ""}`)
       .then((d) => {
+        if (!alive) return;
         const list = Array.isArray(d) ? d : [];
         setSessions(list);
-        const live = list.find((s) => s.is_open);
-        if (live) {
-          setSessionId(String(live.id));
-          onRange({ from: sessionCoverageFrom(live), to: "" });
+        // The freshest coverage window: the live till when one is
+        // open, else the most recent session — the list comes back
+        // newest-first either way.
+        const def = list.find((s) => s.is_open) ?? list[0];
+        if (def && autoPick) {
+          setSessionId(String(def.id));
+          onRange({
+            from: sessionCoverageFrom(def),
+            to: def.closed_at || "",
+          });
         }
+        setReady(true);
       })
-      .catch(() => {});
-  }, [onRange]);
+      .catch(() => {
+        if (alive) setReady(true);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [onRange, enabled, autoPick, branchId]);
 
   const session =
     sessions.find((s) => String(s.id) === sessionId) ?? null;
@@ -84,6 +114,7 @@ export function useTillSessionRange(onRange) {
     branch,
     pickSession,
     clearSession,
+    ready,
   };
 }
 
