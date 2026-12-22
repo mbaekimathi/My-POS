@@ -1294,6 +1294,7 @@ export default function BranchDashboard() {
               <img
                 src={it.image}
                 alt={it.name}
+                loading="lazy"
                 className="h-8 w-8 shrink-0 rounded-lg object-cover ring-1 ring-slate-200 dark:ring-white/10"
               />
             ) : (
@@ -1518,6 +1519,7 @@ export default function BranchDashboard() {
                                   <img
                                     src={it.image}
                                     alt={it.name}
+                                    loading="lazy"
                                     className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
                                   />
                                 ) : (

@@ -91,9 +91,10 @@ python manage.py createsuperuser   # first ADMIN account
   Python Selector writes its own shim under that name which would then
   import itself (RecursionError). Set the
   app to the repo virtualenv, run the install/migrate steps above, then
-  restart via the cPanel UI or `touch <app-root>/tmp/restart.txt`. To expose
-  media uploads when the app root is `backend/`, run
-  `mkdir -p backend/public && ln -sfn ../media backend/public/media`.
+  restart via the cPanel UI or `touch <app-root>/tmp/restart.txt`. Media
+  uploads (`/media/*`) are served by the Django app itself — the docroot
+  `.htaccess` excludes `/media/` from the SPA fallback so those requests
+  reach Passenger.
 
 ## Frontend (React SPA)
 
