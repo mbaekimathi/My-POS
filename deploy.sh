@@ -56,34 +56,41 @@ fi
 if [ -f "$REPO/frontend/dist.zip" ]; then
   echo "==> Updating frontend docroot..."
   # Resolve the app's docroot from cPanel userdata (each domain file has
-  # a "documentroot: <path>" line; relative paths resolve under $HOME).
+  # a "documentroot: <path>" line).
   # Certain pick first: our Passenger block names this repo as the app
   # root, so the docroot whose .htaccess carries it is ours. Then the
   # heuristics — a docroot already serving this bundle (index.html or
   # assets/) — with ~/public_html LAST (it's the main domain's root;
   # deploying here by accident overwrites the main site).
   if [ -z "$DOCROOT" ]; then
-    ROOTS="$(grep -h '^documentroot:' /var/cpanel/userdata/"$(whoami)"/* 2>/dev/null | awk '{print $2}' | sort -u)"
+    ROOTS="$(grep -h '^documentroot:' /var/cpanel/userdata/"$(whoami)"/* 2>/dev/null | awk '{print $2}')"
+    # Normalise to absolute paths. userdata usually stores absolute
+    # docroots; a relative value is relative to /, NOT $HOME — resolving
+    # it under $HOME once produced a phantom $HOME/home3/<user>/... tree
+    # and silently deployed there instead of the real docroot.
+    DIRS=""
     for d in $ROOTS; do
-      case "$d" in /*) ;; *) d="$HOME/$d" ;; esac
+      case "$d" in
+        /*) DIRS="$DIRS $d" ;;
+        *)
+          if [ -d "/$d" ]; then DIRS="$DIRS /$d"
+          elif [ -d "$HOME/$d" ]; then DIRS="$DIRS $HOME/$d"
+          else DIRS="$DIRS /$d"; fi
+          ;;
+      esac
+    done
+    DIRS="$(printf '%s\n' $DIRS | sort -u)"
+    for d in $DIRS; do
       grep -qsF "$REPO" "$d/.htaccess" 2>/dev/null && { DOCROOT="$d"; break; }
     done
     if [ -z "$DOCROOT" ]; then
-      for d in $ROOTS; do
-        case "$d" in
-          /*) ;;
-          *) d="$HOME/$d" ;;
-        esac
+      for d in $DIRS; do
         case "$d" in */public_html) continue ;; esac
         if [ -f "$d/index.html" ] || [ -d "$d/assets" ]; then DOCROOT="$d"; break; fi
       done
     fi
     if [ -z "$DOCROOT" ]; then
-      for d in $ROOTS; do
-        case "$d" in
-          /*) ;;
-          *) d="$HOME/$d" ;;
-        esac
+      for d in $DIRS; do
         case "$d" in */public_html) continue ;; esac
         [ -d "$d" ] && { DOCROOT="$d"; break; }
       done
@@ -106,6 +113,9 @@ if [ -f "$REPO/frontend/dist.zip" ]; then
     HTACCESS_BLOCK="$(awk '/CLOUDLINUX PASSENGER CONFIGURATION BEGIN/,/CLOUDLINUX PASSENGER CONFIGURATION END/' "$DOCROOT/.htaccess")"
   fi
   unzip -o "$REPO/frontend/dist.zip" -d "$DOCROOT"
+  # dist/ can be a site-dist git worktree on the build machine — never
+  # leave a .git dir sitting in the public webroot.
+  rm -rf "$DOCROOT/.git"
   if [ -n "$HTACCESS_BLOCK" ] && ! grep -q "CLOUDLINUX PASSENGER CONFIGURATION BEGIN" "$DOCROOT/.htaccess"; then
     printf '%s\n\n' "$HTACCESS_BLOCK" | cat - "$DOCROOT/.htaccess" > "$DOCROOT/.htaccess.new"
     mv "$DOCROOT/.htaccess.new" "$DOCROOT/.htaccess"
