@@ -715,6 +715,24 @@ class BranchItemsView(APIView):
                 .select_related("category", "updated_by")
                 .prefetch_related("serials", "components__item")
             )
+            # Branch catalog rows are copies — a picture uploaded once on
+            # the main-store item should show on the till too. Attach the
+            # namesake's image path for the serializer to pick up.
+            missing = {i.name for i in items if not i.image}
+            if missing:
+                fallback = dict(
+                    StoreItem.objects.filter(
+                        branch__isnull=True,
+                        section=Section.COUNTER,
+                        name__in=missing,
+                    )
+                    .exclude(image="")
+                    .exclude(image__isnull=True)
+                    .values_list("name", "image")
+                )
+                for i in items:
+                    if not i.image and i.name in fallback:
+                        i._image_fallback = fallback[i.name]
             data = StoreItemSerializer(
                 items, many=True, context={"request": request}
             ).data

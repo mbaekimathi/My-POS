@@ -1,5 +1,6 @@
 from decimal import Decimal
 
+from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 from rest_framework import serializers
@@ -121,8 +122,16 @@ class StoreItemSerializer(serializers.ModelSerializer):
     def to_representation(self, instance):
         data = super().to_representation(instance)
         request = self.context.get("request")
-        if instance.image and request:
-            data["image"] = request.build_absolute_uri(instance.image.url)
+        # `_image_fallback`: a MEDIA_ROOT-relative path the view attached —
+        # the branch row has no image but its main-store namesake does.
+        image = instance.image or getattr(instance, "_image_fallback", None)
+        if image and request:
+            url = (
+                image.url
+                if hasattr(image, "url")
+                else settings.MEDIA_URL + image
+            )
+            data["image"] = request.build_absolute_uri(url)
         data["serials"] = [
             s.serial_number for s in instance.serials.all()
         ]
