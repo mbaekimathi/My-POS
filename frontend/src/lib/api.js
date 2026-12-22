@@ -15,7 +15,9 @@ const pageHost =
 const BASE =
   HOST_APIS[pageHost] ??
   import.meta.env.VITE_API_URL ??
-  `http://${pageHost || "127.0.0.1"}:8000/api`;
+  (import.meta.env.DEV
+    ? `http://${pageHost || "127.0.0.1"}:8000/api`
+    : `${window.location.origin}/api`);
 
 // A hung connection can take minutes for fetch() to reject on its own —
 // a timeout turns it into a fast network error so cache/queue
