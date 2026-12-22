@@ -2519,3 +2519,27 @@ portal page shows a Pay button per approved/paid payslip with a balance
 card and a Salary advances card with an Issue-advance modal.
 The dev API runs under **waitress** (`serve.py`) — it does NOT
 auto-reload; restart it after backend changes.
+
+## Deploying (cPanel shared host)
+
+- Local: `deploy.bat` builds the frontend, refreshes `frontend/dist.zip`
+  via `frontend/scripts/make_dist_zip.py` (skips `dist/`'s `site-dist`
+  worktree `.git` — never zip it), commits and pushes.
+- Server (`~/my-accountant` on the baunilaw cPanel account): `bash deploy.sh`
+  pulls, installs deps, migrates, unzips `dist.zip` into the docroot(s)
+  and touches `tmp/restart.txt`. Targets resolve from
+  `~/my-accountant/.deploy-docroots` (one per line, `~` ok) if present,
+  else every docroot whose `.htaccess` Passenger block names the repo —
+  docroots wired to a DIFFERENT `PassengerAppRoot` are always skipped,
+  and heuristic guesses never touch `~/public_html`.
+- This account's userdata lists **doubled docroots**
+  (`/home3/baunilaw/home3/baunilaw/<domain>` — cPanel serves those, not
+  the `~/<domain>` dirs). The app's domains: `raya-hotel.baunilawgroup.com`
+  (SPA statics) → API at `raya-api.baunilawgroup.com` (Passenger → this
+  repo, `HOST_APIS` in `frontend/src/lib/api.js`); the same app also runs
+  on `raya-hotel.gngrestaurant.com` ↔ `api.raya-hotel.gngrestaurant.com`
+  (different account). `bookings.baunilawgroup.com` is a separate app —
+  do not deploy here.
+- The docroot `.htaccess` holds the domain's `CLOUDLINUX PASSENGER`
+  block; deploy.sh saves and re-attaches it around the unzip — deleting
+  a docroot deletes the Passenger wiring with it.
