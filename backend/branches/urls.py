@@ -43,6 +43,7 @@ from .views import (
     SupplierAccountListView,
     TradePartyAccountDetailView,
     TradePartyAccountListView,
+    TillDrawingEditView,
     TillDrawingListCreateView,
     TillSessionCloseView,
     TillSessionDetailView,
@@ -202,6 +203,11 @@ urlpatterns = [
         "till/sessions/<int:pk>/",
         TillSessionDetailView.as_view(),
         name="till_session_detail",
+    ),
+    path(
+        "till/drawings/<int:pk>/edit/",
+        TillDrawingEditView.as_view(),
+        name="till_drawing_edit",
     ),
     path(
         "till/drawings/",

@@ -24,15 +24,18 @@ const FIELD_LABELS = {
   note: "Note",
   variance_reason: "Variance reason",
   target: "Daily target",
+  drawing: "Drawing",
 };
 
-const changeLabel = (c) =>
-  `${FIELD_LABELS[c.field] ?? c.field}${
-    c.channel ? ` — ${MODE_LABELS[c.channel] ?? c.channel}` : ""
-  }`;
+const changeLabel = (c) => {
+  const base = c.label ?? FIELD_LABELS[c.field] ?? c.field;
+  return c.channel
+    ? `${base} — ${MODE_LABELS[c.channel] ?? c.channel}`
+    : base;
+};
 
 const changeValue = (c, v) => {
-  if (c.channel || c.field === "target") {
+  if (c.channel || c.money || c.field === "target") {
     return v === "" || v == null ? "—" : fmtNum(v);
   }
   return v ? v : "—";

@@ -499,7 +499,11 @@ export default function AccountsReportDetail() {
     setOpeningEdit(s.id);
     try {
       const d = await api(`/till/sessions/${s.id}/`);
-      setEditCtx({ session: d.session, modes: d.edit_modes });
+      setEditCtx({
+        session: d.session,
+        modes: d.edit_modes,
+        drawings: d.lists?.banking,
+      });
     } catch (err) {
       toast.error(err.message);
     } finally {
@@ -1583,6 +1587,7 @@ export default function AccountsReportDetail() {
         open={!!editCtx}
         session={editCtx?.session}
         modes={editCtx?.modes ?? []}
+        drawings={editCtx?.drawings}
         onClose={() => setEditCtx(null)}
         onSaved={() => {
           toast.success("Till updated.");

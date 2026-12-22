@@ -1523,3 +1523,86 @@ class TillDrawingCreateSerializer(serializers.Serializer):
         return TillDrawing.objects.create(
             created_by=self.context["request"].user, **validated_data
         )
+
+
+class TillDrawingUpdateSerializer(serializers.Serializer):
+    """Corrections on a banking/owner-drawing record, saved from a
+    till's Edit modal. `session` identifies the till the change is
+    audited on — the view applies the open/closed verification rule
+    from that session's state. `mode`/`amount` are derived from the
+    channel splits the way the create serializer resolves them."""
+
+    session = serializers.PrimaryKeyRelatedField(
+        queryset=TillSession.objects.all()
+    )
+    kind = serializers.ChoiceField(
+        choices=TillDrawing.Kind.choices, required=False
+    )
+    splits = serializers.DictField(
+        child=serializers.DecimalField(
+            max_digits=14, decimal_places=2, min_value=Decimal("0")
+        ),
+        required=False,
+    )
+    amount = serializers.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        min_value=Decimal("0.01"),
+        required=False,
+    )
+    transaction_cost = serializers.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        min_value=Decimal("0"),
+        required=False,
+    )
+    cost_mode = serializers.ChoiceField(
+        choices=SalePayment.Mode.choices, required=False, allow_blank=True
+    )
+    # Blank rejected — the recipient's name is the accountability the
+    # field exists for, so an edit may change it but never erase it.
+    received_by = serializers.CharField(max_length=120, required=False)
+    note = serializers.CharField(
+        required=False, allow_blank=True, max_length=255
+    )
+    code = serializers.CharField(
+        required=False, allow_blank=True, max_length=6
+    )
+
+    def validate_splits(self, value):
+        bad = [k for k in value if k not in SalePayment.Mode.values]
+        if bad:
+            raise serializers.ValidationError(
+                f"Unknown payment channel: {', '.join(bad)}."
+            )
+        cleaned = {k: v for k, v in value.items() if v > 0}
+        if not cleaned:
+            raise serializers.ValidationError(
+                "Enter an amount for at least one channel."
+            )
+        return cleaned
+
+    def validate(self, attrs):
+        splits = attrs.get("splits")
+        if splits is not None:
+            total = sum(splits.values())
+            amount = attrs.get("amount")
+            if amount is not None and amount != total:
+                raise serializers.ValidationError(
+                    {
+                        "splits": (
+                            "Channel amounts must add up to the "
+                            "drawing amount."
+                        )
+                    }
+                )
+            attrs["amount"] = total
+            attrs["mode"] = next(iter(splits))
+            attrs["splits"] = {k: str(v) for k, v in splits.items()}
+        return attrs
+
+    def validate_note(self, value):
+        return value.strip().upper()
+
+    def validate_received_by(self, value):
+        return value.strip().upper()

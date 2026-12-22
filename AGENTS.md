@@ -666,7 +666,22 @@ drives the till flow matrix + `TillCloseModal` channels) — the branchless (gen
 follows the global defaults' `payment_methods`. The payload's
 `edit_modes` (enabled ∪ channels already holding a recorded amount)
 drives `TillEditModal`'s fields so disabled-but-empty channels don't
-render while stored money stays correctable.
+render while stored money stays correctable — `stored` is compared
+numerically because `expected_amounts`/`closing_counts` hold `"0.00"`
+strings for unused channels (truthy `if v` would mark every channel as
+holding money on a closed till). `lists.banking` rows also carry `id`
+and a nested `drawing` (`TillDrawingSerializer` payload) so the modal
+can edit them: `POST /api/till/drawings/<id>/edit/`
+(`TillDrawingEditView`) takes `{session, kind, splits, transaction_cost,
+cost_mode, received_by, note, code}` — same `can_edit_till` gate and
+open/closed rule as the session edit (open → opener/staff only, closed
+→ a different employee's 6-digit code); the same-branch `session`
+payload attaches the change as a `TillSessionEdit` so it lands in the
+till's EDITED history. `TillEditModal` renders each banking row as an
+editable card (type select, channel splits, fee + charge-to, recipient,
+note) and submits the session diff plus one request per changed
+drawing; `TillEditsModal` renders `field:"drawing"` changes via
+`c.label`/`c.money`.
 
 ### Item combinations (combos)
 

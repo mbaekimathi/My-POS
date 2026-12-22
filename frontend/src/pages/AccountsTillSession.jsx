@@ -308,6 +308,7 @@ export default function AccountsTillSession() {
         open={editOpen}
         session={session}
         modes={data?.edit_modes ?? []}
+        drawings={data?.lists?.banking}
         onClose={() => setEditOpen(false)}
         onSaved={() => {
           toast.success("Till updated.");

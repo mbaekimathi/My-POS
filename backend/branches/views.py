@@ -110,6 +110,7 @@ from .serializers import (
     SaleSummarySerializer,
     TillDrawingCreateSerializer,
     TillDrawingSerializer,
+    TillDrawingUpdateSerializer,
     TillSessionCloseSerializer,
     TillSessionOpenSerializer,
     TillSessionSerializer,
@@ -2658,7 +2659,7 @@ def _session_flow(session, end=None, start=None, rows_only=False):
     ).select_related("client")
     drw_qs = TillDrawing.objects.filter(
         created_at__lte=end
-    ).select_related("created_by")
+    ).select_related("branch", "created_by")
     if start is not None:
         exp_qs = exp_qs.filter(created_at__gte=start)
         pre_qs = pre_qs.filter(created_at__gte=start)
@@ -2723,6 +2724,7 @@ def _session_flow(session, end=None, start=None, rows_only=False):
             continue
         lists["banking"].append(
             {
+                "id": d.id,
                 "kind": d.get_kind_display(),
                 "note": d.note,
                 "received_by": d.received_by,
@@ -2733,6 +2735,10 @@ def _session_flow(session, end=None, start=None, rows_only=False):
                 "amount": d.total_deducted,
                 "created_at": d.created_at,
                 "carried": d.created_at < opened_at,
+                # The raw record — the Edit till modal renders it for
+                # correction (splits/fee fields are folded into
+                # `channels`, so the untouched payload is needed).
+                "drawing": TillDrawingSerializer(d).data,
             }
         )
 
@@ -3487,7 +3493,14 @@ def _till_session_payload(request, pk):
         session.closing_counts,
         session.expected_amounts,
     ):
-        stored.update(m for m, v in src.items() if v)
+        # Values are stored as strings — "0.00" is truthy, so filter on
+        # the numeric amount or a closed till's zeroed expected_amounts
+        # would mark every channel as holding money.
+        stored.update(
+            m
+            for m, v in src.items()
+            if Decimal(str(v or "0")) != 0
+        )
     used |= stored
     # Paid-by-mode maps the matrix renders per channel — a payment under
     # a channel with no row money (e.g. a since-disabled mode on a
@@ -3622,6 +3635,200 @@ class TillDrawingListCreateView(APIView):
             TillDrawingSerializer(drawing).data,
             status=status.HTTP_201_CREATED,
         )
+
+
+class TillDrawingEditView(APIView):
+    """Edit a banking/owner-drawing record — same rules as a till
+    session edit: while the till it's recorded under is open only the
+    employee who opened that till may edit; once closed anyone may
+    edit, but a different employee's 6-digit code must authorise it.
+    `session` in the payload identifies the till the correction is
+    audited on — every save lands in that till's edit history as a
+    TillSessionEdit."""
+
+    permission_classes = [SectionAccess("accounts")]
+
+    def post(self, request, pk):
+        if not request.user.can_edit_till:
+            raise PermissionDenied(
+                "You are not allowed to edit till sessions."
+            )
+        ids = branch_scope_ids(request.user)
+        qs = TillDrawing.objects.select_related("branch", "created_by")
+        if ids is not None:
+            qs = qs.filter(branch_id__in=ids)
+        try:
+            drawing = qs.get(pk=pk)
+        except TillDrawing.DoesNotExist:
+            raise Http404
+
+        serializer = TillDrawingUpdateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        session = data["session"]
+        if ids is not None and session.branch_id not in ids:
+            raise Http404
+        if drawing.branch_id != session.branch_id:
+            return Response(
+                {
+                    "session": [
+                        "This drawing isn't recorded under that till."
+                    ]
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        verifier = None
+        if session.is_open:
+            if session.opened_by_id != request.user.id and not (
+                request.user.is_staff or request.user.is_superuser
+            ):
+                raise PermissionDenied(
+                    "Only the employee who opened this till can edit "
+                    "it while it's open."
+                )
+        else:
+            # Post-close corrections are confirmed by a second
+            # employee's 6-digit code — same rule as the till's own
+            # counted amounts.
+            verifier = user_from_code(data.get("code"))
+            if verifier.id == request.user.id:
+                return Response(
+                    {
+                        "code": [
+                            "This change must be verified by another "
+                            "employee — enter their code, not your own."
+                        ]
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+        changes = []
+        update_fields = []
+        stamp = f"{drawing.get_kind_display()} {drawing.created_at:%d %b %H:%M}"
+        mode_labels = dict(SalePayment.Mode.choices)
+
+        if "kind" in data and data["kind"] != drawing.kind:
+            changes.append(
+                {
+                    "field": "drawing",
+                    "label": f"{stamp} — type",
+                    "from": drawing.get_kind_display(),
+                    "to": dict(TillDrawing.Kind.choices).get(
+                        data["kind"], data["kind"]
+                    ),
+                }
+            )
+            drawing.kind = data["kind"]
+            update_fields.append("kind")
+
+        if "splits" in data:
+            old_splits = drawing.splits or {
+                drawing.mode: str(drawing.amount)
+            }
+            new_splits = data["splits"]
+            splits_changed = False
+            for m in set(old_splits) | set(new_splits):
+                old = Decimal(str(old_splits.get(m, "0")))
+                new = Decimal(str(new_splits.get(m, "0")))
+                if old != new:
+                    changes.append(
+                        {
+                            "field": "drawing",
+                            "label": stamp,
+                            "channel": m,
+                            "from": str(old),
+                            "to": str(new),
+                        }
+                    )
+                    splits_changed = True
+            if splits_changed:
+                drawing.splits = new_splits
+                drawing.amount = data["amount"]
+                drawing.mode = data["mode"]
+                update_fields += ["splits", "amount", "mode"]
+
+        if "transaction_cost" in data:
+            new_cost = data["transaction_cost"]
+            if new_cost != drawing.transaction_cost:
+                changes.append(
+                    {
+                        "field": "drawing",
+                        "label": f"{stamp} — transaction cost",
+                        "money": True,
+                        "from": str(drawing.transaction_cost),
+                        "to": str(new_cost),
+                    }
+                )
+                drawing.transaction_cost = new_cost
+                update_fields.append("transaction_cost")
+
+        if (
+            "transaction_cost" in data
+            or "cost_mode" in data
+            or "splits" in data
+        ):
+            # Normalise like creation: a cleared fee has no channel; a
+            # set fee without one lands on the drawing's own mode.
+            cost_mode = data.get("cost_mode", drawing.cost_mode)
+            if drawing.transaction_cost > 0:
+                cost_mode = cost_mode or drawing.mode
+            else:
+                cost_mode = ""
+            if cost_mode != drawing.cost_mode:
+                changes.append(
+                    {
+                        "field": "drawing",
+                        "label": f"{stamp} — fee channel",
+                        "from": mode_labels.get(
+                            drawing.cost_mode, drawing.cost_mode or "—"
+                        ),
+                        "to": mode_labels.get(
+                            cost_mode, cost_mode or "—"
+                        ),
+                    }
+                )
+                drawing.cost_mode = cost_mode
+                update_fields.append("cost_mode")
+
+        for field, label in (
+            ("received_by", "received by"),
+            ("note", "note"),
+        ):
+            if field in data and data[field] != getattr(drawing, field):
+                changes.append(
+                    {
+                        "field": "drawing",
+                        "label": f"{stamp} — {label}",
+                        "from": getattr(drawing, field),
+                        "to": data[field],
+                    }
+                )
+                setattr(drawing, field, data[field])
+                update_fields.append(field)
+
+        if not changes:
+            return Response(
+                {"detail": "Nothing was changed."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        def persist():
+            with transaction.atomic():
+                drawing.save(update_fields=update_fields)
+                TillSessionEdit.objects.create(
+                    session=session,
+                    edited_by=request.user,
+                    verified_by=verifier,
+                    changes=changes,
+                )
+
+        retry_on_db_lock(persist)
+        drawing = TillDrawing.objects.select_related(
+            "branch", "created_by"
+        ).get(pk=pk)
+        return Response(TillDrawingSerializer(drawing).data)
 
 
 _STOCK_BOUGHT_AMOUNT = F("qty") * Coalesce(
