@@ -7,12 +7,10 @@ import { useToast } from "../context/ToastContext";
 import PdfReport from "./PdfReport";
 
 const fmtNum = (v) =>
-  Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
+  Number(v).toLocaleString(undefined, { maximumFractionDigits: 6 });
 
-const fmtDT = (v) =>
-  new Date(v).toLocaleString("en-GB", {
-    day: "numeric",
-    month: "short",
+const fmtT = (v) =>
+  new Date(v).toLocaleTimeString("en-GB", {
     hour: "2-digit",
     minute: "2-digit",
   });
@@ -24,7 +22,8 @@ const TYPE_META = {
   RETURN: { label: "RETURN", tone: "slate", dir: "in" },
   TRADE_OUT: { label: "TRADE OUT", tone: "amber", dir: "out" },
   TRADE_IN: { label: "TRADE IN", tone: "emerald", dir: "in" },
-  TRANSFER: { label: "TRANSFER", tone: "indigo", dir: "out" },
+  TRANSFER: { label: "TRANSFER OUT", tone: "indigo", dir: "out" },
+  TRANSFER_IN: { label: "TRANSFER IN", tone: "emerald", dir: "in" },
   PRODUCED: { label: "PRODUCED", tone: "violet", dir: "out" },
 };
 
@@ -41,7 +40,8 @@ const TYPE_OPTIONS = [
   { key: "RETURN", label: "Return" },
   { key: "TRADE_OUT", label: "Trade out" },
   { key: "TRADE_IN", label: "Trade in" },
-  { key: "TRANSFER", label: "Transfer" },
+  { key: "TRANSFER", label: "Transfer out" },
+  { key: "TRANSFER_IN", label: "Transfer in" },
   { key: "PRODUCED", label: "Produced" },
 ];
 
@@ -76,9 +76,9 @@ function details(m) {
 
 const COLUMNS = [
   {
-    label: "Date",
+    label: "Time",
     tdCls: "whitespace-nowrap tabular-nums text-slate-500 dark:text-slate-400",
-    render: (m) => fmtDT(m.created_at),
+    render: (m) => fmtT(m.created_at),
     card: { meta: true },
   },
   {
@@ -180,7 +180,7 @@ export default function StockMovementReport() {
       <PdfReport
         title="Stock Movement Report"
         icon={ArrowLeftRight}
-        blurb="Every recorded stock movement — stock ins, sales, stock outs, trades and transfers. Click a row to correct it — sale and return rows are locked to their receipt."
+        blurb="Every recorded stock movement, categorised by day — stock ins, sales, stock outs, trades and transfers. Click a row to correct it — sale and return rows are locked to their receipt."
         endpoint="/reports/stock-movements/pdf/"
         filename="stock-movement-report.pdf"
         listEndpoint="/stock-movements/"
@@ -188,6 +188,16 @@ export default function StockMovementReport() {
         totals={totals}
         typeOptions={TYPE_OPTIONS}
         defaultDateMode="day"
+        groupByDay
+        groupSummary={(rows) => {
+          let inQty = 0;
+          let outQty = 0;
+          for (const m of rows) {
+            if (movementType(m).dir === "in") inQty += Number(m.qty);
+            else outQty += Number(m.qty);
+          }
+          return `In ${fmtNum(inQty)} · Out ${fmtNum(outQty)}`;
+        }}
         onRowClick={setEditing}
         rowClickable={(m) => !m.is_system}
         refreshKey={refreshKey}

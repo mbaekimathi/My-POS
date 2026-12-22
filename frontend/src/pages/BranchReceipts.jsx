@@ -200,9 +200,9 @@ export default function BranchReceipts() {
         sync_error: e.last_error,
       }));
 
-    // A search for the printed OFF-#### number resolves to the real
-    // receipt the queued sale synced as (the server-side search can't
-    // see the provisional number).
+    // A search for a printed OFF-… slip also resolves the cached full
+    // receipt (server-side search matches the kept number too — the
+    // local copy just adds offline availability and detail payload).
     if (!q) return queued;
     const synced = await syncedReceipts(branchId);
     const extra = synced
@@ -219,7 +219,9 @@ export default function BranchReceipts() {
       .map(({ off_no, sale }) => ({
         ...sale,
         __local: true,
-        __synced_from: off_no,
+        // Older syncs were renumbered server-side — tag the printed
+        // number only when it differs from the receipt's.
+        __synced_from: off_no !== sale.receipt_no ? off_no : null,
       }));
     return [...extra, ...queued];
   }, [branchId, kind, debounced, range]);

@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { useStoreRequests } from "../context/StoreRequestsContext";
 import { canAccessSection, roleBase } from "../lib/api";
+import { LAST_STORE_SECTION_KEY } from "../lib/storeNav";
 
 export default function StoreRequestBell() {
   const { user } = useAuth();
@@ -15,11 +16,19 @@ export default function StoreRequestBell() {
     return null;
   }
 
-  const { count, ringing, pending, pendingReturns } = ctx;
+  const { count, ringing, pending, pendingReturns, transfers } = ctx;
+  const transferTotal =
+    (transfers?.incoming ?? 0) + (transfers?.outcomes ?? 0);
+  const section =
+    sessionStorage.getItem(LAST_STORE_SECTION_KEY) === "SHELF"
+      ? "shelf"
+      : "counter";
   const target =
-    pending.length > 0 || pendingReturns.length === 0
+    pending.length > 0
       ? "requests"
-      : "returns";
+      : pendingReturns.length > 0
+        ? "returns"
+        : `${section}-transfer`;
 
   return (
     <button
@@ -34,7 +43,12 @@ export default function StoreRequestBell() {
       }
       title={
         count > 0
-          ? `${count} store request${count === 1 ? "" : "s"} pending`
+          ? `${count} store request${count === 1 ? "" : "s"} pending` +
+            (transferTotal > 0
+              ? ` (${transferTotal} transfer${
+                  transferTotal === 1 ? "" : "s"
+                })`
+              : "")
           : "Store requests"
       }
       className="relative rounded-lg p-2 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-slate-200"

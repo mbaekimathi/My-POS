@@ -2,6 +2,8 @@ import { ChevronDown, Layers, Plus, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../lib/api";
+import { qtyInput } from "../lib/num";
+import { withStockBranch } from "../lib/stockBranch";
 import { Button, Card, Input } from "./ui";
 
 const selectCls =
@@ -129,6 +131,7 @@ export default function ComboFormModal({
   open,
   editing = null,
   items = [],
+  stockBranch,
   onClose,
   onSaved,
 }) {
@@ -151,14 +154,14 @@ export default function ComboFormModal({
       editing?.components?.length
         ? editing.components.map((c) => ({
             item: String(c.item),
-            portions: String(c.portions),
+            portions: qtyInput(c.portions),
           }))
         : [{ item: "", portions: "" }]
     );
     setCode("");
     setFormError(null);
     setSubmitting(false);
-    api(`/item-categories/?section=${section}`)
+    api(withStockBranch(`/item-categories/?section=${section}`, stockBranch))
       .then(setCategories)
       .catch(() => setCategories([]));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -246,7 +249,10 @@ export default function ComboFormModal({
     setSubmitting(true);
     try {
       const saved = await api(
-        editing ? `/items/${editing.id}/` : "/items/",
+        withStockBranch(
+          editing ? `/items/${editing.id}/` : "/items/",
+          stockBranch
+        ),
         { method: editing ? "PATCH" : "POST", body }
       );
       onSaved?.(saved);
@@ -391,8 +397,8 @@ export default function ComboFormModal({
                       <div className="w-28 shrink-0">
                         <input
                           type="number"
-                          min="0.01"
-                          step="0.01"
+                          min="0.000001"
+                          step="any"
                           inputMode="decimal"
                           value={line.portions}
                           onChange={(e) =>

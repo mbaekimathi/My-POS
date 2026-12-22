@@ -15,8 +15,10 @@ import PageHero from "../components/PageHero";
 import { Badge, Button, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
+import StockBranchPicker from "../components/StockBranchPicker";
 import { api, roleBase } from "../lib/api";
 import { downloadPdf, openPdf, printPdf, sharePdf } from "../lib/pdf";
+import { useStockBranch, withStockBranch } from "../lib/stockBranch";
 import { reportNav } from "../lib/storeNav";
 
 const fmtNum = (v) =>
@@ -82,6 +84,7 @@ export default function RequisitionsReport() {
   const toast = useToast();
   const base = roleBase(user);
   const nav = reportNav(base);
+  const [stockBranch, setStockBranch] = useStockBranch(user);
 
   const { range, onRange } = useDateRange();
   const [requisitions, setRequisitions] = useState([]);
@@ -93,7 +96,14 @@ export default function RequisitionsReport() {
     setLoading(true);
     try {
       const qs = withRange(range).toString();
-      setRequisitions(await api(`/requisitions/${qs ? `?${qs}` : ""}`));
+      setRequisitions(
+        await api(
+          withStockBranch(
+            `/requisitions/${qs ? `?${qs}` : ""}`,
+            stockBranch
+          )
+        )
+      );
       setLoadError(null);
     } catch (err) {
       setLoadError(err.message);
@@ -101,7 +111,7 @@ export default function RequisitionsReport() {
     } finally {
       setLoading(false);
     }
-  }, [range, toast]);
+  }, [range, toast, stockBranch]);
 
   useEffect(() => {
     load();
@@ -136,11 +146,15 @@ export default function RequisitionsReport() {
       "Printing isn't available on this browser — the PDF was downloaded instead.",
   };
 
-  const reqPath = (req) => `/requisitions/${req.id}/pdf/`;
+  const reqPath = (req) =>
+    withStockBranch(`/requisitions/${req.id}/pdf/`, stockBranch);
   const reqFile = (req) => `${reqNo(req.id)}.pdf`;
   const reportPath = () => {
     const qs = withRange(range).toString();
-    return `${REPORT_ENDPOINT}${qs ? `?${qs}` : ""}`;
+    return withStockBranch(
+      `${REPORT_ENDPOINT}${qs ? `?${qs}` : ""}`,
+      stockBranch
+    );
   };
 
   return (
@@ -207,7 +221,13 @@ export default function RequisitionsReport() {
             </Button>
         </PageHero>
 
-        <DateFilter onChange={onRange} className="mb-4" />
+        <div className="mb-4 flex flex-wrap items-center gap-3">
+          <StockBranchPicker
+            branch={stockBranch}
+            onChange={setStockBranch}
+          />
+          <DateFilter onChange={onRange} />
+        </div>
 
         {loading ? (
           <div className="flex justify-center py-16">
@@ -254,8 +274,15 @@ export default function RequisitionsReport() {
                       }
                       className="cursor-pointer transition-colors hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
                     >
-                      <td className="px-5 py-3.5 font-display font-bold">
-                        {reqNo(req.id)}
+                      <td className="px-5 py-3.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-display font-bold">
+                            {reqNo(req.id)}
+                          </span>
+                          <Badge tone={req.is_production ? "violet" : "sky"}>
+                            {req.is_production ? "PRODUCTION" : "STORE"}
+                          </Badge>
+                        </div>
                       </td>
                       <td className="px-4 py-3.5 text-slate-500 dark:text-slate-400">
                         {req.department || "—"}
@@ -269,7 +296,7 @@ export default function RequisitionsReport() {
                         {req.lines.length}
                       </td>
                       <td className="px-4 py-3.5 text-right font-semibold tabular-nums">
-                        {fmtNum(reqTotal(req))}
+                        {req.is_production ? "—" : fmtNum(reqTotal(req))}
                       </td>
                       <td className="px-4 py-3.5 tabular-nums text-slate-500 dark:text-slate-400">
                         {fmtDT(req.created_at)}
@@ -290,9 +317,11 @@ export default function RequisitionsReport() {
                                   title: reqNo(req.id),
                                   text: `${reqNo(req.id)} · ${
                                     req.department || "—"
-                                  } · ${req.status} · Total ${fmtNum(
-                                    reqTotal(req)
-                                  )}`,
+                                  } · ${req.status}${
+                                    req.is_production
+                                      ? ""
+                                      : ` · Total ${fmtNum(reqTotal(req))}`
+                                  }`,
                                 }),
                               shareMsgs
                             )}

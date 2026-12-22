@@ -1,12 +1,15 @@
 import {
+  Ban,
   CalendarDays,
   ChevronRight,
   KeyRound,
   LogIn,
   Mail,
   MapPin,
+  Pencil,
   Phone,
   Plus,
+  RotateCcw,
   Store,
   X,
 } from "lucide-react";
@@ -143,9 +146,26 @@ function BranchLoginModal({ branch, onClose, onDone }) {
   );
 }
 
+const STOCK_SECTIONS = [
+  {
+    key: "COUNTER",
+    label: "Counter stock",
+    hint: "Items sold at the till.",
+  },
+  {
+    key: "SHELF",
+    label: "Shelf stock",
+    hint: "Back-store items and production supplies.",
+  },
+];
+
 function BranchRegisterModal({ onClose, onDone }) {
   const toast = useToast();
   const [form, setForm] = useState(EMPTY_FORM);
+  const [sameStock, setSameStock] = useState({
+    COUNTER: true,
+    SHELF: true,
+  });
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
 
@@ -168,7 +188,7 @@ function BranchRegisterModal({ onClose, onDone }) {
     try {
       const branch = await api("/branches/", {
         method: "POST",
-        body: form,
+        body: { ...form, same_stock: sameStock },
       });
       onDone(branch);
     } catch (err) {
@@ -263,6 +283,57 @@ function BranchRegisterModal({ onClose, onDone }) {
                 required
               />
             </div>
+            <div className="space-y-2 sm:col-span-2">
+              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                Stock for this branch
+              </p>
+              {STOCK_SECTIONS.map(({ key, label, hint }) => (
+                <div
+                  key={key}
+                  className="flex items-center justify-between gap-3 rounded-xl border border-slate-200/80 px-3.5 py-3 dark:border-white/10"
+                >
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium">{label}</p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      {hint}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 rounded-lg bg-slate-100 p-0.5 dark:bg-white/5">
+                    {[
+                      { v: true, label: "Copy main store" },
+                      { v: false, label: "Start empty" },
+                    ].map(({ v, label: opt }) => (
+                      <button
+                        key={opt}
+                        type="button"
+                        onClick={() =>
+                          setSameStock((s) => ({ ...s, [key]: v }))
+                        }
+                        className={cx(
+                          "rounded-md px-2.5 py-1 text-xs font-semibold transition",
+                          sameStock[key] === v
+                            ? "bg-white text-indigo-600 shadow-sm dark:bg-white/15 dark:text-indigo-300"
+                            : "text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
+                        )}
+                      >
+                        {opt}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ))}
+              <p className="text-[11px] leading-snug text-slate-400 dark:text-slate-500">
+                Copied sections start with the main store's items at zero
+                stock (serial numbers are not copied). "Start empty" lets
+                the branch register its own unique items — either way each
+                branch keeps its own catalog.
+              </p>
+              {errors.same_stock && (
+                <p className="text-xs text-rose-600 dark:text-rose-400">
+                  {errors.same_stock}
+                </p>
+              )}
+            </div>
             <div className="flex flex-col-reverse gap-2 sm:col-span-2 sm:flex-row sm:justify-end">
               <Button
                 type="button"
@@ -289,33 +360,317 @@ function BranchRegisterModal({ onClose, onDone }) {
   );
 }
 
-function BranchTile({ branch: b, index, onOpen }) {
+function BranchEditModal({ branch, onClose, onDone }) {
+  const toast = useToast();
+  const [form, setForm] = useState({
+    name: branch.name,
+    location: branch.location,
+    email: branch.email,
+    contact: branch.contact ?? "",
+    password: "",
+  });
+  const [errors, setErrors] = useState({});
+  const [saving, setSaving] = useState(false);
+
+  useEscape(onClose);
+
+  const setField = (key) => (e) => {
+    setForm((f) => ({ ...f, [key]: e.target.value }));
+    setErrors((errs) => ({ ...errs, [key]: undefined }));
+  };
+
+  const setFieldValue = (key) => (value) => {
+    setForm((f) => ({ ...f, [key]: value }));
+    setErrors((errs) => ({ ...errs, [key]: undefined }));
+  };
+
+  const save = async (e) => {
+    e.preventDefault();
+    setErrors({});
+    setSaving(true);
+    try {
+      const body = { ...form };
+      if (!body.password) delete body.password;
+      const updated = await api(`/branches/${branch.id}/`, {
+        method: "PATCH",
+        body,
+      });
+      onDone(updated);
+    } catch (err) {
+      if (err.data && typeof err.data === "object") {
+        const flat = Object.fromEntries(
+          Object.entries(err.data).map(([k, v]) => [
+            k,
+            Array.isArray(v) ? v[0] : String(v),
+          ])
+        );
+        setErrors(flat);
+      }
+      toast.error(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return createPortal(
+    <div className="fixed inset-x-0 top-0 z-[60] flex h-dvh items-center justify-center p-4">
+      <div
+        className="absolute inset-0 bg-slate-950/50 backdrop-blur-sm"
+        onClick={onClose}
+      />
+      <div className="scroll-slim relative max-h-[90dvh] w-full max-w-lg animate-menu-pop overflow-y-auto">
+        <Card>
+          <div className="flex items-center justify-between border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
+            <div className="flex items-center gap-2.5">
+              <Pencil className="h-4.5 w-4.5 text-indigo-600 dark:text-indigo-400" />
+              <h3 className="font-display font-semibold">Edit branch</h3>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-white/10"
+              aria-label="Close"
+            >
+              <X className="h-4.5 w-4.5" />
+            </button>
+          </div>
+          <form
+            onSubmit={save}
+            className="grid grid-cols-1 gap-4 p-5 sm:grid-cols-2"
+          >
+            <Input
+              label="Branch name"
+              name="name"
+              value={form.name}
+              onChange={setField("name")}
+              placeholder="e.g. Westlands Branch"
+              error={errors.name}
+              autoFocus
+              required
+            />
+            <Input
+              label="Branch location"
+              name="location"
+              value={form.location}
+              onChange={setField("location")}
+              placeholder="e.g. Westlands, Nairobi"
+              error={errors.location}
+              required
+            />
+            <Input
+              label="Branch email"
+              name="email"
+              type="email"
+              value={form.email}
+              onChange={setField("email")}
+              placeholder="e.g. westlands@company.com"
+              error={errors.email}
+              required
+            />
+            <Input
+              label="Branch contact"
+              name="contact"
+              value={form.contact}
+              onChange={setField("contact")}
+              placeholder="e.g. +254 700 000 000"
+              error={errors.contact}
+            />
+            <div className="sm:col-span-2">
+              <CodeInput
+                label="New 6-digit branch login password"
+                name="password"
+                masked
+                value={form.password}
+                onChange={setFieldValue("password")}
+                hint="Leave blank to keep the current password."
+                error={errors.password}
+                autoComplete="new-password"
+              />
+            </div>
+            <div className="flex flex-col-reverse gap-2 sm:col-span-2 sm:flex-row sm:justify-end">
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={onClose}
+                className="w-full sm:w-auto"
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                loading={saving}
+                className="w-full sm:w-auto"
+              >
+                Save changes
+              </Button>
+            </div>
+          </form>
+        </Card>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+function BranchSuspendModal({ branch, onClose, onDone }) {
+  const toast = useToast();
+  const [saving, setSaving] = useState(false);
+  const suspending = !branch.is_suspended;
+
+  useEscape(onClose);
+
+  const confirm = async () => {
+    setSaving(true);
+    try {
+      const updated = await api(`/branches/${branch.id}/`, {
+        method: "PATCH",
+        body: { suspended: suspending },
+      });
+      onDone(updated);
+    } catch (err) {
+      toast.error(err.message);
+      setSaving(false);
+    }
+  };
+
+  return createPortal(
+    <div className="fixed inset-x-0 top-0 z-[60] flex h-dvh items-center justify-center p-4">
+      <div
+        className="absolute inset-0 bg-slate-950/50 backdrop-blur-sm"
+        onClick={onClose}
+      />
+      <div className="relative w-full max-w-sm animate-menu-pop">
+        <Card>
+          <div className="flex items-center justify-between border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
+            <div className="flex items-center gap-2.5">
+              {suspending ? (
+                <Ban className="h-4.5 w-4.5 text-rose-600 dark:text-rose-400" />
+              ) : (
+                <RotateCcw className="h-4.5 w-4.5 text-emerald-600 dark:text-emerald-400" />
+              )}
+              <h3 className="font-display font-semibold">
+                {suspending ? "Suspend branch" : "Unsuspend branch"}
+              </h3>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-white/10"
+              aria-label="Close"
+            >
+              <X className="h-4.5 w-4.5" />
+            </button>
+          </div>
+          <div className="space-y-4 p-5">
+            <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+              {suspending ? (
+                <>
+                  Suspend{" "}
+                  <span className="font-semibold text-slate-700 dark:text-slate-200">
+                    {branch.name}
+                  </span>
+                  ? It won't be able to sign in or sell — any till already
+                  logged in loses access immediately. Its records stay
+                  visible on the company dashboards.
+                </>
+              ) : (
+                <>
+                  Restore{" "}
+                  <span className="font-semibold text-slate-700 dark:text-slate-200">
+                    {branch.name}
+                  </span>
+                  ? It will be able to sign in and sell again.
+                </>
+              )}
+            </p>
+            <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={onClose}
+                className="w-full sm:w-auto"
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant={suspending ? "danger" : "success"}
+                loading={saving}
+                onClick={confirm}
+                className="w-full sm:w-auto"
+              >
+                {suspending ? (
+                  <>
+                    <Ban className="h-4 w-4" />
+                    Suspend branch
+                  </>
+                ) : (
+                  <>
+                    <RotateCcw className="h-4 w-4" />
+                    Unsuspend branch
+                  </>
+                )}
+              </Button>
+            </div>
+          </div>
+        </Card>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+function BranchTile({
+  branch: b,
+  index,
+  onOpen,
+  onEdit,
+  onToggleSuspend,
+  canManage,
+}) {
   const t = TILE_TONES[index % TILE_TONES.length];
+  const suspended = b.is_suspended;
   return (
-    <button
-      type="button"
+    <div
+      role="button"
+      tabIndex={0}
       onClick={onOpen}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onOpen();
+        }
+      }}
       style={{ animationDelay: `${Math.min(index, 10) * 60}ms` }}
-      className="group relative animate-fade-up overflow-hidden rounded-2xl border border-slate-200/80 bg-white p-5 text-left shadow-sm shadow-slate-900/[0.03] transition-all duration-300 hover:-translate-y-1 hover:border-indigo-200 hover:shadow-xl hover:shadow-indigo-600/[0.08] focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-white/10 dark:bg-white/[0.04] dark:shadow-none dark:hover:border-indigo-400/30 dark:hover:bg-white/[0.07]"
+      className={cx(
+        "group relative animate-fade-up cursor-pointer overflow-hidden rounded-2xl border border-slate-200/80 bg-white p-5 text-left shadow-sm shadow-slate-900/[0.03] transition-all duration-300 hover:-translate-y-1 hover:shadow-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-white/10 dark:bg-white/[0.04] dark:shadow-none",
+        suspended
+          ? "hover:border-rose-200 hover:shadow-rose-600/[0.08] dark:hover:border-rose-400/30 dark:hover:bg-white/[0.07]"
+          : "hover:border-indigo-200 hover:shadow-indigo-600/[0.08] dark:hover:border-indigo-400/30 dark:hover:bg-white/[0.07]"
+      )}
     >
       <div
         className={cx(
           "pointer-events-none absolute -right-10 -top-10 h-32 w-32 rounded-full bg-gradient-to-br opacity-[0.07] blur-2xl transition-opacity duration-300 group-hover:opacity-[0.16]",
-          t.grad
+          suspended ? "from-slate-400 to-slate-500" : t.grad
         )}
       />
       <div className="relative flex items-start gap-3.5">
         <span
           className={cx(
             "flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br text-white shadow-md transition-transform duration-300 group-hover:-rotate-3 group-hover:scale-110",
-            t.grad,
-            t.shadow
+            suspended
+              ? "from-slate-400 to-slate-500 shadow-slate-500/30"
+              : cx(t.grad, t.shadow)
           )}
         >
           <Store className="h-5 w-5" />
         </span>
-        <div className="min-w-0 pt-0.5">
-          <p className="truncate font-display font-semibold">{b.name}</p>
+        <div className="min-w-0 flex-1 pt-0.5">
+          <div className="flex items-center gap-2">
+            <p className="truncate font-display font-semibold">{b.name}</p>
+            {suspended && <Badge tone="rose">Suspended</Badge>}
+          </div>
           <p className="mt-0.5 flex items-center gap-1 truncate text-xs text-slate-500 dark:text-slate-400">
             <MapPin className="h-3 w-3 shrink-0" />
             <span className="truncate">{b.location}</span>
@@ -338,11 +693,61 @@ function BranchTile({ branch: b, index, onOpen }) {
           </span>
         </p>
       </div>
-      <div className="relative mt-4 flex items-center justify-end gap-1 border-t border-slate-100 pt-3 text-xs font-semibold text-indigo-600 dark:border-white/5 dark:text-indigo-400">
-        Open dashboard
-        <ChevronRight className="h-3.5 w-3.5 transition-transform duration-300 group-hover:translate-x-1" />
+      <div className="relative mt-4 flex items-center justify-between gap-2 border-t border-slate-100 pt-3 dark:border-white/5">
+        {canManage ? (
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onEdit();
+              }}
+              className="rounded-lg p-1.5 text-slate-400 transition hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-indigo-500/15 dark:hover:text-indigo-300"
+              aria-label={`Edit ${b.name}`}
+              title="Edit branch"
+            >
+              <Pencil className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleSuspend();
+              }}
+              className={cx(
+                "rounded-lg p-1.5 transition",
+                suspended
+                  ? "text-slate-400 hover:bg-emerald-50 hover:text-emerald-600 dark:hover:bg-emerald-500/15 dark:hover:text-emerald-300"
+                  : "text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15 dark:hover:text-rose-300"
+              )}
+              aria-label={
+                suspended ? `Unsuspend ${b.name}` : `Suspend ${b.name}`
+              }
+              title={suspended ? "Unsuspend branch" : "Suspend branch"}
+            >
+              {suspended ? (
+                <RotateCcw className="h-3.5 w-3.5" />
+              ) : (
+                <Ban className="h-3.5 w-3.5" />
+              )}
+            </button>
+          </div>
+        ) : (
+          <span />
+        )}
+        {suspended ? (
+          <span className="flex items-center gap-1 text-xs font-semibold text-rose-500 dark:text-rose-400">
+            <Ban className="h-3.5 w-3.5" />
+            Suspended
+          </span>
+        ) : (
+          <span className="flex items-center gap-1 text-xs font-semibold text-indigo-600 dark:text-indigo-400">
+            Open dashboard
+            <ChevronRight className="h-3.5 w-3.5 transition-transform duration-300 group-hover:translate-x-1" />
+          </span>
+        )}
       </div>
-    </button>
+    </div>
   );
 }
 
@@ -360,6 +765,8 @@ export default function MyBranches() {
 
   const [registering, setRegistering] = useState(false);
   const [unlocking, setUnlocking] = useState(null); // branch being unlocked
+  const [editing, setEditing] = useState(null); // branch being edited
+  const [suspending, setSuspending] = useState(null); // branch confirm
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -382,6 +789,36 @@ export default function MyBranches() {
     setBranches((prev) => [...prev, branch]);
     setRegistering(false);
     toast.success(`Branch "${branch.name}" registered.`);
+  };
+
+  const onEdited = (updated) => {
+    setBranches((prev) =>
+      prev.map((b) => (b.id === updated.id ? updated : b))
+    );
+    setEditing(null);
+    toast.success(`Branch "${updated.name}" updated.`);
+  };
+
+  const onSuspended = (updated) => {
+    setBranches((prev) =>
+      prev.map((b) => (b.id === updated.id ? updated : b))
+    );
+    setSuspending(null);
+    toast.success(
+      updated.is_suspended
+        ? `Branch "${updated.name}" suspended.`
+        : `Branch "${updated.name}" unsuspended.`
+    );
+  };
+
+  const openBranch = (branch) => {
+    if (branch.is_suspended) {
+      toast.error(
+        `"${branch.name}" is suspended — unsuspend it to open its dashboard.`
+      );
+      return;
+    }
+    setUnlocking(branch);
   };
 
   const onLoggedIn = (branch, data) => {
@@ -460,7 +897,10 @@ export default function MyBranches() {
                 key={b.id}
                 branch={b}
                 index={i}
-                onOpen={() => setUnlocking(b)}
+                canManage={canRegister}
+                onOpen={() => openBranch(b)}
+                onEdit={() => setEditing(b)}
+                onToggleSuspend={() => setSuspending(b)}
               />
             ))}
           </div>
@@ -478,6 +918,20 @@ export default function MyBranches() {
           branch={unlocking}
           onClose={() => setUnlocking(null)}
           onDone={(data) => onLoggedIn(unlocking, data)}
+        />
+      )}
+      {editing && (
+        <BranchEditModal
+          branch={editing}
+          onClose={() => setEditing(null)}
+          onDone={onEdited}
+        />
+      )}
+      {suspending && (
+        <BranchSuspendModal
+          branch={suspending}
+          onClose={() => setSuspending(null)}
+          onDone={onSuspended}
         />
       )}
     </DashboardLayout>

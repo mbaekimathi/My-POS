@@ -7,12 +7,31 @@ import {
   Printer,
   Share2,
 } from "lucide-react";
-import { Fragment, useCallback, useEffect, useState } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import DashboardLayout from "../components/DashboardLayout";
 import DateFilter from "../components/DateFilter";
-import { EMPTY_RANGE, iso, useDateRange } from "../lib/dateRange";
+import StockBranchPicker from "../components/StockBranchPicker";
+import {
+  dayLabel,
+  EMPTY_RANGE,
+  iso,
+  useDateRange,
+} from "../lib/dateRange";
+import { useStockBranch } from "../lib/stockBranch";
 import PageHero from "../components/PageHero";
-import { Button, Card, ErrorState, Spinner } from "../components/ui";
+import {
+  Badge,
+  Button,
+  Card,
+  ErrorState,
+  Spinner,
+} from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { api, roleBase } from "../lib/api";
@@ -68,6 +87,8 @@ export default function PdfReport({
   typeOptions = null,
   rowClickable = null,
   defaultDateMode = "all",
+  groupByDay = false,
+  groupSummary = null,
 }) {
   const { user } = useAuth();
   const toast = useToast();
@@ -82,6 +103,7 @@ export default function PdfReport({
       : EMPTY_RANGE
   );
   const { range, onRange } = useDateRange(initialRange);
+  const [stockBranch, setStockBranch] = useStockBranch(user);
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(Boolean(listEndpoint));
   const [loadError, setLoadError] = useState(null);
@@ -96,6 +118,7 @@ export default function PdfReport({
         listLimit
       );
       path = withParam(path, "type", type);
+      path = withParam(path, "branch", stockBranch || "main");
       path = withParam(withParam(path, "from", range.from), "to", range.to);
       setRows(await api(path));
       setLoadError(null);
@@ -106,16 +129,39 @@ export default function PdfReport({
       setLoading(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [listEndpoint, section, type, listLimit, range, toast, refreshKey]);
+  }, [listEndpoint, section, type, listLimit, range, toast, refreshKey, stockBranch]);
 
   useEffect(() => {
     load();
   }, [load]);
 
+  // Day-categorised view — rows grouped under the UTC day they were
+  // recorded (the same day basis `?from/&to=` filter on), first-seen
+  // order preserved (the API returns newest-first).
+  const groups = useMemo(() => {
+    if (!rows.length) return [];
+    if (!groupByDay) return [{ key: null, rows }];
+    const map = new Map();
+    for (const r of rows) {
+      const key = String(r.created_at ?? "").slice(0, 10);
+      let g = map.get(key);
+      if (!g) {
+        g = { key, rows: [] };
+        map.set(key, g);
+      }
+      g.rows.push(r);
+    }
+    return [...map.values()];
+  }, [rows, groupByDay]);
+
   const pdfPath = () =>
     withParam(
       withParam(
-        withParam(withParam(endpoint, "type", type), "section", section),
+        withParam(
+          withParam(withParam(endpoint, "type", type), "section", section),
+          "branch",
+          stockBranch || "main"
+        ),
         "from",
         range.from
       ),
@@ -222,12 +268,31 @@ export default function PdfReport({
 
   const footerCells = totals && rows.length ? totals(rows) : null;
 
+  const renderGroupHeader = (g) =>
+    g.key ? (
+      <div className="flex items-center gap-2">
+        <Badge tone="indigo">{dayLabel(g.key)}</Badge>
+        <span className="text-xs text-slate-400">
+          {g.rows.length} {g.rows.length === 1 ? "entry" : "entries"}
+        </span>
+        {groupSummary && (
+          <span className="ml-auto text-xs font-semibold tabular-nums text-slate-500 dark:text-slate-400">
+            {groupSummary(g.rows)}
+          </span>
+        )}
+      </div>
+    ) : null;
+
   return (
     <DashboardLayout nav={nav} title={title}>
       <div className="mx-auto max-w-6xl">
         {heading}
 
         <div className="mb-4 flex flex-wrap items-center gap-4">
+          <StockBranchPicker
+            branch={stockBranch}
+            onChange={setStockBranch}
+          />
           <TabStrip
             tabs={SECTION_TABS}
             value={section}
@@ -274,7 +339,20 @@ export default function PdfReport({
                 Column `card` hints: title = bold headline, badge = top-right,
                 meta = dot-joined footer line, span/order = body grid. */}
             <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
-              {rows.map((row, i) => {
+              {groups.map((g, gi) => (
+              <Fragment key={g.key ?? "all"}>
+                {g.key && (
+                  <li
+                    className={`bg-slate-50/70 px-4 py-2.5 dark:bg-white/[0.03] ${
+                      gi > 0
+                        ? "border-t-2 border-slate-200/80 dark:border-white/10"
+                        : ""
+                    }`}
+                  >
+                    {renderGroupHeader(g)}
+                  </li>
+                )}
+              {g.rows.map((row, i) => {
                 const titleCol = columns.find((c) => c.card?.title);
                 const badgeCol = columns.find((c) => c.card?.badge);
                 const bodyCells = columns
@@ -367,6 +445,8 @@ export default function PdfReport({
                   </li>
                 );
               })}
+              </Fragment>
+              ))}
             </ul>
 
             {/* Tablet / desktop: table */}
@@ -386,8 +466,25 @@ export default function PdfReport({
                     ))}
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-white/5">
-                  {rows.map((row, i) => {
+                {groups.map((g, gi) => (
+                <tbody
+                  key={g.key ?? "all"}
+                  className="divide-y divide-slate-100 dark:divide-white/5"
+                >
+                  {g.key && (
+                    <tr
+                      className={`bg-slate-50/70 dark:bg-white/[0.03] ${
+                        gi > 0
+                          ? "border-t-2 border-slate-200/80 dark:border-white/10"
+                          : ""
+                      }`}
+                    >
+                      <td colSpan={columns.length} className="px-5 py-2.5">
+                        {renderGroupHeader(g)}
+                      </td>
+                    </tr>
+                  )}
+                  {g.rows.map((row, i) => {
                     const clickable =
                       Boolean(onRowClick) &&
                       (!rowClickable || rowClickable(row));
@@ -415,6 +512,7 @@ export default function PdfReport({
                     );
                   })}
                 </tbody>
+                ))}
                 {footerCells && (
                   <tfoot>
                     <tr className="border-t-2 border-slate-200 bg-slate-50/60 font-display font-bold dark:border-white/10 dark:bg-white/[0.03]">

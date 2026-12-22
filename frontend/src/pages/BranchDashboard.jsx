@@ -2,6 +2,7 @@ import {
   BadgeCheck,
   Banknote,
   Barcode,
+  Bike,
   ChevronDown,
   ChevronRight,
   Clock,
@@ -37,6 +38,7 @@ import CodeInput from "../components/CodeInput";
 import DashboardLayout from "../components/DashboardLayout";
 import { MOBILE_MODES } from "../components/DrawingModal";
 import LiveSuggestInput from "../components/LiveSuggestInput";
+import PlaceSuggestInput from "../components/PlaceSuggestInput";
 import PosSettingsModal from "../components/PosSettingsModal";
 import TargetPulse from "../components/TargetPulse";
 import ReceiptModal, { ReceiptCopies } from "../components/ReceiptModal";
@@ -78,6 +80,7 @@ import {
   printReceipt,
   printSaleTicket,
 } from "../lib/printer";
+import { mapsKey } from "../lib/gmaps";
 import { warmReceiptPdfLibs } from "../lib/receiptPdf";
 
 const fmtMoney = (v) =>
@@ -87,7 +90,7 @@ const fmtMoney = (v) =>
   });
 
 const fmtNum = (v) =>
-  Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
+  Number(v).toLocaleString(undefined, { maximumFractionDigits: 6 });
 
 const inputCls =
   "w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 shadow-sm transition-all placeholder:text-slate-400 hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-4 focus:ring-indigo-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:placeholder:text-slate-500 dark:hover:border-white/20 dark:focus:border-indigo-400";
@@ -342,9 +345,16 @@ export default function BranchDashboard() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [cartOpen, setCartOpen] = useState(false);
   const [clock, setClock] = useState("");
+  /* delivery dispatch */
+  const [deliver, setDeliver] = useState(false);
+  const [destText, setDestText] = useState("");
+  const [dest, setDest] = useState(null);
+  const [riderId, setRiderId] = useState("");
+  const [riders, setRiders] = useState([]);
 
   const cfg = posSettingsOf(branch);
   const t = posThemeOf(branch);
+  const mapsApiKey = mapsKey(cfg);
 
   const signOutBranch = useCallback(() => {
     sessionStorage.removeItem(tokenKey);
@@ -426,6 +436,23 @@ export default function BranchDashboard() {
   useEffect(() => {
     if (session) loadItems(session);
   }, [session, loadItems]);
+
+  // Riders allocated to this branch — the delivery picker's options.
+  // Branch-token only, so offline mode keeps an empty list (the open
+  // ticket path needs nobody picked anyway).
+  useEffect(() => {
+    if (!session || session === "offline") {
+      setRiders([]);
+      return;
+    }
+    let cancelled = false;
+    api(`/branches/${branchId}/riders/`, { token: session })
+      .then((list) => !cancelled && setRiders(list))
+      .catch(() => !cancelled && setRiders([]));
+    return () => {
+      cancelled = true;
+    };
+  }, [session, branchId]);
 
   // With no session, offer offline mode when the till has cached items.
   useEffect(() => {
@@ -669,7 +696,10 @@ export default function BranchDashboard() {
         if (l !== line) return l;
         const stock = stockOf(l.item);
         const max = stock === null ? Infinity : stock;
-        const next = Math.min(Math.max(0.01, Number(l.qty || 0) + delta), max);
+        const next = Math.min(
+          Math.max(0.000001, Number(l.qty || 0) + delta),
+          max
+        );
         return { ...l, qty: String(next) };
       })
     );
@@ -895,9 +925,11 @@ export default function BranchDashboard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [total]);
 
-  // Switching transaction type clears the payment details.
+  // Switching transaction type clears the payment details — and a
+  // quotation can't be a delivery.
   useEffect(() => {
     setPayOpen(false);
+    if (kind === "QUOTATION") setDeliver(false);
   }, [kind]);
 
   // Keep the selected transaction type within the enabled set.
@@ -908,10 +940,15 @@ export default function BranchDashboard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kind, cfg.cart.kinds]);
 
+  // Delivery needs a destination — the pin comes from the Maps pick
+  // when a key is configured, free text otherwise.
+  const deliveryReady = !deliver || destText.trim() !== "";
+
   const checkoutReady =
     cartValid &&
     clientReady &&
     paymentReady &&
+    deliveryReady &&
     !payBlocked &&
     !saleBlocked &&
     !completing;
@@ -942,9 +979,39 @@ export default function BranchDashboard() {
       // Sent on the live call too — if this request times out and the
       // queued replay lands, the server's idempotency key dedupes them.
       client_ref: clientRef,
+      ...(deliver && destText.trim()
+        ? {
+            delivery: {
+              address: (dest?.address ?? destText).trim(),
+              lat: dest?.lat ?? null,
+              lng: dest?.lng ?? null,
+              place_id: dest?.placeId ?? "",
+              rider: riderId ? Number(riderId) : null,
+            },
+          }
+        : {}),
     };
+    // The delivery slip that prints after the receipt — the server
+    // response carries it on `delivery`; offline-queued sales get the
+    // same block from the local dispatch form.
+    const deliveryInfo =
+      deliver && destText.trim()
+        ? {
+            status: riderId ? "ASSIGNED" : "OPEN",
+            address: (dest?.address ?? destText).trim(),
+            note: "",
+            rider_name: riderId
+              ? (riders.find((r) => String(r.id) === String(riderId))
+                  ?.name ?? null)
+              : null,
+          }
+        : null;
     const finish = (sale, offline) => {
-      setReceipt(sale);
+      setReceipt(
+        deliveryInfo && !sale.delivery
+          ? { ...sale, delivery: deliveryInfo }
+          : sale
+      );
       setCartOpen(false);
       setCart([]);
       setSearch("");
@@ -952,6 +1019,10 @@ export default function BranchDashboard() {
       pickedPhone.current = "";
       setCode("");
       setPayOpen(false);
+      setDeliver(false);
+      setDestText("");
+      setDest(null);
+      setRiderId("");
       if (!offline) loadItems(session);
       toast.success(
         offline
@@ -1137,13 +1208,19 @@ export default function BranchDashboard() {
                 </p>
               </div>
               <Badge
-                tone="indigo"
+                tone={branch?.is_suspended ? "rose" : "indigo"}
                 className="bg-white/15 text-white ring-white/25"
               >
-                LOCKED
+                {branch?.is_suspended ? "SUSPENDED" : "LOCKED"}
               </Badge>
             </div>
             <form onSubmit={unlock} className="space-y-4 p-6">
+              {branch?.is_suspended && (
+                <p className="rounded-xl bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700 ring-1 ring-inset ring-rose-600/15 dark:bg-rose-500/10 dark:text-rose-300 dark:ring-rose-400/20">
+                  This branch is suspended — it can't sign in until a
+                  company administrator unsuspends it.
+                </p>
+              )}
               <p className="text-sm text-slate-500 dark:text-slate-400">
                 Enter this branch's login password to open its dashboard.
               </p>
@@ -1616,8 +1693,8 @@ export default function BranchDashboard() {
                             </button>
                             <input
                               type="number"
-                              min="0.01"
-                              step="0.01"
+                              min="0.000001"
+                              step="any"
                               value={l.qty}
                               onChange={(e) => setQty(l, e.target.value)}
                               className="w-12 border-x border-slate-200 py-1 text-center text-sm font-bold tabular-nums focus:outline-none dark:border-white/10 dark:bg-transparent [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
@@ -1943,6 +2020,84 @@ export default function BranchDashboard() {
                   />
                 </div>
               </div>
+              )}
+
+              {/* delivery dispatch — sends a rider the order */}
+              {kind !== "QUOTATION" && (
+                <div>
+                  <label className="flex cursor-pointer select-none items-center gap-2.5">
+                    <input
+                      type="checkbox"
+                      checked={deliver}
+                      onChange={(e) => setDeliver(e.target.checked)}
+                      className="h-4 w-4 shrink-0 rounded border-slate-300 accent-indigo-600"
+                    />
+                    <span className="min-w-0 flex-1 text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                      Deliver this order{" "}
+                      <span className="font-normal normal-case text-slate-400">
+                        (optional)
+                      </span>
+                    </span>
+                    <Bike className="h-4 w-4 shrink-0 text-slate-400" />
+                  </label>
+                  {deliver && (
+                    <div className="mt-2 space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-white/10 dark:bg-white/[0.03]">
+                      <PlaceSuggestInput
+                        apiKey={mapsApiKey}
+                        value={destText}
+                        onChange={(v) => {
+                          setDestText(v);
+                          setDest(null);
+                        }}
+                        onPick={(p) => {
+                          setDestText(p.address);
+                          setDest(p);
+                        }}
+                        placeholder="DELIVERY LOCATION"
+                        inputCls={inputCls}
+                      />
+                      {dest?.lat != null ? (
+                        <p className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                          <BadgeCheck className="h-3.5 w-3.5 shrink-0" />
+                          Pin set — {dest.lat.toFixed(5)},{" "}
+                          {dest.lng.toFixed(5)}
+                        </p>
+                      ) : mapsApiKey ? (
+                        <p className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                          Pick a suggestion to pin the location — free
+                          text works but won't guide the rider.
+                        </p>
+                      ) : (
+                        <p className="text-[11px] text-slate-400">
+                          No Google Maps key — set one in POS Settings →
+                          Delivery for live address search.
+                        </p>
+                      )}
+                      <div className="relative">
+                        <Bike className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                        <select
+                          value={riderId}
+                          onChange={(e) => setRiderId(e.target.value)}
+                          className={`${inputCls} appearance-none pl-9 pr-9 font-semibold`}
+                        >
+                          <option value="">
+                            Any rider — open ticket
+                          </option>
+                          {riders.map((r) => (
+                            <option key={r.id} value={r.id}>
+                              {r.name}
+                            </option>
+                          ))}
+                        </select>
+                        <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                      </div>
+                      <p className="text-[11px] text-slate-400">
+                        Open tickets go to every rider on this branch —
+                        the first to accept takes the run.
+                      </p>
+                    </div>
+                  )}
+                </div>
               )}
 
               {checkoutError && (

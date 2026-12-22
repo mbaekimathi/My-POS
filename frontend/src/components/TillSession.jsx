@@ -9,7 +9,7 @@ import { PAYMENT_METHOD_MODES } from "../lib/posSettings";
 import { Badge, Card } from "./ui";
 
 export const fmtNum = (v) =>
-  Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
+  Number(v).toLocaleString(undefined, { maximumFractionDigits: 6 });
 
 export const fmtDT = (v) =>
   new Date(v).toLocaleString("en-GB", {

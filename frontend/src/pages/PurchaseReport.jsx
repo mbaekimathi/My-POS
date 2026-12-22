@@ -3,7 +3,7 @@ import { Badge } from "../components/ui";
 import PdfReport from "./PdfReport";
 
 const fmtNum = (v) =>
-  Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
+  Number(v).toLocaleString(undefined, { maximumFractionDigits: 6 });
 
 const fmtMoney = (v) =>
   Number(v).toLocaleString(undefined, {
@@ -11,10 +11,8 @@ const fmtMoney = (v) =>
     maximumFractionDigits: 2,
   });
 
-const fmtDT = (v) =>
-  new Date(v).toLocaleString("en-GB", {
-    day: "numeric",
-    month: "short",
+const fmtT = (v) =>
+  new Date(v).toLocaleTimeString("en-GB", {
     hour: "2-digit",
     minute: "2-digit",
   });
@@ -24,9 +22,9 @@ const lineAmount = (m) =>
 
 const COLUMNS = [
   {
-    label: "Date",
+    label: "Time",
     tdCls: "whitespace-nowrap tabular-nums text-slate-500 dark:text-slate-400",
-    render: (m) => fmtDT(m.created_at),
+    render: (m) => fmtT(m.created_at),
     card: { meta: true },
   },
   {
@@ -108,12 +106,21 @@ export default function PurchaseReport() {
     <PdfReport
       title="Purchase Report"
       icon={ReceiptText}
-      blurb="All stock purchased from suppliers — quantities, buying prices and payment status."
+      blurb="All stock purchased from suppliers, categorised by day — quantities, buying prices and payment status."
       endpoint="/reports/purchases/pdf/"
       filename="purchase-report.pdf"
       listEndpoint="/stock-movements/?kind=STOCK_IN"
       columns={COLUMNS}
       totals={totals}
+      defaultDateMode="day"
+      groupByDay
+      groupSummary={(rows) => {
+        const amount = rows.reduce(
+          (s, m) => s + (lineAmount(m) ?? 0),
+          0
+        );
+        return `Total ${fmtMoney(amount)}`;
+      }}
       emptyLabel="No purchases recorded yet."
     />
   );

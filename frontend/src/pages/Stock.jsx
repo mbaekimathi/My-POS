@@ -1,8 +1,9 @@
 import {
   ArrowLeftRight,
+  ChartColumn,
   ClipboardCheck,
-  FileText,
   Loader2,
+  PackageCheck,
   PackageMinus,
   PackagePlus,
   Search,
@@ -11,22 +12,25 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { Link } from "react-router-dom";
 import DashboardLayout from "../components/DashboardLayout";
 import LiveSuggestInput from "../components/LiveSuggestInput";
 import PageHero from "../components/PageHero";
+import StockActionSelect from "../components/StockActionSelect";
 import StockModal from "../components/StockModal";
 import StockSettingsModal from "../components/StockSettingsModal";
+import StockTransferPanel from "../components/StockTransferPanel";
 import { useAuth } from "../context/AuthContext";
 import { useStockFeed } from "../context/StockFeedContext";
 import { useToast } from "../context/ToastContext";
 import { Badge, Card, ErrorState, Spinner } from "../components/ui";
+import StockBranchPicker from "../components/StockBranchPicker";
 import { api, roleBase } from "../lib/api";
+import { useStockBranch, withStockBranch } from "../lib/stockBranch";
 import { stockSettingsOf } from "../lib/stockSettings";
 import { LAST_STORE_SECTION_KEY } from "../lib/storeNav";
 
 const fmtNum = (v) =>
-  Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
+  Number(v).toLocaleString(undefined, { maximumFractionDigits: 6 });
 
 const fmtMoney = (v) =>
   Number(v).toLocaleString(undefined, {
@@ -108,11 +112,6 @@ const THEMES = {
   },
 };
 
-const SECTIONS = [
-  { key: "COUNTER", label: "Counter", slug: "counter" },
-  { key: "SHELF", label: "Shelf", slug: "shelf" },
-];
-
 const ROUTE_SLUGS = {
   STOCK_IN: "stock-in",
   STOCK_OUT: "stock-out",
@@ -126,15 +125,16 @@ const fieldCls = (theme, extra = "") =>
 const cellCls = (theme, extra = "") =>
   `w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-sm text-right tabular-nums text-slate-900 shadow-sm transition-all placeholder:text-slate-300 focus:outline-none focus:ring-2 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:placeholder:text-slate-600 ${theme.focus} ${extra}`;
 
-function stockStatus(item) {
-  if (!item.track_stock) return { label: "NOT TRACKED", tone: "slate" };
+// Stock status is conveyed by colouring the in-stock figure — no badge.
+function qtyTone(item) {
+  if (!item.track_stock) return "text-slate-400 dark:text-slate-500";
   const q = Number(item.stock_qty ?? 0);
-  if (q <= 0) return { label: "OUT OF STOCK", tone: "rose" };
+  if (q <= 0) return "text-rose-600 dark:text-rose-400";
   const level = item.low_stock_alert
     ? Number(item.low_stock_level ?? 5)
     : 5;
-  if (q <= level) return { label: "LOW STOCK", tone: "amber" };
-  return { label: "IN STOCK", tone: "emerald" };
+  if (q <= level) return "text-amber-600 dark:text-amber-400";
+  return "text-emerald-600 dark:text-emerald-400";
 }
 
 function FieldLabel({ children, required }) {
@@ -150,6 +150,7 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
   const { user } = useAuth();
   const toast = useToast();
   const base = roleBase(user);
+  const [stockBranch, setStockBranch] = useStockBranch(user);
   const [items, setItems] = useState([]);
   const [settings, setSettings] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -173,7 +174,7 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
   const [returned, setReturned] = useState("");
   const [returnedAmount, setReturnedAmount] = useState("");
 
-  const [tradeReason, setTradeReason] = useState("");
+  const [tradeReason, setTradeReason] = useState("PRODUCTION");
   const [party, setParty] = useState({ id: null, name: "", contact: "" });
 
   const theme = THEMES[tab];
@@ -184,7 +185,7 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
       if (!silent) setLoading(true);
       try {
         const [itemData, settingsData] = await Promise.all([
-          api("/items/"),
+          api(withStockBranch("/items/", stockBranch)),
           api("/stock-settings/"),
         ]);
         setItems(itemData);
@@ -197,7 +198,7 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
         setLoading(false);
       }
     },
-    [toast]
+    [toast, stockBranch]
   );
 
   useEffect(() => {
@@ -371,7 +372,10 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
 
     setSubmitting(true);
     try {
-      await api("/stock-movements/", { method: "POST", body });
+      await api(withStockBranch("/stock-movements/", stockBranch), {
+        method: "POST",
+        body,
+      });
       const word =
         tab === "STOCK_IN"
           ? "Stocked in"
@@ -391,7 +395,7 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
         setReturned("");
         setReturnedAmount("");
       } else {
-        setTradeReason("");
+        setTradeReason("PRODUCTION");
         setParty({ id: null, name: "", contact: "" });
       }
       await load();
@@ -406,34 +410,29 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
   const sectionSlug = section === "SHELF" ? "shelf" : "counter";
   const nav = [
     {
-      icon: PackagePlus,
-      label: `${sectionName} Stock In`,
-      to: `${base}/store-management/${sectionSlug}-stock-in`,
-    },
-    {
-      icon: PackageMinus,
-      label: `${sectionName} Stock Out`,
-      to: `${base}/store-management/${sectionSlug}-stock-out`,
-    },
-    {
-      icon: ArrowLeftRight,
-      label: `${sectionName} Trade`,
-      to: `${base}/store-management/${sectionSlug}-trade`,
-    },
-    {
-      icon: Truck,
-      label: `${sectionName} Transfer`,
-      to: `${base}/store-management/${sectionSlug}-transfer`,
-    },
-    {
       icon: ClipboardCheck,
       label: `${sectionName} Stock Take`,
       to: `${base}/store-management/${sectionSlug}-stock-take`,
     },
     {
-      icon: FileText,
-      label: "Stock Movement Report",
-      to: `${base}/store-management/stock-movement-report`,
+      icon: PackageCheck,
+      label: "Store Requests",
+      to: `${base}/store-management/requests`,
+    },
+    {
+      icon: PackageMinus,
+      label: "Store Returns",
+      to: `${base}/store-management/returns`,
+    },
+    {
+      icon: Truck,
+      label: `${sectionName} Suppliers`,
+      to: `${base}/store-management/${sectionSlug}-suppliers`,
+    },
+    {
+      icon: ChartColumn,
+      label: `${sectionName}-Stock Report`,
+      to: `${base}/store-management/${sectionSlug}-stock-report`,
     },
     {
       icon: Settings2,
@@ -455,41 +454,29 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
         />
 
         {tab === "TRANSFER" ? (
-          <Card
-            className={`flex flex-col items-center gap-3 px-6 py-20 text-center ${theme.cardBorder}`}
-          >
-            <span
-              className={`flex h-14 w-14 items-center justify-center rounded-2xl text-white shadow-md ${theme.iconBox}`}
-            >
-              <Truck className="h-7 w-7" />
-            </span>
-            <h3 className="font-display text-lg font-bold">
-              Stock transfers — coming soon
-            </h3>
-            <p className="max-w-sm text-sm text-slate-400">
-              Moving stock between branches is not available yet. Use Stock In,
-              Stock Out or Add Trade for now.
-            </p>
-          </Card>
+          <StockTransferPanel
+            section={section}
+            stockBranch={stockBranch}
+            setStockBranch={setStockBranch}
+            items={items}
+            itemsLoading={loading}
+            itemsError={loadError}
+            onItemsReload={load}
+            feed={feed}
+            theme={theme}
+          />
         ) : (
           <div className="grid items-start gap-5 lg:grid-cols-[1fr_20rem] xl:grid-cols-[1fr_22rem]">
             <Card className="overflow-hidden">
               <div className="flex flex-wrap items-center gap-3 border-b border-slate-200/80 px-4 py-3.5 sm:px-5 dark:border-white/5">
-                <div className="flex gap-1 rounded-xl border border-slate-200 p-1 dark:border-white/10">
-                  {SECTIONS.map((t) => (
-                    <Link
-                      key={t.key}
-                      to={`${base}/store-management/${t.slug}-${ROUTE_SLUGS[tab]}`}
-                      className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
-                        section === t.key
-                          ? theme.tabActive
-                          : "text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/10"
-                      }`}
-                    >
-                      {t.label}
-                    </Link>
-                  ))}
-                </div>
+                <StockActionSelect
+                  value={`${sectionSlug}-${ROUTE_SLUGS[tab]}`}
+                  section={section}
+                />
+                <StockBranchPicker
+                  branch={stockBranch}
+                  onChange={setStockBranch}
+                />
                 <div className="relative min-w-44 flex-1">
                   <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                   <input
@@ -519,7 +506,6 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
                 {/* Mobile: compact list — fits the screen, no sideways scroll */}
                 <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
                   {visible.map((item) => {
-                    const st = stockStatus(item);
                     const movable = canMove(item);
                     const over =
                       movable &&
@@ -543,16 +529,11 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
                                 <Badge tone="rose">SUSPENDED</Badge>
                               )}
                             </div>
-                            <p className="truncate text-xs text-slate-400">
-                              {item.category?.name ?? "UNCATEGORIZED"} ·{" "}
-                              {item.unit_of_measure}
+                            <p
+                              className={`mt-0.5 text-[11px] font-semibold tabular-nums ${qtyTone(item)}`}
+                            >
+                              {`${fmtNum(item.stock_qty)} in stock`}
                             </p>
-                            <div className="mt-1 flex items-center gap-1.5">
-                              <Badge tone={st.tone}>{st.label}</Badge>
-                              <span className="text-[11px] tabular-nums text-slate-400">
-                                {`${fmtNum(item.stock_qty)} in stock`}
-                              </span>
-                            </div>
                           </div>
                           {item.track_stock && item.track_serials ? (
                             <button
@@ -569,7 +550,7 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
                               <input
                                 type="number"
                                 min="0"
-                                step="0.01"
+                                step="any"
                                 inputMode="decimal"
                                 value={qty[item.id] ?? ""}
                                 onChange={(e) =>
@@ -637,9 +618,6 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
                         <th className="px-3 py-3 text-right font-semibold">
                           In stock
                         </th>
-                        <th className="px-3 py-3 text-center font-semibold">
-                          Status
-                        </th>
                         <th className="w-28 px-3 py-3 text-right font-semibold">
                           Qty
                         </th>
@@ -658,7 +636,6 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-white/5">
                       {visible.map((item) => {
-                        const st = stockStatus(item);
                         const movable = canMove(item);
                         const over =
                           movable &&
@@ -681,23 +658,18 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
                                   <Badge tone="rose">SUSPENDED</Badge>
                                 )}
                               </div>
-                              <p className="truncate text-xs text-slate-400">
-                                {item.category?.name ?? "UNCATEGORIZED"} ·{" "}
-                                {item.unit_of_measure}
-                              </p>
                             </td>
-                            <td className="px-3 py-2.5 text-right font-display font-bold tabular-nums">
+                            <td
+                              className={`px-3 py-2.5 text-right font-display font-bold tabular-nums ${qtyTone(item)}`}
+                            >
                               {fmtNum(item.stock_qty)}
-                            </td>
-                            <td className="px-3 py-2.5 text-center">
-                              <Badge tone={st.tone}>{st.label}</Badge>
                             </td>
                             <td className="px-3 py-2.5">
                               {movable ? (
                                 <input
                                   type="number"
                                   min="0"
-                                  step="0.01"
+                                  step="any"
                                   inputMode="decimal"
                                   value={qty[item.id] ?? ""}
                                   onChange={(e) =>
@@ -1164,6 +1136,7 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
       />
       <StockModal
         item={adjusting}
+        stockBranch={stockBranch}
         open={adjusting !== null}
         onClose={() => setAdjusting(null)}
         onSaved={async (saved) => {

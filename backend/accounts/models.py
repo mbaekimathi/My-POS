@@ -26,6 +26,7 @@ class User(AbstractUser):
         BRANCH_STORE_MANAGER = "BRANCH_STORE_MANAGER", "Branch Store Manager"
         BRANCH_EMPLOYEE = "BRANCH_EMPLOYEE", "Employee"
         BRANCH_PRODUCTION = "BRANCH_PRODUCTION", "Branch Production Team"
+        BRANCH_RIDER = "BRANCH_RIDER", "Rider"
 
     username = None
     login_code = models.CharField(

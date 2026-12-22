@@ -16,14 +16,17 @@ import DateFilter from "../components/DateFilter";
 import { useDateRange, withRange } from "../lib/dateRange";
 import PageHero from "../components/PageHero";
 import RequisitionModal from "../components/RequisitionModal";
+import StockBranchPicker from "../components/StockBranchPicker";
 import { Badge, Button, Card, ErrorState, Spinner } from "../components/ui";
+import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { api } from "../lib/api";
 import { downloadPdf, printPdf, sharePdf } from "../lib/pdf";
+import { useStockBranch, withStockBranch } from "../lib/stockBranch";
 import { LAST_STORE_SECTION_KEY } from "../lib/storeNav";
 
 const fmtNum = (v) =>
-  Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
+  Number(v).toLocaleString(undefined, { maximumFractionDigits: 6 });
 
 const fmtDT = (v) =>
   new Date(v).toLocaleString("en-GB", {
@@ -106,7 +109,9 @@ function SigBlock({ label, name, at, tone, tilt, className = "flex-1" }) {
 }
 
 export default function Requisitions({ production = false }) {
+  const { user } = useAuth();
   const toast = useToast();
+  const [stockBranch, setStockBranch] = useStockBranch(user);
   const [requisitions, setRequisitions] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
@@ -123,7 +128,10 @@ export default function Requisitions({ production = false }) {
   const section = production
     ? "SHELF"
     : sessionStorage.getItem(LAST_STORE_SECTION_KEY) ?? "COUNTER";
-  const lineGrid = lineGridCols(production);
+  // A requisition renders as its own kind: production-page rows are always
+  // production docs; on the store page each row follows its flag, so a
+  // submitted production requisition still shows as one (qty-only, no money).
+  const isProdReq = (req) => production || req.is_production;
 
   const nav = [
     {
@@ -141,7 +149,14 @@ export default function Requisitions({ production = false }) {
     setLoading(true);
     try {
       const qs = withRange(range).toString();
-      setRequisitions(await api(`/requisitions/${qs ? `?${qs}` : ""}`));
+      setRequisitions(
+        await api(
+          withStockBranch(
+            `/requisitions/${qs ? `?${qs}` : ""}`,
+            stockBranch
+          )
+        )
+      );
       setLoadError(null);
     } catch (err) {
       setLoadError(err.message);
@@ -149,7 +164,7 @@ export default function Requisitions({ production = false }) {
     } finally {
       setLoading(false);
     }
-  }, [range, toast]);
+  }, [range, toast, stockBranch]);
 
   useEffect(() => {
     load();
@@ -175,7 +190,10 @@ export default function Requisitions({ production = false }) {
   };
 
   const reqPath = (req) =>
-    `/requisitions/${req.id}/pdf/${production ? "?production=1" : ""}`;
+    withStockBranch(
+      `/requisitions/${req.id}/pdf/${isProdReq(req) ? "?production=1" : ""}`,
+      stockBranch
+    );
   const reqFile = (req) => `${reqNo(req.id)}.pdf`;
 
   const downloadReq = (req) =>
@@ -194,7 +212,7 @@ export default function Requisitions({ production = false }) {
   const shareReq = (req) => {
     const no = reqNo(req.id);
     const text = `${no} · ${req.department || "—"} · ${req.status}${
-      production ? "" : ` · Total ${fmtNum(reqTotal(req))}`
+      isProdReq(req) ? "" : ` · Total ${fmtNum(reqTotal(req))}`
     } · Generated ${fmtDT(req.created_at)}`;
     return runPdf(
       "share",
@@ -211,6 +229,8 @@ export default function Requisitions({ production = false }) {
 
   const renderDetail = (req) => {
     const total = reqTotal(req);
+    const isProd = isProdReq(req);
+    const lineGrid = lineGridCols(isProd);
     return (
       <div className="mx-auto max-w-3xl">
         <div className="mb-4 flex flex-wrap items-center gap-2">
@@ -277,7 +297,7 @@ export default function Requisitions({ production = false }) {
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 bg-gradient-to-r from-indigo-600 to-violet-600 px-4 py-4 text-white sm:px-6 sm:py-5">
             <div>
               <p className="font-display text-lg font-bold tracking-wide">
-                {production ? "PRODUCTION REQUISITION" : "STORE REQUISITION"}
+                {isProd ? "PRODUCTION REQUISITION" : "STORE REQUISITION"}
               </p>
               <p className="text-xs text-indigo-100">
                 MY-ACCOUNTANT · Store Management System
@@ -317,7 +337,7 @@ export default function Requisitions({ production = false }) {
                 <span className="text-center">UOM</span>
                 <span className="text-right">Current in stock</span>
                 <span className="text-right">Qty</span>
-                {!production && (
+                {!isProd && (
                   <>
                     <span className="text-right">Price</span>
                     <span className="text-right">Total</span>
@@ -342,7 +362,7 @@ export default function Requisitions({ production = false }) {
                           )}
                         </p>
                         <p className="shrink-0 text-sm font-semibold tabular-nums">
-                          {production
+                          {isProd
                             ? `×${fmtNum(line.qty)}`
                             : fmtNum(line.line_total ?? 0)}
                         </p>
@@ -361,7 +381,7 @@ export default function Requisitions({ production = false }) {
                             ? "—"
                             : fmtNum(line.in_stock)}
                         </span>
-                        {!production && (
+                        {!isProd && (
                           <>
                             {" · "}
                             {fmtNum(line.qty)} ×{" "}
@@ -396,7 +416,7 @@ export default function Requisitions({ production = false }) {
                       <span className="text-right tabular-nums">
                         {fmtNum(line.qty)}
                       </span>
-                      {!production && (
+                      {!isProd && (
                         <>
                           <span className="text-right tabular-nums">
                             {fmtNum(line.buying_price ?? 0)}
@@ -410,7 +430,7 @@ export default function Requisitions({ production = false }) {
                   </li>
                 ))}
               </ul>
-              {!production && (
+              {!isProd && (
                 <div className="flex items-center justify-between border-t border-slate-200/80 bg-indigo-50/60 px-3 py-2.5 dark:border-white/5 dark:bg-indigo-500/10">
                   <span className="text-xs font-bold uppercase tracking-wide text-slate-400">
                     Grand total
@@ -471,7 +491,13 @@ export default function Requisitions({ production = false }) {
         sub="Signed item requests — click a requisition to view, edit, share, download or print it."
       />
 
-      <DateFilter onChange={onRange} className="mb-4" />
+      <div className="mb-4 flex flex-wrap items-center gap-3">
+        <StockBranchPicker
+          branch={stockBranch}
+          onChange={setStockBranch}
+        />
+        <DateFilter onChange={onRange} />
+      </div>
 
       {requisitions.length === 0 ? (
         <Card className="flex flex-col items-center gap-2 px-6 py-16 text-center">
@@ -501,13 +527,16 @@ export default function Requisitions({ production = false }) {
                       <Badge tone={STATUS_TONES[req.status] ?? "slate"}>
                         {req.status}
                       </Badge>
+                      <Badge tone={req.is_production ? "violet" : "sky"}>
+                        {req.is_production ? "PRODUCTION" : "STORE"}
+                      </Badge>
                     </div>
                     <p className="mt-1 text-xs tabular-nums text-slate-500 dark:text-slate-400">
                       {fmtDT(req.created_at)} · To be used{" "}
                       {fmtD(req.supply_date)}
                     </p>
                   </div>
-                  {!production && (
+                  {!isProdReq(req) && (
                     <p className="shrink-0 text-sm font-semibold tabular-nums">
                       {fmtNum(reqTotal(req))}
                     </p>
@@ -539,12 +568,19 @@ export default function Requisitions({ production = false }) {
                     onClick={() => setSelected(req)}
                     className="cursor-pointer transition-colors hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
                   >
-                    <td className="px-5 py-3.5 font-display font-bold">
-                      {reqNo(req.id)}
+                    <td className="px-5 py-3.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-display font-bold">
+                          {reqNo(req.id)}
+                        </span>
+                        <Badge tone={req.is_production ? "violet" : "sky"}>
+                          {req.is_production ? "PRODUCTION" : "STORE"}
+                        </Badge>
+                      </div>
                     </td>
                     {!production && (
                       <td className="px-5 py-3.5 text-right font-semibold tabular-nums">
-                        {fmtNum(reqTotal(req))}
+                        {isProdReq(req) ? "—" : fmtNum(reqTotal(req))}
                       </td>
                     )}
                     <td className="px-5 py-3.5">
@@ -592,8 +628,9 @@ export default function Requisitions({ production = false }) {
       </div>
 
       <RequisitionModal
-        section={section}
-        production={production}
+        section={editing?.is_production ? "SHELF" : section}
+        production={production || Boolean(editing?.is_production)}
+        stockBranch={stockBranch}
         open={modalOpen}
         editing={editing}
         onClose={() => {
@@ -624,7 +661,14 @@ export default function Requisitions({ production = false }) {
         open={!!prompt}
         title={`Approve ${reqNo(prompt?.id)}`}
         hint="Enter your 6-digit code to sign the approval. The approver must be different from the requester."
-        endpoint={prompt ? `/requisitions/${prompt.id}/approve/` : "/"}
+        endpoint={
+          prompt
+            ? withStockBranch(
+                `/requisitions/${prompt.id}/approve/`,
+                stockBranch
+              )
+            : "/"
+        }
         onClose={() => setPrompt(null)}
         onDone={(updated) => {
           setPrompt(null);

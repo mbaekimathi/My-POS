@@ -39,6 +39,7 @@ import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { tillActionsNav } from "../lib/accountsNav";
 import { api, roleBase } from "../lib/api";
+import { withStockBranch } from "../lib/stockBranch";
 
 export default function AccountsTillSession() {
   const { user } = useAuth();
@@ -72,12 +73,17 @@ export default function AccountsTillSession() {
     setLoading(true);
     try {
       const qs = withRange(range).toString();
-      const [sessionData, stockRows] = await Promise.all([
-        api(`/till/sessions/${id}/${qs ? `?${qs}` : ""}`),
-        // Shelf stock ledger for the same window — roles without store
-        // access 403 here, so a failure just hides the section.
-        api(`/stock-report/${qs ? `?${qs}` : ""}`).catch(() => null),
-      ]);
+      const sessionData = await api(
+        `/till/sessions/${id}/${qs ? `?${qs}` : ""}`
+      );
+      // Shelf stock ledger for the same window — roles without store
+      // access 403 here, so a failure just hides the section.
+      const stockRows = await api(
+        withStockBranch(
+          `/stock-report/${qs ? `?${qs}` : ""}`,
+          sessionData?.session?.branch
+        )
+      ).catch(() => null);
       setData(sessionData);
       setStock(
         stockRows?.filter((i) => i.section === "SHELF") ?? null

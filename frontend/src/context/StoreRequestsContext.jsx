@@ -10,6 +10,7 @@ import {
 import { useLocation } from "react-router-dom";
 import StoreRequestPopup from "../components/StoreRequestPopup";
 import { api, canAccessSection } from "../lib/api";
+import { stockBranchToken, withStockBranch } from "../lib/stockBranch";
 import { useAuth } from "./AuthContext";
 import { useToast } from "./ToastContext";
 
@@ -50,10 +51,15 @@ export function StoreRequestsProvider({ children }) {
   const location = useLocation();
   const [pending, setPending] = useState([]);
   const [pendingReturns, setPendingReturns] = useState([]);
+  const [transfers, setTransfers] = useState({
+    incoming: 0,
+    outcomes: 0,
+  });
   const [ringing, setRinging] = useState(false);
   const [popupOpen, setPopupOpen] = useState(false);
   const knownIds = useRef(null);
   const knownReturnIds = useRef(null);
+  const knownTransferCount = useRef(null);
   const popupShownIds = useRef(new Set());
   const wasInStore = useRef(false);
   const ringTimer = useRef(null);
@@ -67,10 +73,28 @@ export function StoreRequestsProvider({ children }) {
     if (loadingNow.current) return;
     loadingNow.current = true;
     try {
-      const [list, retList] = await Promise.all([
-        api("/store-requests/?status=PENDING"),
-        api("/store-returns/?status=PENDING"),
+      const scope = stockBranchToken(user);
+      const [list, retList, trf] = await Promise.all([
+        api(
+          withStockBranch("/store-requests/?status=PENDING", scope)
+        ),
+        api(
+          withStockBranch("/store-returns/?status=PENDING", scope)
+        ),
+        api(withStockBranch("/transfers/summary/", scope)).catch(
+          () => null
+        ),
       ]);
+      const trfSummary = {
+        incoming: trf?.incoming ?? 0,
+        outcomes: trf?.outcomes ?? 0,
+      };
+      const knownTrf = knownTransferCount.current;
+      const trfBacklog = knownTrf === null && trfSummary.incoming > 0;
+      const trfGrew =
+        knownTrf !== null && trfSummary.incoming > knownTrf;
+      knownTransferCount.current = trfSummary.incoming;
+      setTransfers(trfSummary);
       const known = knownIds.current;
       const fresh = known ? list.filter((r) => !known.has(r.id)) : [];
       knownIds.current = new Set(list.map((r) => r.id));
@@ -90,7 +114,9 @@ export function StoreRequestsProvider({ children }) {
         fresh.length > 0 ||
         freshRet.length > 0 ||
         reqBacklog ||
-        retBacklog;
+        retBacklog ||
+        trfGrew ||
+        trfBacklog;
       if (alert) {
         setRinging(true);
         clearTimeout(ringTimer.current);
@@ -133,6 +159,14 @@ export function StoreRequestsProvider({ children }) {
           { title: "Store return", duration: 8000 }
         );
       }
+      if (trfGrew || trfBacklog) {
+        toast.info(
+          trfSummary.incoming === 1
+            ? "A stock transfer is on its way to this store — confirm it on the Transfer page."
+            : `${trfSummary.incoming} stock transfers are on their way to this store.`,
+          { title: "Stock transfer", duration: 8000 }
+        );
+      }
     } catch {
       // keep last known state if a poll fails
     } finally {
@@ -144,10 +178,12 @@ export function StoreRequestsProvider({ children }) {
     if (!canSeeStore) {
       setPending([]);
       setPendingReturns([]);
+      setTransfers({ incoming: 0, outcomes: 0 });
       setPopupOpen(false);
       setRinging(false);
       knownIds.current = null;
       knownReturnIds.current = null;
+      knownTransferCount.current = null;
       popupShownIds.current = new Set();
       return;
     }
@@ -172,9 +208,11 @@ export function StoreRequestsProvider({ children }) {
   // and whenever a new one lands while the user is already inside the
   // store section.
   const inStore = location.pathname.includes("/store-management");
-  const onRequests = /\/store-management\/(requests|returns)\/?$/.test(
-    location.pathname
-  );
+  const onRequests =
+    /\/store-management\/(requests|returns)\/?$/.test(location.pathname) ||
+    /\/store-management\/(counter|shelf)-transfer\/?$/.test(
+      location.pathname
+    );
   useEffect(() => {
     const entered = inStore && !wasInStore.current;
     wasInStore.current = inStore;
@@ -183,6 +221,7 @@ export function StoreRequestsProvider({ children }) {
     const waiting = [
       ...pending.map((r) => key("req", r)),
       ...pendingReturns.map((r) => key("ret", r)),
+      ...(transfers.incoming > 0 ? [`trf-${transfers.incoming}`] : []),
     ];
     if (waiting.length === 0) return;
     const unseen = waiting.some((k) => !popupShownIds.current.has(k));
@@ -190,7 +229,7 @@ export function StoreRequestsProvider({ children }) {
       popupShownIds.current = new Set(waiting);
       setPopupOpen(true);
     }
-  }, [inStore, onRequests, pending, pendingReturns]);
+  }, [inStore, onRequests, pending, pendingReturns, transfers]);
 
   const closePopup = useCallback(() => setPopupOpen(false), []);
 
@@ -198,13 +237,26 @@ export function StoreRequestsProvider({ children }) {
     () => ({
       pending,
       pendingReturns,
-      count: pending.length + pendingReturns.length,
+      transfers,
+      count:
+        pending.length +
+        pendingReturns.length +
+        transfers.incoming +
+        transfers.outcomes,
       ringing,
       refresh: load,
       popupOpen,
       closePopup,
     }),
-    [pending, pendingReturns, ringing, load, popupOpen, closePopup]
+    [
+      pending,
+      pendingReturns,
+      transfers,
+      ringing,
+      load,
+      popupOpen,
+      closePopup,
+    ]
   );
 
   return (
@@ -215,6 +267,7 @@ export function StoreRequestsProvider({ children }) {
           open={popupOpen}
           requests={pending}
           returns={pendingReturns}
+          transfers={transfers}
           onClose={closePopup}
         />
       )}

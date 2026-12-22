@@ -142,8 +142,12 @@ def company_profile():
 def _fmt_num(v):
     if v is None:
         return "—"
-    s = f"{float(v):,.2f}"
-    return s[:-3] if s.endswith(".00") else s
+    s = f"{float(v):,.6f}".rstrip("0")
+    if s.endswith("."):
+        return s[:-1]
+    if len(s.rpartition(".")[2]) == 1:
+        s += "0"
+    return s
 
 
 def _esc(v):
@@ -1210,12 +1214,42 @@ def _report_table(headers, rows, widths, aligns, footers, theme):
 
 
 def _generate_report(doc_title, heading, meta, headers, rows, widths, aligns,
-                     footers, theme):
+                     footers, theme, groups=None):
     story = [
         _meta_strip(meta, theme),
         Spacer(1, 6 * mm),
-        _report_table(headers, rows, widths, aligns, footers, theme),
     ]
+    if groups is not None:
+        # Day-categorised layout — one heading + table per day instead of
+        # a single flat table; `footers` still render at the very end as
+        # the grand-total band under a repeated header row.
+        for i, g in enumerate(groups):
+            if i:
+                story.append(Spacer(1, 5 * mm))
+            story.append(
+                _section_heading(
+                    g["title"],
+                    g.get("count"),
+                    g.get("total"),
+                    theme,
+                    desc=g.get("desc"),
+                )
+            )
+            story.append(Spacer(1, 1.5 * mm))
+            story.append(
+                _report_table(
+                    headers, g["rows"], widths, aligns, [], theme
+                )
+            )
+        if footers:
+            story.append(Spacer(1, 5 * mm))
+            story.append(
+                _report_table(headers, [], widths, aligns, footers, theme)
+            )
+    else:
+        story.append(
+            _report_table(headers, rows, widths, aligns, footers, theme)
+        )
     buf = io.BytesIO()
     _themed_doc(buf, doc_title, theme, heading).build(
         [NextPageTemplate("later"), *story]
@@ -1303,10 +1337,10 @@ def build_requisitions_report_pdf(requisitions, start=None, end=None):
 
 
 def build_purchase_report_pdf(movements, start=None, end=None):
-    rows = []
     total = 0.0
     total_qty = 0.0
     unpaid_value = 0.0
+    day_map = {}
     for m in movements:
         amount = (
             float(m.qty) * float(m.buying_price)
@@ -1318,9 +1352,11 @@ def build_purchase_report_pdf(movements, start=None, end=None):
             if m.paid is False:
                 unpaid_value += amount
         total_qty += float(m.qty)
-        rows.append(
+        day = timezone.localtime(m.created_at).date()
+        g = day_map.setdefault(day, {"rows": [], "total": 0.0})
+        g["rows"].append(
             [
-                _fmt_dtm(m.created_at),
+                timezone.localtime(m.created_at).strftime("%H:%M"),
                 Paragraph(_esc(m.item.name), BODY),
                 m.item.unit_of_measure,
                 _fmt_num(m.qty),
@@ -1331,6 +1367,17 @@ def build_purchase_report_pdf(movements, start=None, end=None):
                 m.created_by.full_name if m.created_by else "—",
             ]
         )
+        g["total"] += amount or 0.0
+    groups = [
+        {
+            "title": day.strftime("%a, %d %b %Y"),
+            "count": f"{len(g['rows'])} purchase"
+            + ("s" if len(g["rows"]) != 1 else ""),
+            "total": g["total"],
+            "rows": g["rows"],
+        }
+        for day, g in day_map.items()
+    ]
     return _generate_report(
         "Purchase Report",
         "STORE PURCHASE REPORT",
@@ -1343,7 +1390,7 @@ def build_purchase_report_pdf(movements, start=None, end=None):
             ("UNPAID", _fmt_num(unpaid_value)),
         ],
         [
-            "DATE",
+            "TIME",
             "ITEM",
             "UOM",
             "QTY",
@@ -1353,8 +1400,8 @@ def build_purchase_report_pdf(movements, start=None, end=None):
             "STATUS",
             "RECORDED BY",
         ],
-        rows,
-        [0.13, 0.18, 0.07, 0.07, 0.09, 0.10, 0.14, 0.10, 0.12],
+        None,
+        [0.09, 0.21, 0.07, 0.07, 0.09, 0.10, 0.14, 0.10, 0.13],
         [
             "LEFT",
             "LEFT",
@@ -1368,6 +1415,7 @@ def build_purchase_report_pdf(movements, start=None, end=None):
         ],
         [(["GRAND TOTAL", "", "", "", "", _fmt_num(total), "", "", ""], 4)],
         THEMES["purchases"],
+        groups=groups,
     )
 
 
@@ -1485,9 +1533,9 @@ def build_movement_report_pdf(movements, mv_type=None, start=None, end=None):
         "TRANSFER": ("TRANSFER", INDIGO),
         "PRODUCED": ("PRODUCED", INDIGO),
     }
-    rows = []
     total_in = 0.0
     total_out = 0.0
+    day_map = {}
     for m in movements:
         label, color = kind_meta.get(m.type, (m.type, SLATE))
         is_in = m.kind in ("STOCK_IN", "TRADE_IN")
@@ -1513,9 +1561,12 @@ def build_movement_report_pdf(movements, mv_type=None, start=None, end=None):
                 details += f" · {m.reason}"
         else:
             details = "—"
-        rows.append(
+        day = timezone.localtime(m.created_at).date()
+        g = day_map.setdefault(day, {"rows": [], "in": 0.0, "out": 0.0})
+        g["in" if is_in else "out"] += float(m.qty)
+        g["rows"].append(
             [
-                _fmt_dtm(m.created_at),
+                timezone.localtime(m.created_at).strftime("%H:%M"),
                 Paragraph(
                     f'<font color="{_h(color)}">'
                     f"<b>{_esc(label)}</b></font>",
@@ -1529,6 +1580,15 @@ def build_movement_report_pdf(movements, mv_type=None, start=None, end=None):
                 m.created_by.full_name if m.created_by else "—",
             ]
         )
+    groups = [
+        {
+            "title": day.strftime("%a, %d %b %Y"),
+            "count": f"{len(g['rows'])} entries",
+            "desc": f"IN {_fmt_num(g['in'])} · OUT {_fmt_num(g['out'])}",
+            "rows": g["rows"],
+        }
+        for day, g in day_map.items()
+    ]
     meta = [
         ("GENERATED", _fmt_dtm(timezone.localtime())),
         ("PERIOD", _period_label(start, end)),
@@ -1550,9 +1610,9 @@ def build_movement_report_pdf(movements, mv_type=None, start=None, end=None):
         "Stock Movement Report",
         "STOCK MOVEMENT REPORT",
         meta,
-        ["DATE", "TYPE", "ITEM", "UOM", "IN", "OUT", "DETAILS", "BY"],
-        rows,
-        [0.13, 0.13, 0.19, 0.08, 0.08, 0.08, 0.19, 0.12],
+        ["TIME", "TYPE", "ITEM", "UOM", "IN", "OUT", "DETAILS", "BY"],
+        None,
+        [0.09, 0.13, 0.22, 0.08, 0.08, 0.08, 0.20, 0.12],
         [
             "LEFT",
             "LEFT",
@@ -1579,6 +1639,7 @@ def build_movement_report_pdf(movements, mv_type=None, start=None, end=None):
             )
         ],
         THEMES["movements"],
+        groups=groups,
     )
 
 

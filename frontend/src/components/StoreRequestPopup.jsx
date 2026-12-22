@@ -1,14 +1,15 @@
-import { BellRing, X } from "lucide-react";
+import { BellRing, Truck, X } from "lucide-react";
 import { useEffect } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { reqNo, rtnNo } from "../context/StoreRequestsContext";
 import { roleBase } from "../lib/api";
+import { LAST_STORE_SECTION_KEY } from "../lib/storeNav";
 import { Badge, Button } from "./ui";
 
 const fmtNum = (v) =>
-  Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
+  Number(v).toLocaleString(undefined, { maximumFractionDigits: 6 });
 
 const fmtDT = (v) =>
   new Date(v).toLocaleString("en-GB", {
@@ -22,6 +23,7 @@ export default function StoreRequestPopup({
   open,
   requests,
   returns = [],
+  transfers = { incoming: 0 },
   onClose,
 }) {
   const { user } = useAuth();
@@ -38,7 +40,8 @@ export default function StoreRequestPopup({
 
   if (!open) return null;
 
-  const total = requests.length + returns.length;
+  const total =
+    requests.length + returns.length + (transfers.incoming ?? 0);
 
   const review = (path) => {
     onClose();
@@ -126,12 +129,39 @@ export default function StoreRequestPopup({
           {returns.map((r) =>
             entry(r, rtnNo, r.returned_by_name, "returned by")
           )}
+          {transfers.incoming > 0 && (
+            <li className="flex items-center gap-3 rounded-xl border border-indigo-200/80 bg-indigo-50/50 px-4 py-3 dark:border-indigo-500/20 dark:bg-indigo-500/[0.07]">
+              <Truck className="h-4 w-4 shrink-0 text-indigo-500" />
+              <p className="text-xs font-semibold text-indigo-700 dark:text-indigo-300">
+                {transfers.incoming} stock transfer
+                {transfers.incoming === 1 ? "" : "s"} on the way to this
+                store — confirm on the Transfer page.
+              </p>
+            </li>
+          )}
         </ul>
 
         <div className="flex items-center justify-end gap-2 border-t border-slate-200/80 bg-slate-50/60 px-5 py-3.5 dark:border-white/5 dark:bg-white/[0.02]">
           <Button variant="ghost" size="sm" onClick={onClose}>
             Later
           </Button>
+          {transfers.incoming > 0 && (
+            <Button
+              size="sm"
+              onClick={() =>
+                review(
+                  `${
+                    sessionStorage.getItem(LAST_STORE_SECTION_KEY) ===
+                    "SHELF"
+                      ? "shelf"
+                      : "counter"
+                  }-transfer`
+                )
+              }
+            >
+              Review transfers
+            </Button>
+          )}
           {returns.length > 0 && (
             <Button size="sm" onClick={() => review("returns")}>
               Review returns

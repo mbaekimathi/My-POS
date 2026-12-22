@@ -2,7 +2,6 @@ import {
   ArrowLeftRight,
   CreditCard,
   HandCoins,
-  Landmark,
   PiggyBank,
   Receipt,
   ReceiptText,
@@ -14,7 +13,7 @@ import {
 
 export function accountsNav(base) {
   return [
-    { icon: Landmark, label: "Accounts", to: `${base}/accounts`, end: true },
+    { icon: Vault, label: "Till/Reports", to: `${base}/accounts/till` },
     {
       icon: ReceiptText,
       label: "Receipts",
@@ -29,7 +28,6 @@ export function accountsNav(base) {
     },
     { icon: CreditCard, label: "Credits", to: `${base}/accounts/credits` },
     { icon: Wallet, label: "Expenses", to: `${base}/accounts/expenses` },
-    { icon: Vault, label: "Till/Reports", to: `${base}/accounts/till` },
     { icon: Receipt, label: "KRA", to: `${base}/kra` },
   ];
 }

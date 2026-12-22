@@ -12,12 +12,14 @@ import { Badge, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useStockFeed } from "../context/StockFeedContext";
 import { useToast } from "../context/ToastContext";
+import StockBranchPicker from "../components/StockBranchPicker";
 import { api, roleBase } from "../lib/api";
+import { useStockBranch, withStockBranch } from "../lib/stockBranch";
 import { iso, useDateRange, withRange } from "../lib/dateRange";
 import { productionNav } from "../lib/storeNav";
 
 const fmtNum = (v) =>
-  Number(v).toLocaleString(undefined, { maximumFractionDigits: 4 });
+  Number(v).toLocaleString(undefined, { maximumFractionDigits: 6 });
 
 const MOVE_META = {
   PRODUCED: { label: "PRODUCED", tone: "emerald" },
@@ -38,6 +40,7 @@ const moveDetail = (m) =>
 
 export default function ProductionDetail({ section = "SHELF" }) {
   const { user } = useAuth();
+  const [stockBranch, setStockBranch] = useStockBranch(user);
   const toast = useToast();
   const base = roleBase(user);
   const nav = useMemo(() => productionNav(base), [base]);
@@ -83,20 +86,31 @@ export default function ProductionDetail({ section = "SHELF" }) {
           : "";
         const [itemData, linkData, sales, report, produced, traded, returned, batchData] =
           await Promise.all([
-            api("/items/"),
-            api("/production-links/"),
+            api(withStockBranch("/items/", stockBranch)),
+            api(withStockBranch("/production-links/", stockBranch)),
             api(`/branches/sales-summary/${salesSuffix}`),
-            api(`/production-report/${suffix}`),
+            api(withStockBranch(`/production-report/${suffix}`, stockBranch)),
             api(
-              `/stock-movements/?kind=PRODUCED&item=${id}&limit=2000${and}`
+              withStockBranch(
+                `/stock-movements/?kind=PRODUCED&item=${id}&limit=2000${and}`,
+                stockBranch
+              )
             ),
             api(
-              `/stock-movements/?kind=TRADE_OUT&trade_reason=PRODUCTION&item=${id}&limit=2000${and}`
+              withStockBranch(
+                `/stock-movements/?kind=TRADE_OUT&trade_reason=PRODUCTION&item=${id}&limit=2000${and}`,
+                stockBranch
+              )
             ),
             api(
-              `/stock-movements/?kind=TRADE_IN&trade_reason=PRODUCTION&item=${id}&limit=2000${and}`
+              withStockBranch(
+                `/stock-movements/?kind=TRADE_IN&trade_reason=PRODUCTION&item=${id}&limit=2000${and}`,
+                stockBranch
+              )
             ),
-            api(`/production-batches/${suffix}`),
+            api(
+              withStockBranch(`/production-batches/${suffix}`, stockBranch)
+            ),
           ]);
         setItems(itemData);
         setLinks(linkData);
@@ -119,7 +133,7 @@ export default function ProductionDetail({ section = "SHELF" }) {
         setLoading(false);
       }
     },
-    [id, range, branch, toast]
+    [id, range, branch, toast, stockBranch]
   );
 
   useEffect(() => {
@@ -309,6 +323,10 @@ export default function ProductionDetail({ section = "SHELF" }) {
 
         <Card className="mb-6 overflow-hidden">
           <div className="flex flex-wrap items-center gap-3 px-4 py-3.5 sm:px-5">
+            <StockBranchPicker
+              branch={stockBranch}
+              onChange={setStockBranch}
+            />
             <TillSessionSelect
               sessions={sessions}
               value={sessionId}

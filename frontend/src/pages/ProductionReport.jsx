@@ -4,7 +4,6 @@ import {
   Boxes,
   ChartColumn,
   ChevronRight,
-  ClipboardList,
   FlaskConical,
   Link2,
   PackagePlus,
@@ -26,13 +25,15 @@ import { Badge, Card, ErrorState, Spinner, StatCard } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useStockFeed } from "../context/StockFeedContext";
 import { useToast } from "../context/ToastContext";
+import StockBranchPicker from "../components/StockBranchPicker";
 import { api, roleBase } from "../lib/api";
+import { useStockBranch, withStockBranch } from "../lib/stockBranch";
 import { productionNav } from "../lib/storeNav";
 
 const fmtNum = (v) => {
   const n = Number(v);
   return Number.isFinite(n)
-    ? n.toLocaleString(undefined, { maximumFractionDigits: 4 })
+    ? n.toLocaleString(undefined, { maximumFractionDigits: 6 })
     : "0";
 };
 
@@ -48,7 +49,6 @@ const fieldCls =
   "w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 shadow-sm transition-all placeholder:text-slate-400 hover:border-slate-300 focus:outline-none focus:ring-4 focus:border-amber-500 focus:ring-amber-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:placeholder:text-slate-500 dark:hover:border-white/20 dark:focus:border-amber-400";
 
 const MAIN_TABS = [
-  { key: "GENERAL", label: "General", icon: ClipboardList },
   { key: "SHELF", label: "Shelf items", icon: Boxes },
   { key: "COUNTER", label: "Counter items", icon: ShoppingBasket },
 ];
@@ -92,6 +92,7 @@ export default function ProductionReport() {
   const { user } = useAuth();
   const toast = useToast();
   const nav = useMemo(() => productionNav(roleBase(user)), [user]);
+  const [stockBranch, setStockBranch] = useStockBranch(user);
 
   const [rows, setRows] = useState([]);
   const [batches, setBatches] = useState([]);
@@ -99,7 +100,7 @@ export default function ProductionReport() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
 
-  const [mainTab, setMainTab] = useState("GENERAL");
+  const [mainTab, setMainTab] = useState("SHELF");
   const [selectedId, setSelectedId] = useState(null);
   const [search, setSearch] = useState("");
   const today = iso(new Date());
@@ -118,9 +119,9 @@ export default function ProductionReport() {
       const qs = withRange(range).toString();
       const suffix = qs ? `?${qs}` : "";
       const [reportData, batchData, linkData] = await Promise.all([
-        api(`/production-report/${suffix}`),
-        api(`/production-batches/${suffix}`),
-        api("/production-links/"),
+        api(withStockBranch(`/production-report/${suffix}`, stockBranch)),
+        api(withStockBranch(`/production-batches/${suffix}`, stockBranch)),
+        api(withStockBranch("/production-links/", stockBranch)),
       ]);
       setRows(reportData);
       setBatches(batchData);
@@ -132,7 +133,7 @@ export default function ProductionReport() {
     } finally {
       setLoading(false);
     }
-  }, [range, toast]);
+  }, [range, toast, stockBranch]);
 
   useEffect(() => {
     load();
@@ -197,7 +198,7 @@ export default function ProductionReport() {
           icon={ChartColumn}
           tone="amber"
           title="Production Report"
-          sub="Shelf → portions → counter: what was issued to production, what it produced and what sold — and the variance."
+          sub="What was sent to production, what was made and what sold — and the difference."
         />
 
         {loading ? (
@@ -244,18 +245,18 @@ export default function ProductionReport() {
                   onChange={(e) =>
                     setSearch(e.target.value.toUpperCase())
                   }
-                  placeholder={
-                    mainTab === "GENERAL"
-                      ? "SEARCH ALL ITEMS"
-                      : `SEARCH ${
-                          MAIN_TABS.find((t) => t.key === mainTab)?.label ??
-                          "ITEMS"
-                        }`
-                  }
+                  placeholder={`SEARCH ${
+                    MAIN_TABS.find((t) => t.key === mainTab)?.label ??
+                    "ITEMS"
+                  }`}
                   autoComplete="off"
                   className={`${fieldCls} py-2 pl-9 uppercase`}
                 />
               </div>
+              <StockBranchPicker
+                branch={stockBranch}
+                onChange={setStockBranch}
+              />
               <TillSessionSelect
                 sessions={sessions}
                 value={sessionId}
@@ -264,15 +265,7 @@ export default function ProductionReport() {
             </div>
             <SessionCoverageNote session={session} flat />
 
-            {mainTab === "GENERAL" ? (
-              <GeneralReport
-                rows={rows}
-                batches={batches}
-                links={links}
-                query={query}
-                onPick={selectItem}
-              />
-            ) : mainTab === "SHELF" ? (
+            {mainTab === "SHELF" ? (
               <ShelfList
                 rows={shelfRows}
                 batches={batches}
@@ -316,25 +309,25 @@ function ShelfList({ rows, batches, unlinked, onPick }) {
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <StatCard
           icon={Boxes}
-          label="Shelf Items"
+          label="Shelf items"
           value={rows.length}
           tone="amber"
         />
         <StatCard
           icon={Link2}
-          label="In Production"
+          label="In production"
           value={inProduction}
           tone="indigo"
         />
         <StatCard
           icon={FlaskConical}
-          label="Production Batches"
+          label="Batches"
           value={batches.length}
           tone="emerald"
         />
         <StatCard
           icon={Scale}
-          label="With variance"
+          label="With difference"
           value={withVariance}
           tone={withVariance ? "rose" : "emerald"}
         />
@@ -344,12 +337,12 @@ function ShelfList({ rows, batches, unlinked, onPick }) {
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 px-4 py-4 sm:px-5 dark:border-white/5">
           <div>
             <h3 className="font-display font-semibold">
-              Shelf items — issued vs sold
+              Shelf items — sent vs sold
             </h3>
             <p className="mt-0.5 text-xs text-slate-400">
-              Issued = shelf units traded to production · Sold ≈ = linked
-              counter portions sold ÷ yield (shelf units) · Variance =
-              issued − sold ≈ · tap a row for the breakdown.
+              Received = stock that came in · To production = units sent for
+              production · Sold (est) = shelf units the till sales used up ·
+              Difference = sent minus sold — tap a row for the breakdown.
             </p>
           </div>
           <Badge tone="amber">{rows.length}</Badge>
@@ -378,16 +371,10 @@ function ShelfList({ rows, batches, unlinked, onPick }) {
                           <p className="truncate text-sm font-semibold">
                             {r.name}
                           </p>
-                          {r.is_suspended && (
-                            <Badge tone="rose">SUSPENDED</Badge>
-                          )}
-                          {r.linked === 0 && (
-                            <Badge tone="slate">NO LINKS</Badge>
-                          )}
                         </div>
                         <p className="truncate text-xs text-slate-400">
                           {r.category ?? "UNCATEGORIZED"} ·{" "}
-                          {r.unit_of_measure}
+                          {r.unit_of_measure || "—"}
                           {batchCount[r.id]
                             ? ` · ${batchCount[r.id]} batch${
                                 batchCount[r.id] === 1 ? "" : "es"
@@ -400,19 +387,19 @@ function ShelfList({ rows, batches, unlinked, onPick }) {
                     <div className="mt-2.5 grid grid-cols-3 gap-1.5">
                       {[
                         [
-                          "Issued",
+                          "To production",
                           r.issued,
                           "text-amber-600 dark:text-amber-400",
                         ],
                         [
-                          "Sold ≈",
+                          "Sold (est)",
                           r.sold_equiv,
                           "text-emerald-600 dark:text-emerald-400",
                           Number(r.portions) > 0
                             ? `${fmtNum(r.portions)} portions`
                             : null,
                         ],
-                        ["Variance", shelfVariance(r), varianceCls(shelfVariance(r))],
+                        ["Difference", shelfVariance(r), varianceCls(shelfVariance(r))],
                       ].map(([label, v, cls, sub]) => (
                         <div
                           key={label}
@@ -449,16 +436,16 @@ function ShelfList({ rows, batches, unlinked, onPick }) {
                       Unit
                     </th>
                     <th className="whitespace-nowrap px-2.5 py-3 text-right font-semibold">
-                      Traded in
+                      Received
                     </th>
                     <th className="whitespace-nowrap px-2.5 py-3 text-right font-semibold">
-                      Issued
+                      To production
                     </th>
                     <th className="whitespace-nowrap px-2.5 py-3 text-right font-semibold">
-                      Sold ≈
+                      Sold (est)
                     </th>
                     <th className="whitespace-nowrap px-2.5 py-3 text-right font-semibold">
-                      Variance
+                      Difference
                     </th>
                     <th className="whitespace-nowrap px-2.5 py-3 text-right font-semibold">
                       Batches
@@ -476,18 +463,10 @@ function ShelfList({ rows, batches, unlinked, onPick }) {
                       }`}
                     >
                       <td className="sticky left-0 z-10 w-40 max-w-40 border-r border-slate-100 bg-white px-4 py-3 dark:border-white/5 dark:bg-slate-900">
-                        <div className="flex items-center gap-1.5">
-                          <p className="truncate font-semibold">{r.name}</p>
-                          {r.is_suspended && (
-                            <Badge tone="rose">SUSPENDED</Badge>
-                          )}
-                          {r.linked === 0 && (
-                            <Badge tone="slate">NO LINKS</Badge>
-                          )}
-                        </div>
+                        <p className="truncate font-semibold">{r.name}</p>
                       </td>
                       <td className="whitespace-nowrap px-2.5 py-3 text-xs text-slate-500 dark:text-slate-400">
-                        {r.unit_of_measure}
+                        {r.unit_of_measure || "—"}
                       </td>
                       <td className="whitespace-nowrap px-2.5 py-3 text-right tabular-nums">
                         {fmtNum(r.traded_in)}
@@ -561,7 +540,7 @@ function ShelfList({ rows, batches, unlinked, onPick }) {
           <div className="flex items-center gap-2 border-b border-slate-200/80 px-4 py-4 sm:px-5 dark:border-white/5">
             <PackagePlus className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
             <h3 className="font-display font-semibold">
-              Stock-ins with no source item
+              Deliveries with no linked item
             </h3>
             <Badge tone="emerald">{unlinked.length}</Badge>
           </div>
@@ -595,77 +574,41 @@ const roseOrSlate = (v) =>
     ? "font-semibold text-rose-600 dark:text-rose-400"
     : "text-slate-500 dark:text-slate-400";
 
-const SHELF_COLS = [
-  { label: "Unit", value: (r) => r.unit_of_measure, right: false },
-  { label: "Opening", value: (r) => r.opening, sum: true },
-  { label: "Traded in", value: (r) => r.traded_in, sum: true },
-  {
-    label: "Issued",
-    value: (r) => r.issued,
-    cls: () => "text-amber-600 dark:text-amber-400",
-    sum: true,
-  },
-  {
-    label: "Sold ≈",
-    value: (r) => Number(r.sold_equiv ?? 0),
-    cls: () => "text-emerald-600 dark:text-emerald-400",
-    sub: (r) =>
-      Number(r.portions) > 0
-        ? `${fmtNum(r.portions)} portions`
-        : null,
-    sum: true,
-  },
-  {
-    label: "Variance",
-    value: (r) => shelfVariance(r),
-    cls: (r) => varianceCls(shelfVariance(r)),
-    sub: (r) => r.unit_of_measure,
-    sum: true,
-  },
-  {
-    label: "Variation",
-    value: (r) => r.variation,
-    cls: (r) => roseOrSlate(r.variation),
-    sum: true,
-  },
-  { label: "Closing", value: (r) => r.closing, cls: () => "font-semibold", sum: true },
-];
-
 const COUNTER_COLS = [
-  { label: "Unit", value: (r) => r.unit_of_measure, right: false },
-  { label: "Opening", value: (r) => r.opening, sum: true },
-  { label: "Traded in", value: (r) => r.traded_in, sum: true },
+  { label: "Unit", value: (r) => r.unit_of_measure || "—", right: false },
+  { label: "Opening stock", value: (r) => r.opening, sum: true },
+  { label: "Received", value: (r) => r.traded_in, sum: true },
   {
-    label: "Produced",
+    label: "Made",
     value: (r) => r.produced,
     cls: () => "text-emerald-600 dark:text-emerald-400",
     sum: true,
   },
   {
-    label: "Usage",
+    label: "Used",
     value: (r) => r.usage,
     cls: () => "text-amber-600 dark:text-amber-400",
     sum: true,
   },
   { label: "Sold", value: (r) => r.sold, sum: true },
   {
-    label: "Shelf used",
+    label: "Shelf stock used",
     value: (r) => r.shelf_equiv,
     sub: (r) => r.shelf_name || null,
     cls: () => "text-indigo-600 dark:text-indigo-400",
     mobile: true,
   },
   {
-    label: "Variation",
+    label: "Stock difference",
     value: (r) => r.variation,
     cls: (r) => roseOrSlate(r.variation),
     sum: true,
   },
-  { label: "Closing", value: (r) => r.closing, cls: () => "font-semibold", sum: true },
+  { label: "Stock left", value: (r) => r.closing, cls: () => "font-semibold", sum: true },
 ];
 
 const COUNTER_CAPTION =
-  "Total = opening + traded in + produced · Shelf used = sold ÷ yield (the shelf units those sales consumed) · Live balance = total − usage − sales · Variation = live balance vs actual closing stock.";
+  "Received = stock that came in · Made = portions produced · Used = taken out for other reasons · Shelf stock used = shelf units the sales used up · Stock difference = expected stock vs the counted balance.";
 
 /* ------------------------ Level 1: counter items ------------------------ */
 
@@ -684,19 +627,19 @@ function CounterList({ rows, links }) {
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <StatCard
           icon={ShoppingBasket}
-          label="Counter Items"
+          label="Counter items"
           value={rows.length}
           tone="emerald"
         />
         <StatCard
           icon={Link2}
-          label="Linked to Shelf"
+          label="Linked to shelf"
           value={linked}
           tone="indigo"
         />
         <StatCard
           icon={FlaskConical}
-          label="Produced"
+          label="Made"
           value={fmtNum(produced)}
           tone="amber"
         />
@@ -715,7 +658,7 @@ function CounterList({ rows, links }) {
           <div className="flex items-center gap-2 border-b border-slate-200/80 px-4 py-4 sm:px-5 dark:border-white/5">
             <Unlink className="h-4 w-4 text-amber-600 dark:text-amber-400" />
             <h3 className="font-display font-semibold">
-              Counter items with no shelf source
+              Counter items with no linked shelf item
             </h3>
             <Badge tone="amber">{unlinked.length}</Badge>
           </div>
@@ -725,7 +668,8 @@ function CounterList({ rows, links }) {
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <p className="text-sm font-semibold">{r.name}</p>
                   <p className="text-xs text-slate-400">
-                    {r.category ?? "UNCATEGORIZED"} · {r.unit_of_measure}
+                    {r.category ?? "UNCATEGORIZED"} ·{" "}
+                    {r.unit_of_measure || "—"}
                   </p>
                 </div>
               </li>
@@ -737,73 +681,7 @@ function CounterList({ rows, links }) {
   );
 }
 
-function GeneralReport({ rows, batches, links, query, onPick }) {
-  const match = (r) =>
-    !query ||
-    r.name.includes(query) ||
-    (r.category ?? "").includes(query);
-  const byCounter = linkByCounter(links);
-  const shelf = rows
-    .filter((r) => r.section === "SHELF" && match(r))
-    .sort(
-      (a, b) => Number(b.issued) - Number(a.issued) || a.name.localeCompare(b.name)
-    );
-  const counter = rows
-    .filter((r) => r.section === "COUNTER" && match(r))
-    .sort(
-      (a, b) => Number(b.sold) - Number(a.sold) || a.name.localeCompare(b.name)
-    )
-    .map((r) => decorateCounter(r, byCounter));
-
-  const inProduction = shelf.filter((r) => r.linked > 0).length;
-
-  return (
-    <div className="space-y-6">
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <StatCard
-          icon={Boxes}
-          label="Shelf Items"
-          value={shelf.length}
-          tone="amber"
-        />
-        <StatCard
-          icon={ShoppingBasket}
-          label="Counter Items"
-          value={counter.length}
-          tone="emerald"
-        />
-        <StatCard
-          icon={Link2}
-          label="In Production"
-          value={inProduction}
-          tone="indigo"
-        />
-        <StatCard
-          icon={FlaskConical}
-          label="Batches"
-          value={batches.length}
-          tone="amber"
-        />
-      </div>
-
-      <ItemTable
-        title="Shelf items"
-        caption="Issued = shelf units traded to production · Sold ≈ = linked counter portions sold ÷ yield (shelf units) · Variance = issued − sold ≈ · Variation = live balance vs actual closing stock. Tap a row for its breakdown."
-        rows={shelf}
-        cols={SHELF_COLS}
-        onPick={onPick}
-      />
-      <ItemTable
-        title="Counter items"
-        caption={COUNTER_CAPTION}
-        rows={counter}
-        cols={COUNTER_COLS}
-      />
-    </div>
-  );
-}
-
-function ItemTable({ title, caption, rows, cols, onPick }) {
+function ItemTable({ title, caption, rows, cols }) {
   const numCols = cols.filter((c) => c.sum);
   const totals = Object.fromEntries(
     numCols.map((c) => [
@@ -832,30 +710,19 @@ function ItemTable({ title, caption, rows, cols, onPick }) {
           <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
             {rows.map((r) => (
               <li key={r.id} className={r.is_suspended ? "opacity-50" : ""}>
-                <button
-                  type="button"
-                  onClick={onPick ? () => onPick(r.id) : undefined}
-                  disabled={!onPick}
-                  className="block w-full px-4 py-3 text-left disabled:cursor-default"
-                >
+                <div className="block w-full px-4 py-3 text-left">
                   <div className="flex items-center gap-3">
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
                         <p className="truncate text-sm font-semibold">
                           {r.name}
                         </p>
-                        {r.is_suspended && <Badge tone="rose">SUSPENDED</Badge>}
-                        {!r.track_stock && (
-                          <Badge tone="slate">TRACKING OFF</Badge>
-                        )}
                       </div>
                       <p className="truncate text-xs text-slate-400">
-                        {r.category ?? "UNCATEGORIZED"} · {r.unit_of_measure}
+                        {r.category ?? "UNCATEGORIZED"} ·{" "}
+                        {r.unit_of_measure || "—"}
                       </p>
                     </div>
-                    {onPick && (
-                      <ChevronRight className="h-4 w-4 shrink-0 text-slate-300 dark:text-slate-600" />
-                    )}
                   </div>
                   <div className="mt-2.5 grid grid-cols-3 gap-1.5">
                     {cols
@@ -886,7 +753,7 @@ function ItemTable({ title, caption, rows, cols, onPick }) {
                         </div>
                       ))}
                   </div>
-                </button>
+                </div>
               </li>
             ))}
           </ul>
@@ -916,21 +783,12 @@ function ItemTable({ title, caption, rows, cols, onPick }) {
                 {rows.map((r) => (
                   <tr
                     key={r.id}
-                    onClick={onPick ? () => onPick(r.id) : undefined}
-                    className={`transition-colors ${
-                      onPick
-                        ? "cursor-pointer hover:bg-amber-50/60 dark:hover:bg-amber-500/[0.06]"
-                        : "hover:bg-slate-50/70 dark:hover:bg-white/[0.03]"
-                    } ${r.is_suspended ? "opacity-50" : ""}`}
+                    className={`transition-colors hover:bg-slate-50/70 dark:hover:bg-white/[0.03] ${
+                      r.is_suspended ? "opacity-50" : ""
+                    }`}
                   >
                     <td className="sticky left-0 z-10 w-40 max-w-40 border-r border-slate-100 bg-white px-4 py-3 dark:border-white/5 dark:bg-slate-900">
-                      <div className="flex items-center gap-1.5">
-                        <p className="truncate font-semibold">{r.name}</p>
-                        {r.is_suspended && <Badge tone="rose">SUSPENDED</Badge>}
-                        {!r.track_stock && (
-                          <Badge tone="slate">TRACKING OFF</Badge>
-                        )}
-                      </div>
+                      <p className="truncate font-semibold">{r.name}</p>
                     </td>
                     {cols.map((c) => (
                       <td
@@ -941,8 +799,10 @@ function ItemTable({ title, caption, rows, cols, onPick }) {
                             : `text-right ${c.cls ? c.cls(r) : ""}`
                         }`}
                       >
-                        {c.value(r) === null ||
-                        !Number.isFinite(Number(c.value(r))) ? (
+                        {c.right === false ? (
+                          c.value(r)
+                        ) : c.value(r) === null ||
+                          !Number.isFinite(Number(c.value(r))) ? (
                           <span className="text-slate-300 dark:text-slate-600">
                             —
                           </span>
@@ -1037,34 +897,34 @@ function ItemDetail({ item, links, rowById, onBack }) {
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <StatCard
           icon={Boxes}
-          label="Issued"
+          label="Sent to production"
           value={`${fmtNum(issued)} ${unit}`}
           sub={
             returned > 0
               ? `${fmtNum(returned)} ${unit} returned to store`
-              : "traded to production"
+              : "units sent for production"
           }
           tone="amber"
         />
         <StatCard
           icon={PackagePlus}
-          label="Produced ≈"
+          label="Made (est)"
           value={`${fmtNum(madeEquiv)} ${unit}`}
-          sub="portions made ÷ yield"
+          sub="estimated from portions made"
           tone="emerald"
         />
         <StatCard
           icon={ShoppingBasket}
-          label="Sold ≈"
+          label="Sold (est)"
           value={`${fmtNum(soldEquiv)} ${unit}`}
-          sub="portions sold ÷ yield"
+          sub="estimated from portions sold"
           tone="indigo"
         />
         <StatCard
           icon={Scale}
-          label="Variance"
+          label="Difference"
           value={`${fmtNum(variance)} ${unit}`}
-          sub="issued − sold ≈"
+          sub="sent − sold (est)"
           tone={
             variance > 0 ? "amber" : variance < 0 ? "rose" : "emerald"
           }
@@ -1074,12 +934,11 @@ function ItemDetail({ item, links, rowById, onBack }) {
       <Card className="overflow-hidden">
           <div className="border-b border-slate-200/80 px-4 py-4 sm:px-5 dark:border-white/5">
             <h3 className="font-display font-semibold">
-              Counter items — produced vs sold
+              Counter items — made vs sold
             </h3>
             <p className="mt-0.5 text-xs text-slate-400">
-              Made ≈ = produced portions ÷ yield · Sold ≈ = sold portions ÷
-              yield — the {unit} of {item.name} each counter item accounts
-              for.
+              Made est. and Sold est. = portions ÷ yield — the {unit} of{" "}
+              {item.name} each counter item accounts for.
             </p>
           </div>
           {itemLinks.length === 0 ? (
@@ -1095,22 +954,22 @@ function ItemDetail({ item, links, rowById, onBack }) {
                       Item
                     </th>
                     <th className="whitespace-nowrap px-2.5 py-3 text-right font-semibold">
-                      Opening
+                      Opening stock
                     </th>
                     <th className="whitespace-nowrap px-2.5 py-3 text-right font-semibold">
-                      Produced
+                      Made
                     </th>
                     <th className="whitespace-nowrap px-2.5 py-3 text-right font-semibold">
-                      Made ≈ ({unit})
+                      Made est. ({unit})
                     </th>
                     <th className="whitespace-nowrap px-2.5 py-3 text-right font-semibold">
                       Sold
                     </th>
                     <th className="whitespace-nowrap px-2.5 py-3 text-right font-semibold">
-                      Sold ≈ ({unit})
+                      Sold est. ({unit})
                     </th>
                     <th className="whitespace-nowrap px-4 py-3 text-right font-semibold">
-                      Closing
+                      Stock left
                     </th>
                   </tr>
                 </thead>
@@ -1227,7 +1086,7 @@ function ItemDetail({ item, links, rowById, onBack }) {
           )}
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/80 bg-slate-50/60 px-4 py-3 sm:px-5 dark:border-white/5 dark:bg-white/[0.02]">
             <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-              {item.name} issued but not yet produced
+              {item.name} sent but not yet made
             </p>
             <div className="flex items-center gap-2">
               <Badge tone={leftUnproduced > 0 ? "amber" : "emerald"}>
@@ -1238,7 +1097,7 @@ function ItemDetail({ item, links, rowById, onBack }) {
                   variance > 0 ? "amber" : variance < 0 ? "rose" : "emerald"
                 }
               >
-                {fmtNum(variance)} {unit} variance
+                {fmtNum(variance)} {unit} difference
               </Badge>
             </div>
           </div>

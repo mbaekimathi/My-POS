@@ -10,17 +10,18 @@ import DashboardLayout from "../components/DashboardLayout";
 import DateFilter from "../components/DateFilter";
 import { useDateRange, withRange } from "../lib/dateRange";
 import PageHero from "../components/PageHero";
-import StockSettingsModal from "../components/StockSettingsModal";
 import StoreRequestItemsModal from "../components/StoreRequestItemsModal";
 import { Badge, Button, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useStoreRequests } from "../context/StoreRequestsContext";
 import { useToast } from "../context/ToastContext";
+import StockBranchPicker from "../components/StockBranchPicker";
 import { api, roleBase } from "../lib/api";
+import { useStockBranch, withStockBranch } from "../lib/stockBranch";
 import { LAST_STORE_SECTION_KEY, storeNav } from "../lib/storeNav";
 
 const fmtNum = (v) =>
-  Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
+  Number(v).toLocaleString(undefined, { maximumFractionDigits: 6 });
 
 const fmtDT = (v) =>
   new Date(v).toLocaleString("en-GB", {
@@ -52,17 +53,10 @@ export default function StoreRequests() {
   const base = roleBase(user);
   const section =
     sessionStorage.getItem(LAST_STORE_SECTION_KEY) ?? "COUNTER";
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const nav = useMemo(
-    () =>
-      storeNav(base, section, {
-        open: settingsOpen,
-        onOpen: () => setSettingsOpen(true),
-      }),
-    [base, section, settingsOpen]
-  );
+  const nav = useMemo(() => storeNav(base, section), [base, section]);
 
   const { range, onRange } = useDateRange();
+  const [stockBranch, setStockBranch] = useStockBranch(user);
   const [requests, setRequests] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
@@ -74,7 +68,14 @@ export default function StoreRequests() {
     setLoading(true);
     try {
       const qs = withRange(range).toString();
-      setRequests(await api(`/store-requests/${qs ? `?${qs}` : ""}`));
+      setRequests(
+        await api(
+          withStockBranch(
+            `/store-requests/${qs ? `?${qs}` : ""}`,
+            stockBranch
+          )
+        )
+      );
       setLoadError(null);
     } catch (err) {
       setLoadError(err.message);
@@ -82,7 +83,7 @@ export default function StoreRequests() {
     } finally {
       setLoading(false);
     }
-  }, [range, toast]);
+  }, [range, toast, stockBranch]);
 
   useEffect(() => {
     load();
@@ -106,9 +107,10 @@ export default function StoreRequests() {
     setBusy((b) => ({ ...b, [r.id]: action }));
     setErrors((e) => ({ ...e, [r.id]: null }));
     try {
-      const updated = await api(`/store-requests/${r.id}/${action}/`, {
-        method: "POST",
-      });
+      const updated = await api(
+        withStockBranch(`/store-requests/${r.id}/${action}/`, stockBranch),
+        { method: "POST" }
+      );
       setRequests((prev) =>
         prev.map((x) => (x.id === updated.id ? updated : x))
       );
@@ -148,7 +150,13 @@ export default function StoreRequests() {
           }
         />
 
-        <DateFilter onChange={onRange} className="mb-6" />
+        <div className="mb-6 flex flex-wrap items-center gap-3">
+          <StockBranchPicker
+            branch={stockBranch}
+            onChange={setStockBranch}
+          />
+          <DateFilter onChange={onRange} />
+        </div>
 
         {loading ? (
           <Card>
@@ -400,12 +408,6 @@ export default function StoreRequests() {
       <StoreRequestItemsModal
         request={viewing}
         onClose={() => setViewing(null)}
-      />
-      <StockSettingsModal
-        section={section === "SHELF" ? "SHELF" : "COUNTER"}
-        open={settingsOpen}
-        readOnly={!!user?.role?.startsWith("BRANCH_")}
-        onClose={() => setSettingsOpen(false)}
       />
     </DashboardLayout>
   );

@@ -13,11 +13,13 @@ import {
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../lib/api";
+import { qtyInput } from "../lib/num";
+import { withStockBranch } from "../lib/stockBranch";
 import ItemFormModal, { UNIT_SUGGESTIONS } from "./ItemFormModal";
 import { Badge, Button, Card, Spinner } from "./ui";
 
 const fmtNum = (v) =>
-  Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
+  Number(v).toLocaleString(undefined, { maximumFractionDigits: 6 });
 
 const selectCls =
   "w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 shadow-sm transition-all hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-4 focus:ring-indigo-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:hover:border-white/20 dark:focus:border-indigo-400";
@@ -55,6 +57,7 @@ export default function RequisitionModal({
   production = false,
   open,
   editing = null,
+  stockBranch,
   onClose,
   onCreated,
   onItemRegistered,
@@ -97,7 +100,7 @@ export default function RequisitionModal({
           item: l.item,
           name: l.item_name,
           unit: l.unit_of_measure ?? "",
-          qty: String(l.qty),
+          qty: qtyInput(l.qty),
           stock: l.in_stock,
           buying_price: l.buying_price ?? "",
           custom: !l.item,
@@ -115,11 +118,12 @@ export default function RequisitionModal({
     setRegisterOpen(false);
     setSelectedKeys(new Set());
     setItemsLoading(true);
-    api(`/items/?section=${section}`)
+    api(withStockBranch(`/items/?section=${section}`, stockBranch))
       .then((list) => {
         const available = list.filter((i) => !i.is_suspended);
         setItems(available);
         if (editing || draft) {
+
           // Restored/edited lines: refresh stock figures from the live list.
           const byId = new Map(available.map((i) => [i.id, i]));
           setLines((prev) =>
@@ -137,7 +141,7 @@ export default function RequisitionModal({
       })
       .catch((err) => setFormError(err.message))
       .finally(() => setItemsLoading(false));
-  }, [open, section, editing, draftKey]);
+  }, [open, section, editing, draftKey, stockBranch]);
 
   // Draft persistence — a new requisition's inputs survive the popup being
   // closed; they only clear on save/submit or the Clear requisition button.
@@ -217,7 +221,7 @@ export default function RequisitionModal({
         name: i.name,
         unit: i.unit_of_measure,
         qty: String(
-          Math.max(Number((info.level - info.qty).toFixed(2)), 1)
+          Math.max(Number((info.level - info.qty).toFixed(6)), 1)
         ),
         stock: i.stock_qty,
         buying_price: i.last_buying_price ?? "",
@@ -358,7 +362,10 @@ export default function RequisitionModal({
     setBusy(targetStatus === "DRAFT" ? "draft" : "submit");
     try {
       const saved = await api(
-        editing ? `/requisitions/${editing.id}/` : "/requisitions/",
+        withStockBranch(
+          editing ? `/requisitions/${editing.id}/` : "/requisitions/",
+          stockBranch
+        ),
         {
           method: editing ? "PATCH" : "POST",
           body: {
@@ -711,8 +718,8 @@ export default function RequisitionModal({
                             />
                             <input
                               type="number"
-                              min="0.01"
-                              step="0.01"
+                              min="0.000001"
+                              step="any"
                               value={line.qty}
                               onChange={(e) =>
                                 setLine(idx, { qty: e.target.value })
@@ -823,8 +830,8 @@ export default function RequisitionModal({
                           <div className="min-w-0">
                             <input
                               type="number"
-                              min="0.01"
-                              step="0.01"
+                              min="0.000001"
+                              step="any"
                               value={line.qty}
                               onChange={(e) =>
                                 setLine(idx, { qty: e.target.value })
@@ -996,6 +1003,7 @@ export default function RequisitionModal({
       {/* Nested register-item popup — keeps requisition lines intact */}
       <ItemFormModal
         section={section}
+        stockBranch={stockBranch}
         open={registerOpen}
         editing={null}
         initialValues={{ name: registerName }}

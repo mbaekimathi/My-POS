@@ -1,11 +1,9 @@
 import {
   Boxes,
   Package,
-  PackageCheck,
   Search,
   ShoppingBasket,
   Tag,
-  Truck,
   Warehouse,
 } from "lucide-react";
 import { Fragment, useCallback, useEffect, useState } from "react";
@@ -15,11 +13,13 @@ import { Badge, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useStockFeed } from "../context/StockFeedContext";
 import { useToast } from "../context/ToastContext";
+import StockBranchPicker from "../components/StockBranchPicker";
 import { api, roleBase } from "../lib/api";
+import { useStockBranch, withStockBranch } from "../lib/stockBranch";
 import { LAST_STORE_SECTION_KEY } from "../lib/storeNav";
 
 const fmtNum = (v) =>
-  Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
+  Number(v).toLocaleString(undefined, { maximumFractionDigits: 6 });
 
 const TABS = [
   { key: "COUNTER", label: "Counter", icon: ShoppingBasket },
@@ -36,6 +36,7 @@ export default function StoreManagement() {
   const { user } = useAuth();
   const toast = useToast();
   const base = roleBase(user);
+  const [stockBranch, setStockBranch] = useStockBranch(user);
 
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -58,23 +59,13 @@ export default function StoreManagement() {
       label: "Shelf Item Management",
       to: `${base}/store-management/shelf-items`,
     },
-    {
-      icon: Truck,
-      label: "General Suppliers",
-      to: `${base}/store-management/suppliers`,
-    },
-    {
-      icon: PackageCheck,
-      label: "Store Requests",
-      to: `${base}/store-management/requests`,
-    },
   ];
 
   const load = useCallback(
     async ({ silent = false } = {}) => {
       if (!silent) setLoading(true);
       try {
-        setItems(await api("/items/"));
+        setItems(await api(withStockBranch("/items/", stockBranch)));
         setLoadError(null);
       } catch (err) {
         setLoadError(err.message);
@@ -83,7 +74,7 @@ export default function StoreManagement() {
         setLoading(false);
       }
     },
-    [toast]
+    [toast, stockBranch]
   );
 
   useEffect(() => {
@@ -150,6 +141,10 @@ export default function StoreManagement() {
                 );
               })}
             </div>
+            <StockBranchPicker
+              branch={stockBranch}
+              onChange={setStockBranch}
+            />
             <div className="relative min-w-44 flex-1">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <input

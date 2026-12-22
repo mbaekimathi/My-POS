@@ -14,7 +14,6 @@ import Login from "./pages/Login";
 // instead of shipping a single ~1 MB bundle on first paint. Login,
 // the dashboard redirect and the role dashboard stay eager: they are
 // every session's entry path.
-const Accounts = lazy(() => import("./pages/Accounts"));
 const AccountsClientDetail = lazy(() => import("./pages/AccountsClientDetail"));
 const AccountsClients = lazy(() => import("./pages/AccountsClients"));
 const AccountsCredits = lazy(() => import("./pages/AccountsCredits"));
@@ -38,6 +37,7 @@ const AnalyticsSales = lazy(() => import("./pages/AnalyticsSales"));
 const AnalyticsTime = lazy(() => import("./pages/AnalyticsTime"));
 const BranchDashboard = lazy(() => import("./pages/BranchDashboard"));
 const BranchReceipts = lazy(() => import("./pages/BranchReceipts"));
+const Deliveries = lazy(() => import("./pages/Deliveries"));
 const EmployeePermissions = lazy(() => import("./pages/EmployeePermissions"));
 const HrManagement = lazy(() => import("./pages/HrManagement"));
 const HrPermissions = lazy(() => import("./pages/HrPermissions"));
@@ -70,13 +70,17 @@ const ProductionReport = lazy(() => import("./pages/ProductionReport"));
 const ProductionRequests = lazy(() => import("./pages/ProductionRequests"));
 const ProductionReturns = lazy(() => import("./pages/ProductionReturns"));
 const ProductionAnalytics = lazy(() => import("./pages/ProductionAnalytics"));
+const ProductionStore = lazy(() => import("./pages/ProductionStore"));
 const ProductionSettings = lazy(() => import("./pages/ProductionSettings"));
 const Profile = lazy(() => import("./pages/Profile"));
 const Requisitions = lazy(() => import("./pages/Requisitions"));
 const RequisitionsReport = lazy(() => import("./pages/RequisitionsReport"));
+const RiderPortal = lazy(() => import("./pages/RiderPortal"));
+const RiderDelivered = lazy(() => import("./pages/RiderDelivered"));
 const Signup = lazy(() => import("./pages/Signup"));
 const Stock = lazy(() => import("./pages/Stock"));
 const StockMovementReport = lazy(() => import("./pages/StockMovementReport"));
+const StockOverview = lazy(() => import("./pages/StockOverview"));
 const StockReport = lazy(() => import("./pages/StockReport"));
 const StockSettings = lazy(() => import("./pages/StockSettings"));
 const StockTake = lazy(() => import("./pages/StockTake"));
@@ -88,6 +92,8 @@ const VerifyReceipt = lazy(() => import("./pages/VerifyReceipt"));
 
 function DashboardByRole() {
   const { user } = useAuth();
+  // Riders have no section access — their dashboard is their portal.
+  if (user.role === "BRANCH_RIDER") return <RiderPortal />;
   return <RoleDashboard role={user.role} />;
 }
 
@@ -98,7 +104,7 @@ function StockRedirect() {
     <Navigate
       to={`${roleBase(user)}/store-management/${
         last === "SHELF" ? "shelf" : "counter"
-      }-stock-in`}
+      }-stock`}
       replace
     />
   );
@@ -138,12 +144,14 @@ export default function App() {
       <Route path="/:role" element={<RoleSection />}>
         <Route index element={<Navigate to="dashboard" replace />} />
         <Route path="dashboard" element={<DashboardByRole />} />
+        <Route path="delivered" element={<RiderDelivered />} />
         <Route path="my-branches" element={<MyBranches />} />
         <Route path="my-branches/:branchId" element={<BranchDashboard />} />
         <Route
           path="my-branches/:branchId/receipts"
           element={<BranchReceipts />}
         />
+        <Route path="deliveries" element={<Deliveries />} />
         <Route path="hr-management" element={<HrManagement />} />
         <Route
           path="hr-management/permissions"
@@ -212,6 +220,14 @@ export default function App() {
         <Route
           path="store-management/stock"
           element={<StockRedirect />}
+        />
+        <Route
+          path="store-management/counter-stock"
+          element={<StockOverview section="COUNTER" />}
+        />
+        <Route
+          path="store-management/shelf-stock"
+          element={<StockOverview section="SHELF" />}
         />
         <Route
           path="store-management/counter-stock-settings"
@@ -355,6 +371,10 @@ export default function App() {
           element={<Navigate to="../analytics" replace />}
         />
         <Route
+          path="production-management/store"
+          element={<ProductionStore />}
+        />
+        <Route
           path="production-management/settings"
           element={<ProductionSettings />}
         />
@@ -366,7 +386,10 @@ export default function App() {
           path="production-management/counter/:itemId"
           element={<ProductionDetail section="COUNTER" />}
         />
-        <Route path="accounts" element={<Accounts />} />
+        <Route
+          path="accounts"
+          element={<Navigate to="till" replace />}
+        />
         <Route path="accounts/clients" element={<AccountsClients />} />
         <Route
           path="accounts/clients/:id"

@@ -7,8 +7,9 @@ import time
 import urllib.error
 import urllib.request
 from bisect import bisect_left
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
+from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.db import OperationalError, transaction
 from django.db.models import (
@@ -43,7 +44,7 @@ from inventory.combo import (
     comp_parts,
     effective_components,
 )
-from inventory.signals import POS_ITEMS_CACHE_KEY
+from inventory.signals import pos_items_cache_key
 from inventory.models import (
     ItemSerial,
     Section,
@@ -77,6 +78,7 @@ from .models import (
     Branch,
     Client,
     CustomerPrepayment,
+    Delivery,
     Expense,
     FixedExpense,
     PosDefaultSettings,
@@ -99,10 +101,12 @@ from .serializers import (
     ClientSerializer,
     CustomerPrepaymentCreateSerializer,
     CustomerPrepaymentSerializer,
+    DeliverySerializer,
     ExpenseCreateSerializer,
     ExpenseSerializer,
     FixedExpenseSerializer,
     FixedExpenseWriteSerializer,
+    OfflineReceiptNoSerializer,
     ReceiptKindUpdateSerializer,
     SaleCreateSerializer,
     SalePaymentCreateSerializer,
@@ -115,6 +119,7 @@ from .serializers import (
     TillSessionOpenSerializer,
     TillSessionSerializer,
     TillSessionUpdateSerializer,
+    _resolve_rider,
 )
 
 
@@ -160,7 +165,13 @@ class IsBranchToken(BasePermission):
             return False
         if token.get("type") != "branch":
             return False
-        return str(token.get("branch_id")) == str(view.kwargs.get("pk"))
+        if str(token.get("branch_id")) != str(view.kwargs.get("pk")):
+            return False
+        # A suspended branch's tokens stop working immediately — the
+        # 24h token lifetime can't outlive the suspension.
+        return Branch.objects.filter(
+            pk=view.kwargs["pk"], suspended_at__isnull=True
+        ).exists()
 
 
 def visible_branches(user):
@@ -212,6 +223,16 @@ class BranchDetailView(generics.RetrieveUpdateDestroyAPIView):
     def get_queryset(self):
         return visible_branches(self.request.user)
 
+    def perform_update(self, serializer):
+        if (
+            self.request.user.is_branch_role
+            and "suspended" in self.request.data
+        ):
+            raise PermissionDenied(
+                "Only company staff can suspend a branch."
+            )
+        serializer.save()
+
 
 class BranchLoginView(APIView):
     """Verify a branch's password and return a branch-scoped access token."""
@@ -227,6 +248,11 @@ class BranchLoginView(APIView):
             raise Http404
         serializer = BranchLoginSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        if branch.is_suspended:
+            return Response(
+                {"password": "This branch is suspended."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         if not branch.check_password(serializer.validated_data["password"]):
             return Response(
                 {"password": "Incorrect branch password."},
@@ -247,7 +273,9 @@ class BranchSignInView(APIView):
     throttle_scope = "branch_signin"
 
     def get(self, request):
-        branches = Branch.objects.only("id", "name", "location")
+        branches = Branch.objects.filter(
+            suspended_at__isnull=True
+        ).only("id", "name", "location")
         return Response(
             BranchOptionSerializer(branches, many=True).data
         )
@@ -670,14 +698,16 @@ class BranchItemsView(APIView):
             cache.set(f"pos-branch-ok:{pk}", exists, 60)
         if not exists:
             raise Http404
-        # Serialized payload is global (identical for every branch —
-        # only sold_qty differs below), so one cache entry serves all
-        # tills. Invalidated by inventory/signals on any item/serial/
-        # component save or delete; 30 s TTL is the backstop.
-        data = cache.get(POS_ITEMS_CACHE_KEY)
+        # Serialized payload is per-branch (every branch has its own
+        # catalog — only sold_qty differs below), cached per branch.
+        # Invalidated by inventory/signals on any item/serial/component
+        # save or delete; 30 s TTL is the backstop.
+        items_key = pos_items_cache_key(pk)
+        data = cache.get(items_key)
         if data is None:
             items = (
                 StoreItem.objects.filter(
+                    branch_id=pk,
                     section=Section.COUNTER,
                     for_sale=True,
                     is_suspended=False,
@@ -688,7 +718,7 @@ class BranchItemsView(APIView):
             data = StoreItemSerializer(
                 items, many=True, context={"request": request}
             ).data
-            cache.set(POS_ITEMS_CACHE_KEY, data, 30)
+            cache.set(items_key, data, 30)
         cache_key = f"pos-sold:{pk}"
         sold = cache.get(cache_key)
         if sold is None:
@@ -845,6 +875,9 @@ class BranchSettingsView(BranchScopedView):
         branch = self.get_branch()
         data = request.data.copy()
         data.pop("password", None)
+        # Suspension is a company-side control — a branch can't lift or
+        # set its own.
+        data.pop("suspended", None)
         serializer = BranchSerializer(branch, data=data, partial=True)
         serializer.is_valid(raise_exception=True)
         serializer.save()
@@ -1066,11 +1099,15 @@ class BranchSalesView(BranchScopedView):
             qs = qs.filter(kind=kind)
         q = request.query_params.get("q", "").strip()
         if q:
-            cond = Q(client__name__icontains=q) | Q(
-                client__phone__icontains=q
+            cond = (
+                Q(client__name__icontains=q)
+                | Q(client__phone__icontains=q)
+                # The OFF-… number printed while offline stays the
+                # sale's receipt number — it must be findable here.
+                | Q(offline_receipt_no__icontains=q)
             )
             digits = "".join(ch for ch in q if ch.isdigit())
-            if digits:
+            if digits and not q.upper().startswith("OFF"):
                 cond |= Q(pk=int(digits))
             qs = qs.filter(cond)
         date = request.query_params.get("date", "").strip()
@@ -1104,6 +1141,49 @@ class BranchSalesView(BranchScopedView):
         return Response(
             SaleSerializer(sale).data, status=status.HTTP_201_CREATED
         )
+
+
+class BranchOfflineNumbersView(BranchScopedView):
+    """Backfill the receipt number a till printed while offline.
+
+    Sales synced before ``offline_receipt_no`` existed recorded a
+    generated number while the customer kept an OFF-… slip. Each till
+    reports its stored client_ref → printed-number pairs; only sales
+    still lacking a number are stamped — a replay never renames one.
+    """
+
+    def post(self, request, pk):
+        branch = self.get_branch()
+        mappings = request.data.get("mappings")
+        if not isinstance(mappings, list) or len(mappings) > 500:
+            return Response(
+                {
+                    "detail": (
+                        "Expected mappings: "
+                        "[{client_ref, receipt_no}] (max 500)."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        updated = []
+        for m in mappings:
+            entry = OfflineReceiptNoSerializer(data=m)
+            if not entry.is_valid():
+                continue
+            no = entry.validated_data["receipt_no"].strip()
+            # Only the numbers tills print are accepted — a token can
+            # never rename a receipt to a live-looking number.
+            if not no.upper().startswith("OFF"):
+                continue
+            n = Sale.objects.filter(
+                Q(offline_receipt_no__isnull=True)
+                | Q(offline_receipt_no=""),
+                branch=branch,
+                client_ref=entry.validated_data["client_ref"],
+            ).update(offline_receipt_no=no)
+            if n:
+                updated.append(str(entry.validated_data["client_ref"]))
+        return Response({"updated": updated})
 
 
 class BranchSaleDetailView(BranchScopedView):
@@ -1164,6 +1244,382 @@ class BranchSaleReprintView(BranchScopedView):
         ).exists():
             raise Http404
         return Response({"name": user.full_name})
+
+
+class BranchRidersView(BranchScopedView):
+    """Approved riders allocated to this branch — the POS delivery
+    picker's options."""
+
+    def get(self, request, pk):
+        branch = self.get_branch()
+        User = get_user_model()
+        riders = (
+            User.objects.filter(
+                role=User.Role.BRANCH_RIDER,
+                status=User.Status.APPROVED,
+                branches=branch,
+            )
+            .order_by("first_name", "last_name")
+        )
+        return Response(
+            [
+                {"id": u.id, "name": u.full_name, "phone": u.phone}
+                for u in riders
+            ]
+        )
+
+
+def _delivery_queryset():
+    return Delivery.objects.select_related(
+        "sale", "sale__client", "branch", "rider", "created_by"
+    ).prefetch_related("sale__payments")
+
+
+def _check_delivery_scope(user, delivery):
+    """Branch-role staff may only touch deliveries on their branches."""
+    ids = branch_scope_ids(user)
+    if ids is not None and delivery.branch_id not in ids:
+        raise PermissionDenied(
+            "You can only manage deliveries for your own branches."
+        )
+
+
+class DeliveryListView(APIView):
+    """Deliveries — staff get the branch-scoped dispatch list
+    (?status=&branch=&from=&to=), riders get their own tickets plus the
+    open tickets on branches they ride for. `maps_key` carries the
+    Google Maps API key saved in POS defaults so rider clients can price
+    the journey ETA without another endpoint."""
+
+    permission_classes = [IsAuthenticated]
+
+    PAGE_SIZE = 200
+
+    def get(self, request):
+        user = request.user
+        qs = _delivery_queryset()
+        if user.role == "BRANCH_RIDER":
+            qs = qs.filter(
+                Q(rider=user)
+                | Q(
+                    status=Delivery.Status.OPEN,
+                    branch__in=user.branches.all(),
+                )
+            )
+        elif section_allowed(user, "deliveries"):
+            ids = branch_scope_ids(user)
+            if ids is not None:
+                qs = qs.filter(branch_id__in=ids)
+        else:
+            raise PermissionDenied(
+                "Your role does not have access to this section."
+            )
+        status_param = request.query_params.get("status", "").strip()
+        if status_param in Delivery.Status.values:
+            qs = qs.filter(status=status_param)
+        branch = request.query_params.get("branch", "").strip()
+        if branch.isdigit():
+            qs = qs.filter(branch_id=int(branch))
+        qs = filter_date_range(qs, *date_range(request))
+        maps_key = (pos_defaults().get("maps") or {}).get("api_key") or ""
+        return Response(
+            {
+                "deliveries": DeliverySerializer(
+                    qs[: self.PAGE_SIZE], many=True
+                ).data,
+                "maps_key": maps_key,
+            }
+        )
+
+
+class DeliveryRidersView(APIView):
+    """Approved riders allocated to a branch — the staff assign
+    dropdown's options (`?branch=<id>` required)."""
+
+    permission_classes = [SectionAccess("deliveries")]
+
+    def get(self, request):
+        raw = request.query_params.get("branch", "").strip()
+        if not raw.isdigit():
+            return Response(
+                {"detail": "Pass ?branch=<id>."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        branch_id = int(raw)
+        ids = branch_scope_ids(request.user)
+        if ids is not None and branch_id not in ids:
+            raise PermissionDenied(
+                "You can only manage deliveries for your own branches."
+            )
+        User = get_user_model()
+        riders = (
+            User.objects.filter(
+                role=User.Role.BRANCH_RIDER,
+                status=User.Status.APPROVED,
+                branches=branch_id,
+            )
+            .order_by("first_name", "last_name")
+        )
+        return Response(
+            [
+                {"id": u.id, "name": u.full_name, "phone": u.phone}
+                for u in riders
+            ]
+        )
+
+
+class DeliveryAcceptView(APIView):
+    """A rider accepts a ticket — one ASSIGNED to them, or an OPEN one
+    on a branch they ride for. Accepting starts the journey:
+    accepted_at and started_at stamp together and the client may send
+    the Google Maps ETA from the rider's position (eta_seconds +
+    distance_meters) — stored for the estimated-vs-actual comparison."""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        user = request.user
+        User = get_user_model()
+        if user.role != User.Role.BRANCH_RIDER or not user.is_approved:
+            raise PermissionDenied("Only riders can accept deliveries.")
+        try:
+            delivery = Delivery.objects.get(pk=pk)
+        except Delivery.DoesNotExist:
+            raise Http404
+        if delivery.status == Delivery.Status.OPEN:
+            if not user.branches.filter(pk=delivery.branch_id).exists():
+                raise PermissionDenied(
+                    "This ticket isn't open to your branches."
+                )
+        elif not (
+            delivery.status == Delivery.Status.ASSIGNED
+            and delivery.rider_id == user.pk
+        ):
+            return Response(
+                {"detail": "This delivery is no longer available."},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        def as_int(v):
+            try:
+                n = int(v)
+            except (TypeError, ValueError):
+                return None
+            return n if n >= 0 else None
+
+        now = timezone.now()
+        # Conditional update — two riders claiming the same open ticket
+        # can't both win.
+        claimed = Delivery.objects.filter(
+            pk=pk,
+            status=delivery.status,
+            rider_id=delivery.rider_id,
+        ).update(
+            rider=user,
+            status=Delivery.Status.EN_ROUTE,
+            accepted_at=now,
+            started_at=now,
+            eta_seconds=as_int(request.data.get("eta_seconds")),
+            distance_meters=as_int(request.data.get("distance_meters")),
+        )
+        if not claimed:
+            return Response(
+                {"detail": "Another rider took this delivery first."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        return Response(
+            DeliverySerializer(_delivery_queryset().get(pk=pk)).data
+        )
+
+
+class DeliveryDeliverView(APIView):
+    """Complete an en-route delivery. The assigned rider (or a
+    deliveries-section staff member) closes it: a receipt with an
+    outstanding balance must record payment rows (a partial payment
+    clears only part) or explicitly go pay-later. M-Pesa modes carry
+    their transaction reference code — the shared payment-line rules."""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        user = request.user
+        try:
+            delivery = _delivery_queryset().get(pk=pk)
+        except Delivery.DoesNotExist:
+            raise Http404
+        if user.role == "BRANCH_RIDER":
+            if delivery.rider_id != user.pk:
+                raise PermissionDenied("This delivery isn't yours.")
+        elif section_allowed(user, "deliveries"):
+            _check_delivery_scope(user, delivery)
+        else:
+            raise PermissionDenied(
+                "Your role does not have access to this section."
+            )
+        if delivery.status != Delivery.Status.EN_ROUTE:
+            return Response(
+                {"detail": "Only an en-route delivery can be completed."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        sale = delivery.sale
+        payments = request.data.get("payments") or []
+        pay_later = bool(request.data.get("pay_later"))
+        balance = sale.balance
+        serializer = None
+        if payments:
+            # Reuses the receipts endpoint's rules — payable kinds only,
+            # the branch till must be open, sums may not top the balance.
+            serializer = SalePaymentCreateSerializer(
+                data={"payments": payments},
+                context={"sale": sale, "request": request},
+            )
+            serializer.is_valid(raise_exception=True)
+            left = balance - sum(
+                p["amount"] for p in serializer.validated_data["payments"]
+            )
+            if left > 0 and not pay_later:
+                raise ValidationError(
+                    {
+                        "payments": (
+                            f"A balance of {left} remains — record the "
+                            "rest or choose pay later."
+                        )
+                    }
+                )
+        elif balance > 0 and not pay_later:
+            return Response(
+                {
+                    "detail": (
+                        f"This receipt still owes {balance} — record a "
+                        "payment or choose pay later."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        def persist():
+            with transaction.atomic():
+                if serializer is not None:
+                    serializer.save()
+                delivery.status = Delivery.Status.DELIVERED
+                delivery.delivered_at = timezone.now()
+                delivery.save(
+                    update_fields=["status", "delivered_at"]
+                )
+
+        retry_on_db_lock(persist)
+        return Response(
+            DeliverySerializer(_delivery_queryset().get(pk=pk)).data
+        )
+
+
+class DeliveryReleaseView(APIView):
+    """The assigned rider (or staff) hands a ticket back — it returns to
+    OPEN so another rider can claim it."""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        user = request.user
+        try:
+            delivery = Delivery.objects.get(pk=pk)
+        except Delivery.DoesNotExist:
+            raise Http404
+        if user.role == "BRANCH_RIDER":
+            if delivery.rider_id != user.pk:
+                raise PermissionDenied("This delivery isn't yours.")
+        elif section_allowed(user, "deliveries"):
+            _check_delivery_scope(user, delivery)
+        else:
+            raise PermissionDenied(
+                "Your role does not have access to this section."
+            )
+        if delivery.status not in (
+            Delivery.Status.ASSIGNED,
+            Delivery.Status.EN_ROUTE,
+        ):
+            return Response(
+                {"detail": "This delivery can't be released."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        Delivery.objects.filter(pk=pk).update(
+            rider=None,
+            status=Delivery.Status.OPEN,
+            accepted_at=None,
+            started_at=None,
+            eta_seconds=None,
+            distance_meters=None,
+        )
+        return Response(
+            DeliverySerializer(_delivery_queryset().get(pk=pk)).data
+        )
+
+
+class DeliveryAssignView(APIView):
+    """Staff allocate an open ticket to a rider — or un-assign one back
+    to open (`rider: null`). Only pending deliveries can be (re)assigned."""
+
+    permission_classes = [SectionAccess("deliveries")]
+
+    def post(self, request, pk):
+        try:
+            delivery = Delivery.objects.get(pk=pk)
+        except Delivery.DoesNotExist:
+            raise Http404
+        _check_delivery_scope(request.user, delivery)
+        if delivery.status not in (
+            Delivery.Status.OPEN,
+            Delivery.Status.ASSIGNED,
+        ):
+            return Response(
+                {
+                    "detail": "This delivery already started — it can't "
+                    "be reassigned."
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        rider_id = request.data.get("rider")
+        rider = (
+            _resolve_rider(rider_id, delivery.branch)
+            if rider_id
+            else None
+        )
+        delivery.rider = rider
+        delivery.status = (
+            Delivery.Status.ASSIGNED if rider else Delivery.Status.OPEN
+        )
+        delivery.save(update_fields=["rider", "status"])
+        return Response(
+            DeliverySerializer(_delivery_queryset().get(pk=pk)).data
+        )
+
+
+class DeliveryCancelView(APIView):
+    """Staff cancel a pending/active delivery — the sale is untouched
+    (cancelling the receipt cancels the delivery too, see _cancel_sale)."""
+
+    permission_classes = [SectionAccess("deliveries")]
+
+    def post(self, request, pk):
+        try:
+            delivery = Delivery.objects.get(pk=pk)
+        except Delivery.DoesNotExist:
+            raise Http404
+        _check_delivery_scope(request.user, delivery)
+        if delivery.status in (
+            Delivery.Status.DELIVERED,
+            Delivery.Status.CANCELLED,
+        ):
+            return Response(
+                {"detail": "This delivery is already closed."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        delivery.status = Delivery.Status.CANCELLED
+        delivery.cancelled_at = timezone.now()
+        delivery.save(update_fields=["status", "cancelled_at"])
+        return Response(
+            DeliverySerializer(_delivery_queryset().get(pk=pk)).data
+        )
 
 
 class ClientListView(APIView):
@@ -1394,15 +1850,14 @@ class SupplierAccountListView(APIView):
                 total=Sum("amount"), count=Count("id")
             )
         }
+        del_qs = StockMovement.objects.filter(
+            kind=StockMovement.Kind.STOCK_IN, supplier__isnull=False
+        )
+        if ids is not None:
+            del_qs = del_qs.filter(item__branch_id__in=ids)
         deliveries = {
             r["supplier_id"]: r
-            for r in filter_date_range(
-                StockMovement.objects.filter(
-                    kind=StockMovement.Kind.STOCK_IN, supplier__isnull=False
-                ),
-                start,
-                end,
-            )
+            for r in filter_date_range(del_qs, start, end)
             .values("supplier_id")
             .annotate(
                 count=Count("id"),
@@ -1451,14 +1906,13 @@ class SupplierAccountDetailView(APIView):
         if ids is not None:
             exp_qs = exp_qs.filter(branch_id__in=ids)
         expenses = list(filter_date_range(exp_qs, start, end))
+        del_qs = StockMovement.objects.filter(
+            supplier=supplier, kind=StockMovement.Kind.STOCK_IN
+        ).select_related("item", "created_by")
+        if ids is not None:
+            del_qs = del_qs.filter(item__branch_id__in=ids)
         deliveries = filter_date_range(
-            StockMovement.objects.filter(
-                supplier=supplier, kind=StockMovement.Kind.STOCK_IN
-            )
-            .select_related("item", "created_by")
-            .order_by("-created_at"),
-            start,
-            end,
+            del_qs.order_by("-created_at"), start, end
         )
         data = SupplierSerializer(supplier).data
         data["expenses_total"] = sum(
@@ -1499,19 +1953,19 @@ class TradePartyAccountListView(APIView):
 
     def get(self, request):
         start, end = date_range(request)
+        trade_qs = StockMovement.objects.filter(
+            trade_party__isnull=False,
+            kind__in=(
+                StockMovement.Kind.TRADE_OUT,
+                StockMovement.Kind.TRADE_IN,
+            ),
+        )
+        ids = branch_scope_ids(request.user)
+        if ids is not None:
+            trade_qs = trade_qs.filter(item__branch_id__in=ids)
         stats = {
             r["trade_party_id"]: r
-            for r in filter_date_range(
-                StockMovement.objects.filter(
-                    trade_party__isnull=False,
-                    kind__in=(
-                        StockMovement.Kind.TRADE_OUT,
-                        StockMovement.Kind.TRADE_IN,
-                    ),
-                ),
-                start,
-                end,
-            )
+            for r in filter_date_range(trade_qs, start, end)
             .values("trade_party_id")
             .annotate(
                 trades=Count(
@@ -1575,15 +2029,19 @@ class TradePartyAccountDetailView(APIView):
         except TradeParty.DoesNotExist:
             raise Http404
         start, end = date_range(request)
+        moves_qs = StockMovement.objects.filter(
+            trade_party=party,
+            kind__in=(
+                StockMovement.Kind.TRADE_OUT,
+                StockMovement.Kind.TRADE_IN,
+            ),
+        )
+        ids = branch_scope_ids(request.user)
+        if ids is not None:
+            moves_qs = moves_qs.filter(item__branch_id__in=ids)
         moves = list(
             filter_date_range(
-                StockMovement.objects.filter(
-                    trade_party=party,
-                    kind__in=(
-                        StockMovement.Kind.TRADE_OUT,
-                        StockMovement.Kind.TRADE_IN,
-                    ),
-                )
+                moves_qs
                 .select_related(
                     "item",
                     "supplier",
@@ -1803,6 +2261,10 @@ class ExpenseOverviewView(APIView):
                 | Q(reason__startswith="CANCELLED ")
             )
         )
+        if ids is not None:
+            purchases_qs = purchases_qs.filter(item__branch_id__in=ids)
+        if branch:
+            purchases_qs = purchases_qs.filter(item__branch_id=branch)
         purchases_qs = filter_date_range(purchases_qs, start, end)
         purchases = [
             {
@@ -1872,7 +2334,12 @@ class CustomerPrepaymentListCreateView(APIView):
 
 def receipt_queryset():
     return Sale.objects.select_related(
-        "branch", "client", "served_by", "cancelled_by", "confirmed_by"
+        "branch",
+        "client",
+        "served_by",
+        "cancelled_by",
+        "confirmed_by",
+        "delivery__rider",
     ).prefetch_related(
         "lines",
         "payments__created_by",
@@ -1933,6 +2400,9 @@ class ReceiptListView(APIView):
                 | Q(served_by__first_name__icontains=q)
                 | Q(served_by__last_name__icontains=q)
                 | Q(kind__icontains=q)
+                # Offline-synced sales answer to the OFF-… number the
+                # till actually printed.
+                | Q(offline_receipt_no__icontains=q)
                 # Exists() — a join would leak into the paid-sum
                 # annotation on summary rows (code-matched payments only).
                 | Q(
@@ -1944,7 +2414,9 @@ class ReceiptListView(APIView):
                 )
             )
             digits = "".join(ch for ch in q if ch.isdigit())
-            if digits:
+            # An OFF-… query must not fall through to pk/total digits —
+            # "OFF-0003" would otherwise land on an unrelated sale.
+            if digits and not q.upper().startswith("OFF"):
                 cond |= Q(pk=int(digits)) | Q(total=int(digits))
             qs = qs.filter(cond)
         qs = filter_date_range(qs, *date_range(request))
@@ -1999,6 +2471,21 @@ class ReceiptDetailView(APIView):
         )
 
 
+def _sale_pos_reasons(sale):
+    """Every POS stock-out reason this sale's movements may carry.
+
+    The stamped reason embeds the receipt number as it read when the
+    movement was written — a kind change rewrites it, and an offline
+    number backfilled later (offline_receipt_no) leaves movements under
+    the generated number — so matching must cover every kind prefix ×
+    every number this sale has ever answered to.
+    """
+    numbers = {sale.receipt_no} | {
+        f"{k[:4]}-{sale.pk:05d}" for k in Sale.Kind.values
+    }
+    return {f"POS {k} {n}" for k in Sale.Kind.values for n in numbers}
+
+
 @transaction.atomic
 def _cancel_sale(sale, user):
     """Restore the stock a sale moved and mark it cancelled by `user`.
@@ -2012,7 +2499,7 @@ def _cancel_sale(sale, user):
     if sale.is_cancelled:
         return sale
     if sale.kind != Sale.Kind.QUOTATION:
-        pos_out = f"POS {sale.kind} {sale.receipt_no}"
+        pos_reasons = _sale_pos_reasons(sale)
         for line in sale.lines.select_related("item"):
             item = line.item
             # Put stock back only when the sale actually deducted it —
@@ -2021,7 +2508,7 @@ def _cancel_sale(sale, user):
             if StockMovement.objects.filter(
                 item=item,
                 kind=StockMovement.Kind.STOCK_OUT,
-                reason=pos_out,
+                reason__in=pos_reasons,
             ).exists():
                 if item.track_serials:
                     for serial_number in line.serials:
@@ -2051,13 +2538,16 @@ def _cancel_sale(sale, user):
                     or not StockMovement.objects.filter(
                         item=component,
                         kind=StockMovement.Kind.STOCK_OUT,
-                        reason=f"{pos_out} ({line.item_name})",
+                        reason__in={
+                            f"{r} ({line.item_name})"
+                            for r in pos_reasons
+                        },
                     ).exists()
                 ):
                     continue
                 restore = (
                     Decimal(str(comp.get("portions") or 0)) * line.qty
-                )
+                ).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
                 if restore <= 0:
                     continue
                 component.stock_qty = (
@@ -2077,6 +2567,18 @@ def _cancel_sale(sale, user):
     sale.cancelled_at = timezone.now()
     sale.cancelled_by = user
     sale.save(update_fields=["cancelled_at", "cancelled_by"])
+    # A cancelled receipt's delivery dies with it.
+    Delivery.objects.filter(
+        sale=sale,
+        status__in=(
+            Delivery.Status.OPEN,
+            Delivery.Status.ASSIGNED,
+            Delivery.Status.EN_ROUTE,
+        ),
+    ).update(
+        status=Delivery.Status.CANCELLED,
+        cancelled_at=sale.cancelled_at,
+    )
 
 
 class ReceiptScanConfirmView(APIView):
@@ -2213,19 +2715,26 @@ def _change_sale_kind(sale, kind, client_data, user, approver):
     )
     if kind != Sale.Kind.SALE and client is None:
         raise ValidationError({"client": "Client details are required."})
-    old_reason = f"POS {sale.kind} {sale.receipt_no}"
+    pos_reasons = _sale_pos_reasons(sale)
     old_kind = sale.kind
     sale.kind = kind
     sale.client = client
     sale.save(update_fields=["kind", "client"])
     new_reason = f"POS {kind} {sale.receipt_no}"
+    move_q = Q(reason__in=pos_reasons)
+    for r in pos_reasons:
+        move_q |= Q(reason__startswith=f"{r} (")
     moves = StockMovement.objects.filter(
-        Q(reason=old_reason) | Q(reason__startswith=f"{old_reason} ("),
-        kind=StockMovement.Kind.STOCK_OUT,
+        move_q, kind=StockMovement.Kind.STOCK_OUT
     )
     for mv in moves:
-        mv.reason = f"{new_reason}{mv.reason[len(old_reason):]}"
-        mv.save(update_fields=["reason"])
+        # Rewrite whichever candidate prefix this movement carries,
+        # preserving any " (parent item)" component suffix.
+        for r in pos_reasons:
+            if mv.reason == r or mv.reason.startswith(f"{r} ("):
+                mv.reason = f"{new_reason}{mv.reason[len(r):]}"
+                mv.save(update_fields=["reason"])
+                break
     SaleKindChange.objects.create(
         sale=sale,
         from_kind=old_kind,
@@ -2955,12 +3464,14 @@ def _session_flow(session, end=None, start=None, rows_only=False):
     # plus stock produced in (PRODUCED movements). Balances are worked
     # back from live stock the same way ProductionReportView does it —
     # closing = live − net movement after `end`, opening = closing −
-    # net movement inside the window. Stock is global (movements carry
-    # no branch), matching the production report.
+    # net movement inside the window. The tallied items all belong to
+    # the session branch's catalog (movements carry no branch — the
+    # item ids already scope it), matching the production report.
     item_ids = list(tally)
     in_kinds = [
         StockMovement.Kind.STOCK_IN,
         StockMovement.Kind.TRADE_IN,
+        StockMovement.Kind.TRANSFER_IN,
         StockMovement.Kind.PRODUCED,
     ]
     out_kinds = [
@@ -3574,9 +4085,18 @@ class TillSessionPdfView(APIView):
         ):
             from inventory.views import stock_report_rows
 
+            session_branch_id = payload["session"].get("branch")
             stock_rows = [
                 r
-                for r in stock_report_rows(start, end)
+                for r in stock_report_rows(
+                    start,
+                    end,
+                    branch=(
+                        Branch(pk=session_branch_id)
+                        if session_branch_id
+                        else None
+                    ),
+                )
                 if r["section"] == "SHELF"
             ]
         session = payload["session"]
@@ -3897,14 +4417,15 @@ class DailyReportListView(APIView):
             entry[f"{key}_count"] = row["count"]
             entry[f"{key}_total"] = row["total"] or 0
 
+        stock_qs = StockMovement.objects.filter(
+            kind=StockMovement.Kind.STOCK_IN
+        )
+        if ids is not None:
+            stock_qs = stock_qs.filter(item__branch_id__in=ids)
+        if branch:
+            stock_qs = stock_qs.filter(item__branch_id=branch)
         stock_rows = (
-            filter_date_range(
-                StockMovement.objects.filter(
-                    kind=StockMovement.Kind.STOCK_IN
-                ),
-                start,
-                end,
-            )
+            filter_date_range(stock_qs, start, end)
             .annotate(day=TruncDate("created_at"))
             .values("day")
             .annotate(
@@ -5076,6 +5597,298 @@ class AnalyticsView(APIView):
         )
 
 
+class CompanyTrendsView(APIView):
+    """Per-branch daily trend series for the role dashboard's analytics
+    cards — sales, collections, expenses, credits, stock movement and
+    employee performance, bucketed per day per branch.
+
+    Query params mirror the analytics endpoint: ?from=&to=. Every
+    series is keyed by branch id and aligned to the `days` list — one
+    number per day, 0 where nothing happened. Rows not tied to a branch
+    (general expenses, main-store stock movements) collect under the
+    "general" key, surfaced as a pseudo-branch when non-empty.
+    """
+
+    permission_classes = [SectionAccess("analytics")]
+
+    STOCK_IN_KINDS = {
+        StockMovement.Kind.STOCK_IN,
+        StockMovement.Kind.TRADE_IN,
+        StockMovement.Kind.TRANSFER_IN,
+        StockMovement.Kind.PRODUCED,
+    }
+    STOCK_OUT_KINDS = {
+        StockMovement.Kind.STOCK_OUT,
+        StockMovement.Kind.TRADE_OUT,
+        StockMovement.Kind.TRANSFER,
+    }
+
+    def get(self, request):
+        start, end = date_range(request)
+        if end is None:
+            end = timezone.localdate()
+        # The series are per-day buckets — normalise datetime bounds
+        # (sub-day precision, see date_range) to their calendar day.
+        start_day = (
+            start.date()
+            if isinstance(start, datetime.datetime)
+            else start
+        )
+        end_day = (
+            end.date() if isinstance(end, datetime.datetime) else end
+        )
+
+        user = request.user
+        branches = list(visible_branches(user))
+        self_only = user.role == "BRANCH_EMPLOYEE"
+
+        sales = filter_date_range(Sale.objects.all(), start, end)
+        if user.is_branch_role:
+            sales = sales.filter(branch__in=branches)
+        if self_only:
+            sales = sales.filter(served_by=user)
+        # Real POS transactions: live receipts minus quotations.
+        activity = sales.filter(cancelled_at__isnull=True).exclude(
+            kind=Sale.Kind.QUOTATION
+        )
+        money_kinds = [Sale.Kind.SALE, Sale.Kind.CREDIT]
+
+        def _merge(target, key, day, value):
+            days_map = target.setdefault(key, {})
+            days_map[day] = days_map.get(day, Decimal("0")) + (
+                value or Decimal("0")
+            )
+
+        sales_daily, receipts_daily, credit_daily = {}, {}, {}
+        for r in (
+            activity.annotate(day=TruncDate("created_at"))
+            .values("branch_id", "day", "kind")
+            .annotate(total=Sum("total"), receipts=Count("id"))
+        ):
+            key = str(r["branch_id"])
+            day = str(r["day"])
+            _merge(sales_daily, key, day, r["total"])
+            _merge(receipts_daily, key, day, r["receipts"])
+            if r["kind"] == Sale.Kind.CREDIT:
+                _merge(credit_daily, key, day, r["total"])
+
+        # Money actually received in the window (payment date) — the
+        # same "collected" convention the revenue analytics use.
+        pay_qs = filter_date_range(
+            SalePayment.objects.filter(
+                sale__kind__in=money_kinds,
+                sale__cancelled_at__isnull=True,
+            ),
+            start,
+            end,
+        )
+        if user.is_branch_role:
+            pay_qs = pay_qs.filter(sale__branch__in=branches)
+        if self_only:
+            pay_qs = pay_qs.filter(sale__served_by=user)
+        revenue_daily = {}
+        for r in (
+            pay_qs.annotate(day=TruncDate("created_at"))
+            .values("sale__branch_id", "day")
+            .annotate(total=Sum("amount"))
+        ):
+            _merge(
+                revenue_daily,
+                str(r["sale__branch_id"]),
+                str(r["day"]),
+                r["total"],
+            )
+
+        exp_qs = filter_date_range(Expense.objects.all(), start, end)
+        if self_only:
+            exp_qs = exp_qs.none()
+        if user.is_branch_role:
+            exp_qs = exp_qs.filter(
+                Q(branch__in=branches) | Q(branch__isnull=True)
+            )
+        expense_daily = {}
+        for r in (
+            exp_qs.annotate(day=TruncDate("created_at"))
+            .values("branch_id", "day")
+            .annotate(total=Sum("amount"))
+        ):
+            _merge(
+                expense_daily,
+                str(r["branch_id"]) if r["branch_id"] else "general",
+                str(r["day"]),
+                r["total"],
+            )
+
+        mov_qs = filter_date_range(
+            StockMovement.objects.all(), start, end
+        )
+        if self_only:
+            mov_qs = mov_qs.none()
+        if user.is_branch_role:
+            mov_qs = mov_qs.filter(item__branch__in=branches)
+        stock_in, stock_out = {}, {}
+        for r in (
+            mov_qs.annotate(day=TruncDate("created_at"))
+            .values("item__branch_id", "day", "kind")
+            .annotate(qty=Sum("qty"))
+        ):
+            key = (
+                str(r["item__branch_id"])
+                if r["item__branch_id"]
+                else "general"
+            )
+            target = (
+                stock_in
+                if r["kind"] in self.STOCK_IN_KINDS
+                else stock_out
+            )
+            _merge(target, key, str(r["day"]), r["qty"])
+
+        # Outstanding credit balance per branch — receipts issued in
+        # the window whose payments haven't reached their total.
+        paid_sq = (
+            SalePayment.objects.filter(sale=OuterRef("pk"))
+            .values("sale")
+            .annotate(t=Sum("amount"))
+            .values("t")
+        )
+        outstanding = {}
+        for r in (
+            activity.filter(kind=Sale.Kind.CREDIT)
+            .annotate(
+                paid=Coalesce(
+                    Subquery(paid_sq, output_field=DecimalField()),
+                    Decimal("0"),
+                    output_field=DecimalField(),
+                )
+            )
+            .values("branch_id", "total", "paid")
+        ):
+            bal = max(r["total"] - r["paid"], Decimal("0"))
+            key = str(r["branch_id"])
+            outstanding[key] = outstanding.get(key, Decimal("0")) + bal
+
+        # Hour-of-day totals per branch — when each branch trades.
+        hours = {}
+        for b_id, ts, total in activity.values_list(
+            "branch_id", "created_at", "total"
+        ):
+            arr = hours.setdefault(str(b_id), [Decimal("0")] * 24)
+            arr[timezone.localtime(ts).hour] += total
+
+        employees = {}
+        for r in (
+            activity.values(
+                "branch_id",
+                "served_by",
+                "served_by__first_name",
+                "served_by__last_name",
+            )
+            .annotate(receipts=Count("id"), total=Sum("total"))
+            .order_by("branch_id", "-total")
+        ):
+            employees.setdefault(str(r["branch_id"]), []).append(
+                {
+                    "id": r["served_by"],
+                    "name": (
+                        f"{r['served_by__first_name'] or ''} "
+                        f"{r['served_by__last_name'] or ''}"
+                    ).strip()
+                    or "Unassigned",
+                    "receipts": r["receipts"],
+                    "total": r["total"] or Decimal("0"),
+                }
+            )
+
+        # Contiguous day axis — with no `from`, start at the earliest
+        # day that has any activity.
+        if start_day is None:
+            seen = [
+                day
+                for m in (
+                    sales_daily,
+                    revenue_daily,
+                    expense_daily,
+                    stock_in,
+                    stock_out,
+                )
+                for days_map in m.values()
+                for day in days_map
+            ]
+            start_day = (
+                min(datetime.date.fromisoformat(d) for d in seen)
+                if seen
+                else end_day
+            )
+        if start_day > end_day:
+            start_day = end_day
+        day_count = (end_day - start_day).days + 1
+        days = [
+            (start_day + datetime.timedelta(days=i)).isoformat()
+            for i in range(day_count)
+        ]
+
+        def series(metric):
+            return {
+                key: [
+                    days_map.get(day, Decimal("0")) for day in days
+                ]
+                for key, days_map in metric.items()
+            }
+
+        def total(metric):
+            return sum(
+                v for days_map in metric.values() for v in days_map.values()
+            )
+
+        show_general = "general" in expense_daily or "general" in (
+            set(stock_in) | set(stock_out)
+        )
+        branch_rows = [
+            {"id": b.id, "name": b.name, "location": b.location}
+            for b in branches
+        ]
+        if show_general:
+            branch_rows.append(
+                {
+                    "id": "general",
+                    "name": "General / main store",
+                    "location": "",
+                }
+            )
+
+        return Response(
+            {
+                "range": {"from": start_day, "to": end_day},
+                "days": days,
+                "branches": branch_rows,
+                "sales": series(sales_daily),
+                "receipts": series(receipts_daily),
+                "revenue": series(revenue_daily),
+                "expenses": series(expense_daily),
+                "credits": series(credit_daily),
+                "stock_in": series(stock_in),
+                "stock_out": series(stock_out),
+                "hours": hours,
+                "employees": {
+                    key: rows[:6] for key, rows in employees.items()
+                },
+                "totals": {
+                    "sales": total(sales_daily),
+                    "receipts": total(receipts_daily),
+                    "revenue": total(revenue_daily),
+                    "expenses": total(expense_daily),
+                    "credits": total(credit_daily),
+                    "outstanding": sum(
+                        outstanding.values(), Decimal("0")
+                    ),
+                    "stock_in": total(stock_in),
+                    "stock_out": total(stock_out),
+                },
+            }
+        )
+
+
 class KraComplianceView(APIView):
     """eTIMS compliance self-assessment for the KRA dashboard.
 
@@ -5135,9 +5948,14 @@ class KraComplianceView(APIView):
         receipts = stats["receipts"]
         cancelled = sales.filter(cancelled_at__isnull=False).count()
 
-        movements = filter_date_range(
-            StockMovement.objects.all(), start, end
-        ).count()
+        movements_qs = StockMovement.objects.all()
+        if user.is_branch_role:
+            movements_qs = movements_qs.filter(item__branch__in=branches)
+        if branch_id:
+            movements_qs = movements_qs.filter(item__branch_id=branch_id)
+        if self_only:
+            movements_qs = movements_qs.none()
+        movements = filter_date_range(movements_qs, start, end).count()
 
         exp_qs = filter_date_range(Expense.objects.all(), start, end)
         if self_only:
@@ -5211,9 +6029,7 @@ class KraComplianceView(APIView):
             )
         )["t"]
         suppliers = exp_qs.values("supplier_id").distinct().count()
-        moves_qs = filter_date_range(
-            StockMovement.objects.all(), start, end
-        )
+        moves_qs = filter_date_range(movements_qs, start, end)
         moves_by_kind = {
             r["kind"]: r["n"]
             for r in moves_qs.values("kind").annotate(n=Count("id"))
@@ -5802,11 +6618,18 @@ class KraComplianceView(APIView):
         input_base = v_exp.aggregate(
             t=Coalesce(Sum("amount"), Decimal("0"), output_field=DecimalField())
         )["t"]
-        input_base += StockMovement.objects.filter(
+        v_in = StockMovement.objects.filter(
             kind=StockMovement.Kind.STOCK_IN,
             created_at__gte=day_start(v_start),
             created_at__lte=day_end(month0 - datetime.timedelta(days=1)),
-        ).aggregate(
+        )
+        if self_only:
+            v_in = v_in.none()
+        if user.is_branch_role:
+            v_in = v_in.filter(item__branch__in=branches)
+        if branch_id:
+            v_in = v_in.filter(item__branch_id=branch_id)
+        input_base += v_in.aggregate(
             t=Coalesce(
                 Sum(
                     F("qty")
@@ -6086,12 +6909,15 @@ class KraComplianceView(APIView):
                 v_exp_m = v_exp_m.filter(
                     Q(branch__in=branches) | Q(branch__isnull=True)
                 )
+                v_in_m = v_in_m.filter(item__branch__in=branches)
             if branch_id:
                 v_sales_m = v_sales_m.filter(branch_id=branch_id)
                 v_exp_m = v_exp_m.filter(branch_id=branch_id)
+                v_in_m = v_in_m.filter(item__branch_id=branch_id)
             if self_only:
                 v_sales_m = v_sales_m.filter(served_by=user)
                 v_exp_m = v_exp_m.none()
+                v_in_m = v_in_m.none()
             out_g = v_sales_m.aggregate(
                 t=Coalesce(
                     Sum("total"), Decimal("0"), output_field=DecimalField()
@@ -6889,16 +7715,21 @@ class KraSampleView(APIView):
         # ---- Stock purchases ------------------------------------------
         # Same exclusion as the expenses overview — POS stock-outs and
         # cancellation reversals aren't purchases.
+        stk_base = StockMovement.objects.filter(
+            kind=StockMovement.Kind.STOCK_IN,
+            buying_price__gt=0,
+        ).exclude(
+            Q(reason__startswith="POS ")
+            | Q(reason__startswith="CANCELLED ")
+        )
+        if user.is_branch_role:
+            stk_base = stk_base.filter(item__branch__in=branches)
+        if branch_id:
+            stk_base = stk_base.filter(item__branch_id=branch_id)
+        if self_only:
+            stk_base = stk_base.none()
         stk_qs = filter_date_range(
-            StockMovement.objects.filter(
-                kind=StockMovement.Kind.STOCK_IN,
-                buying_price__gt=0,
-            )
-            .exclude(
-                Q(reason__startswith="POS ")
-                | Q(reason__startswith="CANCELLED ")
-            )
-            .select_related("item", "supplier", "created_by"),
+            stk_base.select_related("item", "supplier", "created_by"),
             start,
             end,
         )

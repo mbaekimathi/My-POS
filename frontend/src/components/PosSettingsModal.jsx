@@ -1,5 +1,6 @@
 import {
   Banknote,
+  Bike,
   Bluetooth,
   Building2,
   Clock,
@@ -110,6 +111,14 @@ const SECTIONS = [
     group: "Checkout",
     description:
       "Charge VAT on sales — receipts show the tax split of the total.",
+  },
+  {
+    id: "delivery",
+    label: "Delivery",
+    icon: Bike,
+    group: "Checkout",
+    description:
+      "Order delivery at the till — a Google Maps key powers the address live search and the rider's journey estimate.",
   },
   {
     id: "printer",
@@ -800,6 +809,30 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved, defa
                       </p>
                     </div>
                   )}
+                </>
+              )}
+
+              {tab === "delivery" && (
+                <>
+                  <div className="space-y-1.5">
+                    <label className="block text-sm font-semibold text-slate-700 dark:text-slate-300">
+                      Google Maps API key
+                    </label>
+                    <input
+                      value={cfg.maps?.api_key ?? ""}
+                      onChange={(e) =>
+                        setGroup("maps", "api_key", e.target.value.trim())
+                      }
+                      placeholder="AIza…"
+                      autoComplete="off"
+                      className={inputCls}
+                    />
+                    <p className="text-xs text-slate-400 dark:text-slate-500">
+                      Needs Places API + Directions API enabled. The till's
+                      Deliver tick live-searches addresses and stores the
+                      pin; the rider portal uses it for the journey ETA.
+                    </p>
+                  </div>
                 </>
               )}
 

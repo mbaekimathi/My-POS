@@ -16,11 +16,13 @@ import { Badge, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useStockFeed } from "../context/StockFeedContext";
 import { useToast } from "../context/ToastContext";
+import StockBranchPicker from "../components/StockBranchPicker";
 import { api, roleBase } from "../lib/api";
+import { useStockBranch, withStockBranch } from "../lib/stockBranch";
 import { productionNav } from "../lib/storeNav";
 
 const fmtNum = (v) =>
-  Number(v).toLocaleString(undefined, { maximumFractionDigits: 4 });
+  Number(v).toLocaleString(undefined, { maximumFractionDigits: 6 });
 
 const TABS = [
   { key: "COUNTER", label: "Counter Items", icon: ShoppingBasket },
@@ -42,6 +44,7 @@ export default function ProductionManagement() {
   const { user } = useAuth();
   const toast = useToast();
   const base = roleBase(user);
+  const [stockBranch, setStockBranch] = useStockBranch(user);
   const nav = useMemo(() => productionNav(base), [base]);
 
   const [items, setItems] = useState([]);
@@ -65,19 +68,30 @@ export default function ProductionManagement() {
         const qs = withRange(range).toString();
         const [itemData, linkData, traded, returned, produced, sales] =
           await Promise.all([
-            api("/items/"),
-            api("/production-links/"),
+            api(withStockBranch("/items/", stockBranch)),
+            api(withStockBranch("/production-links/", stockBranch)),
             api(
-              `/stock-movements/?kind=TRADE_OUT&trade_reason=PRODUCTION${
-                qs ? `&${qs}` : ""
-              }`
+              withStockBranch(
+                `/stock-movements/?kind=TRADE_OUT&trade_reason=PRODUCTION${
+                  qs ? `&${qs}` : ""
+                }`,
+                stockBranch
+              )
             ),
             api(
-              `/stock-movements/?kind=TRADE_IN&trade_reason=PRODUCTION${
-                qs ? `&${qs}` : ""
-              }`
+              withStockBranch(
+                `/stock-movements/?kind=TRADE_IN&trade_reason=PRODUCTION${
+                  qs ? `&${qs}` : ""
+                }`,
+                stockBranch
+              )
             ),
-            api(`/stock-movements/?kind=PRODUCED${qs ? `&${qs}` : ""}`),
+            api(
+              withStockBranch(
+                `/stock-movements/?kind=PRODUCED${qs ? `&${qs}` : ""}`,
+                stockBranch
+              )
+            ),
             api(`/branches/sales-summary/${qs ? `?${qs}` : ""}`),
           ]);
         setItems(itemData);
@@ -111,7 +125,7 @@ export default function ProductionManagement() {
         setLoading(false);
       }
     },
-    [range, toast]
+    [range, toast, stockBranch]
   );
 
   useEffect(() => {
@@ -268,6 +282,10 @@ export default function ProductionManagement() {
             onChange={onRange}
             defaultMode="day"
             className="w-full"
+          />
+          <StockBranchPicker
+            branch={stockBranch}
+            onChange={setStockBranch}
           />
         </div>
 

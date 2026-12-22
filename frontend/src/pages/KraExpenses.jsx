@@ -29,7 +29,7 @@ import { PAYMENT_METHOD_MODES } from "../lib/posSettings";
 const MODE_LABELS = Object.fromEntries(PAYMENT_METHOD_MODES);
 
 const fmtNum = (v) =>
-  Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
+  Number(v).toLocaleString(undefined, { maximumFractionDigits: 6 });
 
 const fmtD = (v) =>
   new Date(v).toLocaleDateString("en-GB", {

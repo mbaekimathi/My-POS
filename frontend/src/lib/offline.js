@@ -151,7 +151,9 @@ export async function offlineBranches() {
 }
 
 // client_ref → real receipt pairs for sales that synced — lets a till
-// resolve a printed OFF-#### slip to its server receipt.
+// resolve a printed OFF-… slip to its full server receipt while still
+// offline (the server keeps the printed number as receipt_no too, so
+// the slip stays findable from any device once online).
 export async function syncedReceipts(branchId) {
   const prefix = `pos-synced:${branchId}:`;
   const all = await idbAll("cache");
@@ -253,10 +255,14 @@ export async function flushOutbox() {
             ...e.payload,
             client_ref: e.client_ref,
             sold_at: e.receipt.created_at,
+            // The exact number printed on the customer's slip — the
+            // server keeps it as the sale's receipt number.
+            offline_receipt_no: e.receipt?.receipt_no,
           },
         });
-        // Remember which real receipt this provisional sale became —
-        // a printed "OFF-0003" slip then resolves to its server number.
+        // Cache the full server receipt for this provisional sale —
+        // the printed OFF-… number stays the sale's receipt_no, so a
+        // slip resolves by number alone; this adds the detail payload.
         await idbPut("cache", {
           key: `pos-synced:${e.branch_id}:${e.client_ref}`,
           data: { off_no: e.receipt?.receipt_no, sale },
@@ -279,10 +285,64 @@ export async function flushOutbox() {
         await idbPut("outbox", e);
       }
     }
+    if (state.online) await reportOfflineNumbers();
     if (synced) setState({ syncedAt: Date.now(), syncedCount: synced });
   } finally {
     flushing = false;
     setState({ syncing: false });
+  }
+}
+
+// Sales synced before the server kept the printed number recorded a
+// generated receipt_no — but each till's pos-synced map still knows the
+// OFF-… number on the slip it printed. Report the mismatches so the
+// server stamps them; adopted entries get their cached receipt patched
+// so they are never reported again.
+async function reportOfflineNumbers() {
+  const all = await idbAll("cache");
+  const byBranch = new Map();
+  for (const e of all) {
+    const m = /^pos-synced:(\d+):(.+)$/.exec(e.key ?? "");
+    if (!m || !e.data?.off_no || !e.data?.sale) continue;
+    if (e.data.sale.receipt_no === e.data.off_no) continue;
+    const [, branchId, clientRef] = m;
+    if (!byBranch.has(branchId)) byBranch.set(branchId, []);
+    byBranch.get(branchId).push({
+      client_ref: clientRef,
+      receipt_no: e.data.off_no,
+      entry: e,
+    });
+  }
+  for (const [branchId, rows] of byBranch) {
+    const token = sessionStorage.getItem(`ma_branch_token_${branchId}`);
+    if (!token) continue;
+    try {
+      const res = await api(
+        `/branches/${branchId}/sales/offline-numbers/`,
+        {
+          method: "POST",
+          token,
+          body: {
+            mappings: rows.map(({ client_ref, receipt_no }) => ({
+              client_ref,
+              receipt_no,
+            })),
+          },
+        }
+      );
+      const done = new Set(
+        (res?.updated ?? []).map((r) => String(r).toLowerCase())
+      );
+      for (const { client_ref, receipt_no, entry } of rows) {
+        if (!done.has(client_ref.toLowerCase())) continue;
+        entry.data.sale.receipt_no = receipt_no;
+        await idbPut("cache", entry);
+      }
+    } catch (err) {
+      // Network → retry next flush; server rejections (401/403) stay
+      // queued the same way.
+      if (isNetworkErr(err)) markOffline();
+    }
   }
 }
 
@@ -343,13 +403,26 @@ const newRef = () =>
   crypto.randomUUID?.() ??
   `off-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
-// Per-branch OFF-#### counter for provisional receipt numbers — friendly
-// on a printed slip and replaced by the real receipt number at sync.
-async function nextOfflineSeq(branchId) {
-  const key = `offseq:${branchId}`;
-  const hit = await idbGet("cache", key);
+// Provisional receipt numbers are OFF-<till>-<seq>: a per-device till
+// tag plus a device-global counter — unique across tills and branches,
+// friendly on a printed slip, and kept as the sale's receipt number at
+// sync (the slip a customer holds never changes meaning).
+async function offlineTillTag() {
+  const hit = await idbGet("cache", "offtill");
+  if (hit?.data?.tag) return hit.data.tag;
+  const tag = Math.random()
+    .toString(36)
+    .slice(2, 6)
+    .toUpperCase()
+    .padEnd(4, "0");
+  await idbPut("cache", { key: "offtill", data: { tag }, at: Date.now() });
+  return tag;
+}
+
+async function nextOfflineSeq() {
+  const hit = await idbGet("cache", "offseq");
   const seq = (hit?.data?.seq ?? 0) + 1;
-  await idbPut("cache", { key, data: { seq }, at: Date.now() });
+  await idbPut("cache", { key: "offseq", data: { seq }, at: Date.now() });
   return seq;
 }
 
@@ -363,7 +436,8 @@ export async function buildOfflineReceipt({
   clientRef,
 }) {
   const client_ref = clientRef ?? newRef();
-  const seq = await nextOfflineSeq(branch.id);
+  const tag = await offlineTillTag();
+  const seq = await nextOfflineSeq();
   const now = new Date().toISOString();
   const lines = cart.map((l, i) => {
     const qty = l.item.track_serials ? l.serials.length : Number(l.qty);
@@ -395,7 +469,7 @@ export async function buildOfflineReceipt({
     branch: branch.id,
     branch_name: branch.name,
     kind: payload.kind,
-    receipt_no: `OFF-${String(seq).padStart(4, "0")}`,
+    receipt_no: `OFF-${tag}-${String(seq).padStart(4, "0")}`,
     client: payload.client?.id ?? null,
     client_name: payload.client?.name ?? null,
     client_phone: payload.client?.phone ?? null,

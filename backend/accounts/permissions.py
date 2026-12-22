@@ -52,11 +52,14 @@ BRANCH_ROLE_SECTIONS = {
         "production",
         "accounts",
         "analytics",
+        "deliveries",
     },
     "BRANCH_STORE_MANAGER": {"store", "production"},
     "BRANCH_ACCOUNTANT": {"accounts", "analytics"},
     "BRANCH_EMPLOYEE": {"analytics"},
     "BRANCH_PRODUCTION": {"production"},
+    # Riders: dashboard (their portal) + the delivered history page.
+    "BRANCH_RIDER": {"delivered"},
 }
 
 

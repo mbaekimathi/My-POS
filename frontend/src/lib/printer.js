@@ -175,7 +175,7 @@ const money = (v) =>
     maximumFractionDigits: 2,
   });
 
-const num = (v) => Number(v).toLocaleString("en-US", { maximumFractionDigits: 2 });
+const num = (v) => Number(v).toLocaleString("en-US", { maximumFractionDigits: 6 });
 
 // Two-column line padded/truncated to `cols` characters.
 const row = (l, r, cols) =>
@@ -348,6 +348,84 @@ export function buildTicket(
   return out;
 }
 
+// Delivery note — an extra ticket appended after the receipt copies
+// when the sale is dispatched: the client's details, destination and
+// rider for the road, items without prices, and the balance the rider
+// collects on drop-off.
+export function buildDeliveryTicket(sale, delivery, branch, cols = 48) {
+  const chunks = [];
+  const cmd = (...b) => chunks.push(Uint8Array.from(b));
+  const line = (s = "") => chunks.push(ENC.encode(s + "\n"));
+  const ESC = 0x1b,
+    GS = 0x1d;
+  const center = () => cmd(ESC, 0x61, 1);
+  const left = () => cmd(ESC, 0x61, 0);
+  const bold = (on) => cmd(ESC, 0x45, on ? 1 : 0);
+  const divider = () => line("-".repeat(cols));
+
+  cmd(ESC, 0x40); // init
+  center();
+  bold(true);
+  line(ascii(branch?.name ?? "BRANCH").toUpperCase());
+  bold(false);
+  if (branch?.location) line(ascii(branch.location).toUpperCase());
+  if (branch?.contact) line(ascii(branch.contact));
+  divider();
+  bold(true);
+  line("DELIVERY NOTE");
+  bold(false);
+  divider();
+  left();
+  line(row("No:", ascii(sale.receipt_no), cols));
+  line(row("Date:", new Date(sale.created_at).toLocaleString(), cols));
+  if (sale.client_name) line(row("Client:", ascii(sale.client_name), cols));
+  if (sale.client_phone) line(row("Phone:", ascii(sale.client_phone), cols));
+  line(row("Rider:", ascii(delivery.rider_name ?? "Any rider (open)"), cols));
+  bold(true);
+  line("Deliver to:");
+  bold(false);
+  line(ascii(delivery.address));
+  if (delivery.note) line(ascii(delivery.note));
+  divider();
+  for (const l of sale.lines ?? []) {
+    line(
+      row(
+        ascii(l.item_name),
+        `${num(l.qty)} ${ascii(l.unit_of_measure)}`,
+        cols
+      )
+    );
+    if (l.serials?.length) line(`  S/N: ${l.serials.map(ascii).join(", ")}`);
+  }
+  divider();
+  line(row("TOTAL", money(sale.total), cols));
+  const paid = Number(sale.amount_paid ?? 0);
+  const balance = Number(sale.balance ?? sale.total);
+  if (paid > 0) line(row("PAID", money(sale.amount_paid), cols));
+  if (balance > 0) {
+    bold(true);
+    line(row("COLLECT:", money(balance), cols));
+    bold(false);
+  }
+  divider();
+  center();
+  line("");
+  line("Received by: _____________________");
+  line("Sign: ____________ Date: __________");
+  line("\n");
+  cmd(GS, 0x56, 65, 3); // feed to cutting position, full cut
+  cmd(GS, 0x56, 0); // full cut fallback
+
+  const total = chunks.reduce((n, c) => n + c.length, 0);
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    out.set(c, off);
+    off += c.length;
+  }
+  return out;
+}
+
 export function buildTestTicket(details = {}, cols = 48) {
   const sale = {
     kind: "SALE",
@@ -446,6 +524,11 @@ export async function printSaleTicket(
       minimal: copy === "staff",
     })
   );
+  // A dispatched sale gets one extra slip — the delivery note for the
+  // rider/customer (client + destination + amount to collect).
+  if (sale.delivery?.address) {
+    parts.push(buildDeliveryTicket(sale, sale.delivery, branch, cols));
+  }
   const bytes = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
   let off = 0;
   for (const p of parts) {

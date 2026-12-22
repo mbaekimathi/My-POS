@@ -23,6 +23,7 @@ import { api, roleBase } from "../lib/api";
 import { iso } from "../lib/dateRange";
 import { downloadPdf, sharePdf } from "../lib/pdf";
 import { posSettingsOf } from "../lib/posSettings";
+import { withStockBranch } from "../lib/stockBranch";
 
 // Till-session report preview — the same components the session page
 // uses, so what is on screen is the printout. Print goes through
@@ -108,16 +109,19 @@ export default function AccountsTillSessionReport() {
       setStock(null);
       return;
     }
+    if (!data?.session) return;
     const qs = new URLSearchParams();
     if (from) qs.set("from", from);
     if (to) qs.set("to", to);
     const s = qs.toString();
-    api(`/stock-report/${s ? `?${s}` : ""}`)
+    api(
+      withStockBranch(`/stock-report/${s ? `?${s}` : ""}`, data.session.branch)
+    )
       .then((rows) =>
         setStock(rows?.filter((i) => i.section === "SHELF") ?? null)
       )
       .catch(() => setStock(null));
-  }, [id, from, to, sectionsParam]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [id, from, to, sectionsParam, data]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const session = data?.session;
   const day = session

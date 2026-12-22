@@ -1,6 +1,12 @@
 from django.urls import path
 
 from .views import (
+    BranchTransferAckView,
+    BranchTransferCancelView,
+    BranchTransferDetailView,
+    BranchTransferListCreateView,
+    BranchTransferReceiveView,
+    BranchTransferSummaryView,
     ItemCategoryListCreateView,
     ItemsReportPdfView,
     ItemTrackStockView,
@@ -90,6 +96,36 @@ urlpatterns = [
         "stock-takes/",
         StockTakeListCreateView.as_view(),
         name="stock_takes",
+    ),
+    path(
+        "transfers/",
+        BranchTransferListCreateView.as_view(),
+        name="transfers",
+    ),
+    path(
+        "transfers/summary/",
+        BranchTransferSummaryView.as_view(),
+        name="transfers_summary",
+    ),
+    path(
+        "transfers/<int:pk>/",
+        BranchTransferDetailView.as_view(),
+        name="transfer_detail",
+    ),
+    path(
+        "transfers/<int:pk>/receive/",
+        BranchTransferReceiveView.as_view(),
+        name="transfer_receive",
+    ),
+    path(
+        "transfers/<int:pk>/cancel/",
+        BranchTransferCancelView.as_view(),
+        name="transfer_cancel",
+    ),
+    path(
+        "transfers/<int:pk>/ack/",
+        BranchTransferAckView.as_view(),
+        name="transfer_ack",
     ),
     path(
         "store-requests/",

@@ -15,11 +15,14 @@ import PageHero from "../components/PageHero";
 import { Badge, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
+import StockActionSelect from "../components/StockActionSelect";
+import StockBranchPicker from "../components/StockBranchPicker";
 import { api, roleBase } from "../lib/api";
-import { productionNav } from "../lib/storeNav";
+import { useStockBranch, withStockBranch } from "../lib/stockBranch";
+import { productionNav, productionStoreActions } from "../lib/storeNav";
 
 const fmtNum = (v) =>
-  Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
+  Number(v).toLocaleString(undefined, { maximumFractionDigits: 6 });
 
 const fmtDT = (v) =>
   new Date(v).toLocaleString("en-GB", {
@@ -56,17 +59,21 @@ const firstErr = (d) => {
   return String(d);
 };
 
-function stockStatus(item) {
-  if (!item.track_stock) return { label: "NOT TRACKED", tone: "slate" };
+// Stock status is conveyed by colouring the qty cell — no badge column.
+function qtyTone(item) {
+  if (!item || !item.track_stock) {
+    return "text-slate-400 dark:text-slate-500";
+  }
   const q = Number(item.stock_qty ?? 0);
-  if (q <= 0) return { label: "OUT OF STOCK", tone: "rose" };
+  if (q <= 0) return "text-rose-600 dark:text-rose-400";
   const level = item.low_stock_alert ? Number(item.low_stock_level ?? 5) : 5;
-  if (q <= level) return { label: "LOW STOCK", tone: "amber" };
-  return { label: "IN STOCK", tone: "emerald" };
+  if (q <= level) return "text-amber-600 dark:text-amber-400";
+  return "text-emerald-600 dark:text-emerald-400";
 }
 
 export default function ProductionRequests() {
   const { user } = useAuth();
+  const [stockBranch, setStockBranch] = useStockBranch(user);
   const toast = useToast();
   const base = roleBase(user);
   const nav = useMemo(() => productionNav(base), [base]);
@@ -92,8 +99,8 @@ export default function ProductionRequests() {
     try {
       const qs = withRange(range).toString();
       const [itemData, requestData] = await Promise.all([
-        api("/items/"),
-        api(`/store-requests/${qs ? `?${qs}` : ""}`),
+        api(withStockBranch("/items/", stockBranch)),
+        api(withStockBranch(`/store-requests/${qs ? `?${qs}` : ""}`, stockBranch)),
       ]);
       setItems(itemData);
       setRequests(requestData);
@@ -104,7 +111,7 @@ export default function ProductionRequests() {
     } finally {
       setLoading(false);
     }
-  }, [range, toast]);
+  }, [range, toast, stockBranch]);
 
   useEffect(() => {
     load();
@@ -156,7 +163,7 @@ export default function ProductionRequests() {
     }
     setSubmitting(true);
     try {
-      await api("/store-requests/", {
+      await api(withStockBranch("/store-requests/", stockBranch), {
         method: "POST",
         body: {
           notes,
@@ -193,6 +200,10 @@ export default function ProductionRequests() {
         <div className="grid items-start gap-5 lg:grid-cols-[1fr_20rem] xl:grid-cols-[1fr_22rem]">
           <Card className="overflow-hidden">
             <div className="flex flex-wrap items-center gap-3 border-b border-slate-200/80 px-4 py-3.5 sm:px-5 dark:border-white/5">
+              <StockActionSelect
+                value="requests"
+                actions={productionStoreActions(base)}
+              />
               <div className="flex gap-1 rounded-xl border border-slate-200 p-1 dark:border-white/10">
                 {SECTIONS.map((t) => (
                   <button
@@ -235,7 +246,6 @@ export default function ProductionRequests() {
               {/* Mobile: compact list — fits the screen, no sideways scroll */}
               <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
                 {visible.map((item) => {
-                  const st = stockStatus(item);
                   const requestable = canRequest(item);
                   return (
                     <li
@@ -246,24 +256,17 @@ export default function ProductionRequests() {
                     >
                       <div className="flex items-center gap-3">
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
-                            <p className="truncate text-sm font-semibold">
-                              {item.name}
-                            </p>
-                            {item.is_suspended && (
-                              <Badge tone="rose">SUSPENDED</Badge>
-                            )}
-                          </div>
+                          <p className="truncate text-sm font-semibold">
+                            {item.name}
+                          </p>
                           <p className="truncate text-xs text-slate-400">
-                            {item.category?.name ?? "UNCATEGORIZED"} ·{" "}
                             {item.unit_of_measure}
                           </p>
-                          <div className="mt-1 flex items-center gap-1.5">
-                            <Badge tone={st.tone}>{st.label}</Badge>
-                            <span className="text-[11px] tabular-nums text-slate-400">
-                              {`${fmtNum(item.stock_qty)} in stock`}
-                            </span>
-                          </div>
+                          <p
+                            className={`mt-1 text-[11px] font-semibold tabular-nums ${qtyTone(item)}`}
+                          >
+                            {`${fmtNum(item.stock_qty)} in stock`}
+                          </p>
                         </div>
                         {requestable ? (
                           <div className="w-20 shrink-0">
@@ -275,7 +278,7 @@ export default function ProductionRequests() {
                                   ? Number(item.stock_qty ?? 0)
                                   : undefined
                               }
-                              step="0.01"
+                              step="any"
                               inputMode="decimal"
                               value={qty[item.id] ?? ""}
                               onChange={(e) =>
@@ -315,11 +318,9 @@ export default function ProductionRequests() {
                   <thead>
                     <tr className="border-b border-slate-200/80 bg-slate-50/60 text-xs uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
                       <th className="px-5 py-3 font-semibold">Item</th>
+                      <th className="px-3 py-3 font-semibold">Unit</th>
                       <th className="px-3 py-3 text-right font-semibold">
                         In stock
-                      </th>
-                      <th className="px-3 py-3 text-center font-semibold">
-                        Status
                       </th>
                       <th className="w-28 px-3 py-3 text-right font-semibold">
                         Qty
@@ -329,7 +330,6 @@ export default function ProductionRequests() {
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-white/5">
                     {visible.map((item) => {
-                      const st = stockStatus(item);
                       const requestable = canRequest(item);
                       return (
                         <tr
@@ -339,24 +339,17 @@ export default function ProductionRequests() {
                           }`}
                         >
                           <td className="px-5 py-2.5">
-                            <div className="flex items-center gap-2">
-                              <p className="truncate font-semibold">
-                                {item.name}
-                              </p>
-                              {item.is_suspended && (
-                                <Badge tone="rose">SUSPENDED</Badge>
-                              )}
-                            </div>
-                            <p className="truncate text-xs text-slate-400">
-                              {item.category?.name ?? "UNCATEGORIZED"} ·{" "}
-                              {item.unit_of_measure}
+                            <p className="truncate font-semibold">
+                              {item.name}
                             </p>
                           </td>
-                          <td className="px-3 py-2.5 text-right font-display font-bold tabular-nums">
-                            {fmtNum(item.stock_qty)}
+                          <td className="px-3 py-2.5 text-xs text-slate-500 dark:text-slate-400">
+                            {item.unit_of_measure}
                           </td>
-                          <td className="px-3 py-2.5 text-center">
-                            <Badge tone={st.tone}>{st.label}</Badge>
+                          <td
+                            className={`px-3 py-2.5 text-right font-display font-bold tabular-nums ${qtyTone(item)}`}
+                          >
+                            {fmtNum(item.stock_qty)}
                           </td>
                           <td className="px-3 py-2.5">
                             {requestable ? (
@@ -369,7 +362,7 @@ export default function ProductionRequests() {
                                       ? Number(item.stock_qty ?? 0)
                                       : undefined
                                   }
-                                  step="0.01"
+                                  step="any"
                                   inputMode="decimal"
                                   value={qty[item.id] ?? ""}
                                   onChange={(e) =>
@@ -514,7 +507,13 @@ export default function ProductionRequests() {
               <h3 className="font-display font-semibold">Store requests</h3>
               <Badge tone="amber">{requests.length}</Badge>
             </div>
-            <DateFilter onChange={onRange} defaultMode="day" />
+            <div className="flex flex-wrap items-center gap-3">
+              <StockBranchPicker
+                branch={stockBranch}
+                onChange={setStockBranch}
+              />
+              <DateFilter onChange={onRange} defaultMode="day" />
+            </div>
           </div>
 
           {requests.length === 0 ? (

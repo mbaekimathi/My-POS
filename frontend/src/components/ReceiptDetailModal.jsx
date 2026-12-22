@@ -50,7 +50,7 @@ import {
 } from "./ui";
 
 const fmtNum = (v) =>
-  Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
+  Number(v).toLocaleString(undefined, { maximumFractionDigits: 6 });
 
 const fmtMoney = (v) =>
   Number(v).toLocaleString(undefined, {

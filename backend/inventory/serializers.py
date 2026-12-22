@@ -5,6 +5,8 @@ from django.utils import timezone
 from rest_framework import serializers
 
 from .models import (
+    BranchTransfer,
+    BranchTransferLine,
     ItemCategory,
     ItemComponent,
     ItemSerial,
@@ -26,6 +28,7 @@ from .models import (
 )
 from .signals import drop_item_caches
 from .utils import optimize_item_image
+from branches.models import Branch
 
 
 class ItemCategorySerializer(serializers.ModelSerializer):
@@ -41,8 +44,12 @@ class ItemCategorySerializer(serializers.ModelSerializer):
         return value
 
     def validate(self, attrs):
+        # Categories are per-branch (branch=None is the main store) —
+        # uniqueness is enforced inside the request's stock scope.
         qs = ItemCategory.objects.filter(
-            section=attrs["section"], name__iexact=attrs["name"]
+            branch=self.context.get("stock_branch"),
+            section=attrs["section"],
+            name__iexact=attrs["name"],
         )
         if self.instance:
             qs = qs.exclude(pk=self.instance.pk)
@@ -59,7 +66,7 @@ class ItemComponentSerializer(serializers.ModelSerializer):
         source="item.unit_of_measure", read_only=True
     )
     portions = serializers.DecimalField(
-        max_digits=12, decimal_places=2, min_value=Decimal("0.01")
+        max_digits=12, decimal_places=6, min_value=Decimal("0.000001")
     )
 
     class Meta:
@@ -118,6 +125,13 @@ class StoreItemSerializer(serializers.ModelSerializer):
             data["image"] = request.build_absolute_uri(instance.image.url)
         data["serials"] = [
             s.serial_number for s in instance.serials.all()
+        ]
+        # Serials out on a pending branch transfer stay registered but
+        # can't be sold — POS pickers use this list.
+        data["available_serials"] = [
+            s.serial_number
+            for s in instance.serials.all()
+            if not s.in_transit
         ]
         return data
 
@@ -209,6 +223,11 @@ class StoreItemSerializer(serializers.ModelSerializer):
         section = attrs.get(
             "section", getattr(self.instance, "section", None)
         )
+        branch_id = getattr(
+            attrs.get("branch", getattr(self.instance, "branch", None)),
+            "pk",
+            None,
+        )
         if "components" in attrs:
             has_components = bool(attrs["components"])
         else:
@@ -217,6 +236,15 @@ class StoreItemSerializer(serializers.ModelSerializer):
                 and self.instance.components.exists()
             )
         for line in attrs.get("components") or []:
+            if line["item"].branch_id != branch_id:
+                raise serializers.ValidationError(
+                    {
+                        "components": (
+                            f'"{line["item"].name}" belongs to a '
+                            "different branch's catalog."
+                        )
+                    }
+                )
             if line["item"].section != section:
                 raise serializers.ValidationError(
                     {
@@ -307,12 +335,14 @@ class StoreItemSerializer(serializers.ModelSerializer):
         return attrs
 
     @staticmethod
-    def _resolve_category(section, name):
+    def _resolve_category(section, name, branch=None):
         category = ItemCategory.objects.filter(
-            section=section, name__iexact=name
+            branch=branch, section=section, name__iexact=name
         ).first()
         if category is None:
-            category = ItemCategory.objects.create(section=section, name=name)
+            category = ItemCategory.objects.create(
+                branch=branch, section=section, name=name
+            )
         return category
 
     def _serials_submitted(self):
@@ -326,7 +356,12 @@ class StoreItemSerializer(serializers.ModelSerializer):
         qs = ItemSerial.objects.filter(item=item)
         if serials is not None:
             wanted = list(dict.fromkeys(serials))
-            qs.exclude(serial_number__in=wanted).delete()
+            # Serials dispatched on a pending transfer are never removed
+            # by an item-form save — the transfer owns them until it's
+            # closed.
+            qs.exclude(serial_number__in=wanted).filter(
+                in_transit=False
+            ).delete()
             existing = set(qs.values_list("serial_number", flat=True))
             ItemSerial.objects.bulk_create(
                 [
@@ -353,7 +388,9 @@ class StoreItemSerializer(serializers.ModelSerializer):
         components = validated_data.pop("components", [])
         category_name = validated_data.pop("category_name")
         validated_data["category"] = self._resolve_category(
-            validated_data["section"], category_name
+            validated_data["section"],
+            category_name,
+            branch=validated_data.get("branch"),
         )
         instance = super().create(validated_data)
         if instance.track_serials:
@@ -374,7 +411,9 @@ class StoreItemSerializer(serializers.ModelSerializer):
         category_name = validated_data.pop("category_name", None)
         if category_name:
             validated_data["category"] = self._resolve_category(
-                validated_data.get("section", instance.section), category_name
+                validated_data.get("section", instance.section),
+                category_name,
+                branch=instance.branch,
             )
         instance = super().update(instance, validated_data)
         if instance.track_serials:
@@ -437,6 +476,22 @@ class ProductionLinkSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 {"counter_item": "Select a counter item."}
             )
+        if (
+            shelf is not None
+            and counter is not None
+            and shelf.branch_id != counter.branch_id
+        ):
+            raise serializers.ValidationError(
+                "Both items must belong to the same branch's catalog."
+            )
+        if "stock_branch" in self.context:
+            scope_id = getattr(
+                self.context.get("stock_branch"), "pk", None
+            )
+            if shelf is not None and shelf.branch_id != scope_id:
+                raise serializers.ValidationError(
+                    {"shelf_item": "Item is not in this branch's catalog."}
+                )
         if shelf is not None and counter is not None:
             qs = ProductionLink.objects.filter(
                 shelf_item=shelf, counter_item=counter
@@ -467,7 +522,7 @@ class RequisitionLineSerializer(serializers.ModelSerializer):
     in_stock = serializers.DecimalField(
         source="item.stock_qty",
         max_digits=12,
-        decimal_places=2,
+        decimal_places=6,
         read_only=True,
     )
 
@@ -687,7 +742,7 @@ class StockMovementLineSerializer(serializers.Serializer):
         queryset=StoreItem.objects.all()
     )
     qty = serializers.DecimalField(
-        max_digits=12, decimal_places=2, min_value=Decimal("0.01")
+        max_digits=12, decimal_places=6, min_value=Decimal("0.000001")
     )
     buying_price = serializers.DecimalField(
         max_digits=12,
@@ -733,6 +788,8 @@ class StockMovementBatchSerializer(serializers.Serializer):
                 {"lines": "Enter a quantity for at least one item."}
             )
         seen = set()
+        scope_set = "stock_branch" in self.context
+        scope_id = getattr(self.context.get("stock_branch"), "pk", None)
         for line in lines:
             item = line["item"]
             if item.pk in seen:
@@ -740,6 +797,15 @@ class StockMovementBatchSerializer(serializers.Serializer):
                     {"lines": f'"{item.name}" appears more than once.'}
                 )
             seen.add(item.pk)
+            if scope_set and item.branch_id != scope_id:
+                raise serializers.ValidationError(
+                    {
+                        "lines": (
+                            f'"{item.name}" is not in this '
+                            "branch's catalog."
+                        )
+                    }
+                )
             if item.track_serials:
                 raise serializers.ValidationError(
                     {
@@ -938,8 +1004,8 @@ class StockMovementUpdateSerializer(serializers.Serializer):
     code = serializers.CharField(write_only=True)
     qty = serializers.DecimalField(
         max_digits=12,
-        decimal_places=2,
-        min_value=Decimal("0.01"),
+        decimal_places=6,
+        min_value=Decimal("0.000001"),
         required=False,
     )
     buying_price = serializers.DecimalField(
@@ -1260,6 +1326,11 @@ class RequisitionSerializer(serializers.ModelSerializer):
     def validate_notes(self, value):
         return value.strip().upper()
 
+    def _scope_branch_id(self):
+        if self.instance is not None:
+            return self.instance.branch_id
+        return getattr(self.context.get("stock_branch"), "pk", None)
+
     def validate_lines(self, lines):
         if not lines:
             raise serializers.ValidationError("Add at least one item line.")
@@ -1273,6 +1344,10 @@ class RequisitionSerializer(serializers.ModelSerializer):
                     f'"{item.name}" appears more than once.'
                 )
             seen.add(item.pk)
+            if item.branch_id != self._scope_branch_id():
+                raise serializers.ValidationError(
+                    f'"{item.name}" is not in this branch\'s catalog.'
+                )
         return lines
 
     def create(self, validated_data):
@@ -1336,7 +1411,7 @@ class StoreRequestLineSerializer(serializers.ModelSerializer):
     in_stock = serializers.DecimalField(
         source="item.stock_qty",
         max_digits=12,
-        decimal_places=2,
+        decimal_places=6,
         read_only=True,
     )
 
@@ -1397,6 +1472,9 @@ class StoreRequestSerializer(serializers.ModelSerializer):
                 "Enter a quantity for at least one item."
             )
         seen = set()
+        scope_id = getattr(
+            self.context.get("stock_branch"), "pk", None
+        )
         for line in lines:
             item = line["item"]
             if item.pk in seen:
@@ -1404,6 +1482,10 @@ class StoreRequestSerializer(serializers.ModelSerializer):
                     f'"{item.name}" appears more than once.'
                 )
             seen.add(item.pk)
+            if item.branch_id != scope_id:
+                raise serializers.ValidationError(
+                    f'"{item.name}" is not in this branch\'s catalog.'
+                )
             if item.track_serials:
                 raise serializers.ValidationError(
                     f'"{item.name}" cannot be requested from the store.'
@@ -1444,7 +1526,7 @@ class StoreReturnLineSerializer(serializers.ModelSerializer):
     in_stock = serializers.DecimalField(
         source="item.stock_qty",
         max_digits=12,
-        decimal_places=2,
+        decimal_places=6,
         read_only=True,
     )
 
@@ -1505,6 +1587,9 @@ class StoreReturnSerializer(serializers.ModelSerializer):
                 "Enter a quantity for at least one item."
             )
         seen = set()
+        scope_id = getattr(
+            self.context.get("stock_branch"), "pk", None
+        )
         for line in lines:
             item = line["item"]
             if item.pk in seen:
@@ -1512,6 +1597,10 @@ class StoreReturnSerializer(serializers.ModelSerializer):
                     f'"{item.name}" appears more than once.'
                 )
             seen.add(item.pk)
+            if item.branch_id != scope_id:
+                raise serializers.ValidationError(
+                    f'"{item.name}" is not in this branch\'s catalog.'
+                )
             if item.track_serials:
                 raise serializers.ValidationError(
                     f'"{item.name}" is tracked by serial numbers — '
@@ -1565,8 +1654,18 @@ class StockTakeCreateSerializer(serializers.Serializer):
         queryset=StoreItem.objects.all()
     )
     physical_qty = serializers.DecimalField(
-        max_digits=12, decimal_places=2, min_value=Decimal("0")
+        max_digits=12, decimal_places=6, min_value=Decimal("0")
     )
+
+    def validate_item(self, item):
+        scope_id = getattr(
+            self.context.get("stock_branch"), "pk", None
+        )
+        if item.branch_id != scope_id:
+            raise serializers.ValidationError(
+                "This item is not in this branch's catalog."
+            )
+        return item
 
     def create(self, validated_data):
         item = validated_data["item"]
@@ -1579,3 +1678,216 @@ class StockTakeCreateSerializer(serializers.Serializer):
             variance=physical - system,
             counted_by=self.context["request"].user,
         )
+
+
+class BranchTransferLineSerializer(serializers.ModelSerializer):
+    item_name = serializers.CharField(source="item.name", read_only=True)
+    section = serializers.CharField(source="item.section", read_only=True)
+    unit_of_measure = serializers.CharField(
+        source="item.unit_of_measure", read_only=True
+    )
+    track_serials = serializers.BooleanField(
+        source="item.track_serials", read_only=True
+    )
+    category_name = serializers.CharField(
+        source="item.category.name", read_only=True
+    )
+
+    class Meta:
+        model = BranchTransferLine
+        fields = [
+            "id",
+            "item",
+            "item_name",
+            "section",
+            "category_name",
+            "unit_of_measure",
+            "track_serials",
+            "qty_sent",
+            "qty_received",
+            "serials_sent",
+            "serials_received",
+        ]
+        read_only_fields = fields
+
+
+class BranchTransferSerializer(serializers.ModelSerializer):
+    lines = BranchTransferLineSerializer(many=True, read_only=True)
+    source_branch_name = serializers.CharField(
+        source="source_branch.name", read_only=True, default=None
+    )
+    target_branch_name = serializers.CharField(
+        source="target_branch.name", read_only=True
+    )
+    sent_by_name = serializers.CharField(
+        source="sent_by.full_name", read_only=True
+    )
+    received_by_name = serializers.CharField(
+        source="received_by.full_name", read_only=True
+    )
+
+    class Meta:
+        model = BranchTransfer
+        fields = [
+            "id",
+            "reference",
+            "source_branch",
+            "source_branch_name",
+            "target_branch",
+            "target_branch_name",
+            "status",
+            "send_note",
+            "return_note",
+            "sent_by_name",
+            "received_by_name",
+            "source_acknowledged",
+            "lines",
+            "created_at",
+            "closed_at",
+        ]
+        read_only_fields = fields
+
+
+class BranchTransferSendLineSerializer(serializers.Serializer):
+    item = serializers.PrimaryKeyRelatedField(
+        queryset=StoreItem.objects.all()
+    )
+    qty = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=6,
+        required=False,
+        min_value=Decimal("0.000001"),
+    )
+    serials = serializers.ListField(
+        child=serializers.CharField(max_length=100, allow_blank=False),
+        required=False,
+    )
+
+
+class BranchTransferSendSerializer(serializers.Serializer):
+    """Dispatch stock out of the request's scope (source branch — or the
+    main store) to another branch. Stock moves out immediately; serials
+    named for serial-tracked items are flagged in_transit until the
+    receiver confirms or the consignment comes back."""
+
+    target_branch = serializers.PrimaryKeyRelatedField(
+        queryset=Branch.objects.all()
+    )
+    note = serializers.CharField(
+        required=False, allow_blank=True, max_length=255
+    )
+    lines = BranchTransferSendLineSerializer(many=True)
+
+    def validate(self, attrs):
+        source = self.context.get("stock_branch")
+        target = attrs["target_branch"]
+        if source is not None and source.pk == target.pk:
+            raise serializers.ValidationError(
+                {"target_branch": "Pick a different destination branch."}
+            )
+        lines = attrs["lines"]
+        if not lines:
+            raise serializers.ValidationError(
+                {"lines": "Add at least one item."}
+            )
+        scope_id = getattr(source, "pk", None)
+        seen = set()
+        errors = []
+        for line in lines:
+            item = line["item"]
+            serials = [
+                s.strip().upper()
+                for s in (line.get("serials") or [])
+                if s.strip()
+            ]
+            line["serials"] = serials
+            if item.pk in seen:
+                errors.append(f'"{item.name}" appears more than once.')
+                continue
+            seen.add(item.pk)
+            if item.branch_id != scope_id:
+                errors.append(
+                    f'"{item.name}" is not in this branch\'s catalog.'
+                )
+                continue
+            if item.is_suspended:
+                errors.append(f'"{item.name}" is suspended.')
+                continue
+            if item.track_serials:
+                if not serials:
+                    errors.append(
+                        f'"{item.name}" needs its serial numbers scanned.'
+                    )
+                    continue
+                if len(set(serials)) != len(serials):
+                    errors.append(
+                        f'"{item.name}" has a duplicate serial number.'
+                    )
+                    continue
+                available = set(
+                    item.serials.filter(in_transit=False).values_list(
+                        "serial_number", flat=True
+                    )
+                )
+                missing = [s for s in serials if s not in available]
+                if missing:
+                    errors.append(
+                        f'"{item.name}" serial(s) not available: '
+                        + ", ".join(missing)
+                    )
+                    continue
+                line["qty"] = Decimal(len(serials))
+            else:
+                qty = line.get("qty")
+                if qty is None:
+                    errors.append(f'Enter a quantity for "{item.name}".')
+                    continue
+                if item.track_stock and qty > (item.stock_qty or 0):
+                    errors.append(
+                        f'Not enough stock for "{item.name}" '
+                        f"(available {item.stock_qty or 0})."
+                    )
+        if errors:
+            raise serializers.ValidationError({"lines": errors})
+        return attrs
+
+    @transaction.atomic
+    def create(self, validated_data):
+        request = self.context["request"]
+        source = self.context.get("stock_branch")
+        transfer = BranchTransfer.objects.create(
+            source_branch=source,
+            target_branch=validated_data["target_branch"],
+            send_note=(validated_data.get("note") or "").strip().upper(),
+            sent_by=request.user,
+        )
+        for line in validated_data["lines"]:
+            item = line["item"]
+            serials = line["serials"]
+            qty = line["qty"]
+            BranchTransferLine.objects.create(
+                transfer=transfer,
+                item=item,
+                qty_sent=qty,
+                serials_sent=serials,
+            )
+            if item.track_serials:
+                item.serials.filter(
+                    serial_number__in=serials, in_transit=False
+                ).update(in_transit=True)
+                item.stock_qty = item.serials.filter(
+                    in_transit=False
+                ).count()
+            else:
+                item.stock_qty = (item.stock_qty or Decimal("0")) - qty
+            item.save(update_fields=["stock_qty"])
+            StockMovement.objects.create(
+                item=item,
+                kind=StockMovement.Kind.TRANSFER,
+                qty=qty,
+                reason=f"TRANSFER OUT {transfer.reference}",
+                transfer=transfer,
+                created_by=request.user,
+            )
+        drop_item_caches()
+        return transfer

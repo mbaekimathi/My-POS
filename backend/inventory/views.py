@@ -1,3 +1,4 @@
+import datetime
 import logging
 from collections import deque
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
@@ -24,6 +25,10 @@ from rest_framework.views import APIView
 
 from accounts.permissions import SectionAccess
 from .signals import drop_item_caches, staff_items_cache_key
+from .utils import (
+    assert_stock_scope,
+    request_stock_branch,
+)
 from accounts.utils import (
     date_range,
     day_end,
@@ -32,6 +37,7 @@ from accounts.utils import (
 )
 from .combo import comp_parts, effective_components
 from .models import (
+    BranchTransfer,
     ItemCategory,
     ItemSerial,
     ProductionBatch,
@@ -52,6 +58,8 @@ from .models import (
     stock_settings,
 )
 from .serializers import (
+    BranchTransferSendSerializer,
+    BranchTransferSerializer,
     ItemCategorySerializer,
     ProductionBatchSerializer,
     ProductionLinkSerializer,
@@ -110,6 +118,7 @@ class RequisitionActionView(APIView):
             req = Requisition.objects.prefetch_related("lines__item").get(pk=pk)
         except Requisition.DoesNotExist:
             raise Http404
+        assert_stock_scope(request.user, req.branch)
         if req.status != self.required_status:
             return Response(
                 {"detail": f"Cannot {self.action}: status is {req.status}."},
@@ -161,6 +170,7 @@ class RequisitionPdfView(APIView):
             )
         except Requisition.DoesNotExist:
             raise Http404
+        assert_stock_scope(request.user, req.branch)
 
         production_view = request.GET.get("production") in (
             "1",
@@ -184,6 +194,7 @@ class RequisitionsReportPdfView(APIView):
             Requisition.objects.select_related("requested_by")
             .prefetch_related("lines")
             .exclude(status=Requisition.Status.DRAFT)
+            .filter(branch=request_stock_branch(request))
         )
         start, end = date_range(request)
         reqs = filter_date_range(reqs, start, end)
@@ -203,7 +214,8 @@ class PurchaseReportPdfView(APIView):
 
     def get(self, request):
         qs = StockMovement.objects.filter(
-            kind=StockMovement.Kind.STOCK_IN
+            kind=StockMovement.Kind.STOCK_IN,
+            item__branch=request_stock_branch(request),
         ).select_related("item", "supplier", "created_by")
         section = request.query_params.get("section")
         if section:
@@ -241,7 +253,7 @@ class StockMovementReportPdfView(APIView):
     def get(self, request):
         qs = StockMovement.objects.select_related(
             "item", "supplier", "trade_party", "created_by"
-        )
+        ).filter(item__branch=request_stock_branch(request))
         qs = filter_movement_type(qs, request)
         section = request.query_params.get("section")
         if section:
@@ -270,7 +282,9 @@ class SuppliersReportPdfView(APIView):
 
     def get(self, request):
         qs = StockMovement.objects.filter(
-            kind=StockMovement.Kind.STOCK_IN, supplier__isnull=False
+            kind=StockMovement.Kind.STOCK_IN,
+            supplier__isnull=False,
+            item__branch=request_stock_branch(request),
         )
         section = request.query_params.get("section")
         if section:
@@ -324,7 +338,7 @@ class ItemsReportPdfView(APIView):
             "category", "updated_by"
         ).prefetch_related(
             "components__item"
-        )
+        ).filter(branch=request_stock_branch(request))
         section = (request.query_params.get("section") or "").upper()
         if section:
             if section not in Section.values:
@@ -365,15 +379,17 @@ class ProductionRequirementsPdfView(APIView):
     permission_classes = [SectionAccess("production", read=("store",))]
 
     def get(self, request):
+        scope = request_stock_branch(request)
         items = list(
-            StoreItem.objects.filter(is_suspended=False).select_related(
-                "category"
-            )
+            StoreItem.objects.filter(
+                is_suspended=False, branch=scope
+            ).select_related("category")
         )
         links = list(
             ProductionLink.objects.select_related(
                 "shelf_item", "counter_item"
             ).filter(
+                shelf_item__branch=scope,
                 shelf_item__is_suspended=False,
                 counter_item__is_suspended=False,
             )
@@ -395,17 +411,35 @@ class ItemCategoryListCreateView(generics.ListCreateAPIView):
     serializer_class = ItemCategorySerializer
     permission_classes = [SectionAccess("store")]
 
+    def get_serializer_context(self):
+        ctx = super().get_serializer_context()
+        ctx["stock_branch"] = request_stock_branch(self.request)
+        return ctx
+
     def get_queryset(self):
-        qs = ItemCategory.objects.all()
+        qs = ItemCategory.objects.filter(
+            branch=request_stock_branch(self.request)
+        )
         section = self.request.query_params.get("section")
         if section:
             qs = qs.filter(section=section.upper())
         return qs
 
+    def perform_create(self, serializer):
+        serializer.save(branch=request_stock_branch(self.request))
+
 
 class StoreItemListCreateView(generics.ListCreateAPIView):
     serializer_class = StoreItemSerializer
     permission_classes = [SectionAccess("store", read=("production",))]
+
+    def get_serializer_context(self):
+        ctx = super().get_serializer_context()
+        ctx["stock_branch"] = request_stock_branch(self.request)
+        return ctx
+
+    def _scope(self):
+        return request_stock_branch(self.request)
 
     def _include_suspended(self):
         # Suspended items only appear on the item-management pages,
@@ -418,10 +452,12 @@ class StoreItemListCreateView(generics.ListCreateAPIView):
 
     def list(self, request, *args, **kwargs):
         # Serializing ~200 items costs ~0.4 s of pure Python — cache per
-        # section (same invalidation as the POS items cache: any
+        # branch + section (same invalidation as the POS items cache: any
         # item/serial/component save drops it; 30 s TTL backstop).
         section = (request.query_params.get("section") or "").upper()
-        key = staff_items_cache_key(section, self._include_suspended())
+        key = staff_items_cache_key(
+            self._scope(), section, self._include_suspended()
+        )
         data = cache.get(key)
         if data is None:
             data = self.get_serializer(
@@ -435,7 +471,7 @@ class StoreItemListCreateView(generics.ListCreateAPIView):
             "category", "updated_by"
         ).prefetch_related(
             "serials", "components__item"
-        )
+        ).filter(branch=self._scope())
         if not self._include_suspended():
             qs = qs.filter(is_suspended=False)
         section = self.request.query_params.get("section")
@@ -444,19 +480,30 @@ class StoreItemListCreateView(generics.ListCreateAPIView):
         return qs
 
     def perform_create(self, serializer):
-        serializer.save(created_by=self.request.user)
+        serializer.save(
+            created_by=self.request.user, branch=self._scope()
+        )
 
 
 class StoreItemDetailView(generics.RetrieveUpdateDestroyAPIView):
     serializer_class = StoreItemSerializer
     permission_classes = [SectionAccess("store")]
 
+    def get_serializer_context(self):
+        ctx = super().get_serializer_context()
+        ctx["stock_branch"] = request_stock_branch(self.request)
+        return ctx
+
     def get_queryset(self):
-        return StoreItem.objects.select_related(
+        qs = StoreItem.objects.select_related(
             "category", "updated_by"
         ).prefetch_related(
             "serials", "components__item"
         )
+        # Branch roles may only touch items in their allocated branches.
+        if self.request.user.is_branch_role:
+            qs = qs.filter(branch__members=self.request.user)
+        return qs
 
 
 class ItemTrackStockView(APIView):
@@ -479,9 +526,9 @@ class ItemTrackStockView(APIView):
             "1",
         )
         item_ids = list(
-            StoreItem.objects.filter(section=section).values_list(
-                "id", flat=True
-            )
+            StoreItem.objects.filter(
+                section=section, branch=request_stock_branch(request)
+            ).values_list("id", flat=True)
         )
         with transaction.atomic():
             if track_stock:
@@ -516,12 +563,18 @@ class ProductionLinkListCreateView(generics.ListCreateAPIView):
     serializer_class = ProductionLinkSerializer
     permission_classes = [SectionAccess("production")]
 
+    def get_serializer_context(self):
+        ctx = super().get_serializer_context()
+        ctx["stock_branch"] = request_stock_branch(self.request)
+        return ctx
+
     def get_queryset(self):
         # Links touching a suspended item are hidden everywhere —
         # same rule as the requirements worksheet PDF.
         qs = ProductionLink.objects.select_related(
             "shelf_item", "counter_item"
         ).filter(
+            shelf_item__branch=request_stock_branch(self.request),
             shelf_item__is_suspended=False,
             counter_item__is_suspended=False,
         )
@@ -539,9 +592,12 @@ class ProductionLinkDetailView(generics.RetrieveUpdateDestroyAPIView):
     permission_classes = [SectionAccess("production")]
 
     def get_queryset(self):
-        return ProductionLink.objects.select_related(
+        qs = ProductionLink.objects.select_related(
             "shelf_item", "counter_item"
         )
+        if self.request.user.is_branch_role:
+            qs = qs.filter(shelf_item__branch__members=self.request.user)
+        return qs
 
 
 class ProductionRunView(APIView):
@@ -565,6 +621,7 @@ class ProductionRunView(APIView):
 
     @transaction.atomic
     def post(self, request):
+        scope = request_stock_branch(request)
         raw = request.data.get("lines")
         if not isinstance(raw, list) or not raw:
             return Response(
@@ -582,13 +639,17 @@ class ProductionRunView(APIView):
         for entry in raw:
             try:
                 item_id = int(entry.get("shelf_item"))
-                qty = Decimal(str(entry.get("qty")))
+                qty = Decimal(str(entry.get("qty"))).quantize(
+                    Decimal("0.000001"), rounding=ROUND_HALF_UP
+                )
             except (TypeError, ValueError, InvalidOperation):
                 errors.append("Each line needs a shelf item and a quantity.")
                 continue
             if qty <= 0:
                 continue
-            item = StoreItem.objects.filter(pk=item_id).first()
+            item = StoreItem.objects.filter(
+                pk=item_id, branch=scope
+            ).first()
             if item is None:
                 errors.append("A selected shelf item no longer exists.")
                 continue
@@ -602,7 +663,9 @@ class ProductionRunView(APIView):
                 deduct = (
                     qty
                     if entry.get("deduct") is None
-                    else Decimal(str(entry.get("deduct")))
+                    else Decimal(str(entry.get("deduct"))).quantize(
+                        Decimal("0.000001"), rounding=ROUND_HALF_UP
+                    )
                 )
             except (TypeError, ValueError, InvalidOperation):
                 errors.append(
@@ -658,7 +721,7 @@ class ProductionRunView(APIView):
                 {"lines": errors}, status=status.HTTP_400_BAD_REQUEST
             )
 
-        cent = Decimal("0.01")
+        q6 = Decimal("0.000001")
         movements = []
         batches = []
         for item, qty, deduct, produced, waste_reason in lines:
@@ -672,16 +735,17 @@ class ProductionRunView(APIView):
             accounted = sum(
                 (pqty / y for _, pqty, y in produced if y),
                 Decimal("0"),
-            ).quantize(cent, rounding=ROUND_HALF_UP)
+            ).quantize(q6, rounding=ROUND_HALF_UP)
             batch = ProductionBatch.objects.create(
                 shelf_item=item,
+                branch=scope,
                 qty_used=qty,
                 accounted_qty=accounted,
                 waste_qty=(qty - accounted).quantize(
-                    cent, rounding=ROUND_HALF_UP
+                    q6, rounding=ROUND_HALF_UP
                 ),
                 deducted_qty=deduct.quantize(
-                    cent, rounding=ROUND_HALF_UP
+                    q6, rounding=ROUND_HALF_UP
                 ),
                 waste_reason=waste_reason,
                 note=note,
@@ -730,7 +794,7 @@ class ProductionRunView(APIView):
         `raw` a list → explicit per-link allocation; each entry must name
         a counter item linked to this shelf item. Returns [] when the
         caller explicitly allocates nothing (all-waste batch)."""
-        cent = Decimal("0.01")
+        q6 = Decimal("0.000001")
         if raw is None:
             produced = []
             for link in links:
@@ -745,7 +809,7 @@ class ProductionRunView(APIView):
                     (
                         ci,
                         (qty * link.yield_qty).quantize(
-                            cent, rounding=ROUND_HALF_UP
+                            q6, rounding=ROUND_HALF_UP
                         ),
                         link.yield_qty,
                     )
@@ -797,7 +861,7 @@ class ProductionRunView(APIView):
             produced.append(
                 (
                     ci,
-                    pqty.quantize(cent, rounding=ROUND_HALF_UP),
+                    pqty.quantize(q6, rounding=ROUND_HALF_UP),
                     link.yield_qty,
                 )
             )
@@ -818,7 +882,8 @@ class ProductionUsageView(APIView):
     def get(self, request):
         try:
             item = StoreItem.objects.get(
-                pk=int(request.query_params.get("shelf_item") or 0)
+                pk=int(request.query_params.get("shelf_item") or 0),
+                branch=request_stock_branch(request),
             )
         except (StoreItem.DoesNotExist, TypeError, ValueError):
             return Response(
@@ -887,11 +952,17 @@ class ProductionBatchListView(APIView):
     permission_classes = [SectionAccess("production")]
 
     def get(self, request):
+        scope = request_stock_branch(request)
         start, end = date_range(request)
         batches = filter_date_range(
             ProductionBatch.objects.select_related(
                 "shelf_item", "created_by"
-            ).prefetch_related("movements__item"),
+            ).prefetch_related("movements__item").filter(
+                # Batches written before the per-branch catalogs carried
+                # no branch — fall back to their shelf item's scope.
+                Q(branch=scope)
+                | Q(branch__isnull=True, shelf_item__branch=scope)
+            ),
             start,
             end,
         )
@@ -926,6 +997,7 @@ class ProductionStockInView(APIView):
 
     @transaction.atomic
     def post(self, request):
+        scope = request_stock_branch(request)
         actor = user_from_code(request.data.get("code"))
         note = str(request.data.get("note") or "").strip().upper()[:200]
         raw = request.data.get("lines")
@@ -941,13 +1013,17 @@ class ProductionStockInView(APIView):
         for entry in raw:
             try:
                 item_id = int(entry.get("item"))
-                qty = Decimal(str(entry.get("qty")))
+                qty = Decimal(str(entry.get("qty"))).quantize(
+                    Decimal("0.000001"), rounding=ROUND_HALF_UP
+                )
             except (TypeError, ValueError, InvalidOperation):
                 errors.append("Each line needs an item and a quantity.")
                 continue
             if qty <= 0:
                 continue
-            item = StoreItem.objects.filter(pk=item_id).first()
+            item = StoreItem.objects.filter(
+                pk=item_id, branch=scope
+            ).first()
             if item is None:
                 errors.append("A selected counter item no longer exists.")
                 continue
@@ -972,7 +1048,9 @@ class ProductionStockInView(APIView):
         reason = "PRODUCTION STOCK IN" + (f" — {note}" if note else "")
         # One batch per submission — no shelf source, so only the note and
         # the grouped movements are recorded.
-        batch = ProductionBatch.objects.create(note=note, created_by=actor)
+        batch = ProductionBatch.objects.create(
+            note=note, created_by=actor, branch=scope
+        )
         movements = []
         for item, qty in lines:
             item.stock_qty = (item.stock_qty or Decimal("0")) + qty
@@ -1006,8 +1084,8 @@ class ProductionReportView(APIView):
 
     def get(self, request):
         from branches.models import Sale, SaleLine
-        from branches.views import branch_scope_ids
 
+        scope = request_stock_branch(request)
         start, end = date_range(request)
 
         # Per-item movement totals. POS sales also log STOCK_OUT movements
@@ -1018,7 +1096,9 @@ class ProductionReportView(APIView):
             row["item_id"]: row
             for row in (
                 filter_date_range(
-                    StockMovement.objects.all(), start, end
+                    StockMovement.objects.filter(item__branch=scope),
+                    start,
+                    end,
                 ).values("item_id")
                 .annotate(
                     traded_in=Sum(
@@ -1081,7 +1161,9 @@ class ProductionReportView(APIView):
         after = {}
         if end:
             for row in (
-                StockMovement.objects.filter(created_at__date__gt=end)
+                StockMovement.objects.filter(
+                    created_at__date__gt=end, item__branch=scope
+                )
                 .values("item_id")
                 .annotate(
                     qty_in=Sum(
@@ -1110,12 +1192,14 @@ class ProductionReportView(APIView):
                     row["qty_out"] or Decimal("0")
                 )
 
-        # Sold quantities per item — same scoping as SalesSummaryView.
+        # Sold quantities per item — POS sales only exist for branch
+        # catalogs (the main store has no till).
         sold_qs = SaleLine.objects.exclude(sale__kind=Sale.Kind.QUOTATION)
         sold_qs = filter_date_range(sold_qs, start, end, "sale__created_at")
-        ids = branch_scope_ids(request.user)
-        if ids is not None:
-            sold_qs = sold_qs.filter(sale__branch_id__in=ids)
+        if scope is None:
+            sold_qs = sold_qs.none()
+        else:
+            sold_qs = sold_qs.filter(sale__branch=scope)
         sold = {
             r["item"]: r["qty"]
             for r in sold_qs.values("item").annotate(qty=Sum("qty"))
@@ -1147,6 +1231,7 @@ class ProductionReportView(APIView):
         portions = {}
         sold_equiv = {}
         for link in ProductionLink.objects.filter(
+            shelf_item__branch=scope,
             shelf_item__is_suspended=False,
             counter_item__is_suspended=False,
         ).values("shelf_item", "counter_item", "yield_qty"):
@@ -1164,6 +1249,7 @@ class ProductionReportView(APIView):
         # Production-link counts per item (either side of the link).
         linked = {}
         for row in ProductionLink.objects.filter(
+            shelf_item__branch=scope,
             shelf_item__is_suspended=False,
             counter_item__is_suspended=False,
         ).values("shelf_item", "counter_item"):
@@ -1173,7 +1259,7 @@ class ProductionReportView(APIView):
             )
 
         items = (
-            StoreItem.objects.filter(is_suspended=False)
+            StoreItem.objects.filter(is_suspended=False, branch=scope)
             .select_related("category")
             .order_by("section", "category__name", "name")
         )
@@ -1302,7 +1388,7 @@ class StockMovementListCreateView(APIView):
     def get(self, request):
         qs = StockMovement.objects.select_related(
             "item", "supplier", "trade_party", "created_by"
-        )
+        ).filter(item__branch=request_stock_branch(request))
         kind = request.query_params.get("kind")
         if kind:
             qs = qs.filter(kind=kind.upper())
@@ -1331,7 +1417,11 @@ class StockMovementListCreateView(APIView):
 
     def post(self, request):
         serializer = StockMovementBatchSerializer(
-            data=request.data, context={"request": request}
+            data=request.data,
+            context={
+                "request": request,
+                "stock_branch": request_stock_branch(request),
+            },
         )
         serializer.is_valid(raise_exception=True)
         movements = serializer.save()
@@ -1351,7 +1441,9 @@ class StockVersionView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        agg = StockMovement.objects.aggregate(
+        agg = StockMovement.objects.filter(
+            item__branch=request_stock_branch(request)
+        ).aggregate(
             latest=Max("id"),
             total=Count("id"),
             edited=Max("edited_at"),
@@ -1374,10 +1466,15 @@ class StockMovementDetailView(APIView):
     permission_classes = [SectionAccess("store")]
 
     def get_object(self, pk):
+        qs = StockMovement.objects.select_related(
+            "item", "supplier", "trade_party", "created_by", "edited_by"
+        )
+        # Branch roles may only touch movements in their allocated
+        # branches' catalogs.
+        if self.request.user.is_branch_role:
+            qs = qs.filter(item__branch__members=self.request.user)
         try:
-            return StockMovement.objects.select_related(
-                "item", "supplier", "trade_party", "created_by", "edited_by"
-            ).get(pk=pk)
+            return qs.get(pk=pk)
         except StockMovement.DoesNotExist:
             raise Http404
 
@@ -1419,11 +1516,14 @@ class StockMovementPayView(APIView):
                 {"ids": "Invalid delivery selection."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        moves = list(
-            StockMovement.objects.select_related(
-                "item", "supplier", "trade_party", "created_by", "edited_by"
-            ).filter(pk__in=ids)
-        )
+        moves_qs = StockMovement.objects.select_related(
+            "item", "supplier", "trade_party", "created_by", "edited_by"
+        ).filter(pk__in=ids)
+        if request.user.is_branch_role:
+            moves_qs = moves_qs.filter(
+                item__branch__members=request.user
+            )
+        moves = list(moves_qs)
         if len(moves) != len(ids):
             return Response(
                 {"detail": "Some deliveries no longer exist — refresh."},
@@ -1453,6 +1553,7 @@ _FIFO_IN_KINDS = frozenset(
     {
         StockMovement.Kind.STOCK_IN,
         StockMovement.Kind.TRADE_IN,
+        StockMovement.Kind.TRANSFER_IN,
         StockMovement.Kind.PRODUCED,
     }
 )
@@ -1465,8 +1566,14 @@ _FIFO_OUT_KINDS = frozenset(
 )
 
 
-def fifo_issued_costs(start, end):
+def fifo_issued_costs(start, end, branch=None, per_day=False):
     """Replay every item's movement ledger, pricing outflows FIFO.
+
+    ``branch`` is the stock scope — a Branch, or None for the main
+    store (whose items are never POS-sold, so the sale-drain stream is
+    empty there). With ``per_day=True`` the result nests one level
+    deeper — ``{day: {item_id: rec}}`` — crediting each event to the
+    local day it happened (the stock report's day-categorised mode).
 
     Inflow movements stack cost layers — each layer keeps the delivery's
     buying price (unpriced rows fall back to the item's last buying
@@ -1493,7 +1600,9 @@ def fifo_issued_costs(start, end):
     lower = day_start(start) if start else None
     upper = day_end(end) if end else None
     last_price = dict(
-        StoreItem.objects.values_list("id", "last_buying_price")
+        StoreItem.objects.filter(branch=branch).values_list(
+            "id", "last_buying_price"
+        )
     )
 
     def in_window(ts):
@@ -1539,11 +1648,12 @@ def fifo_issued_costs(start, end):
     # links — each portion sold drains qty ÷ yield shelf units from the
     # shelf item's production pool. Same decomposition as
     # ProductionReportView (combo lines hand their qty to their
-    # components), except sales are global — no branch scoping.
+    # components). Sales are per-branch — the main store has no till.
     from branches.models import Sale, SaleLine
 
     links = {}
     for row in ProductionLink.objects.filter(
+        shelf_item__branch=branch,
         shelf_item__is_suspended=False,
         counter_item__is_suspended=False,
     ).values("shelf_item", "counter_item", "yield_qty"):
@@ -1552,9 +1662,13 @@ def fifo_issued_costs(start, end):
                 (row["shelf_item"], row["yield_qty"])
             )
 
+    sale_qs = SaleLine.objects.exclude(sale__kind=Sale.Kind.QUOTATION)
+    if branch is None:
+        sale_qs = sale_qs.none()
+    else:
+        sale_qs = sale_qs.filter(sale__branch=branch)
     sale_rows = list(
-        SaleLine.objects.exclude(sale__kind=Sale.Kind.QUOTATION)
-        .values("id", "item", "qty", "components", "sale__created_at")
+        sale_qs.values("id", "item", "qty", "components", "sale__created_at")
         .order_by("sale__created_at", "id")
     )
     sale_events = []
@@ -1574,8 +1688,17 @@ def fifo_issued_costs(start, end):
     prod_pools = {}
     out = {}
     si = 0
+
+    def record_for(item_id, ts):
+        if per_day:
+            day = timezone.localtime(ts).date()
+            return out.setdefault(day, {}).setdefault(
+                item_id, _fifo_record(zero)
+            )
+        return out.setdefault(item_id, _fifo_record(zero))
     moves = iter(
-        StockMovement.objects.order_by("created_at", "id")
+        StockMovement.objects.filter(item__branch=branch)
+        .order_by("created_at", "id")
         .values(
             "id",
             "item_id",
@@ -1607,7 +1730,7 @@ def fifo_issued_costs(start, end):
             if remaining > 0:
                 value += remaining * (last_price.get(sid) or zero)
             if in_window(ts):
-                rec = out.setdefault(sid, _fifo_record(zero))
+                rec = record_for(sid, ts)
                 rec["prod_qty"] += qty
                 rec["prod_value"] += value
                 rec["prod_payable"] += payable
@@ -1668,7 +1791,7 @@ def fifo_issued_costs(start, end):
             # negative stock) have no supplier to owe — they add nothing.
             ts = mv["created_at"]
             if in_window(ts):
-                rec = out.setdefault(iid, _fifo_record(zero))
+                rec = record_for(iid, ts)
                 rec["value"] += value
                 rec["payable"] += payable
                 for sid, amount in by_supplier.items():
@@ -1698,9 +1821,72 @@ def _fifo_record(zero):
     }
 
 
-def stock_report_rows(start, end):
+def _stock_row(item, m, returned_qty, req_qty, net_after, issued, zero):
+    """One stock-report row — `m` is the item's kind→qty bucket for the
+    window, `net_after` the net units moved after it (so
+    closing = live stock_qty - net_after)."""
+    traded_in = returned_qty + m.get(StockMovement.Kind.TRADE_IN, zero)
+    stocked_in = m.get(StockMovement.Kind.STOCK_IN, zero) - returned_qty
+    stocked_out = m.get(StockMovement.Kind.STOCK_OUT, zero)
+    traded_out = m.get(StockMovement.Kind.TRADE_OUT, zero)
+    transferred_in = m.get(StockMovement.Kind.TRANSFER_IN, zero)
+    transferred_out = m.get(StockMovement.Kind.TRANSFER, zero)
+    produced_in = m.get(StockMovement.Kind.PRODUCED, zero)
+    closing = (item.stock_qty or zero) - net_after
+    opening = (
+        closing
+        - stocked_in
+        - transferred_in
+        - traded_in
+        - produced_in
+        + stocked_out
+        + transferred_out
+        + traded_out
+    )
+    return {
+        "id": item.id,
+        "name": item.name,
+        "section": item.section,
+        "category": item.category.name,
+        "unit_of_measure": item.unit_of_measure,
+        "is_suspended": item.is_suspended,
+        "track_stock": item.track_stock,
+        "track_serials": item.track_serials,
+        "low_stock_alert": item.low_stock_alert,
+        "low_stock_level": item.low_stock_level,
+        "for_sale": item.for_sale,
+        "min_selling_price": item.min_selling_price,
+        "opening": opening,
+        "requested": req_qty,
+        "stocked_in": stocked_in,
+        "transferred_in": transferred_in,
+        "traded_in": traded_in,
+        "traded_out": traded_out,
+        "transferred_out": transferred_out,
+        "produced_in": produced_in,
+        "stocked_out": stocked_out,
+        "closing": closing,
+        # Estimated shelf units sold through production (the
+        # report's "Sold ≈") — their FIFO cost is the
+        # production_cost / production_payable below.
+        "production_qty": issued["prod_qty"] if issued else zero,
+        "issued_value": issued["value"] if issued else zero,
+        # The payable for the stock the store put out — the FIFO
+        # cost of the qty traded out / issued out in the window.
+        "supplier_payable": issued["value"] if issued else zero,
+        "production_cost": (
+            issued["prod_value"] if issued else zero
+        ),
+        "production_payable": (
+            issued["prod_payable"] if issued else zero
+        ),
+    }
+
+
+def stock_report_rows(start, end, branch=None):
     """Per-item stock ledger for a window — the StockReportView payload,
-    also reused by the till-session PDF's shelf section."""
+    also reused by the till-session PDF's shelf section. `branch` is the
+    stock scope (None = main store)."""
 
     def grouped(qs):
         totals = {}
@@ -1712,7 +1898,7 @@ def stock_report_rows(start, end):
             ]
         return totals
 
-    movements = StockMovement.objects.all()
+    movements = StockMovement.objects.filter(item__branch=branch)
     totals = grouped(filter_date_range(movements, start, end))
     # Movements after the window — the live stock balance is "now", so
     # the window's closing balance is worked back from it.
@@ -1725,7 +1911,9 @@ def stock_report_rows(start, end):
     requested = {
         row["item_id"]: row["total"]
         for row in filter_date_range(
-            RequisitionLine.objects.filter(item__isnull=False).exclude(
+            RequisitionLine.objects.filter(
+                item__isnull=False, requisition__branch=branch
+            ).exclude(
                 requisition__status=Requisition.Status.DRAFT
             ),
             start,
@@ -1754,10 +1942,10 @@ def stock_report_rows(start, end):
         .annotate(total=Sum("qty"))
     }
 
-    issued_costs = fifo_issued_costs(start, end)
+    issued_costs = fifo_issued_costs(start, end, branch)
 
     items = (
-        StoreItem.objects.filter(is_suspended=False)
+        StoreItem.objects.filter(is_suspended=False, branch=branch)
         .select_related("category")
         .order_by("section", "category__name", "name")
     )
@@ -1766,77 +1954,150 @@ def stock_report_rows(start, end):
     for item in items:
         m = totals.get(item.id, {})
         a = after.get(item.id, {})
-        traded_in = returned.get(item.id, zero) + m.get(
-            StockMovement.Kind.TRADE_IN, zero
-        )
-        stocked_in = m.get(StockMovement.Kind.STOCK_IN, zero) - returned.get(
-            item.id, zero
-        )
-        stocked_out = m.get(StockMovement.Kind.STOCK_OUT, zero)
-        traded_out = m.get(StockMovement.Kind.TRADE_OUT, zero)
-        transferred_in = zero
-        transferred_out = m.get(StockMovement.Kind.TRANSFER, zero)
-        produced_in = m.get(StockMovement.Kind.PRODUCED, zero)
-        closing = (item.stock_qty or zero) - (
+        net_after = (
             a.get(StockMovement.Kind.STOCK_IN, zero)
             + a.get(StockMovement.Kind.TRADE_IN, zero)
+            + a.get(StockMovement.Kind.TRANSFER_IN, zero)
             + a.get(StockMovement.Kind.PRODUCED, zero)
             - a.get(StockMovement.Kind.STOCK_OUT, zero)
             - a.get(StockMovement.Kind.TRADE_OUT, zero)
             - a.get(StockMovement.Kind.TRANSFER, zero)
         )
-        opening = (
-            closing
-            - stocked_in
-            - transferred_in
-            - traded_in
-            - produced_in
-            + stocked_out
-            + transferred_out
-            + traded_out
-        )
         issued = issued_costs.get(item.id)
         data.append(
-            {
-                "id": item.id,
-                "name": item.name,
-                "section": item.section,
-                "category": item.category.name,
-                "unit_of_measure": item.unit_of_measure,
-                "is_suspended": item.is_suspended,
-                "track_stock": item.track_stock,
-                "track_serials": item.track_serials,
-                "low_stock_alert": item.low_stock_alert,
-                "low_stock_level": item.low_stock_level,
-                "for_sale": item.for_sale,
-                "min_selling_price": item.min_selling_price,
-                "opening": opening,
-                "requested": requested.get(item.id, zero),
-                "stocked_in": stocked_in,
-                "transferred_in": transferred_in,
-                "traded_in": traded_in,
-                "traded_out": traded_out,
-                "transferred_out": transferred_out,
-                "produced_in": produced_in,
-                "stocked_out": stocked_out,
-                "closing": closing,
-                # Estimated shelf units sold through production (the
-                # report's "Sold ≈") — their FIFO cost is the
-                # production_cost / production_payable below.
-                "production_qty": issued["prod_qty"] if issued else zero,
-                "issued_value": issued["value"] if issued else zero,
-                # The payable for the stock the store put out — the FIFO
-                # cost of the qty traded out / issued out in the window.
-                "supplier_payable": issued["value"] if issued else zero,
-                "production_cost": (
-                    issued["prod_value"] if issued else zero
-                ),
-                "production_payable": (
-                    issued["prod_payable"] if issued else zero
-                ),
-            }
+            _stock_row(
+                item,
+                m,
+                returned.get(item.id, zero),
+                requested.get(item.id, zero),
+                net_after,
+                issued,
+                zero,
+            )
         )
     return data
+
+
+def stock_report_days(start, end, branch=None):
+    """Day-categorised variant of `stock_report_rows` — one ledger block
+    per day the window had any movement/requisition/production-sale
+    activity, newest day first (same row shape). A single-day window
+    always returns its day even when nothing moved, so the balance
+    table still renders."""
+    zero = Decimal("0")
+    items = list(
+        StoreItem.objects.filter(is_suspended=False, branch=branch)
+        .select_related("category")
+        .order_by("section", "category__name", "name")
+    )
+
+    moves = StockMovement.objects.filter(item__branch=branch)
+    if start:
+        # Movements before the window can't affect any in-range day's
+        # closing, so skip them; with no start the earliest movement
+        # defines the first day anyway.
+        moves = moves.filter(
+            created_at__gte=(
+                start
+                if isinstance(start, datetime.datetime)
+                else day_start(start)
+            )
+        )
+    buckets = {}   # day -> item -> kind -> qty
+    returned = {}  # day -> item -> qty (receipt-cancellation reversals)
+    nets = {}      # item -> day -> net stock delta (ins - outs)
+    earliest = None
+    for m in moves.values(
+        "item_id", "kind", "qty", "reason", "created_at"
+    ).iterator():
+        day = timezone.localtime(m["created_at"]).date()
+        ib = buckets.setdefault(day, {}).setdefault(m["item_id"], {})
+        ib[m["kind"]] = ib.get(m["kind"], zero) + m["qty"]
+        if m["kind"] == StockMovement.Kind.STOCK_IN and (
+            m["reason"] or ""
+        ).startswith("CANCELLED "):
+            rd = returned.setdefault(day, {})
+            rd[m["item_id"]] = rd.get(m["item_id"], zero) + m["qty"]
+        if m["kind"] in _FIFO_IN_KINDS:
+            delta = m["qty"]
+        elif m["kind"] in _FIFO_OUT_KINDS:
+            delta = -m["qty"]
+        else:
+            delta = zero
+        n = nets.setdefault(m["item_id"], {})
+        n[day] = n.get(day, zero) + delta
+        if earliest is None or day < earliest:
+            earliest = day
+
+    req_qs = RequisitionLine.objects.filter(
+        item__isnull=False, requisition__branch=branch
+    ).exclude(requisition__status=Requisition.Status.DRAFT)
+    req_qs = filter_date_range(
+        req_qs, start, end, "requisition__created_at"
+    )
+    requested = {}  # day -> item -> qty
+    for row in req_qs.values(
+        "item_id", "qty", "requisition__created_at"
+    ).iterator():
+        day = timezone.localtime(row["requisition__created_at"]).date()
+        rd = requested.setdefault(day, {})
+        rd[row["item_id"]] = rd.get(row["item_id"], zero) + row["qty"]
+
+    issued = fifo_issued_costs(start, end, branch, per_day=True)
+
+    def _as_day(v):
+        if v is None:
+            return None
+        return (
+            timezone.localtime(v).date()
+            if isinstance(v, datetime.datetime)
+            else v
+        )
+
+    today = timezone.localdate()
+    lo = _as_day(start) or earliest or _as_day(end) or today
+    hi = _as_day(end) or today
+    days = []
+    d = hi
+    while d >= lo:
+        days.append(d)
+        d -= datetime.timedelta(days=1)
+
+    # Per-item running total of stock moved AFTER each day — walking the
+    # days newest→oldest, each item's movement-days above `d` accumulate
+    # into net_after; closing(d) = live stock_qty - net_after(d).
+    item_days = {iid: sorted(dm, reverse=True) for iid, dm in nets.items()}
+    ptr = dict.fromkeys(item_days, 0)
+    net_after = dict.fromkeys(item_days, zero)
+    single = len(days) == 1
+    out = []
+    for d in days:
+        for iid, dl in item_days.items():
+            p = ptr[iid]
+            while p < len(dl) and dl[p] > d:
+                net_after[iid] += nets[iid][dl[p]]
+                p += 1
+            ptr[iid] = p
+        day_buckets = buckets.get(d) or {}
+        day_req = requested.get(d) or {}
+        day_issued = issued.get(d) or {}
+        if not single and not (day_buckets or day_req or day_issued):
+            continue
+        day_returned = returned.get(d) or {}
+        rows = [
+            _stock_row(
+                item,
+                day_buckets.get(item.id, {}),
+                day_returned.get(item.id, zero),
+                day_req.get(item.id, zero),
+                net_after.get(item.id, zero),
+                day_issued.get(item.id),
+                zero,
+            )
+            for item in items
+        ]
+        out.append({"date": d.isoformat(), "rows": rows})
+    return out
 
 
 class StockReportView(APIView):
@@ -1844,7 +2105,10 @@ class StockReportView(APIView):
 
     def get(self, request):
         start, end = date_range(request)
-        return Response(stock_report_rows(start, end))
+        branch = request_stock_branch(request)
+        if request.query_params.get("per_day"):
+            return Response(stock_report_days(start, end, branch=branch))
+        return Response(stock_report_rows(start, end, branch=branch))
 
 
 class SupplierPayablesView(APIView):
@@ -1860,6 +2124,7 @@ class SupplierPayablesView(APIView):
     permission_classes = [SectionAccess("store", "accounts")]
 
     def get(self, request):
+        scope = request_stock_branch(request)
         start, end = date_range(request)
         section = (request.query_params.get("section") or "").upper()
         zero = Decimal("0")
@@ -1872,7 +2137,9 @@ class SupplierPayablesView(APIView):
             ),
         )
         qs = StockMovement.objects.filter(
-            kind=StockMovement.Kind.STOCK_IN, supplier__isnull=False
+            kind=StockMovement.Kind.STOCK_IN,
+            supplier__isnull=False,
+            item__branch=scope,
         )
         if section:
             qs = qs.filter(item__section=section)
@@ -1902,10 +2169,12 @@ class SupplierPayablesView(APIView):
             }
 
         item_sections = dict(
-            StoreItem.objects.values_list("id", "section")
+            StoreItem.objects.filter(branch=scope).values_list(
+                "id", "section"
+            )
         )
         allocations = {}
-        for iid, rec in fifo_issued_costs(start, end).items():
+        for iid, rec in fifo_issued_costs(start, end, scope).items():
             if section and item_sections.get(iid) != section:
                 continue
             if not rec["suppliers"]:
@@ -1943,19 +2212,37 @@ class RequisitionListCreateView(generics.ListCreateAPIView):
     serializer_class = RequisitionSerializer
     permission_classes = [SectionAccess("store", "production")]
 
+    def get_serializer_context(self):
+        ctx = super().get_serializer_context()
+        ctx["stock_branch"] = request_stock_branch(self.request)
+        return ctx
+
     def get_queryset(self):
         return filter_date_range(
-            Requisition.objects.prefetch_related("lines__item"),
+            Requisition.objects.prefetch_related("lines__item").filter(
+                branch=request_stock_branch(self.request)
+            ),
             *date_range(self.request),
         )
+
+    def perform_create(self, serializer):
+        serializer.save(branch=request_stock_branch(self.request))
 
 
 class RequisitionDetailView(generics.RetrieveUpdateAPIView):
     serializer_class = RequisitionSerializer
     permission_classes = [SectionAccess("store", "production")]
 
+    def get_serializer_context(self):
+        ctx = super().get_serializer_context()
+        ctx["stock_branch"] = request_stock_branch(self.request)
+        return ctx
+
     def get_queryset(self):
-        return Requisition.objects.prefetch_related("lines__item")
+        qs = Requisition.objects.prefetch_related("lines__item")
+        if self.request.user.is_branch_role:
+            qs = qs.filter(branch__members=self.request.user)
+        return qs
 
     def update(self, request, *args, **kwargs):
         req = self.get_object()
@@ -1974,15 +2261,24 @@ class StoreRequestListCreateView(generics.ListCreateAPIView):
     serializer_class = StoreRequestSerializer
     permission_classes = [SectionAccess("store", "production")]
 
+    def get_serializer_context(self):
+        ctx = super().get_serializer_context()
+        ctx["stock_branch"] = request_stock_branch(self.request)
+        return ctx
+
     def get_queryset(self):
         qs = (
             StoreRequest.objects.select_related("requested_by", "decided_by")
             .prefetch_related("lines__item")
+            .filter(branch=request_stock_branch(self.request))
         )
         req_status = self.request.query_params.get("status")
         if req_status:
             qs = qs.filter(status=req_status.upper())
         return filter_date_range(qs, *date_range(self.request))
+
+    def perform_create(self, serializer):
+        serializer.save(branch=request_stock_branch(self.request))
 
 
 class _StoreRequestActionView(APIView):
@@ -1991,12 +2287,14 @@ class _StoreRequestActionView(APIView):
 
     def get_request(self, pk):
         try:
-            return (
+            req = (
                 StoreRequest.objects.prefetch_related("lines__item")
                 .get(pk=pk)
             )
         except StoreRequest.DoesNotExist:
             raise Http404
+        assert_stock_scope(self.request.user, req.branch)
+        return req
 
     def post(self, request, pk):
         req = self.get_request(pk)
@@ -2065,15 +2363,24 @@ class StoreReturnListCreateView(generics.ListCreateAPIView):
     serializer_class = StoreReturnSerializer
     permission_classes = [SectionAccess("store", "production")]
 
+    def get_serializer_context(self):
+        ctx = super().get_serializer_context()
+        ctx["stock_branch"] = request_stock_branch(self.request)
+        return ctx
+
     def get_queryset(self):
         qs = (
             StoreReturn.objects.select_related("returned_by", "decided_by")
             .prefetch_related("lines__item")
+            .filter(branch=request_stock_branch(self.request))
         )
         ret_status = self.request.query_params.get("status")
         if ret_status:
             qs = qs.filter(status=ret_status.upper())
         return filter_date_range(qs, *date_range(self.request))
+
+    def perform_create(self, serializer):
+        serializer.save(branch=request_stock_branch(self.request))
 
 
 class _StoreReturnActionView(APIView):
@@ -2082,12 +2389,14 @@ class _StoreReturnActionView(APIView):
 
     def get_return(self, pk):
         try:
-            return (
+            ret = (
                 StoreReturn.objects.prefetch_related("lines__item")
                 .get(pk=pk)
             )
         except StoreReturn.DoesNotExist:
             raise Http404
+        assert_stock_scope(self.request.user, ret.branch)
+        return ret
 
     def post(self, request, pk):
         ret = self.get_return(pk)
@@ -2139,7 +2448,9 @@ class StockTakeListCreateView(APIView):
     permission_classes = [SectionAccess("store")]
 
     def get(self, request):
-        qs = StockTake.objects.select_related("item", "counted_by")
+        qs = StockTake.objects.select_related(
+            "item", "counted_by"
+        ).filter(item__branch=request_stock_branch(request))
         section = request.query_params.get("section")
         if section:
             qs = qs.filter(item__section=section.upper())
@@ -2149,7 +2460,11 @@ class StockTakeListCreateView(APIView):
 
     def post(self, request):
         serializer = StockTakeCreateSerializer(
-            data=request.data, context={"request": request}
+            data=request.data,
+            context={
+                "request": request,
+                "stock_branch": request_stock_branch(request),
+            },
         )
         serializer.is_valid(raise_exception=True)
         take = serializer.save()
@@ -2157,3 +2472,348 @@ class StockTakeListCreateView(APIView):
             StockTakeSerializer(take).data,
             status=status.HTTP_201_CREATED,
         )
+
+
+def _transfer_scope_guard(request, transfer):
+    """Branch roles may only touch transfers where one side is their
+    own branch. Returns nothing; raises PermissionDenied otherwise."""
+    if not request.user.is_branch_role:
+        return
+    from branches.models import Branch
+
+    allowed = set(
+        Branch.objects.filter(members=request.user).values_list(
+            "id", flat=True
+        )
+    )
+    if (
+        transfer.source_branch_id not in allowed
+        and transfer.target_branch_id not in allowed
+    ):
+        raise PermissionDenied(
+            "You can only access transfers of your own branches."
+        )
+
+
+def _get_transfer(pk):
+    try:
+        return (
+            BranchTransfer.objects.select_related(
+                "source_branch", "target_branch", "sent_by", "received_by"
+            )
+            .prefetch_related(
+                "lines__item__category", "lines__item__serials"
+            )
+            .get(pk=pk)
+        )
+    except BranchTransfer.DoesNotExist:
+        raise Http404
+
+
+class BranchTransferListCreateView(APIView):
+    permission_classes = [SectionAccess("store", read=("production",))]
+
+    def get(self, request):
+        scope = request_stock_branch(request)
+        direction = (
+            request.query_params.get("direction") or "in"
+        ).lower()
+        qs = BranchTransfer.objects.select_related(
+            "source_branch", "target_branch", "sent_by", "received_by"
+        ).prefetch_related("lines__item__category")
+        if direction == "out":
+            qs = qs.filter(source_branch=scope)
+        else:
+            qs = qs.filter(target_branch=scope)
+        tstatus = request.query_params.get("status")
+        if tstatus:
+            qs = qs.filter(status=tstatus.upper())
+        return Response(
+            BranchTransferSerializer(qs[:200], many=True).data
+        )
+
+    def post(self, request):
+        serializer = BranchTransferSendSerializer(
+            data=request.data,
+            context={
+                "request": request,
+                "stock_branch": request_stock_branch(request),
+            },
+        )
+        serializer.is_valid(raise_exception=True)
+        transfer = serializer.save()
+        return Response(
+            BranchTransferSerializer(transfer).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class BranchTransferDetailView(APIView):
+    permission_classes = [SectionAccess("store", read=("production",))]
+
+    def get(self, request, pk):
+        transfer = _get_transfer(pk)
+        _transfer_scope_guard(request, transfer)
+        return Response(BranchTransferSerializer(transfer).data)
+
+
+class BranchTransferReceiveView(APIView):
+    """Confirm an incoming transfer. Every line must match the dispatch
+    exactly — received qty equals qty sent, received serials equal the
+    dispatched set — otherwise the receiver cancels the consignment
+    with a note instead."""
+
+    permission_classes = [SectionAccess("store")]
+
+    @transaction.atomic
+    def post(self, request, pk):
+        from .services import find_or_create_counterpart
+
+        transfer = _get_transfer(pk)
+        _transfer_scope_guard(request, transfer)
+        if transfer.status != BranchTransfer.Status.IN_TRANSIT:
+            return Response(
+                {"detail": f"Transfer is already {transfer.status.lower()}."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        scope = request_stock_branch(request)
+        if transfer.target_branch_id != getattr(scope, "pk", None):
+            raise PermissionDenied(
+                "Only the receiving branch can confirm this transfer."
+            )
+
+        raw = request.data.get("lines")
+        if not isinstance(raw, list):
+            return Response(
+                {"lines": "Enter the received quantity for every item."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        received = {}
+        for entry in raw:
+            try:
+                received[int(entry.get("line"))] = entry
+            except (TypeError, ValueError):
+                continue
+
+        errors = []
+        mismatches = []
+        parsed = []
+        for line in transfer.lines.all():
+            entry = received.get(line.pk)
+            if entry is None:
+                errors.append(
+                    f'Enter the received quantity for "{line.item.name}".'
+                )
+                continue
+            serials_received = [
+                str(s).strip().upper()
+                for s in (entry.get("serials_received") or [])
+                if str(s).strip()
+            ]
+            if line.item.track_serials:
+                qty_received = Decimal(len(serials_received))
+                sent = set(line.serials_sent)
+                extra = [s for s in serials_received if s not in sent]
+                if extra:
+                    errors.append(
+                        f'"{line.item.name}": serial(s) not dispatched: '
+                        + ", ".join(extra)
+                    )
+                    continue
+                if len(set(serials_received)) != len(serials_received):
+                    errors.append(
+                        f'"{line.item.name}" has a duplicate serial number.'
+                    )
+                    continue
+                if set(serials_received) != sent:
+                    mismatches.append(line.pk)
+            else:
+                try:
+                    qty_received = Decimal(
+                        str(entry.get("qty_received"))
+                    ).quantize(
+                        Decimal("0.000001"), rounding=ROUND_HALF_UP
+                    )
+                except (TypeError, ValueError, InvalidOperation):
+                    errors.append(
+                        f'Enter the received quantity for '
+                        f'"{line.item.name}".'
+                    )
+                    continue
+                if qty_received < 0:
+                    errors.append(
+                        f'"{line.item.name}": quantity cannot be negative.'
+                    )
+                    continue
+                if qty_received != line.qty_sent:
+                    mismatches.append(line.pk)
+            parsed.append((line, qty_received, serials_received))
+        if errors:
+            return Response(
+                {"lines": errors}, status=status.HTTP_400_BAD_REQUEST
+            )
+        if mismatches:
+            return Response(
+                {
+                    "mismatch": True,
+                    "lines": mismatches,
+                    "detail": (
+                        "The counts don't match what was dispatched. "
+                        "Correct them, or cancel the transfer with a note."
+                    ),
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        for line, qty_received, serials_received in parsed:
+            target_item = find_or_create_counterpart(
+                line.item, transfer.target_branch, request.user
+            )
+            if line.item.track_serials:
+                for number in serials_received:
+                    src = ItemSerial.objects.filter(
+                        item=line.item,
+                        serial_number=number,
+                        in_transit=True,
+                    ).first()
+                    if src is None:
+                        continue
+                    existing = ItemSerial.objects.filter(
+                        item=target_item, serial_number=number
+                    ).first()
+                    if existing is not None:
+                        # Same serial already lives on the target item —
+                        # reactivate it and retire the source row.
+                        existing.in_transit = False
+                        existing.save(update_fields=["in_transit"])
+                        src.delete()
+                    else:
+                        src.item = target_item
+                        src.in_transit = False
+                        src.save(update_fields=["item", "in_transit"])
+                target_item.stock_qty = target_item.serials.filter(
+                    in_transit=False
+                ).count()
+            else:
+                target_item.stock_qty = (
+                    target_item.stock_qty or Decimal("0")
+                ) + qty_received
+            target_item.save(update_fields=["stock_qty"])
+            line.qty_received = qty_received
+            line.serials_received = serials_received
+            line.save(update_fields=["qty_received", "serials_received"])
+            StockMovement.objects.create(
+                item=target_item,
+                kind=StockMovement.Kind.TRANSFER_IN,
+                qty=qty_received,
+                reason=f"TRANSFER IN {transfer.reference}",
+                transfer=transfer,
+                created_by=request.user,
+            )
+
+        transfer.status = BranchTransfer.Status.RECEIVED
+        transfer.received_by = request.user
+        transfer.closed_at = timezone.now()
+        transfer.save(
+            update_fields=["status", "received_by", "closed_at"]
+        )
+        drop_item_caches()
+        return Response(BranchTransferSerializer(transfer).data)
+
+
+class BranchTransferCancelView(APIView):
+    """Cancel an in-transit transfer — stock and serials move back onto
+    the source catalog. Either side may cancel; a note is required."""
+
+    permission_classes = [SectionAccess("store")]
+
+    @transaction.atomic
+    def post(self, request, pk):
+        transfer = _get_transfer(pk)
+        _transfer_scope_guard(request, transfer)
+        if transfer.status != BranchTransfer.Status.IN_TRANSIT:
+            return Response(
+                {"detail": f"Transfer is already {transfer.status.lower()}."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        note = (request.data.get("note") or "").strip().upper()
+        if not note:
+            return Response(
+                {"note": "Explain why this transfer is being cancelled."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        for line in transfer.lines.all():
+            item = line.item
+            if item.track_serials:
+                item.serials.filter(
+                    serial_number__in=line.serials_sent
+                ).update(in_transit=False)
+                item.stock_qty = item.serials.filter(
+                    in_transit=False
+                ).count()
+            else:
+                item.stock_qty = (
+                    item.stock_qty or Decimal("0")
+                ) + line.qty_sent
+            item.save(update_fields=["stock_qty"])
+            StockMovement.objects.create(
+                item=item,
+                kind=StockMovement.Kind.TRADE_IN,
+                qty=line.qty_sent,
+                trade_reason=StockMovement.TradeReason.OTHER,
+                reason=f"TRANSFER OUT {transfer.reference} CANCELLED",
+                transfer=transfer,
+                created_by=request.user,
+            )
+        transfer.status = BranchTransfer.Status.CANCELLED
+        transfer.return_note = note
+        transfer.closed_at = timezone.now()
+        transfer.save(
+            update_fields=["status", "return_note", "closed_at"]
+        )
+        drop_item_caches()
+        return Response(BranchTransferSerializer(transfer).data)
+
+
+class BranchTransferAckView(APIView):
+    """The sender acknowledges a closed transfer's outcome — clears the
+    outcome notification on the source side."""
+
+    permission_classes = [SectionAccess("store")]
+
+    def post(self, request, pk):
+        transfer = _get_transfer(pk)
+        _transfer_scope_guard(request, transfer)
+        if transfer.status == BranchTransfer.Status.IN_TRANSIT:
+            return Response(
+                {"detail": "The transfer is still in transit."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        # Only the sending side acknowledges its own outcomes.
+        assert_stock_scope(request.user, transfer.source_branch)
+        transfer.source_acknowledged = True
+        transfer.save(update_fields=["source_acknowledged"])
+        return Response(BranchTransferSerializer(transfer).data)
+
+
+class BranchTransferSummaryView(APIView):
+    """Lightweight badge counts for the store nav — pending incoming
+    transfers plus closed-but-unacknowledged outgoing ones."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        scope = request_stock_branch(request)
+        incoming = BranchTransfer.objects.filter(
+            target_branch=scope,
+            status=BranchTransfer.Status.IN_TRANSIT,
+        ).count()
+        outcomes = BranchTransfer.objects.filter(
+            source_branch=scope,
+            status__in=(
+                BranchTransfer.Status.RECEIVED,
+                BranchTransfer.Status.CANCELLED,
+            ),
+            source_acknowledged=False,
+        ).count()
+        return Response({"incoming": incoming, "outcomes": outcomes})

@@ -21,12 +21,15 @@ import PageHero from "../components/PageHero";
 import { Badge, Button, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
+import StockBranchPicker from "../components/StockBranchPicker";
 import { api, roleBase } from "../lib/api";
+import { qtyInput } from "../lib/num";
+import { useStockBranch, withStockBranch } from "../lib/stockBranch";
 import { downloadPdf, printPdf, sharePdf } from "../lib/pdf";
 import { productionNav } from "../lib/storeNav";
 
 const fmtNum = (v) =>
-  Number(v).toLocaleString(undefined, { maximumFractionDigits: 4 });
+  Number(v).toLocaleString(undefined, { maximumFractionDigits: 6 });
 
 const TABS = [
   { key: "SHELF", label: "Shelf → Counter", icon: Boxes },
@@ -65,6 +68,7 @@ export default function ProductionSettings() {
   const { user } = useAuth();
   const toast = useToast();
   const base = roleBase(user);
+  const [stockBranch, setStockBranch] = useStockBranch(user);
   const nav = useMemo(() => productionNav(base), [base]);
 
   const [items, setItems] = useState([]);
@@ -95,8 +99,8 @@ export default function ProductionSettings() {
     setLoading(true);
     try {
       const [itemData, linkData] = await Promise.all([
-        api("/items/"),
-        api("/production-links/"),
+        api(withStockBranch("/items/", stockBranch)),
+        api(withStockBranch("/production-links/", stockBranch)),
       ]);
       setItems(itemData);
       setLinks(linkData);
@@ -107,7 +111,7 @@ export default function ProductionSettings() {
     } finally {
       setLoading(false);
     }
-  }, [toast]);
+  }, [toast, stockBranch]);
 
   useEffect(() => {
     load();
@@ -286,7 +290,9 @@ export default function ProductionSettings() {
     setBusyLink(link.id);
     setFormError(null);
     try {
-      const updated = await api(`/production-links/${link.id}/`, {
+      const updated = await api(
+        withStockBranch(`/production-links/${link.id}/`, stockBranch),
+        {
         method: "PATCH",
         body: { yield_qty: qty },
       });
@@ -310,7 +316,9 @@ export default function ProductionSettings() {
     setBusyLink(link.id);
     setFormError(null);
     try {
-      await api(`/production-links/${link.id}/`, { method: "DELETE" });
+      await api(withStockBranch(`/production-links/${link.id}/`, stockBranch), {
+        method: "DELETE",
+      });
       setLinks((prev) => prev.filter((l) => l.id !== link.id));
       toast.success("Link removed.");
     } catch (err) {
@@ -338,7 +346,9 @@ export default function ProductionSettings() {
     setBusyNew(id);
     setFormError(null);
     try {
-      const created = await api("/production-links/", {
+      const created = await api(
+        withStockBranch("/production-links/", stockBranch),
+        {
         method: "POST",
         body: linkBody(id, qty),
       });
@@ -373,7 +383,7 @@ export default function ProductionSettings() {
     try {
       const created = await Promise.all(
         [...newItemIds].map((id) =>
-          api("/production-links/", {
+          api(withStockBranch("/production-links/", stockBranch), {
             method: "POST",
             body: linkBody(id, yieldFor(id)),
           })
@@ -390,7 +400,9 @@ export default function ProductionSettings() {
     } catch (err) {
       setFormError(firstErr(err.data) ?? err.message);
       // Some links may have been created before the failure — resync.
-      api("/production-links/").then(setLinks).catch(() => {});
+      api(withStockBranch("/production-links/", stockBranch))
+        .then(setLinks)
+        .catch(() => {});
     } finally {
       setAdding(false);
     }
@@ -419,7 +431,10 @@ export default function ProductionSettings() {
 
   /* ---------- requirements worksheet PDF ---------- */
 
-  const pdfPath = "/reports/production-requirements/pdf/";
+  const pdfPath = withStockBranch(
+    "/reports/production-requirements/pdf/",
+    stockBranch
+  );
   const pdfName = "production-requirements-worksheet.pdf";
   const pdfTitle = "Production Requirements Worksheet";
 
@@ -489,7 +504,12 @@ export default function ProductionSettings() {
           </Button>
         </PageHero>
 
-        <div className="mb-5 inline-flex gap-1 rounded-xl border border-slate-200 p-1 dark:border-white/10">
+        <div className="mb-5 flex flex-wrap items-center gap-3">
+          <StockBranchPicker
+            branch={stockBranch}
+            onChange={setStockBranch}
+          />
+          <div className="inline-flex gap-1 rounded-xl border border-slate-200 p-1 dark:border-white/10">
           {TABS.map((t) => (
             <button
               key={t.key}
@@ -507,6 +527,7 @@ export default function ProductionSettings() {
               {t.label}
             </button>
           ))}
+          </div>
         </div>
 
         {loading ? (
@@ -652,9 +673,9 @@ export default function ProductionSettings() {
                               <input
                                 type="number"
                                 min="0"
-                                step="0.01"
+                                step="any"
                                 inputMode="decimal"
-                                value={draft ?? link.yield_qty}
+                                value={draft ?? qtyInput(link.yield_qty)}
                                 onChange={(e) =>
                                   setDrafts((prev) => ({
                                     ...prev,
@@ -857,7 +878,7 @@ export default function ProductionSettings() {
                         <input
                           type="number"
                           min="0"
-                          step="0.01"
+                          step="any"
                           inputMode="decimal"
                           value={newQty}
                           onChange={(e) => setNewQty(e.target.value)}
@@ -902,7 +923,7 @@ export default function ProductionSettings() {
                               <input
                                 type="number"
                                 min="0"
-                                step="0.01"
+                                step="any"
                                 inputMode="decimal"
                                 value={newYields[i.id] ?? ""}
                                 onChange={(e) =>

@@ -8,6 +8,16 @@ class Section(models.TextChoices):
 
 
 class ItemCategory(models.Model):
+    # NULL branch = the main (company) store catalog — the template new
+    # branches clone from. Every real branch keeps its own rows so
+    # branches always stand on their own.
+    branch = models.ForeignKey(
+        "branches.Branch",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="item_categories",
+    )
     section = models.CharField(max_length=10, choices=Section.choices)
     name = models.CharField(max_length=100)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -15,7 +25,8 @@ class ItemCategory(models.Model):
     class Meta:
         constraints = [
             models.UniqueConstraint(
-                fields=["section", "name"], name="unique_category_per_section"
+                fields=["branch", "section", "name"],
+                name="unique_category_per_branch_section",
             )
         ]
         ordering = ["name"]
@@ -26,6 +37,15 @@ class ItemCategory(models.Model):
 
 
 class StoreItem(models.Model):
+    # NULL branch = main store stock; otherwise the item belongs to that
+    # branch's own catalog — the POS and every stock view are scoped to it.
+    branch = models.ForeignKey(
+        "branches.Branch",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="items",
+    )
     section = models.CharField(max_length=10, choices=Section.choices)
     category = models.ForeignKey(
         ItemCategory, on_delete=models.PROTECT, related_name="items"
@@ -44,11 +64,11 @@ class StoreItem(models.Model):
     track_stock = models.BooleanField(default=False)
     track_serials = models.BooleanField(default=False)
     stock_qty = models.DecimalField(
-        max_digits=12, decimal_places=2, null=True, blank=True
+        max_digits=12, decimal_places=6, null=True, blank=True
     )
     low_stock_alert = models.BooleanField(default=False)
     low_stock_level = models.DecimalField(
-        max_digits=12, decimal_places=2, null=True, blank=True
+        max_digits=12, decimal_places=6, null=True, blank=True
     )
     is_suspended = models.BooleanField(default=False)
     created_by = models.ForeignKey(
@@ -71,7 +91,7 @@ class StoreItem(models.Model):
         ordering = ["category__name", "name"]
         indexes = [
             # The POS item grid filter (polled by every open till).
-            models.Index(fields=["section", "for_sale", "is_suspended"]),
+            models.Index(fields=["branch", "section", "for_sale", "is_suspended"]),
         ]
 
     def __str__(self):
@@ -85,7 +105,7 @@ class ItemComponent(models.Model):
     item = models.ForeignKey(
         StoreItem, on_delete=models.PROTECT, related_name="used_in_combos"
     )
-    portions = models.DecimalField(max_digits=12, decimal_places=2)
+    portions = models.DecimalField(max_digits=12, decimal_places=6)
 
     class Meta:
         constraints = [
@@ -104,6 +124,10 @@ class ItemSerial(models.Model):
         StoreItem, on_delete=models.CASCADE, related_name="serials"
     )
     serial_number = models.CharField(max_length=100)
+    # Units physically dispatched on a pending BranchTransfer — they stay
+    # on the source item's books until the receiver confirms, but must
+    # not be sellable in the meantime.
+    in_transit = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -173,17 +197,26 @@ class ProductionBatch(models.Model):
         blank=True,
         related_name="production_batches",
     )
+    # The stock scope the batch was recorded in (product stock-ins have
+    # no shelf item to derive it from). NULL = main store.
+    branch = models.ForeignKey(
+        "branches.Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="production_batches",
+    )
     qty_used = models.DecimalField(
-        max_digits=12, decimal_places=2, null=True, blank=True
+        max_digits=12, decimal_places=6, null=True, blank=True
     )
     accounted_qty = models.DecimalField(
-        max_digits=12, decimal_places=2, null=True, blank=True
+        max_digits=12, decimal_places=6, null=True, blank=True
     )
     waste_qty = models.DecimalField(
-        max_digits=12, decimal_places=2, null=True, blank=True
+        max_digits=12, decimal_places=6, null=True, blank=True
     )
     deducted_qty = models.DecimalField(
-        max_digits=12, decimal_places=2, null=True, blank=True
+        max_digits=12, decimal_places=6, null=True, blank=True
     )
     waste_reason = models.CharField(max_length=255, blank=True, default="")
     note = models.CharField(max_length=200, blank=True, default="")
@@ -216,6 +249,7 @@ class StockMovement(models.Model):
         TRADE_OUT = "TRADE_OUT", "Trade Out"
         TRADE_IN = "TRADE_IN", "Trade In"
         TRANSFER = "TRANSFER", "Transfer"
+        TRANSFER_IN = "TRANSFER_IN", "Transfer In"
         PRODUCED = "PRODUCED", "Produced"
 
     class TradeReason(models.TextChoices):
@@ -225,8 +259,8 @@ class StockMovement(models.Model):
     item = models.ForeignKey(
         StoreItem, on_delete=models.PROTECT, related_name="movements"
     )
-    kind = models.CharField(max_length=10, choices=Kind.choices)
-    qty = models.DecimalField(max_digits=12, decimal_places=2)
+    kind = models.CharField(max_length=12, choices=Kind.choices)
+    qty = models.DecimalField(max_digits=12, decimal_places=6)
     buying_price = models.DecimalField(
         max_digits=12, decimal_places=2, null=True, blank=True
     )
@@ -275,14 +309,27 @@ class StockMovement(models.Model):
         blank=True,
         related_name="movements",
     )
+    transfer = models.ForeignKey(
+        "BranchTransfer",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="movements",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     # Reason prefixes stamped automatically by the POS lifecycle — sale
     # stock-outs ("POS <kind> <receipt>") and receipt-cancellation
-    # reversals ("CANCELLED <receipt>") — and by store returns received
-    # from production ("STORE RETURN <return>"). These are records of
+    # reversals ("CANCELLED <receipt>") — by store returns received
+    # from production ("STORE RETURN <return>") and by branch transfers
+    # ("TRANSFER OUT <ref>" / "TRANSFER IN <ref>"). These are records of
     # another document, not standalone movements.
-    SYSTEM_REASON_PREFIXES = ("POS ", "CANCELLED ", "STORE RETURN ")
+    SYSTEM_REASON_PREFIXES = (
+        "POS ",
+        "CANCELLED ",
+        "STORE RETURN ",
+        "TRANSFER ",
+    )
 
     @property
     def is_system(self):
@@ -323,7 +370,7 @@ class ProductionLink(models.Model):
     counter_item = models.ForeignKey(
         StoreItem, on_delete=models.CASCADE, related_name="production_sources"
     )
-    yield_qty = models.DecimalField(max_digits=12, decimal_places=2)
+    yield_qty = models.DecimalField(max_digits=12, decimal_places=6)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -354,6 +401,14 @@ class Requisition(models.Model):
         max_length=10, choices=Status.choices, default=Status.PENDING
     )
     is_production = models.BooleanField(default=False)
+    # The stock scope the requisition draws on — NULL = main store.
+    branch = models.ForeignKey(
+        "branches.Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="requisitions",
+    )
     department = models.CharField(max_length=100, blank=True, default="")
     supply_date = models.DateField(null=True, blank=True)
     notes = models.TextField(blank=True)
@@ -397,7 +452,7 @@ class RequisitionLine(models.Model):
     )
     custom_name = models.CharField(max_length=150, blank=True)
     unit_of_measure = models.CharField(max_length=30, blank=True, default="")
-    qty = models.DecimalField(max_digits=12, decimal_places=2)
+    qty = models.DecimalField(max_digits=12, decimal_places=6)
     buying_price = models.DecimalField(
         max_digits=12, decimal_places=2, null=True, blank=True
     )
@@ -419,6 +474,14 @@ class StoreRequest(models.Model):
         APPROVED = "APPROVED", "Approved"
         REJECTED = "REJECTED", "Rejected"
 
+    # The stock scope the request is issued from — NULL = main store.
+    branch = models.ForeignKey(
+        "branches.Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="store_requests",
+    )
     status = models.CharField(
         max_length=10, choices=Status.choices, default=Status.PENDING
     )
@@ -459,7 +522,7 @@ class StoreRequestLine(models.Model):
     item = models.ForeignKey(
         StoreItem, on_delete=models.PROTECT, related_name="store_request_lines"
     )
-    qty = models.DecimalField(max_digits=12, decimal_places=2)
+    qty = models.DecimalField(max_digits=12, decimal_places=6)
 
     class Meta:
         constraints = [
@@ -482,6 +545,14 @@ class StoreReturn(models.Model):
         RECEIVED = "RECEIVED", "Received"
         REJECTED = "REJECTED", "Rejected"
 
+    # The stock scope the return lands in — NULL = main store.
+    branch = models.ForeignKey(
+        "branches.Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="store_returns",
+    )
     status = models.CharField(
         max_length=10, choices=Status.choices, default=Status.PENDING
     )
@@ -522,7 +593,7 @@ class StoreReturnLine(models.Model):
     item = models.ForeignKey(
         StoreItem, on_delete=models.PROTECT, related_name="store_return_lines"
     )
-    qty = models.DecimalField(max_digits=12, decimal_places=2)
+    qty = models.DecimalField(max_digits=12, decimal_places=6)
 
     class Meta:
         constraints = [
@@ -595,9 +666,9 @@ class StockTake(models.Model):
     item = models.ForeignKey(
         StoreItem, on_delete=models.PROTECT, related_name="stock_takes"
     )
-    system_qty = models.DecimalField(max_digits=12, decimal_places=2)
-    physical_qty = models.DecimalField(max_digits=12, decimal_places=2)
-    variance = models.DecimalField(max_digits=12, decimal_places=2)
+    system_qty = models.DecimalField(max_digits=12, decimal_places=6)
+    physical_qty = models.DecimalField(max_digits=12, decimal_places=6)
+    variance = models.DecimalField(max_digits=12, decimal_places=6)
     counted_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -615,3 +686,112 @@ class StockTake(models.Model):
 
     def __str__(self):
         return f"{self.item.name} · counted {self.physical_qty}"
+
+
+class BranchTransfer(models.Model):
+    """Branch-to-branch stock movement.
+
+    The source branch sends lines (qty + serials for serial-tracked
+    items); stock is moved out of the source items immediately and the
+    named serials flagged ``in_transit`` so they can't be sold while on
+    the road. The target branch counts what actually arrived: a full
+    match lands TRANSFER_IN stock-ins on the target's own catalog
+    (items are matched by SKU, falling back to name + section, and
+    auto-created when missing so catalogs stay aligned); a mismatch is
+    closed as CANCELLED with the receiver's note and the sender sees the
+    outcome until they acknowledge it (``source_acknowledged``).
+    """
+
+    class Status(models.TextChoices):
+        IN_TRANSIT = "IN_TRANSIT", "In Transit"
+        RECEIVED = "RECEIVED", "Received"
+        CANCELLED = "CANCELLED", "Cancelled"
+
+    reference = models.CharField(max_length=20, unique=True, editable=False)
+    # NULL = the main store sending stock out to a branch.
+    source_branch = models.ForeignKey(
+        "branches.Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="transfers_out",
+    )
+    target_branch = models.ForeignKey(
+        "branches.Branch",
+        on_delete=models.PROTECT,
+        related_name="transfers_in",
+    )
+    status = models.CharField(
+        max_length=12, choices=Status.choices, default=Status.IN_TRANSIT
+    )
+    send_note = models.TextField(blank=True, default="")
+    # The receiver's explanation when an arrival doesn't match — or why
+    # they rejected the whole consignment.
+    return_note = models.TextField(blank=True, default="")
+    sent_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="transfers_sent",
+    )
+    received_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="transfers_received",
+    )
+    source_acknowledged = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    closed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["target_branch", "status"]),
+            models.Index(fields=["source_branch", "status"]),
+        ]
+
+    def save(self, *args, **kwargs):
+        if not self.reference:
+            last = (
+                BranchTransfer.objects.order_by("-id")
+                .values_list("reference", flat=True)
+                .first()
+            )
+            nxt = 1
+            if last and last.startswith("TRF-"):
+                try:
+                    nxt = int(last[4:]) + 1
+                except ValueError:
+                    nxt = BranchTransfer.objects.count() + 1
+            self.reference = f"TRF-{nxt:04d}"
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.reference} {self.source_branch} → {self.target_branch}"
+
+
+class BranchTransferLine(models.Model):
+    transfer = models.ForeignKey(
+        BranchTransfer, on_delete=models.CASCADE, related_name="lines"
+    )
+    # The item on the SOURCE branch's catalog.
+    item = models.ForeignKey(
+        StoreItem, on_delete=models.PROTECT, related_name="transfer_lines"
+    )
+    qty_sent = models.DecimalField(max_digits=12, decimal_places=6)
+    qty_received = models.DecimalField(
+        max_digits=12, decimal_places=6, null=True, blank=True
+    )
+    # Serial numbers scanned at dispatch / at arrival (serial-tracked
+    # items only) — plain lists of strings.
+    serials_sent = models.JSONField(default=list, blank=True)
+    serials_received = models.JSONField(default=list, blank=True)
+
+    class Meta:
+        ordering = ["id"]
+
+    def __str__(self):
+        return f"{self.transfer.reference} · {self.item.name} × {self.qty_sent}"

@@ -23,16 +23,17 @@ import { useSearchParams } from "react-router-dom";
 import CodePromptModal from "../components/CodePromptModal";
 import DashboardLayout from "../components/DashboardLayout";
 import PageHero from "../components/PageHero";
-import StockSettingsModal from "../components/StockSettingsModal";
+import StockBranchPicker from "../components/StockBranchPicker";
 import { Badge, Button, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { api, roleBase } from "../lib/api";
 import { downloadPdf, openPdf, printPdf, sharePdf } from "../lib/pdf";
+import { useStockBranch, withStockBranch } from "../lib/stockBranch";
 import { storeNav } from "../lib/storeNav";
 
 const fmtNum = (v) =>
-  Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
+  Number(v).toLocaleString(undefined, { maximumFractionDigits: 6 });
 
 const fmtMoney = (v) =>
   Number(v).toLocaleString(undefined, {
@@ -252,6 +253,7 @@ export default function Suppliers({
   const { user } = useAuth();
   const toast = useToast();
   const base = roleBase(user);
+  const [stockBranch, setStockBranch] = useStockBranch(user);
   const sectionQ = section === "ALL" ? "" : `&section=${section}`;
 
   const [suppliers, setSuppliers] = useState([]);
@@ -262,7 +264,6 @@ export default function Suppliers({
   const [view, setView] = useState("ITEMS");
   const [searchParams, setSearchParams] = useSearchParams();
 
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [account, setAccount] = useState(null); // {kind: "supplier"|"item", id, name, contact}
   const [accountMoves, setAccountMoves] = useState([]);
   const [accountLoading, setAccountLoading] = useState(false);
@@ -277,11 +278,19 @@ export default function Suppliers({
     try {
       const [sups, movs, pay] = await Promise.all([
         api("/suppliers/"),
-        api(`/stock-movements/?kind=STOCK_IN${sectionQ}`),
         api(
-          `/supplier-payables/${
-            section === "ALL" ? "" : `?section=${section}`
-          }`
+          withStockBranch(
+            `/stock-movements/?kind=STOCK_IN${sectionQ}`,
+            stockBranch
+          )
+        ),
+        api(
+          withStockBranch(
+            `/supplier-payables/${
+              section === "ALL" ? "" : `?section=${section}`
+            }`,
+            stockBranch
+          )
         ),
       ]);
       setSuppliers(sups);
@@ -294,7 +303,7 @@ export default function Suppliers({
     } finally {
       setLoading(false);
     }
-  }, [section, sectionQ, toast]);
+  }, [section, sectionQ, toast, stockBranch]);
 
   useEffect(() => {
     load();
@@ -399,7 +408,10 @@ export default function Suppliers({
         const key = kind === "supplier" ? "supplier" : "item";
         setAccountMoves(
           await api(
-            `/stock-movements/?kind=STOCK_IN&${key}=${id}${sectionQ}`
+            withStockBranch(
+              `/stock-movements/?kind=STOCK_IN&${key}=${id}${sectionQ}`,
+              stockBranch
+            )
           )
         );
       } catch (err) {
@@ -408,7 +420,7 @@ export default function Suppliers({
         setAccountLoading(false);
       }
     },
-    [sectionQ]
+    [sectionQ, stockBranch]
   );
 
   // Deep-link (e.g. the shelf-stock report's payable eye): ?item=<id>
@@ -462,9 +474,12 @@ export default function Suppliers({
     // Balances, payables and allocations all change once a delivery is
     // settled — refresh them so nothing keeps showing as owed.
     api(
-      `/supplier-payables/${
-        section === "ALL" ? "" : `?section=${section}`
-      }`
+      withStockBranch(
+        `/supplier-payables/${
+          section === "ALL" ? "" : `?section=${section}`
+        }`,
+        stockBranch
+      )
     )
       .then(setPayables)
       .catch(() => {});
@@ -1027,9 +1042,12 @@ export default function Suppliers({
 
   /* ---------- report ---------- */
 
-  const pdfPath = `/reports/suppliers/pdf/${
-    section === "ALL" ? "" : `?section=${section}`
-  }`;
+  const pdfPath = withStockBranch(
+    `/reports/suppliers/pdf/${
+      section === "ALL" ? "" : `?section=${section}`
+    }`,
+    stockBranch
+  );
   const pdfName = `${
     section === "ALL" ? "suppliers" : `${section.toLowerCase()}-suppliers`
   }-report.pdf`;
@@ -1113,8 +1131,9 @@ export default function Suppliers({
       </PageHero>
 
       <Card className="overflow-hidden">
-        <div className="flex items-center justify-between border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
-          <div className="flex gap-1 rounded-xl border border-slate-200 p-1 dark:border-white/10">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex gap-1 rounded-xl border border-slate-200 p-1 dark:border-white/10">
             {VIEW_TABS.map((t) => {
               const Icon = t.icon;
               const active = view === t.key;
@@ -1134,6 +1153,11 @@ export default function Suppliers({
                 </button>
               );
             })}
+            </div>
+            <StockBranchPicker
+              branch={stockBranch}
+              onChange={setStockBranch}
+            />
           </div>
           <Badge tone="indigo">
             {view === "SUPPLIERS" ? supplierRows.length : itemRows.length}
@@ -1450,10 +1474,7 @@ export default function Suppliers({
 
   return (
     <DashboardLayout
-      nav={storeNav(base, section, {
-        open: settingsOpen,
-        onOpen: () => setSettingsOpen(true),
-      })}
+      nav={storeNav(base, section)}
       title={title}
     >
       {account ? (
@@ -1493,17 +1514,11 @@ export default function Suppliers({
             : "Pay delivery"
         }
         hint="Enter your 6-digit code to record payment to the supplier."
-        endpoint="/stock-movements/pay/"
+        endpoint={withStockBranch("/stock-movements/pay/", stockBranch)}
         extraBody={{ ids: payIds ?? [] }}
         submitLabel="Mark as paid"
         onClose={() => setPayIds(null)}
         onDone={onPaid}
-      />
-      <StockSettingsModal
-        section={section === "SHELF" ? "SHELF" : "COUNTER"}
-        open={settingsOpen}
-        readOnly={!!user?.role?.startsWith("BRANCH_")}
-        onClose={() => setSettingsOpen(false)}
       />
     </DashboardLayout>
   );

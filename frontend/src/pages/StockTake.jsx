@@ -1,27 +1,31 @@
 import {
-  ArrowLeftRight,
+  ChartColumn,
   Check,
   ClipboardCheck,
-  FileText,
   History,
   Loader2,
+  PackageCheck,
   PackageMinus,
-  PackagePlus,
   Search,
+  Settings2,
   Truck,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import DashboardLayout from "../components/DashboardLayout";
 import PageHero from "../components/PageHero";
+import StockActionSelect from "../components/StockActionSelect";
+import StockSettingsModal from "../components/StockSettingsModal";
 import { Badge, Card, ErrorState, Spinner, StatCard } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useStockFeed } from "../context/StockFeedContext";
 import { useToast } from "../context/ToastContext";
+import StockBranchPicker from "../components/StockBranchPicker";
 import { api, roleBase } from "../lib/api";
+import { useStockBranch, withStockBranch } from "../lib/stockBranch";
 import { LAST_STORE_SECTION_KEY } from "../lib/storeNav";
 
 const fmtNum = (v) =>
-  Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
+  Number(v).toLocaleString(undefined, { maximumFractionDigits: 6 });
 
 const fmtDT = (v) =>
   new Date(v).toLocaleString("en-GB", {
@@ -46,10 +50,23 @@ const varianceCls = (v) =>
       ? "text-emerald-600 dark:text-emerald-400"
       : "text-rose-600 dark:text-rose-400";
 
+// Stock status is conveyed by colouring the stock figure — no badge.
+function qtyTone(item) {
+  if (!item.track_stock) return "text-slate-400 dark:text-slate-500";
+  const q = Number(item.stock_qty ?? 0);
+  if (q <= 0) return "text-rose-600 dark:text-rose-400";
+  const level = item.low_stock_alert
+    ? Number(item.low_stock_level ?? 5)
+    : 5;
+  if (q <= level) return "text-amber-600 dark:text-amber-400";
+  return "text-emerald-600 dark:text-emerald-400";
+}
+
 export default function StockTake({ section = "COUNTER" }) {
   const { user } = useAuth();
   const toast = useToast();
   const base = roleBase(user);
+  const [stockBranch, setStockBranch] = useStockBranch(user);
   const sectionName = section === "SHELF" ? "Shelf" : "Counter";
   const sectionSlug = section === "SHELF" ? "shelf" : "counter";
 
@@ -60,37 +77,39 @@ export default function StockTake({ section = "COUNTER" }) {
   const [search, setSearch] = useState("");
   const [counts, setCounts] = useState({});
   const [saving, setSaving] = useState({});
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   const nav = [
-    {
-      icon: PackagePlus,
-      label: `${sectionName} Stock In`,
-      to: `${base}/store-management/${sectionSlug}-stock-in`,
-    },
-    {
-      icon: PackageMinus,
-      label: `${sectionName} Stock Out`,
-      to: `${base}/store-management/${sectionSlug}-stock-out`,
-    },
-    {
-      icon: ArrowLeftRight,
-      label: `${sectionName} Trade`,
-      to: `${base}/store-management/${sectionSlug}-trade`,
-    },
-    {
-      icon: Truck,
-      label: `${sectionName} Transfer`,
-      to: `${base}/store-management/${sectionSlug}-transfer`,
-    },
     {
       icon: ClipboardCheck,
       label: `${sectionName} Stock Take`,
       to: `${base}/store-management/${sectionSlug}-stock-take`,
     },
     {
-      icon: FileText,
-      label: "Stock Movement Report",
-      to: `${base}/store-management/stock-movement-report`,
+      icon: PackageCheck,
+      label: "Store Requests",
+      to: `${base}/store-management/requests`,
+    },
+    {
+      icon: PackageMinus,
+      label: "Store Returns",
+      to: `${base}/store-management/returns`,
+    },
+    {
+      icon: Truck,
+      label: `${sectionName} Suppliers`,
+      to: `${base}/store-management/${sectionSlug}-suppliers`,
+    },
+    {
+      icon: ChartColumn,
+      label: `${sectionName}-Stock Report`,
+      to: `${base}/store-management/${sectionSlug}-stock-report`,
+    },
+    {
+      icon: Settings2,
+      label: `${sectionName} Stock Settings`,
+      active: settingsOpen,
+      onClick: () => setSettingsOpen(true),
     },
   ];
 
@@ -99,8 +118,13 @@ export default function StockTake({ section = "COUNTER" }) {
       if (!silent) setLoading(true);
       try {
         const [itemData, takeData] = await Promise.all([
-          api("/items/"),
-          api(`/stock-takes/?section=${section}`),
+          api(withStockBranch("/items/", stockBranch)),
+          api(
+            withStockBranch(
+              `/stock-takes/?section=${section}`,
+              stockBranch
+            )
+          ),
         ]);
         setItems(itemData);
         setTakes(takeData);
@@ -112,7 +136,7 @@ export default function StockTake({ section = "COUNTER" }) {
         setLoading(false);
       }
     },
-    [section, toast]
+    [section, toast, stockBranch]
   );
 
   useEffect(() => {
@@ -170,7 +194,7 @@ export default function StockTake({ section = "COUNTER" }) {
     if (prev && Number(prev.physical_qty) === qty) return;
     setSaving((s) => ({ ...s, [item.id]: true }));
     try {
-      const take = await api("/stock-takes/", {
+      const take = await api(withStockBranch("/stock-takes/", stockBranch), {
         method: "POST",
         body: { item: item.id, physical_qty: qty },
       });
@@ -214,8 +238,21 @@ export default function StockTake({ section = "COUNTER" }) {
         </div>
 
         <Card className="overflow-hidden">
-          <div className="border-b border-slate-200/80 px-4 py-3.5 sm:px-5 dark:border-white/5">
-            <div className="relative">
+          <div className="flex flex-wrap items-center gap-3 border-b border-slate-200/80 px-4 py-3.5 sm:px-5 dark:border-white/5">
+            <StockActionSelect
+              value=""
+              section={section}
+              placeholder={{
+                icon: ClipboardCheck,
+                label: `${sectionName} Stock Take`,
+                tone: "slate",
+              }}
+            />
+            <StockBranchPicker
+              branch={stockBranch}
+              onChange={setStockBranch}
+            />
+            <div className="relative flex-1">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <input
                 value={search}
@@ -261,12 +298,8 @@ export default function StockTake({ section = "COUNTER" }) {
                             <Badge tone="rose">SUSPENDED</Badge>
                           )}
                         </div>
-                        <p className="truncate text-xs text-slate-400">
-                          {item.category?.name ?? "UNCATEGORIZED"} ·{" "}
-                          {item.unit_of_measure}
-                        </p>
                         <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] tabular-nums">
-                          <span className="text-slate-400">
+                          <span className={`font-semibold ${qtyTone(item)}`}>
                             System {fmtNum(item.stock_qty)}
                           </span>
                           <span
@@ -303,7 +336,7 @@ export default function StockTake({ section = "COUNTER" }) {
                         <input
                           type="number"
                           min="0"
-                          step="0.01"
+                          step="any"
                           inputMode="decimal"
                           value={counts[item.id] ?? ""}
                           disabled={saving[item.id]}
@@ -368,19 +401,17 @@ export default function StockTake({ section = "COUNTER" }) {
                               <Badge tone="rose">SUSPENDED</Badge>
                             )}
                           </div>
-                          <p className="truncate text-xs text-slate-400">
-                            {item.category?.name ?? "UNCATEGORIZED"} ·{" "}
-                            {item.unit_of_measure}
-                          </p>
                         </td>
-                        <td className="px-3 py-2.5 text-right font-display font-bold tabular-nums">
+                        <td
+                          className={`px-3 py-2.5 text-right font-display font-bold tabular-nums ${qtyTone(item)}`}
+                        >
                           {fmtNum(item.stock_qty)}
                         </td>
                         <td className="px-3 py-2.5">
                           <input
                             type="number"
                             min="0"
-                            step="0.01"
+                            step="any"
                             inputMode="decimal"
                             value={counts[item.id] ?? ""}
                             disabled={saving[item.id]}
@@ -479,6 +510,12 @@ export default function StockTake({ section = "COUNTER" }) {
           </Card>
         )}
       </div>
+      <StockSettingsModal
+        section={section}
+        open={settingsOpen}
+        readOnly={!!user?.role?.startsWith("BRANCH_")}
+        onClose={() => setSettingsOpen(false)}
+      />
     </DashboardLayout>
   );
 }

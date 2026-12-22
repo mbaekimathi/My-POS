@@ -57,6 +57,9 @@ export const DEFAULT_POS_SETTINGS = {
   // Sales tax — when enabled the receipt shows the VAT split of the
   // (tax-inclusive) total; `rate` is the VAT % charged.
   tax: { enabled: false, rate: 16 },
+  // Google Maps — powers the checkout delivery picker (Places live
+  // search → lat/lng) and the rider portal's journey ETA (Directions).
+  maps: { api_key: "" },
   // Company letterhead — printed on PDF reports and documents. Edited
   // from the dashboard-level defaults modal (global, not per-branch).
   company: {
@@ -85,6 +88,7 @@ const GROUP_KEYS = [
   "cart",
   "printer",
   "tax",
+  "maps",
 ];
 
 export const PRINTER_CONNECTIONS = ["usb", "wifi", "bluetooth"];

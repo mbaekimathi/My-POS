@@ -1,6 +1,6 @@
 import calendar
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import IntegrityError, transaction
 from django.utils import timezone
@@ -18,11 +18,13 @@ from inventory.serializers import (
     _resolve_party,
     user_from_code,
 )
+from inventory.services import clone_catalog_to_branch
 
 from .models import (
     Branch,
     Client,
     CustomerPrepayment,
+    Delivery,
     Expense,
     FixedExpense,
     Sale,
@@ -48,6 +50,14 @@ class BranchSerializer(serializers.ModelSerializer):
     settings = serializers.JSONField(
         source="pos_settings", required=False
     )
+    # Per-section choice at registration: {"COUNTER": true, "SHELF": false}
+    # — a truthy section clones the main-store catalog into the new
+    # branch (items at qty 0); falsy sections start empty.
+    same_stock = serializers.JSONField(write_only=True, required=False)
+    # Write `suspended: true/false` to suspend/restore the branch;
+    # `is_suspended`/`suspended_at` report the state on reads.
+    suspended = serializers.BooleanField(write_only=True, required=False)
+    is_suspended = serializers.BooleanField(read_only=True)
 
     class Meta:
         model = Branch
@@ -59,10 +69,14 @@ class BranchSerializer(serializers.ModelSerializer):
             "contact",
             "password",
             "settings",
+            "same_stock",
+            "suspended",
+            "is_suspended",
+            "suspended_at",
             "created_by_name",
             "created_at",
         ]
-        read_only_fields = ["id", "created_at"]
+        read_only_fields = ["id", "suspended_at", "created_at"]
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
@@ -108,6 +122,18 @@ class BranchSerializer(serializers.ModelSerializer):
             )
         return value
 
+    def validate_same_stock(self, value):
+        if not isinstance(value, dict):
+            raise serializers.ValidationError(
+                "same_stock must be an object keyed by section."
+            )
+        unknown = [k for k in value if k not in Section.values]
+        if unknown:
+            raise serializers.ValidationError(
+                f"Unknown sections: {', '.join(unknown)}."
+            )
+        return {k: bool(v) for k, v in value.items()}
+
     def validate(self, attrs):
         if self.instance is None and not attrs.get("password"):
             raise serializers.ValidationError(
@@ -117,17 +143,31 @@ class BranchSerializer(serializers.ModelSerializer):
 
     def create(self, validated_data):
         raw_password = validated_data.pop("password")
-        branch = Branch(**validated_data)
-        branch.set_password(raw_password)
-        branch.save()
+        same_stock = validated_data.pop("same_stock", None) or {}
+        with transaction.atomic():
+            branch = Branch(**validated_data)
+            branch.set_password(raw_password)
+            branch.save()
+            sections = [s for s in Section.values if same_stock.get(s)]
+            if sections:
+                clone_catalog_to_branch(
+                    branch, sections=sections, user=branch.created_by
+                )
         return branch
 
     def update(self, instance, validated_data):
         raw_password = validated_data.pop("password", None)
+        # Registration-only input — ignored on updates.
+        validated_data.pop("same_stock", None)
+        suspended = validated_data.pop("suspended", None)
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
         if raw_password:
             instance.set_password(raw_password)
+        if suspended is True and not instance.suspended_at:
+            instance.suspended_at = timezone.now()
+        elif suspended is False:
+            instance.suspended_at = None
         instance.save()
         return instance
 
@@ -151,6 +191,10 @@ class BranchSignInSerializer(serializers.Serializer):
     password = serializers.CharField(max_length=64)
 
     def validate(self, attrs):
+        if attrs["branch"].is_suspended:
+            raise serializers.ValidationError(
+                {"password": "This branch is suspended."}
+            )
         if not attrs["branch"].check_password(attrs["password"]):
             raise serializers.ValidationError(
                 {"password": "Incorrect branch password."}
@@ -196,9 +240,9 @@ class SaleLineInputSerializer(serializers.Serializer):
     )
     qty = serializers.DecimalField(
         max_digits=12,
-        decimal_places=2,
+        decimal_places=6,
         required=False,
-        min_value=Decimal("0.01"),
+        min_value=Decimal("0.000001"),
     )
     serials = serializers.ListField(
         child=serializers.CharField(max_length=100, allow_blank=True),
@@ -523,6 +567,20 @@ class SaleKindChangeSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "created_at"]
 
 
+class DeliverySlipSerializer(serializers.ModelSerializer):
+    """The delivery block carried on a sale payload — enough for the
+    delivery note the POS prints and a dispatched badge on the receipts
+    pages. The full dispatch row is `DeliverySerializer`."""
+
+    rider_name = serializers.CharField(
+        source="rider.full_name", read_only=True, default=None
+    )
+
+    class Meta:
+        model = Delivery
+        fields = ["status", "address", "note", "rider_name"]
+
+
 class SaleSerializer(serializers.ModelSerializer):
     lines = SaleLineSerializer(many=True, read_only=True)
     payments = SalePaymentSerializer(many=True, read_only=True)
@@ -557,6 +615,7 @@ class SaleSerializer(serializers.ModelSerializer):
     verification_code = serializers.SerializerMethodField()
     kind_changes = SaleKindChangeSerializer(many=True, read_only=True)
     tax_amount = serializers.SerializerMethodField()
+    delivery = DeliverySlipSerializer(read_only=True)
 
     def get_verification_code(self, sale):
         return receipt_token(sale)
@@ -606,6 +665,7 @@ class SaleSerializer(serializers.ModelSerializer):
             "tax_applied",
             "tax_rate",
             "tax_amount",
+            "delivery",
             "created_at",
         ]
 
@@ -695,6 +755,14 @@ class SaleSummarySerializer(serializers.ModelSerializer):
             "tax_rate",
             "created_at",
         ]
+
+
+class OfflineReceiptNoSerializer(serializers.Serializer):
+    """One client_ref → printed OFF-… number pair reported by a till —
+    backfills sales synced before the server kept the printed number."""
+
+    client_ref = serializers.UUIDField()
+    receipt_no = serializers.CharField(max_length=32)
 
 
 class SalePaymentLineSerializer(serializers.Serializer):
@@ -821,12 +889,183 @@ class ClientCreditPaymentSerializer(serializers.Serializer):
         return value
 
 
+class DeliverySerializer(serializers.ModelSerializer):
+    """A delivery row for the staff list and the rider portal — receipt
+    money status, rider, destination and the estimated-vs-actual journey
+    figures. `sale__payments` is prefetched by the list views so the
+    money properties stay query-free."""
+
+    receipt_no = serializers.CharField(
+        source="sale.receipt_no", read_only=True
+    )
+    kind = serializers.CharField(source="sale.kind", read_only=True)
+    client_name = serializers.CharField(
+        source="sale.client.name", read_only=True, default=None
+    )
+    client_phone = serializers.CharField(
+        source="sale.client.phone", read_only=True, default=None
+    )
+    total = serializers.DecimalField(
+        source="sale.total",
+        max_digits=14,
+        decimal_places=2,
+        read_only=True,
+    )
+    amount_paid = serializers.SerializerMethodField()
+    balance = serializers.SerializerMethodField()
+    payment_status = serializers.SerializerMethodField()
+    branch_name = serializers.CharField(
+        source="branch.name", read_only=True
+    )
+    rider_name = serializers.CharField(
+        source="rider.full_name", read_only=True, default=None
+    )
+    rider_phone = serializers.CharField(
+        source="rider.phone", read_only=True, default=None
+    )
+    created_by_name = serializers.CharField(
+        source="created_by.full_name", read_only=True, default=None
+    )
+    actual_seconds = serializers.IntegerField(read_only=True)
+    eta_delta_seconds = serializers.IntegerField(read_only=True)
+    maps_url = serializers.SerializerMethodField()
+    payment_methods = serializers.SerializerMethodField()
+    paid_modes = serializers.SerializerMethodField()
+
+    def get_paid_modes(self, d):
+        used = {p.mode for p in d.sale.payments.all()}
+        return [m for m in SalePayment.Mode.values if m in used]
+
+    def get_payment_methods(self, d):
+        # Branch.payment_modes merges POS defaults + the branch's own
+        # settings — cached per branch so a long list doesn't repeat
+        # the defaults lookup per row.
+        if not hasattr(self, "_modes_cache"):
+            self._modes_cache = {}
+        if d.branch_id not in self._modes_cache:
+            self._modes_cache[d.branch_id] = d.branch.payment_modes
+        return self._modes_cache[d.branch_id]
+
+    def get_amount_paid(self, d):
+        return d.sale.amount_paid
+
+    def get_balance(self, d):
+        return d.sale.balance
+
+    def get_payment_status(self, d):
+        return d.sale.payment_status
+
+    def get_maps_url(self, d):
+        if d.lat is None or d.lng is None:
+            return None
+        return (
+            "https://www.google.com/maps/dir/?api=1"
+            f"&destination={d.lat},{d.lng}"
+        )
+
+    class Meta:
+        model = Delivery
+        fields = [
+            "id",
+            "sale",
+            "receipt_no",
+            "kind",
+            "client_name",
+            "client_phone",
+            "total",
+            "amount_paid",
+            "balance",
+            "payment_status",
+            "payment_methods",
+            "paid_modes",
+            "branch",
+            "branch_name",
+            "rider",
+            "rider_name",
+            "rider_phone",
+            "status",
+            "address",
+            "place_id",
+            "lat",
+            "lng",
+            "note",
+            "eta_seconds",
+            "distance_meters",
+            "actual_seconds",
+            "eta_delta_seconds",
+            "maps_url",
+            "created_by_name",
+            "accepted_at",
+            "started_at",
+            "delivered_at",
+            "cancelled_at",
+            "created_at",
+        ]
+
+
+class DeliveryInputSerializer(serializers.Serializer):
+    """Dispatch details attached to a POS sale — ticking "Deliver" at
+    checkout. `rider` names the rider to allocate; blank leaves an open
+    ticket any of the branch's riders can claim."""
+
+    address = serializers.CharField(max_length=255)
+    lat = serializers.DecimalField(
+        max_digits=9, decimal_places=6, required=False, allow_null=True
+    )
+    lng = serializers.DecimalField(
+        max_digits=9, decimal_places=6, required=False, allow_null=True
+    )
+    place_id = serializers.CharField(
+        required=False, allow_blank=True, max_length=120
+    )
+    rider = serializers.IntegerField(required=False, allow_null=True)
+    note = serializers.CharField(
+        required=False, allow_blank=True, max_length=255
+    )
+
+    def validate_address(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError(
+                "Enter the delivery location."
+            )
+        return value
+
+
+def _resolve_rider(rider_id, branch):
+    """The user an open ticket/assignment names — an approved rider
+    allocated to the delivery's branch, else a validation error."""
+    from django.contrib.auth import get_user_model
+
+    User = get_user_model()
+    rider = (
+        User.objects.filter(
+            pk=rider_id,
+            role=User.Role.BRANCH_RIDER,
+            status=User.Status.APPROVED,
+            branches=branch,
+        ).first()
+        if rider_id
+        else None
+    )
+    if rider is None:
+        raise serializers.ValidationError(
+            {
+                "delivery": {
+                    "rider": "Pick a rider allocated to this branch."
+                }
+            }
+        )
+    return rider
+
+
 class SaleCreateSerializer(serializers.Serializer):
     kind = serializers.ChoiceField(choices=Sale.Kind.choices)
     client = ClientInputSerializer(required=False, allow_null=True)
     code = serializers.CharField(max_length=6)
     lines = SaleLineInputSerializer(many=True)
     payments = SalePaymentLineSerializer(many=True, required=False)
+    delivery = DeliveryInputSerializer(required=False, allow_null=True)
     # Every POS sale carries the till's idempotency key so a retry or an
     # offline-queue replay can never duplicate it. `offline` marks a
     # queued replay (relaxed stock checks + real sale time honored) —
@@ -834,6 +1073,12 @@ class SaleCreateSerializer(serializers.Serializer):
     client_ref = serializers.UUIDField(required=False)
     offline = serializers.BooleanField(required=False, default=False)
     sold_at = serializers.DateTimeField(required=False)
+    # The OFF-… number the till already printed for this sale — only
+    # honoured on offline replays; the synced sale keeps it as its
+    # receipt number so the printed slip stays valid.
+    offline_receipt_no = serializers.CharField(
+        required=False, allow_blank=True, max_length=32
+    )
 
     def validate(self, attrs):
         kind = attrs["kind"]
@@ -854,6 +1099,15 @@ class SaleCreateSerializer(serializers.Serializer):
                         "Payments apply to sales and credits only."
                     )
                 }
+            )
+        delivery = attrs.get("delivery")
+        if delivery and kind == Sale.Kind.QUOTATION:
+            raise serializers.ValidationError(
+                {"delivery": "A quotation cannot be delivered."}
+            )
+        if delivery and delivery.get("rider"):
+            attrs["delivery_rider"] = _resolve_rider(
+                delivery["rider"], self.context["branch"]
             )
         served_by = user_from_code(attrs["code"])
         # Each transaction kind has its own per-user permission flag —
@@ -900,6 +1154,11 @@ class SaleCreateSerializer(serializers.Serializer):
                 errors.append(f'"{item.name}" appears more than once.')
                 continue
             seen.add(item.pk)
+            if item.branch_id != self.context["branch"].pk:
+                errors.append(
+                    f'"{item.name}" is not in this branch\'s catalog.'
+                )
+                continue
             if (
                 item.section != Section.COUNTER
                 or (not is_sync and (not item.for_sale or item.is_suspended))
@@ -918,8 +1177,12 @@ class SaleCreateSerializer(serializers.Serializer):
                     )
                     continue
                 if not is_sync:
+                    # in_transit serials are on the road to another
+                    # branch — registered but not sellable.
                     available = set(
-                        item.serials.values_list("serial_number", flat=True)
+                        item.serials.filter(in_transit=False).values_list(
+                            "serial_number", flat=True
+                        )
                     )
                     missing = [s for s in serials if s not in available]
                     if missing:
@@ -955,9 +1218,10 @@ class SaleCreateSerializer(serializers.Serializer):
             )
             tax_cfg = merged_pos_settings(self.context["branch"]).get("tax") or {}
             if tax_cfg.get("enabled") and tax_cfg.get("rate"):
-                expected = (
-                    expected * (1 + Decimal(str(tax_cfg["rate"])) / Decimal("100"))
-                ).quantize(Decimal("0.01"))
+                expected = expected * (
+                    1 + Decimal(str(tax_cfg["rate"])) / Decimal("100")
+                )
+            expected = expected.quantize(Decimal("0.01"))
             if sum(p["amount"] for p in payments) > expected:
                 raise serializers.ValidationError(
                     {
@@ -1011,13 +1275,27 @@ class SaleCreateSerializer(serializers.Serializer):
         moves_stock = kind != Sale.Kind.QUOTATION
 
         client_ref = validated_data.get("client_ref")
+        is_sync = bool(client_ref) and validated_data.get("offline")
+        # Only sync uploads may carry the number the till printed;
+        # a live sale can never rename itself.
+        off_no = (
+            (validated_data.get("offline_receipt_no") or "").strip() or None
+            if is_sync
+            else None
+        )
         if client_ref:
             # Idempotent create — a retried upload or offline-queue
             # replay returns the sale already recorded for this ref.
             existing = Sale.objects.filter(client_ref=client_ref).first()
             if existing is not None:
+                if off_no and not existing.offline_receipt_no:
+                    # The first upload was a live POST that timed out on
+                    # the till — it stored a generated number while the
+                    # customer walked away with the OFF slip. The printed
+                    # number wins.
+                    existing.offline_receipt_no = off_no
+                    existing.save(update_fields=["offline_receipt_no"])
                 return existing
-        is_sync = bool(client_ref) and validated_data.get("offline")
 
         # Only sync uploads may carry the real sale time; a live sale can
         # never backdate itself. Future timestamps are clock skew — clamp.
@@ -1048,7 +1326,9 @@ class SaleCreateSerializer(serializers.Serializer):
                     continue
                 if item.track_serials:
                     available = set(
-                        item.serials.values_list("serial_number", flat=True)
+                        item.serials.filter(in_transit=False).values_list(
+                            "serial_number", flat=True
+                        )
                     )
                     missing = [
                         s
@@ -1087,6 +1367,7 @@ class SaleCreateSerializer(serializers.Serializer):
                     client=client,
                     served_by=served_by,
                     client_ref=client_ref,
+                    offline_receipt_no=off_no,
                     synced_at=timezone.now() if is_sync else None,
                     stock_conflict=stock_conflict,
                     tax_applied=tax_applied,
@@ -1098,6 +1379,9 @@ class SaleCreateSerializer(serializers.Serializer):
             if is_sync:
                 existing = Sale.objects.filter(client_ref=client_ref).first()
                 if existing is not None:
+                    if off_no and not existing.offline_receipt_no:
+                        existing.offline_receipt_no = off_no
+                        existing.save(update_fields=["offline_receipt_no"])
                     return existing
             raise
         movements = []
@@ -1130,7 +1414,9 @@ class SaleCreateSerializer(serializers.Serializer):
             # are allowed to go negative.
             if item.track_serials:
                 ItemSerial.objects.filter(
-                    item=item, serial_number__in=serials
+                    item=item,
+                    serial_number__in=serials,
+                    in_transit=False,
                 ).delete()
                 item.stock_qty = item.serials.count()
             else:
@@ -1149,7 +1435,9 @@ class SaleCreateSerializer(serializers.Serializer):
                 component = comp.item
                 if component.track_serials:
                     continue
-                deduct = qty * comp.portions
+                deduct = (qty * comp.portions).quantize(
+                    Decimal("0.000001"), rounding=ROUND_HALF_UP
+                )
                 component.stock_qty = (
                     component.stock_qty or Decimal("0")
                 ) - deduct
@@ -1164,10 +1452,10 @@ class SaleCreateSerializer(serializers.Serializer):
                     )
                 )
         if sale.tax_applied and sale.tax_rate:
-            total = (total * (1 + sale.tax_rate / Decimal("100"))).quantize(
-                Decimal("0.01")
-            )
-        sale.total = total
+            total = total * (1 + sale.tax_rate / Decimal("100"))
+        sale.total = total.quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
         sale.save(update_fields=["total"])
         for p in validated_data.get("payments") or []:
             payments_made.append(
@@ -1187,6 +1475,25 @@ class SaleCreateSerializer(serializers.Serializer):
             for mv in movements:
                 mv.created_at = sold_at
                 mv.save(update_fields=["created_at"])
+        delivery_data = validated_data.get("delivery")
+        if delivery_data:
+            rider = validated_data.get("delivery_rider")
+            Delivery.objects.create(
+                sale=sale,
+                branch=branch,
+                rider=rider,
+                status=(
+                    Delivery.Status.ASSIGNED
+                    if rider
+                    else Delivery.Status.OPEN
+                ),
+                address=delivery_data["address"],
+                lat=delivery_data.get("lat"),
+                lng=delivery_data.get("lng"),
+                place_id=delivery_data.get("place_id") or "",
+                note=delivery_data.get("note") or "",
+                created_by=served_by,
+            )
         return sale
 
 

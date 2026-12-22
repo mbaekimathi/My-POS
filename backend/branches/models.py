@@ -12,6 +12,11 @@ class Branch(models.Model):
     contact = models.CharField(max_length=100, blank=True, default="")
     password = models.CharField(max_length=128)
     pos_settings = models.JSONField(default=dict, blank=True)
+    suspended_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="When set, the branch cannot sign in or use its POS.",
+    )
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -34,6 +39,10 @@ class Branch(models.Model):
 
     def check_password(self, raw_password):
         return check_password(raw_password, self.password)
+
+    @property
+    def is_suspended(self):
+        return self.suspended_at is not None
 
     @property
     def payment_modes(self):
@@ -80,6 +89,7 @@ _POS_SETTING_GROUPS = (
     "cart",
     "printer",
     "tax",
+    "maps",
 )
 
 
@@ -207,6 +217,16 @@ class Sale(models.Model):
         blank=True,
         help_text="When an offline-queued sale reached the server.",
     )
+    # The receipt number printed on the till's provisional slip while
+    # offline. `receipt_no` returns it verbatim so the slip a customer
+    # holds stays the sale's number after sync — it is never rewritten.
+    offline_receipt_no = models.CharField(
+        max_length=32,
+        null=True,
+        blank=True,
+        db_index=True,
+        help_text="Provisional receipt number printed offline; kept as the sale's receipt number.",
+    )
     stock_conflict = models.BooleanField(
         default=False,
         help_text="Synced sale exceeded stock or used serials already gone — needs review.",
@@ -234,6 +254,10 @@ class Sale(models.Model):
 
     @property
     def receipt_no(self):
+        # Offline-printed slips keep their number — it was already
+        # handed to the customer, so the synced sale must answer to it.
+        if self.offline_receipt_no:
+            return self.offline_receipt_no
         return f"{self.kind[:4]}-{self.pk:05d}"
 
     @property
@@ -683,6 +707,91 @@ class TillDrawing(models.Model):
         return f"{self.get_kind_display()} · {self.amount}"
 
 
+class Delivery(models.Model):
+    """A dispatched order — created from a POS sale ticked "Deliver".
+
+    OPEN is the unallocated ticket any rider allocated to the branch may
+    claim; ASSIGNED names a rider; EN_ROUTE means the rider accepted and
+    the journey clock started; DELIVERED is completed (any credit
+    balance collected or deferred to pay-later).
+    """
+
+    class Status(models.TextChoices):
+        OPEN = "OPEN", "Open ticket"
+        ASSIGNED = "ASSIGNED", "Assigned"
+        EN_ROUTE = "EN_ROUTE", "En route"
+        DELIVERED = "DELIVERED", "Delivered"
+        CANCELLED = "CANCELLED", "Cancelled"
+
+    sale = models.OneToOneField(
+        Sale, on_delete=models.CASCADE, related_name="delivery"
+    )
+    branch = models.ForeignKey(
+        Branch, on_delete=models.CASCADE, related_name="deliveries"
+    )
+    rider = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="deliveries",
+    )
+    status = models.CharField(
+        max_length=10, choices=Status.choices, default=Status.OPEN
+    )
+    address = models.CharField(max_length=255)
+    # Google Places reference + coordinates picked at the till.
+    place_id = models.CharField(max_length=120, blank=True, default="")
+    lat = models.DecimalField(
+        max_digits=9, decimal_places=6, null=True, blank=True
+    )
+    lng = models.DecimalField(
+        max_digits=9, decimal_places=6, null=True, blank=True
+    )
+    note = models.CharField(max_length=255, blank=True, default="")
+    # Google Maps estimate captured when the journey started, vs the
+    # actual started→delivered span — both feed rider analytics.
+    eta_seconds = models.PositiveIntegerField(null=True, blank=True)
+    distance_meters = models.PositiveIntegerField(null=True, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_deliveries",
+    )
+    accepted_at = models.DateTimeField(null=True, blank=True)
+    started_at = models.DateTimeField(null=True, blank=True)
+    delivered_at = models.DateTimeField(null=True, blank=True)
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["status", "-created_at"]),
+            models.Index(fields=["branch", "-created_at"]),
+        ]
+
+    @property
+    def actual_seconds(self):
+        if not self.started_at or not self.delivered_at:
+            return None
+        return int((self.delivered_at - self.started_at).total_seconds())
+
+    @property
+    def eta_delta_seconds(self):
+        """actual − estimate: positive means the run took longer than
+        Google Maps predicted."""
+        actual = self.actual_seconds
+        if actual is None or self.eta_seconds is None:
+            return None
+        return actual - self.eta_seconds
+
+    def __str__(self):
+        return f"{self.sale.receipt_no} → {self.address}"
+
+
 class SaleLine(models.Model):
     sale = models.ForeignKey(
         Sale, on_delete=models.CASCADE, related_name="lines"
@@ -694,7 +803,7 @@ class SaleLine(models.Model):
     )
     item_name = models.CharField(max_length=150)
     unit_of_measure = models.CharField(max_length=30)
-    qty = models.DecimalField(max_digits=12, decimal_places=2)
+    qty = models.DecimalField(max_digits=12, decimal_places=6)
     unit_price = models.DecimalField(max_digits=12, decimal_places=2)
     serials = models.JSONField(default=list, blank=True)
     components = models.JSONField(default=list, blank=True)

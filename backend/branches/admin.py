@@ -5,7 +5,14 @@ from .models import Branch, Client, Sale, SaleLine
 
 @admin.register(Branch)
 class BranchAdmin(admin.ModelAdmin):
-    list_display = ("name", "location", "email", "contact", "created_at")
+    list_display = (
+        "name",
+        "location",
+        "email",
+        "contact",
+        "is_suspended",
+        "created_at",
+    )
     search_fields = ("name", "location", "email")
     ordering = ("name",)
 

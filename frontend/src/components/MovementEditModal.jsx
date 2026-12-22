@@ -2,7 +2,10 @@ import { Pencil, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../lib/api";
+import { qtyInput } from "../lib/num";
 import { stockSettingsOf } from "../lib/stockSettings";
+import { stockBranchToken, withStockBranch } from "../lib/stockBranch";
+import { useAuth } from "../context/AuthContext";
 import LiveSuggestInput from "./LiveSuggestInput";
 import { Badge, Button, Card, Input } from "./ui";
 
@@ -46,6 +49,7 @@ export default function MovementEditModal({
   onClose,
   onSaved,
 }) {
+  const { user } = useAuth();
   const kind = movement?.kind;
   const meta = KIND_META[kind] ?? { label: kind, tone: "slate" };
 
@@ -69,7 +73,7 @@ export default function MovementEditModal({
 
   useEffect(() => {
     if (!open || !movement) return;
-    setQty(movement.qty ?? "");
+    setQty(qtyInput(movement.qty));
     setBuyingPrice(movement.buying_price ?? "");
     setSupplier({
       id: movement.supplier ?? null,
@@ -223,10 +227,13 @@ export default function MovementEditModal({
 
     setSubmitting(true);
     try {
-      const saved = await api(`/stock-movements/${movement.id}/`, {
-        method: "PATCH",
-        body,
-      });
+      const saved = await api(
+        withStockBranch(
+          `/stock-movements/${movement.id}/`,
+          stockBranchToken(user)
+        ),
+        { method: "PATCH", body }
+      );
       onSaved?.(saved);
     } catch (err) {
       setFormError(err);
@@ -282,8 +289,8 @@ export default function MovementEditModal({
               label={`Quantity (${movement.unit_of_measure})`}
               name="qty"
               type="number"
-              min="0.01"
-              step="0.01"
+              min="0.000001"
+              step="any"
               inputMode="decimal"
               value={qty}
               onChange={(e) => setQty(e.target.value)}

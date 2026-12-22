@@ -2,6 +2,8 @@ import { ImagePlus, PackagePlus, Pencil, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../lib/api";
+import { qtyInput } from "../lib/num";
+import { withStockBranch } from "../lib/stockBranch";
 import { Button, Card, Input } from "./ui";
 
 export const UNIT_SUGGESTIONS = [
@@ -68,6 +70,7 @@ export default function ItemFormModal({
   open,
   editing = null,
   initialValues = {},
+  stockBranch,
   onClose,
   onSaved,
 }) {
@@ -114,13 +117,13 @@ export default function ItemFormModal({
     setTrackStock(editing?.track_stock ?? false);
     setTrackSerials(editing?.track_serials ?? false);
     setLowStockAlert(editing?.low_stock_alert ?? false);
-    setLowStockLevel(editing?.low_stock_level ?? "");
+    setLowStockLevel(qtyInput(editing?.low_stock_level));
     setCode("");
     pickImage(null);
     if (fileRef.current) fileRef.current.value = "";
     setFormError(null);
     setSubmitting(false);
-    api(`/item-categories/?section=${section}`)
+    api(withStockBranch(`/item-categories/?section=${section}`, stockBranch))
       .then(setCategories)
       .catch(() => setCategories([]));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -193,10 +196,16 @@ export default function ItemFormModal({
 
     setSubmitting(true);
     try {
-      const saved = await api(editing ? `/items/${editing.id}/` : "/items/", {
-        method: editing ? "PATCH" : "POST",
-        body: fd,
-      });
+      const saved = await api(
+        withStockBranch(
+          editing ? `/items/${editing.id}/` : "/items/",
+          stockBranch
+        ),
+        {
+          method: editing ? "PATCH" : "POST",
+          body: fd,
+        }
+      );
       onSaved?.(saved);
     } catch (err) {
       setFormError(err);
@@ -387,7 +396,7 @@ export default function ItemFormModal({
                     name="low_stock_level"
                     type="number"
                     min="0"
-                    step="0.01"
+                    step="any"
                     inputMode="decimal"
                     value={lowStockLevel}
                     onChange={(e) => setLowStockLevel(e.target.value)}

@@ -36,12 +36,18 @@ Role → URL prefix (`ROLE_SLUGS` in `frontend/src/lib/api.js`):
 | BRANCH_STORE_MANAGER  | /branch-store-manager   |
 | BRANCH_EMPLOYEE       | /branch-employee        |
 | BRANCH_PRODUCTION     | /branch-production      |
+| BRANCH_RIDER          | /branch-rider           |
 
 Branch roles (`BRANCH_*`) must have at least one branch allocated — enforced
 in `AdminUserUpdateSerializer.validate()` and mirrored in the approval/edit
 UI (`BRANCH_ROLES` in `frontend/src/lib/api.js`). Migration
 `accounts/0003_alter_user_role` renamed MANAGER→BRANCH_MANAGER,
 CASHIER→BRANCH_ACCOUNTANT, STORE_KEEPER→BRANCH_STORE_MANAGER.
+`BRANCH_RIDER` (label "Rider") has no section access — `DashboardByRole`
+renders `RiderPortal.jsx` (profile, allocated branches, deliveries panel)
+as their dashboard. On MySQL the `role` column is a native ENUM —
+`accounts/0014_alter_user_role` re-creates it with the new value
+(non-MySQL engines no-op); extend it the same way when adding roles.
 
 Pages: `dashboard`, `my-branches`, `hr-management`, `store-management`,
 `production-management`, `accounts`, `kra`, `kra/sales`, `kra/receipts`,
@@ -266,6 +272,7 @@ each branch role may open — non-branch roles are unrestricted:
 | BRANCH_ACCOUNTANT    | accounts (+kra), analytics                      |
 | BRANCH_EMPLOYEE      | analytics — scoped to their own `served_by`     |
 | BRANCH_PRODUCTION    | production-management                           |
+| BRANCH_RIDER         | delivered (dashboard = portal, plus history)    |
 
 Enforced twice: `RoleSection` (guards.jsx) redirects disallowed
 `/{role}/{section}` URLs to `/{role}/dashboard`, and backend views use
@@ -299,6 +306,39 @@ switch. Used by the receipts/till/daily-reports/analytics filters and
 the expense/prepayment/drawing/till-open modals (which also hide
 "General (no branch)" for `BRANCH_*` roles — `assert_branch_write`
 rejects null branches for them).
+
+**Per-branch item catalogs** — `StoreItem.branch` and
+`ItemCategory.branch` are NULLable FKs (`inventory/migrations/0028`):
+`NULL` = the **main store** (the company catalog), each `Branch` owns a
+fully independent catalog — same item names, separate rows, separate
+stock, serials, categories, combos (`ItemComponent`/`ProductionLink`
+follow the item's branch). Every inventory list/detail endpoint takes
+`?branch=` (`inventory/utils.py` `request_stock_branch`): absent /
+`""`/`"main"` → main store for company roles; a branch id → that
+branch's catalog; branch roles are **forced to allocated branches**
+(no param → first allocated). `assert_stock_scope` guards detail
+views/writes. New branches registered via the register modal take a
+per-section `same_stock` map (`{COUNTER: bool, SHELF: bool}` —
+`BranchSerializer.validate_same_stock`) → `clone_catalog_to_branch`
+(`inventory/services.py`) copies categories/items/combo+production-link
+mappings at qty 0 with no serials; the migration backfilled existing
+branches the same way. Frontend: `useStockBranch(user)` +
+`stockBranchToken` (non-React callers) + `withStockBranch(path, branch)`
+(`lib/stockBranch.js`, persisted `ma_stock_branch_<uid>`; `""` = main
+store) and `StockBranchPicker` ("Main store" + branch `<select>`) on
+every store/production page — appending `?branch=` covers GET **and**
+writes. `PdfReport` injects the param for all report pages;
+`StockFeedContext` polls `/stock-version/` scoped, and
+`inventory/signals.py` versions the item caches per scope
+(`stock_version` bump → re-fetch). POS `/branches/<id>/items/` serves
+that branch's catalog; `SaleCreateSerializer` rejects lines whose
+`item.branch != sale.branch` and only `available_serials`
+(non-`in_transit`) may sell. Stock writes on the serial path never
+delete `in_transit` serials. KRA/accounts/daily-report movement
+queries filter `item__branch_id__in=branch_scope_ids` — branch roles
+only (company roles unfiltered → all scopes incl. main store);
+`?branch=` on those endpoints remains the sales-branch filter and
+also narrows the item side.
 
 ### Per-user permissions (sales / credit / gifts / void / payments / till edits / reprints / kind changes)
 
@@ -366,8 +406,12 @@ out per user:
   skipped by the money flow — the cash would vanish from reports);
   non-SALE targets need a client (the receipt's own or the `client`
   payload, resolved like POS client input). The `POS <kind> <no>`
-  stock-out movement reasons are rewritten to the new receipt number
-  so `_cancel_sale` still matches them; payment rows are untouched and
+  stock-out movement reasons are rewritten to the new receipt number;
+  matching (here and in `_cancel_sale`) goes through
+  `_sale_pos_reasons()` — every `POS <kind> <no>` candidate (all kinds
+  × the OFF-… number and each `{kind4}-{pk:05d}` variant), so an
+  offline number backfilled after the movements were written can't
+  break the match; payment rows are untouched and
   re-bucket under the new kind in reports. Every change writes a
   `SaleKindChange` audit row (`changed_by` + `approved_by`), exposed
   as `kind_changes` on `SaleSerializer` (prefetched by
@@ -416,6 +460,21 @@ endpoint returns `[{id, name, location}]` for the picker) powers the "Branch" ta
 `BranchDashboard` component; `user == null` → simplified sidebar, sign-out
 returns to `/login`). Staff `logout()` also clears all `ma_branch_*`
 sessionStorage keys.
+
+**Suspension** — `Branch.suspended_at` (migration `0029`; `is_suspended`
+property). PATCH `/api/branches/<id>/` with `{"suspended": bool}` —
+company staff only (`BranchDetailView.perform_update` blocks
+`BRANCH_*` roles; `BranchSettingsView` pops the key so a branch can't
+toggle its own). A suspended branch: can't sign in (`BranchSignInView`
+hides it from the public picker + the serializer rejects; staff-side
+`/branches/<id>/login/` returns 403), and `IsBranchToken` checks
+`suspended_at` per request so an already-issued 24h branch token dies
+on its next call (the POS drops to the locked screen, which shows a
+SUSPENDED badge when `branch.is_suspended`). History/reports stay
+readable company-side. `MyBranches` tiles carry edit + suspend
+actions for non-branch roles (`canManage` = the `canRegister` set);
+the edit modal PATCHes name/location/email/contact (+ optional new
+6-digit password — blank keeps the current one).
 
 ### Point of sale
 
@@ -470,7 +529,12 @@ Branch-token endpoints (all under
   via the shared `_cancel_sale()` helper — same stock restore as the
   staff-side `POST /api/receipts/<id>/cancel/` — recording that user as
   `cancelled_by` (`cancelled_by_name`/`cancelled_at`/`is_cancelled` on the
-  serialized sale).
+  serialized sale). Stock restore is gated on finding the sale's
+  STOCK_OUT movements via `_sale_pos_reasons()` (kind × number
+  variants — OFF-… backfills included); payments stay on the receipt
+  and re-bucket as **returns** dated by `cancelled_at` in
+  `_session_flow`, the daily report and the KRA books — the till's
+  expected cash deducts them.
 - `GET target/` — live progress toward today's till target for the POS's
   floating widget: `{has_target, target, issued, pct, expected_pct,
   prev_same_time_pct, prev_days, mood, employees[]}`. `expected_pct` is
@@ -683,6 +747,96 @@ note) and submits the session diff plus one request per changed
 drawing; `TillEditsModal` renders `field:"drawing"` changes via
 `c.label`/`c.money`.
 
+### Deliveries
+
+A POS sale can be dispatched to a rider: the cart's **"Deliver this
+order"** checkbox (`BranchDashboard.jsx`, shown for every kind except
+QUOTATION) reveals a Google Places search box (`PlaceSuggestInput`,
+backed by `lib/gmaps.js` — a shared Maps JS API loader with
+`loadMaps`/`placesAutocomplete`/`estimateRoute`/`currentPosition`/
+`fmtDuration`) plus a rider `<select>` fed by `GET
+/api/branches/<id>/riders/` (`BranchRidersView` — approved
+`BRANCH_RIDER`s allocated to the branch). Leaving the rider blank
+creates an **open ticket** any of the branch's riders can claim. The
+checkout payload gains a `delivery` object (`{address, lat, lng,
+place_id, rider, note}` — `DeliveryInputSerializer` inside
+`SaleCreateSerializer`; delivery requires a non-empty address and the
+named rider must ride for the branch).
+
+The `Delivery` model (`branches/models.py`, migration
+`branches/0027_delivery`) is a 1:1 on the sale:
+`OPEN → ASSIGNED → EN_ROUTE → DELIVERED | CANCELLED`, with `address`/
+`place_id`/`lat`/`lng`/`note`, `rider`, `eta_seconds`+`distance_meters`
+(the Google estimate captured at accept time) and the
+`accepted_at`/`started_at`/`delivered_at`/`cancelled_at` stamps —
+`actual_seconds`/`eta_delta_seconds` properties power the
+estimated-vs-actual comparison. Cancelling a receipt cancels its
+delivery (inside `_cancel_sale`).
+
+A dispatched sale prints an **extra delivery note** after the receipt
+copies: `sale.delivery` (`DeliverySlipSerializer` — status/address/
+note/rider_name — on `SaleSerializer`; `finish()` in
+`BranchDashboard.jsx` synthesises the same block for offline-queued
+sales) drives both a `DeliveryCopy` `.receipt-copy` inside
+`ReceiptCopies` (modal + hidden `#pos-receipt` — the PDF/`@page` paths
+paginate it like any copy) and a `buildDeliveryTicket` ESC/POS part
+appended in `printSaleTicket`. The slip carries the client + phone,
+destination, rider (or "any rider"), priceless item lines, TOTAL/PAID
+and a bold COLLECT row for the outstanding balance, and a
+received-by/sign/date block.
+
+Endpoints (`branches/urls.py`, all under `/api/`):
+
+- `GET /deliveries/` (`DeliveryListView`, `IsAuthenticated`) — riders
+  see their own deliveries + OPEN tickets on their branches; users with
+  the `deliveries` section get the branch-scoped dispatch list
+  (`?status=&branch=&from=&to=`). Response carries `maps_key` — the
+  Google API key from POS defaults `maps.api_key` — so rider clients
+  can price the ETA without another endpoint.
+
+- `GET /deliveries/riders/?branch=<id>` (`DeliveryRidersView`,
+  `SectionAccess("deliveries")`) — the staff assign dropdown's options.
+- `POST /deliveries/<id>/accept/` — rider claims their ASSIGNED ticket
+  or an OPEN one on their branch; stamps `accepted_at`=`started_at` and
+  stores the client-sent `eta_seconds`/`distance_meters`. The claim is
+  a conditional `UPDATE` — two riders can't win the same open ticket.
+- `POST /deliveries/<id>/deliver/` — rider (or deliveries-section
+  staff) completes an EN_ROUTE run. A receipt still owing must send
+  `payments` (validated by `SalePaymentCreateSerializer` — the branch
+  till must be open, M-Pesa modes need `mpesa_code`, partial sums are
+  allowed) plus `pay_later` if a balance remains, or just
+  `{pay_later: true}` to leave the whole balance outstanding.
+- `POST /deliveries/<id>/release/` — hands an ASSIGNED/EN_ROUTE ticket
+  back to OPEN (clears rider + journey stamps/ETA).
+- `POST /deliveries/<id>/assign/` `{rider}` — staff (re)allocate a
+  pending ticket, `rider: null` returns it to open.
+- `POST /deliveries/<id>/cancel/` — staff cancel a non-closed
+  delivery; the sale itself is untouched.
+
+The `deliveries` section lives in `BRANCH_ROLE_SECTIONS` for
+`BRANCH_MANAGER` only (company roles unrestricted; riders' only
+section is `delivered` — their dashboard *is* the portal and
+`/{role}/delivered` → `RiderDelivered.jsx` is their completed-runs
+history, reached via the roles-pinned "Delivered" link in `mainNav.js`).
+Staff side:
+`/{role}/deliveries` → `Deliveries.jsx` (filter pills per status,
+branch + date filters, 15 s polling, per-row assign select, cancel,
+and the estimate-vs-actual journey line). `RoleDashboard` renders a
+Deliveries link card when `canAccessSection(user, "deliveries")`, and
+`mainNav.js` adds the sidebar link.
+
+Rider side: `RiderPortal.jsx` polls `/deliveries/` every 10 s and
+toasts on new tickets, then per ticket: **Accept & ride** (browser
+geolocation → `estimateRoute` → POST accept with the ETA), an
+"On the way" panel with a live elapsed-vs-ETA clock + Google Maps
+navigate link, **End delivery** (`CompleteModal` — paid receipts just
+confirm; owing receipts get payment rows — mode/amount/`mpesa_code` —
+or "customer pays later"), **Release ticket**, and a Delivered history
+showing actual vs estimate. The Maps key a branch-side `PlaceSuggestInput`
+and the rider ETA both need lives in POS settings group `maps`
+(`{api_key}` — `GROUP_KEYS`/`_POS_SETTING_GROUPS`,
+edited via the "Delivery" tab in `PosSettingsModal`).
+
 ### Item combinations (combos)
 
 Counter items can be defined as **combinations**: `ItemComponent` rows
@@ -749,6 +903,29 @@ status stamp, barcode footer, `#pos-receipt` print CSS) that fetches
 rendering the same modal for deep links. Shared kind/status badges live in
 `components/receiptMeta.jsx` (re-exported from `Receipts.jsx`).
 
+### Production store
+
+`productionNav` (`lib/storeNav.js`) order: Production Management →
+Production Store → Production Requisition → Production Analytics →
+Production Report → Production Settings. The store request/return pages
+are NOT sidebar links — they live inside the Production Store page.
+
+`/{role}/production-management/store` (`ProductionStore.jsx`) is the
+store-facing hub for production — a read-only stock matrix identical in
+shape to the store stock page (`StockOverview.jsx`): a
+`StockActionSelect` dropdown in the card header routes to
+`production-management/requests` ("Request from Store") and
+`production-management/returns` ("Return to Store") via its `actions`
+prop override — the same dropdown sits on the request/return pages too
+(`value="requests"`/`"returns"` marks the current one, the other entry
+switches over; the shared entries come from `productionStoreActions(base)`
+in `lib/storeNav.js`), and the table lists items merged by name across every
+stock scope — Item | Unit | one qty column per branch (main store +
+each branch, scopes that fail are dropped), qty coloured by status via
+the same `qtyTone` helper (no badge column, no prices — production
+views strip money). Shelf/Counter tabs + search in the header;
+live-refreshes via `useStockFeed`.
+
 ### Store requests (production → store)
 
 `StoreRequest` + `StoreRequestLine` in `inventory/models.py` let production
@@ -761,7 +938,8 @@ Only serial-tracked items can't be requested/issued; the insufficient
 stock check applies to stock-tracked items only (untracked go
 negative).
 Frontend: `/{role}/production-management/requests` (`ProductionRequests`,
-send form + history, link in `productionNav`) and
+send form + history — linked from the Production Store page, not the
+sidebar) and
 `/{role}/store-management/requests` (`StoreRequests`, approve/reject +
 decisions, link in `storeNav`).
 
@@ -798,7 +976,8 @@ the unaccounted-trade pool in `ProductionUsageView` (`returned` field,
 netted into `suggested`), and shows as "RETURNED" in the production
 activity feeds (where it also nets the "used" figure).
 Frontend: `/{role}/production-management/returns` (`ProductionReturns`,
-send form + history, link in `productionNav`) and
+send form + history — linked from the Production Store page, not the
+sidebar) and
 `/{role}/store-management/returns` (`StoreReturns`, receive/reject +
 decisions, link in `storeNav`). `StoreRequestsContext` polls
 `/store-returns/?status=PENDING` alongside requests — same chime/toast/
@@ -832,6 +1011,16 @@ page also requests PDFs as `/requisitions/<id>/pdf/?production=1` —
 created before the flag existed. Each line still
 submits the item's `last_buying_price` silently (0 for custom items)
 so store-side reports keep their value estimates.
+
+Both pages list every branch requisition — a production submission lands
+in the store list for the store to approve. On the store page each row
+follows its own `is_production` flag (`isProdReq`), not the page prop: a
+`PRODUCTION`/`STORE` badge (violet/sky) marks the kind in the list and
+the Requisitions Report, flagged rows keep their qty-only layout
+(Amount shows "—", detail header reads "PRODUCTION REQUISITION", the
+edit popup re-opens the shelf/qty-only form via `editing.is_production`
+→ `section=SHELF` + `production`), and the same stripping applies to
+the report's Amount column and share text.
 
 Statuses: DRAFT → PENDING → APPROVED (REJECTED exists
 in choices; approval is the final authorised state — an approved
@@ -939,7 +1128,11 @@ sales call to the session's branch via `?branch=`
 (`SalesSummaryView` accepts it; a `branch=None` "general" till
 leaves sales unscoped, matching `_session_flow`). `?from=/to=`
 accept ISO datetimes; open sessions get an open `to` = live; the
-"All sessions" pick resets the range to all-time.
+"All sessions" pick resets the range to all-time. Once the
+sessions list loads the pick **defaults to the live (open)
+session** (the API lists newest first, so the first `is_open`
+row is the freshest live till) — no open till leaves "All
+sessions".
 `GET /api/till/sessions/` is
 `SectionAccess("accounts", read=("production",))` so production roles
 can list (not open) sessions.
@@ -960,7 +1153,8 @@ is recorded from them (`POST /api/production-runs/` is API-only; see
 Product stock in). Both carry the same **till-session select** as the
 analytics page (`useTillSessionRange` / `TillSessionSelect` /
 `SessionCoverageNote` from `components/TillSessionFilter.jsx`;
-default = today, "All sessions" = all-time): every figure — sold,
+default = the live open session, "All sessions" = all-time):
+every figure — sold,
 stocked-in, issued, trades, the activity feed — is scoped to the
 picked session's coverage window, and sales are branch-scoped to the
 session's till (`sales-summary?branch=`).
@@ -986,32 +1180,39 @@ appends "· from {shelf_item}" via `movement.batch.shelf_item_name`.
 ### Production report
 
 `/{role}/production-management/report` (`ProductionReport.jsx`) has
-three top-level tabs and carries the same **till-session select** as
+two top-level tabs — **Shelf items** and **Counter items** — and
+carries the same **till-session select** as
 the analytics page (`useTillSessionRange` / `TillSessionSelect` /
 `SessionCoverageNote` — a pick scopes every figure to the session's
-coverage window, "All sessions" = all-time; sales stay all-branches
+coverage window, default = the live open session, "All sessions" =
+all-time; sales stay all-branches
 since `variation` compares them against global stock movements).
-**General** is the flat per-item report — a shelf
-table (opening/traded in/issued/sold ≈/variance/variation/closing) and a
-counter table (opening/traded in/produced/usage/sold/
-shelf used/variation/closing) from `GET /api/production-report/`, with
-per-table totals; shelf rows still tap through to the drill-down.
+All figures come from `GET /api/production-report/`, with per-table
+totals. Headers use plain language: Received (traded in), To
+production (issued), Sold (est) (sold ≈ via links), Made (produced),
+Used (usage), Shelf stock used (shelf equiv), Difference (variance),
+Stock difference (variation), Opening stock, Stock left (closing).
 All desktop tables on the page keep the **item column sticky**
 (name only — `sticky left-0` + opaque bg, `w-40 truncate`) so it stays
 visible during horizontal scroll; numeric cells are `whitespace-nowrap`.
-**Counter items** shows the same counter table on its own (sorted
-most-sold first) with stat cards and a "Counter items with no shelf
-source" card for rows no `ProductionLink` points at. **Shelf items**
-is the two-level drill-down: level 1 lists shelf items (traded in /
-issued / sold ≈ via links / variance / batch count) plus a
-"With variance" stat card counting items where issued ≠
-sales-implied usage, and a "Stock-ins with no source" card for
+The Unit column renders `unit_of_measure` as raw text (`—` when
+empty) — `ItemTable` cols flagged `right: false` bypass the numeric
+format/em-dash path.
+**Counter items** shows the counter table (sorted
+most-sold first) with stat cards and a "Counter items with no linked
+shelf item" card for rows no `ProductionLink` points at. **Shelf items**
+is the two-level drill-down: level 1 lists shelf items (received /
+to production / sold est via links / difference / batch count) plus a
+"With difference" stat card counting items where issued ≠
+sales-implied usage, and a "Deliveries with no linked item" card for
 source-less batches; tapping a row opens level 2 — four stat cards
-(Issued / Produced ≈ / Sold ≈ / Variance, all in the shelf item's own
-unit) then a per-linked-counter-item table: opening, produced, Made ≈
-(produced ÷ yield), sold, Sold ≈ (sold ÷ yield), closing, totals row,
-and a footer with "issued but not yet produced" (`issued` − Σ
-produced ÷ yield) plus the issued-vs-sold variance badge.
+(Sent to production / Made est / Sold est / Difference, all in the
+shelf item's own
+unit) then a per-linked-counter-item table: opening stock, made,
+Made est. (produced ÷ yield), sold, Sold est. (sold ÷ yield), stock
+left, totals row,
+and a footer with "sent but not yet made" (`issued` − Σ
+produced ÷ yield) plus the sent-vs-sold difference badge.
 
 Each `/production-report/` row now also carries `issued` (Σ TRADE_OUT
 with `trade_reason=PRODUCTION` in the window — the "requested from
@@ -1043,6 +1244,22 @@ Reports compute opening/closing/variation for all items; untracked rows
 are badged TRACKING OFF. Toggling tracking off keeps `stock_qty` (it
 still clears `track_serials`/low-stock alerts and deletes serial rows).
 
+**Quantities are 6-decimal** — every stock quantity column
+(`stock_qty`, `low_stock_level`, `ItemComponent.portions`, all
+`ProductionBatch` qty fields, `StockMovement.qty`,
+`ProductionLink.yield_qty`, `RequisitionLine.qty`,
+`StoreRequestLine.qty`, `StoreReturnLine.qty`, `StockTake.*_qty` and
+`SaleLine.qty`) is `DecimalField(max_digits=12, decimal_places=6)`;
+money stays at 2dp. Serializers mirror it (`decimal_places=6`,
+`min_value=Decimal("0.000001")` where a qty is required) and
+production math quantizes to `0.000001`. Frontend qty inputs use
+`step="any"` (money inputs keep `step="0.01"`), and `qtyInput()`
+(`lib/num.js`) strips padded zeros when prefilling inputs
+("10.000000" → "10") — decimals only display when they exist.
+`fmtNum`/`_fmt_num` format up to 6 fraction digits (money keeps its
+2-decimal baseline) so stored precision is never silently rounded
+away.
+
 `GET|POST /api/stock-movements/` (list + batch create via
 `StockMovementBatchSerializer`) feeds the Stock Movement Report
 (`/{role}/store-management/stock-movement-report`, `StockMovementReport.jsx`
@@ -1066,7 +1283,15 @@ and `refreshKey` props (bump to reload rows). `PdfReport` shows the
 generic mobile pattern on phones — a `sm:hidden` stacked card list
 (labelled columns become label/value cells, unlabeled ones drop,
 `onRowClick` rows get a chevron, totals become a labeled summary) while
-`sm:`+ keeps the overflow-x table.
+`sm:`+ keeps the overflow-x table. `PurchaseReport` and
+`StockMovementReport` both default the filter to today
+(`defaultDateMode="day"`) and pass `groupByDay` + `groupSummary` —
+`PdfReport` buckets rows by their `created_at` date under a
+`dayLabel` badge header (Today / Yesterday / `DD MMM YYYY`) followed by
+a per-group summary line (`groupSummary(g.rows)` → "Total KSh …" /
+"In … · Out …"), in both the mobile card list and the desktop table;
+inside a day the first column is a "Time" column rather than the full
+datetime.
 
 Models: `Client` (unique phone, auto-registered on sale), `Sale`,
 `SaleLine` (snapshot name/uom/price + `serials` JSON list).
@@ -1148,6 +1373,17 @@ what production owes the store — with the unpaid-supplier share as an
 deep-links to
 `{base}/store-management/shelf-suppliers?item=<id>&name=<name>` (the
 `?item=` param auto-opens that item's supplier-account view).
+`GET /api/stock-report/?per_day=1` (`stock_report_days` in
+`inventory/views.py`) replays the same ledger one day at a time and
+returns `[{date, rows}]` newest-first — `fifo_issued_costs` accepts a
+`per_day=True` flag that buckets the FIFO window per UTC day (same
+`day_start`/`day_end` bounds as `filter_date_range`), so each day's
+`opening`/`closing` chain reconciles with the flat report. Days with
+no movement/request/issued rows are dropped unless the range is a
+single day. `StockReport.jsx` (both counter and shelf reports) always
+fetches `per_day=1` and renders one `MovementTable` card per active
+day (header = `dayLabel` badge + "N items moved"); the stat cards read
+the latest day's rows — those carry the end-of-range balances.
 `GET /api/supplier-payables/` (`SupplierPayablesView`,
 `SectionAccess("store", "accounts")`, `?from=&to=&section=`) aggregates
 it per supplier: `{suppliers: {id: {payable, balance, unpaid}},
@@ -1161,7 +1397,39 @@ inside both account detail views, and `DeliveryLines` adds per-row
 "Issued" + "To pay" columns from `allocations` so each unpaid delivery
 shows what the supplier should be paid for its issued units.
 
-### Live stock updates
+### Branch stock transfers
+
+`BranchTransfer` + `BranchTransferLine` (`inventory/models.py`) move
+stock between catalogs — the sender may be the main store
+(`source_branch=NULL`) or a branch; the target is always a `Branch`.
+Endpoints (`/api/transfers/…`, `SectionAccess("store", read=("production",))`,
+scoped by `?branch=`): list/create `?direction=in|out&status=`,
+detail, `<id>/receive/`, `<id>/cancel/`, `<id>/ack/`, `summary/`.
+**Send** (`BranchTransferSendSerializer`, atomic): validates target ≠
+source, items belong to the scope, serial-tracked items need their
+serials listed (deduped, `in_transit=False`, qty = serial count),
+non-serial qty ≤ stock; creates lines, flags serials `in_transit`
+(unsellable until resolution), deducts `stock_qty` and lands a
+`TRANSFER`-kind `StockMovement` (reason `TRANSFER OUT <ref>`,
+`movement.transfer` FK, ref auto-`TRF-####`).
+**Receive** is **strict-match**: `qty_received`/`serials_received`
+must equal what was dispatched, else `400 {mismatch}` and the receiver
+cancels instead. On match it calls `find_or_create_counterpart`
+(`inventory/services.py` — auto-creates the item in the target catalog
+when absent), moves/reactivates serials onto the target item, and
+lands `TRANSFER_IN` movements per line. **Cancel** (either side, note
+required) restores source stock + unlocks serials with a `TRADE_IN`
+reversal movement. **Ack** clears the closed outcome on the source
+side (`source_acknowledged`). `summary/` returns `{incoming,
+outcomes}` counts polled by `StoreRequestsContext` (15s, scoped to the
+active stock scope — chime + toast + bell badge; `StoreRequestPopup`
+lists incoming transfers and the bell navigates to the transfer page).
+Frontend: `components/StockTransferPanel.jsx` replaces the old
+"coming soon" card on the `{counter|shelf}-transfer` routes — incoming
+card (per-line qty/serial confirm + Reject-with-note), send card
+(target branch select + item qtys + serial chip/scan picker,
+`item.available_serials`) and a sent/outcomes card (Recall for
+in-transit, "Got it" ack for closed).
 
 `GET /api/stock-version/` (`StockVersionView`, `IsAuthenticated`) returns
 `{version}` = `latest_movement_id-count-max(edited_at)` — a cheap marker
@@ -1292,7 +1560,12 @@ rows show it (rose when qty > stock); custom/non-tracked items get
 
 `lib/pdf.js` (`openPdf`/`downloadPdf`/`printPdf`/`sharePdf`, all on
 `apiBlob`) backs the Open/Share/Download/Print buttons on `PdfReport`
-(Stock Movement + Purchase reports), `RequisitionsReport`,
+(Stock Movement + Purchase reports — both PDFs are **day-categorised**
+like the on-screen table: `_generate_report`'s `groups=` mode renders
+one `_section_heading` ("Tue, 22 Dec 2025" + count + day total/desc) +
+`_report_table` per UTC day (`timezone.localtime(created_at).date()`),
+newest first, with the `footers` band as the grand total and a TIME
+column in place of DATE), `RequisitionsReport`,
 `Requisitions`, `Suppliers` and `ItemManagement` — the item catalogue
 report is `GET /api/reports/items/pdf/?section=&q=` (`ItemsReportPdfView`
 + `build_items_report_pdf`, teal "IT" theme, grouped by category with
@@ -1695,9 +1968,27 @@ color-coded by collection status via `CLS_COLLECTED`/`CLS_PARTIAL`/
 (fully-paid sales/credits, channel splits, collected/prepayments),
 orange for partially paid, red for unpaid (and money-out expenses).
 The
-same file holds the shared chart primitives (`Panel`, `ColChart`, `HBar`,
+same file holds the shared chart primitives (`Panel`, `ColChart`,
+`TrendChart`, `HBar`,
 `Heatmap`, `Empty`, `fmtNum`/`fmtDay`, `RawTable` for raw tabs); charts
-are hand-rolled Tailwind (no chart lib).
+are hand-rolled Tailwind/SVG (no chart lib).
+
+`/{role}/dashboard` (`RoleDashboard.jsx`) renders `CompanyTrends.jsx`
+(`pages/dashboard/`) for every role with `analytics` section access —
+a card per metric, one line per branch: sales, collections, expenses,
+credits (+ outstanding), stock in/out (direction toggle), sales value
+by hour, and top-employee bars per branch. It reads
+`GET /api/branches/company-trends/` (`CompanyTrendsView`,
+`SectionAccess("analytics")`, same `?from=`/`?to=` bounds) which returns
+a contiguous `days` axis plus `sales`/`receipts`/`revenue`/`expenses`/
+`credits`/`stock_in`/`stock_out` series keyed by branch id (zero-filled
+per day; unbranched expenses/main-store stock collect under the
+`"general"` pseudo-branch), a per-branch `hours` array, top-6
+`employees` per branch and `totals`. `TrendChart`
+(`components/analytics.jsx`) is the multi-line SVG primitive —
+`{labels, series[{key,label,color,values}]}` with hover dots up to 62
+points. The DateFilter defaults to the trailing 30 days (same as the
+analytics pages).
 
 ## Offline POS
 
@@ -1719,9 +2010,14 @@ the network returns.
   `retrySale`/`discardSale`, `flushOutbox()` (FIFO replay, stops on
   network err or 401/403, parks server rejections as `failed`),
   `buildOfflineReceipt` (SaleSerializer-shaped provisional receipt —
-  `OFF-####` per-branch sequence, `pending_sync: true`, no
-  `verification_code`) and `applySaleToItems` (decrements the cached
-  item snapshot so the next offline sale sees consumed stock/serials).
+  `OFF-<till>-<seq>`: a persisted per-device till tag + device-global
+  counter so numbers are unique across tills/branches,
+  `pending_sync: true`, no `verification_code`) and `applySaleToItems`
+  (decrements the cached item snapshot so the next offline sale sees
+  consumed stock/serials). The printed OFF-… number is uploaded as
+  `offline_receipt_no` at flush — the server keeps it as the sale's
+  `receipt_no`, so the slip a customer holds stays the sale's number
+  everywhere (lists, reprints, `?q=` search, eTIMS, stock reasons).
   `useSyncStatus()` exposes `{online, pending, failed, syncing,
   syncedAt, syncedCount}` via `useSyncExternalStore`; every outbox
   mutation also fires the `ma:outbox` window event (BranchReceipts
@@ -1759,14 +2055,15 @@ the network returns.
   request that still lands server-side dedupes against the queued
   replay; on `isNetworkErr` the sale is queued, local stock
   decremented, and the provisional receipt prints normally.
-- `BranchReceipts`: merges queued entries (`OFF-####`, Queued /
+- `BranchReceipts`: merges queued entries (`OFF-…`, Queued /
   Sync-failed badge + row-level retry for failures) over the cached or
   live list; queued rows open their stored provisional receipt (no
   cancel action — nothing on the server yet). Offline session reads
-  cache + queue directly. Searching a printed `OFF-####` resolves via
-  the `pos-synced:<branch>:<client_ref>` map written at flush —
-  the real receipt row shows a "was OFF-####" tag and opens the
-  cached full receipt (`__local`).
+  cache + queue directly. Searching a printed `OFF-…` resolves on the
+  server too (the number IS the sale's `receipt_no`); the
+  `pos-synced:<branch>:<client_ref>` map written at flush additionally
+  opens the cached full receipt offline (`__local`), and pre-upgrade
+  sales that were renumbered keep a "was OFF-####" tag.
 - `ReceiptModal` prints "*** PENDING SYNC ***" for `sale.pending_sync`;
   `buildTicket` prints a `* PENDING SYNC - uploads later *` line on
   thermal.
@@ -1794,10 +2091,19 @@ the network returns.
 
 **Server side**: `Sale` gained `client_ref` (UUID, unique, nullable —
 idempotency key; sent on every POS POST), `synced_at` (upload arrival
-time) and `stock_conflict` (migration `0017`). `SaleCreateSerializer`
-accepts `client_ref` + `offline` + `sold_at`: an existing `client_ref`
+time), `stock_conflict` (migration `0017`) and `offline_receipt_no`
+(migration `0028` — the number the till printed; `Sale.receipt_no`
+returns it verbatim when set, falling back to `{kind[:4]}-{pk:05d}`).
+`SaleCreateSerializer` accepts `client_ref` + `offline` + `sold_at` +
+`offline_receipt_no`: an existing `client_ref`
 returns the stored sale (idempotent replay, also covers a live request
-that timed out but landed); `offline:true` replays skip
+that timed out but landed — a missing `offline_receipt_no` is
+backfilled then, so the slip printed during the outage still wins);
+`POST /branches/<id>/sales/offline-numbers/` backfills sales synced
+BEFORE the field existed — each till reports its `pos-synced`
+client_ref → OFF-… pairs during `flushOutbox`, and only still-empty
+`offline_receipt_no`s are stamped (OFF- prefix enforced, never renames);
+`offline:true` replays skip
 for-sale/suspended/stock/serial availability checks — the sale already
 happened physically — and instead flag `stock_conflict` when stock
 goes short or serials are already gone (stock is still deducted;

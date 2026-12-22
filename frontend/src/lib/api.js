@@ -194,6 +194,7 @@ export const ROLE_SLUGS = {
   BRANCH_STORE_MANAGER: "branch-store-manager",
   BRANCH_EMPLOYEE: "branch-employee",
   BRANCH_PRODUCTION: "branch-production",
+  BRANCH_RIDER: "branch-rider",
 };
 
 export const ROLE_SLUG_SET = new Set(Object.values(ROLE_SLUGS));
@@ -219,6 +220,7 @@ export const ROLE_LABELS = {
   BRANCH_STORE_MANAGER: "Branch Store Manager",
   BRANCH_EMPLOYEE: "Employee",
   BRANCH_PRODUCTION: "Branch Production Team",
+  BRANCH_RIDER: "Rider",
 };
 
 export const BRANCH_ROLES = new Set([
@@ -227,6 +229,7 @@ export const BRANCH_ROLES = new Set([
   "BRANCH_STORE_MANAGER",
   "BRANCH_EMPLOYEE",
   "BRANCH_PRODUCTION",
+  "BRANCH_RIDER",
 ]);
 
 export const ASSIGNABLE_ROLES = [
@@ -240,6 +243,7 @@ export const ASSIGNABLE_ROLES = [
   "BRANCH_STORE_MANAGER",
   "BRANCH_EMPLOYEE",
   "BRANCH_PRODUCTION",
+  "BRANCH_RIDER",
 ];
 
 export const ROLE_TONES = {
@@ -253,6 +257,7 @@ export const ROLE_TONES = {
   BRANCH_STORE_MANAGER: "amber",
   BRANCH_EMPLOYEE: "slate",
   BRANCH_PRODUCTION: "amber",
+  BRANCH_RIDER: "sky",
   PENDING: "slate",
 };
 
@@ -267,11 +272,14 @@ export const BRANCH_ROLE_SECTIONS = {
     "production-management",
     "accounts",
     "analytics",
+    "deliveries",
   ],
   BRANCH_STORE_MANAGER: ["store-management", "production-management"],
   BRANCH_ACCOUNTANT: ["accounts", "analytics"],
   BRANCH_EMPLOYEE: ["analytics"],
   BRANCH_PRODUCTION: ["production-management"],
+  // Riders: dashboard (their portal) + the delivered history page.
+  BRANCH_RIDER: ["delivered"],
 };
 
 // Path prefixes that don't map 1:1 onto a section key.

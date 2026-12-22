@@ -20,17 +20,18 @@ import ComboFormModal from "../components/ComboFormModal";
 import DashboardLayout from "../components/DashboardLayout";
 import ItemFormModal from "../components/ItemFormModal";
 import PageHero from "../components/PageHero";
-import StockSettingsModal from "../components/StockSettingsModal";
 import { Badge, Button, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useStockFeed } from "../context/StockFeedContext";
 import { useToast } from "../context/ToastContext";
+import StockBranchPicker from "../components/StockBranchPicker";
 import { api, roleBase } from "../lib/api";
 import { downloadPdf, printPdf, sharePdf } from "../lib/pdf";
+import { useStockBranch, withStockBranch } from "../lib/stockBranch";
 import { LAST_STORE_SECTION_KEY, storeNav } from "../lib/storeNav";
 
 const fmtNum = (v) =>
-  Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
+  Number(v).toLocaleString(undefined, { maximumFractionDigits: 6 });
 
 const lowStockActive = (item) =>
   item.low_stock_alert &&
@@ -54,6 +55,7 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
   const { user } = useAuth();
   const toast = useToast();
   const base = roleBase(user);
+  const [stockBranch, setStockBranch] = useStockBranch(user);
   const itemLabel = section === "COUNTER" ? "Counter Item" : "Shelf Item";
 
   const [items, setItems] = useState([]);
@@ -64,7 +66,6 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
   const [editing, setEditing] = useState(null);
   const [comboOpen, setComboOpen] = useState(false);
   const [editingCombo, setEditingCombo] = useState(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [codeAction, setCodeAction] = useState(null);
   const [search, setSearch] = useState("");
   const [busy, setBusy] = useState(null);
@@ -74,7 +75,12 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
       if (!silent) setLoading(true);
       try {
         setItems(
-          await api(`/items/?section=${section}&include_suspended=1`)
+          await api(
+            withStockBranch(
+              `/items/?section=${section}&include_suspended=1`,
+              stockBranch
+            )
+          )
         );
         setLoadError(null);
       } catch (err) {
@@ -84,7 +90,7 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
         setLoading(false);
       }
     },
-    [section, toast]
+    [section, toast, stockBranch]
   );
 
   useEffect(() => {
@@ -142,7 +148,7 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
         } ${section === "COUNTER" ? "counter" : "shelf"} item${
           trackable.length !== 1 ? "s" : ""
         }. Enter your 6-digit code to confirm.`,
-        endpoint: "/items/track-stock/",
+        endpoint: withStockBranch("/items/track-stock/", stockBranch),
         method: "POST",
         extraBody: { section, track_stock: target },
         submitLabel: "Sign & apply",
@@ -163,7 +169,7 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
         hint: `"${item.name}" — enter your 6-digit code to turn stock tracking ${
           target ? "on" : "off"
         }.`,
-        endpoint: `/items/${item.id}/`,
+        endpoint: withStockBranch(`/items/${item.id}/`, stockBranch),
         method: "PATCH",
         extraBody: { track_stock: target },
         submitLabel: "Sign & save",
@@ -184,7 +190,7 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
       hint: `"${item.name}" — enter your 6-digit code to ${
         target ? "suspend" : "reactivate"
       } it.`,
-      endpoint: `/items/${item.id}/`,
+      endpoint: withStockBranch(`/items/${item.id}/`, stockBranch),
       method: "PATCH",
       extraBody: { is_suspended: target },
       submitLabel: "Sign & save",
@@ -221,8 +227,11 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
 
   const pdfName = `${section.toLowerCase()}-items-report.pdf`;
   const pdfPath = () =>
-    `/reports/items/pdf/?section=${section}` +
-    (query ? `&q=${encodeURIComponent(search.trim())}` : "");
+    withStockBranch(
+      `/reports/items/pdf/?section=${section}` +
+        (query ? `&q=${encodeURIComponent(search.trim())}` : ""),
+      stockBranch
+    );
 
   const run = (key, fn, messages = {}) => async () => {
     setBusy(key);
@@ -279,10 +288,7 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
     </div>
   );
 
-  const [itemLink, ...restNav] = storeNav(base, section, {
-    open: settingsOpen,
-    onOpen: () => setSettingsOpen(true),
-  });
+  const [itemLink, ...restNav] = storeNav(base, section);
   const nav = [
     itemLink,
     {
@@ -423,6 +429,10 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
               <Tag className="h-4.5 w-4.5 text-indigo-600 dark:text-indigo-400" />
               <h3 className="font-display font-semibold">Registered items</h3>
             </div>
+            <StockBranchPicker
+              branch={stockBranch}
+              onChange={setStockBranch}
+            />
             <div className="relative min-w-44 flex-1">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <input
@@ -684,6 +694,7 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
 
       <ItemFormModal
         section={section}
+        stockBranch={stockBranch}
         open={modalOpen}
         editing={editing}
         onClose={() => setModalOpen(false)}
@@ -699,6 +710,7 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
       />
       <ComboFormModal
         section={section}
+        stockBranch={stockBranch}
         open={comboOpen}
         editing={editingCombo}
         items={items}
@@ -712,12 +724,6 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
           setComboOpen(false);
           await load();
         }}
-      />
-      <StockSettingsModal
-        section={section}
-        open={settingsOpen}
-        readOnly={!!user?.role?.startsWith("BRANCH_")}
-        onClose={() => setSettingsOpen(false)}
       />
       <CodePromptModal
         open={!!codeAction}

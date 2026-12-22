@@ -8,6 +8,7 @@ import {
   useState,
 } from "react";
 import { api } from "../lib/api";
+import { stockBranchToken, withStockBranch } from "../lib/stockBranch";
 import { useAuth } from "./AuthContext";
 
 const POLL_MS = 10000;
@@ -30,7 +31,9 @@ export function StockFeedProvider({ children }) {
     if (loadingNow.current) return;
     loadingNow.current = true;
     try {
-      const { version: v } = await api("/stock-version/");
+      const { version: v } = await api(
+        withStockBranch("/stock-version/", stockBranchToken(user))
+      );
       if (known.current === null) {
         // First poll of the session: baseline, no bump.
         known.current = v;

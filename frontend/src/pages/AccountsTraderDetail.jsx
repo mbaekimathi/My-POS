@@ -15,7 +15,7 @@ import { accountsNav } from "../lib/accountsNav";
 import { api, roleBase } from "../lib/api";
 
 const fmtNum = (v) =>
-  Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
+  Number(v).toLocaleString(undefined, { maximumFractionDigits: 6 });
 
 const fmtDT = (v) =>
   new Date(v).toLocaleString("en-GB", {

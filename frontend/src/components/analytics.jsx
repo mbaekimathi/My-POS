@@ -16,7 +16,7 @@ import { PAYMENT_MODES } from "./DrawingModal";
 import { Card, ErrorState, Spinner } from "./ui";
 
 export const fmtNum = (v) =>
-  Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
+  Number(v).toLocaleString(undefined, { maximumFractionDigits: 6 });
 
 export const fmtDay = (d) =>
   new Date(`${d}T00:00:00`).toLocaleDateString("en-GB", {
@@ -142,6 +142,124 @@ export function ColChart({
             </div>
           );
         })}
+      </div>
+    </div>
+  );
+}
+
+/** Multi-series line chart over a shared label axis — each series is
+ *  `{key, label, color, values[]}` where `values` aligns to `labels`.
+ *  Pure SVG, no axis chrome: light gridlines, one polyline per series
+ *  (non-scaling stroke keeps width constant when the viewBox stretches),
+ *  hover dots on every point for ranges up to 62 buckets, and a
+ *  first/middle/last label row beneath. */
+export function TrendChart({
+  labels,
+  series,
+  format = fmtNum,
+  height = "h-44",
+}) {
+  const W = 640;
+  const H = 176;
+  const pad = { l: 8, r: 8, t: 12, b: 10 };
+  const n = Math.max(labels.length, 1);
+  const max = Math.max(
+    0,
+    ...series.flatMap((s) => s.values.map((v) => Number(v) || 0))
+  );
+  const x = (i) =>
+    n <= 1
+      ? pad.l + (W - pad.l - pad.r) / 2
+      : pad.l + (i / (n - 1)) * (W - pad.l - pad.r);
+  const y = (v) =>
+    pad.t +
+    (1 - (max > 0 ? Math.min(Math.max(Number(v) || 0, 0), max) / max : 0)) *
+      (H - pad.t - pad.b);
+  const ticks = [...new Set([0, Math.round((n - 1) / 2), n - 1])].filter(
+    (i) => i < n
+  );
+  const showDots = n <= 62;
+  return (
+    <div className="px-3 pb-2 pt-2">
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        preserveAspectRatio="none"
+        className={`${height} w-full`}
+        role="img"
+      >
+        {[0.25, 0.5, 0.75].map((f) => (
+          <line
+            key={f}
+            x1={pad.l}
+            x2={W - pad.r}
+            y1={pad.t + f * (H - pad.t - pad.b)}
+            y2={pad.t + f * (H - pad.t - pad.b)}
+            className="stroke-slate-200/70 dark:stroke-white/5"
+            strokeWidth="1"
+            strokeDasharray="4 4"
+            vectorEffect="non-scaling-stroke"
+          />
+        ))}
+        <line
+          x1={pad.l}
+          x2={W - pad.r}
+          y1={H - pad.b}
+          y2={H - pad.b}
+          className="stroke-slate-300 dark:stroke-white/10"
+          strokeWidth="1"
+          vectorEffect="non-scaling-stroke"
+        />
+        {series.map((s) => {
+          const pts = s.values.map((v, i) => [x(i), y(v)]);
+          if (!pts.length) return null;
+          const path = pts
+            .map(
+              ([px, py], i) => `${i === 0 ? "M" : "L"}${px.toFixed(1)} ${py.toFixed(1)}`
+            )
+            .join(" ");
+          return (
+            <g key={s.key}>
+              <path
+                d={`${path} L ${x(n - 1).toFixed(1)} ${y(0)} L ${x(0).toFixed(1)} ${y(0)} Z`}
+                fill={s.color}
+                opacity="0.07"
+              />
+              <path
+                d={path}
+                fill="none"
+                stroke={s.color}
+                strokeWidth="2"
+                strokeLinejoin="round"
+                strokeLinecap="round"
+                vectorEffect="non-scaling-stroke"
+              />
+              {showDots &&
+                pts.map(([px, py], i) => (
+                  <circle key={i} cx={px} cy={py} r="5" fill="transparent">
+                    <title>{`${s.label} · ${labels[i]}: ${format(
+                      s.values[i]
+                    )}`}</title>
+                  </circle>
+                ))}
+              {showDots &&
+                pts.map(([px, py], i) => (
+                  <circle
+                    key={`d${i}`}
+                    cx={px}
+                    cy={py}
+                    r="2"
+                    fill={s.color}
+                    className="pointer-events-none"
+                  />
+                ))}
+            </g>
+          );
+        })}
+      </svg>
+      <div className="flex justify-between px-2 text-[9px] font-semibold text-slate-400 dark:text-slate-500">
+        {ticks.map((i) => (
+          <span key={i}>{labels[i]}</span>
+        ))}
       </div>
     </div>
   );

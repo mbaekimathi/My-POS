@@ -30,17 +30,29 @@ export const sessionCoverageFrom = (s) =>
  *  window (the previous same-branch till's close → this till's close,
  *  so receipts sold while no till was open are included, matching the
  *  session report's items tally) and exposes `branch` so sales calls
- *  can be restricted to that branch's till. The "All sessions" pick
- *  resets the range to all-time. */
+ *  can be restricted to that branch's till. Once the list loads the
+ *  pick defaults to the live (open) session — the API lists newest
+ *  first, so the first open row is the freshest live till — applying
+ *  the same scoping as a manual pick; with no open till the "All
+ *  sessions" pick (and the page's initial range) stays. The "All
+ *  sessions" pick resets the range to all-time. */
 export function useTillSessionRange(onRange) {
   const [sessions, setSessions] = useState([]);
   const [sessionId, setSessionId] = useState("");
 
   useEffect(() => {
     api("/till/sessions/")
-      .then((d) => setSessions(Array.isArray(d) ? d : []))
+      .then((d) => {
+        const list = Array.isArray(d) ? d : [];
+        setSessions(list);
+        const live = list.find((s) => s.is_open);
+        if (live) {
+          setSessionId(String(live.id));
+          onRange({ from: sessionCoverageFrom(live), to: "" });
+        }
+      })
       .catch(() => {});
-  }, []);
+  }, [onRange]);
 
   const session =
     sessions.find((s) => String(s.id) === sessionId) ?? null;

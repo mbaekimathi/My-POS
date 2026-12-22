@@ -2,6 +2,8 @@ import { PackagePlus, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../lib/api";
+import { qtyInput } from "../lib/num";
+import { withStockBranch } from "../lib/stockBranch";
 import { Badge, Button, Card, Input } from "./ui";
 
 const selectCls =
@@ -13,7 +15,13 @@ function fieldError(err, field) {
   return Array.isArray(v) ? v[0] : String(v);
 }
 
-export default function StockModal({ item, open, onClose, onSaved }) {
+export default function StockModal({
+  item,
+  open,
+  stockBranch,
+  onClose,
+  onSaved,
+}) {
   const [stockQty, setStockQty] = useState("");
   const [serials, setSerials] = useState([]);
   const [serialInput, setSerialInput] = useState("");
@@ -24,7 +32,7 @@ export default function StockModal({ item, open, onClose, onSaved }) {
 
   useEffect(() => {
     if (!open) return;
-    setStockQty(item?.stock_qty ?? "");
+    setStockQty(qtyInput(item?.stock_qty));
     setSerials(item?.serials ?? []);
     setSerialInput("");
     setFormError(null);
@@ -68,12 +76,15 @@ export default function StockModal({ item, open, onClose, onSaved }) {
     setFormError(null);
     setSubmitting(true);
     try {
-      const saved = await api(`/items/${item.id}/`, {
-        method: "PATCH",
-        body: serialTracked
-          ? { serials }
-          : { stock_qty: stockQty === "" ? 0 : Number(stockQty) },
-      });
+      const saved = await api(
+        withStockBranch(`/items/${item.id}/`, stockBranch),
+        {
+          method: "PATCH",
+          body: serialTracked
+            ? { serials }
+            : { stock_qty: stockQty === "" ? 0 : Number(stockQty) },
+        }
+      );
       onSaved?.(saved);
     } catch (err) {
       setFormError(err);
@@ -195,7 +206,7 @@ export default function StockModal({ item, open, onClose, onSaved }) {
                 name="stock_qty"
                 type="number"
                 min="0"
-                step="0.01"
+                step="any"
                 inputMode="decimal"
                 value={stockQty}
                 onChange={(e) => setStockQty(e.target.value)}

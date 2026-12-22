@@ -34,7 +34,7 @@ import { downloadPdf, openPdf, printPdf, sharePdf } from "../lib/pdf";
 import { KIND_TONES, STATUS_LABELS, STATUS_TONES } from "./Receipts";
 
 const fmtNum = (v) =>
-  Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
+  Number(v).toLocaleString(undefined, { maximumFractionDigits: 6 });
 
 const fmtTime = (v) =>
   new Date(v).toLocaleTimeString("en-GB", {

@@ -19,7 +19,7 @@ const fmtMoney = (v) =>
   });
 
 const fmtNum = (v) =>
-  Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
+  Number(v).toLocaleString(undefined, { maximumFractionDigits: 6 });
 
 export const KIND_TITLES = {
   SALE: "SALES RECEIPT",
@@ -298,9 +298,138 @@ function ReceiptCopy({ sale, branch, rc, copy, label, reprinted, payThrough }) {
   );
 }
 
+// Delivery note — the extra slip appended after the receipt copies
+// when the sale is dispatched: client details, destination and rider
+// for the road, items without prices, the balance to collect on
+// drop-off, and a received-by signature block.
+function DeliveryCopy({ sale, delivery, branch, rc }) {
+  const paid = Number(sale.amount_paid ?? 0);
+  const balance = Number(sale.balance ?? sale.total);
+  const contact = [
+    branch?.location && rc.show_location ? branch.location : null,
+    branch?.contact && rc.show_contact ? branch.contact : null,
+    branch?.email && rc.show_email ? branch.email : null,
+  ].filter(Boolean);
+  const metaLabel = "shrink-0 font-bold uppercase text-slate-500";
+  const metaRow = "flex items-baseline justify-between gap-2";
+  return (
+    <div>
+      <div className="text-center">
+        <p className="text-lg font-extrabold uppercase leading-tight tracking-wide">
+          {branch?.name ?? "Branch"}
+        </p>
+        {contact.length > 0 && (
+          <p className="mt-0.5 text-[11px] font-semibold uppercase leading-snug">
+            {contact.join(" · ")}
+          </p>
+        )}
+      </div>
+      <p className="mt-2 bg-slate-900 py-1 text-center text-[12px] font-extrabold uppercase tracking-[0.25em] text-white">
+        Delivery note
+      </p>
+      <div className="mt-2 space-y-px text-[11px]">
+        <div className={metaRow}>
+          <span className={metaLabel}>No</span>
+          <span className="font-extrabold">{sale.receipt_no}</span>
+        </div>
+        <div className={metaRow}>
+          <span className={metaLabel}>Date</span>
+          <span className="font-semibold">
+            {new Date(sale.created_at).toLocaleString()}
+          </span>
+        </div>
+        {sale.client_name && (
+          <div className={metaRow}>
+            <span className={metaLabel}>Client</span>
+            <span className="font-semibold">{sale.client_name}</span>
+          </div>
+        )}
+        {sale.client_phone && (
+          <div className={metaRow}>
+            <span className={metaLabel}>Phone</span>
+            <span className="font-semibold">{sale.client_phone}</span>
+          </div>
+        )}
+        <div className={metaRow}>
+          <span className={metaLabel}>Rider</span>
+          <span className="font-semibold">
+            {delivery.rider_name ?? "Any rider (open ticket)"}
+          </span>
+        </div>
+      </div>
+      <div className="mt-1.5 rounded-md border border-slate-300 px-2 py-1.5 text-[11px]">
+        <p className="font-bold uppercase text-slate-500">Deliver to</p>
+        <p className="font-bold leading-snug">{delivery.address}</p>
+        {delivery.note && (
+          <p className="mt-0.5 font-medium text-slate-600">{delivery.note}</p>
+        )}
+      </div>
+      <table className="mt-2 w-full text-[11px]">
+        <thead>
+          <tr className="border-b-2 border-slate-900 text-left uppercase">
+            <th className="py-0.5 font-extrabold">Item</th>
+            <th className="py-0.5 text-right font-extrabold">Qty</th>
+          </tr>
+        </thead>
+        <tbody>
+          {(sale.lines ?? []).map((l) => (
+            <tr
+              key={l.id}
+              className="border-b border-slate-200 align-top"
+            >
+              <td className="py-1 pr-1.5">
+                <p className="font-bold leading-tight">{l.item_name}</p>
+                {l.serials?.length > 0 && (
+                  <p className="font-medium text-slate-600">
+                    S/N: {l.serials.join(", ")}
+                  </p>
+                )}
+              </td>
+              <td className="py-1 text-right font-semibold tabular-nums">
+                {fmtNum(l.qty)} {l.unit_of_measure}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="mt-1.5 border-t-2 border-slate-900 pt-1 text-[11px]">
+        <div className="flex items-baseline justify-between">
+          <span className="font-extrabold uppercase text-slate-500">Total</span>
+          <span className="font-extrabold tabular-nums">
+            {fmtMoney(sale.total)}
+          </span>
+        </div>
+        {paid > 0 && (
+          <div className="flex items-baseline justify-between">
+            <span className="font-bold uppercase text-slate-500">Paid</span>
+            <span className="font-bold tabular-nums">
+              {fmtMoney(sale.amount_paid)}
+            </span>
+          </div>
+        )}
+        {balance > 0 && (
+          <div className="mt-0.5 flex items-baseline justify-between">
+            <span className="text-[13px] font-extrabold uppercase tracking-widest">
+              Collect
+            </span>
+            <span className="text-base font-extrabold tabular-nums">
+              {fmtMoney(balance)}
+            </span>
+          </div>
+        )}
+      </div>
+      <div className="mt-4 space-y-2 text-[11px] font-semibold">
+        <p>Received by: ____________________________</p>
+        <p>Sign: ______________ Date: ______________</p>
+      </div>
+    </div>
+  );
+}
+
 // All enabled copies of a receipt (customer/cashier/staff) — the inner
 // content of #pos-receipt, shared by the modal and the hidden
-// direct-print view on the POS.
+// direct-print view on the POS. A dispatched sale gets one extra copy:
+// the delivery note.
 export function ReceiptCopies({
   sale,
   branch,
@@ -309,22 +438,37 @@ export function ReceiptCopies({
   payThrough = [],
 }) {
   const copies = receiptCopiesOf(rc);
-  return copies.map((copy, i) => (
-    <div key={copy} className="receipt-copy">
-      {i > 0 && (
-        <div className="my-1.5 border-t-2 border-dashed border-slate-400" />
+  return (
+    <>
+      {copies.map((copy, i) => (
+        <div key={copy} className="receipt-copy">
+          {i > 0 && (
+            <div className="my-1.5 border-t-2 border-dashed border-slate-400" />
+          )}
+          <ReceiptCopy
+            sale={sale}
+            branch={branch}
+            rc={rc}
+            copy={copy}
+            label={copies.length > 1 ? COPY_LABELS[copy] : null}
+            reprinted={reprinted}
+            payThrough={payThrough}
+          />
+        </div>
+      ))}
+      {sale.delivery?.address && (
+        <div className="receipt-copy">
+          <div className="my-1.5 border-t-2 border-dashed border-slate-400" />
+          <DeliveryCopy
+            sale={sale}
+            delivery={sale.delivery}
+            branch={branch}
+            rc={rc}
+          />
+        </div>
       )}
-      <ReceiptCopy
-        sale={sale}
-        branch={branch}
-        rc={rc}
-        copy={copy}
-        label={copies.length > 1 ? COPY_LABELS[copy] : null}
-        reprinted={reprinted}
-        payThrough={payThrough}
-      />
-    </div>
-  ));
+    </>
+  );
 }
 
 export default function ReceiptModal({
