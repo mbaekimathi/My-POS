@@ -1,1 +1,0 @@
-import{n as e}from"./AuthContext-BTRYvo__.js";import{q as t}from"./index-C6svdbTE.js";import{t as n}from"./kraNav-BAev6zmU.js";import r from"./Receipts-BAxxUz-g.js";import{a as i}from"./vendor-B31RjuVh.js";var a=i();function o(){let{user:i}=e();return(0,a.jsx)(r,{nav:n(i),filterPersistKey:t,sampleView:!0,etimsInvoice:!0})}export{o as default};
