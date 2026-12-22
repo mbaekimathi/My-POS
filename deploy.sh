@@ -55,13 +55,16 @@ fi
 
 if [ -f "$REPO/frontend/dist.zip" ]; then
   echo "==> Updating frontend docroot..."
-  # Resolve the app's docroot from cPanel userdata (each domain file has
-  # a "documentroot: <path>" line).
-  # Certain pick first: our Passenger block names this repo as the app
-  # root, so the docroot whose .htaccess carries it is ours. Then the
-  # heuristics — a docroot already serving this bundle (index.html or
-  # assets/) — with ~/public_html LAST (it's the main domain's root;
-  # deploying here by accident overwrites the main site).
+  # Resolve the app's docroot(s) from cPanel userdata (each domain file
+  # has a "documentroot: <path>" line).
+  # Certain picks first: our Passenger block names this repo as the app
+  # root, so EVERY docroot whose .htaccess carries it is ours — the app
+  # can sit on several domains, and stopping at the first match leaves
+  # the rest serving a stale bundle. Then the heuristics — a docroot
+  # already serving this bundle (index.html or assets/) — with
+  # ~/public_html LAST (it's the main domain's root; deploying here by
+  # accident overwrites the main site).
+  DOCROOTS=""
   if [ -z "$DOCROOT" ]; then
     ROOTS="$(grep -h '^documentroot:' /var/cpanel/userdata/"$(whoami)"/* 2>/dev/null | awk '{print $2}')"
     # Normalise to absolute paths. userdata usually stores absolute
@@ -81,46 +84,49 @@ if [ -f "$REPO/frontend/dist.zip" ]; then
     done
     DIRS="$(printf '%s\n' $DIRS | sort -u)"
     for d in $DIRS; do
-      grep -qsF "$REPO" "$d/.htaccess" 2>/dev/null && { DOCROOT="$d"; break; }
+      grep -qsF "$REPO" "$d/.htaccess" 2>/dev/null && DOCROOTS="$DOCROOTS $d"
     done
-    if [ -z "$DOCROOT" ]; then
+    if [ -z "$DOCROOTS" ]; then
       for d in $DIRS; do
         case "$d" in */public_html) continue ;; esac
-        if [ -f "$d/index.html" ] || [ -d "$d/assets" ]; then DOCROOT="$d"; break; fi
+        if [ -f "$d/index.html" ] || [ -d "$d/assets" ]; then DOCROOTS=" $d"; break; fi
       done
     fi
-    if [ -z "$DOCROOT" ]; then
+    if [ -z "$DOCROOTS" ]; then
       for d in $DIRS; do
         case "$d" in */public_html) continue ;; esac
-        [ -d "$d" ] && { DOCROOT="$d"; break; }
+        [ -d "$d" ] && { DOCROOTS=" $d"; break; }
       done
     fi
-    DOCROOT="${DOCROOT:-}"
+  else
+    DOCROOTS=" $DOCROOT"
   fi
-  if [ -z "$DOCROOT" ]; then
+  if [ -z "$DOCROOTS" ]; then
     echo "!! Could not detect the docroot (userdata unreadable?)."
     echo "   Refusing to guess — run with DOCROOT=<path> bash deploy.sh"
     echo "   (check cPanel -> Domains -> <domain> -> Document Root)."
     exit 1
   fi
-  echo "    docroot: $DOCROOT"
-  mkdir -p "$DOCROOT"
-  # The docroot .htaccess carries cPanel's CloudLinux Passenger block
-  # (PassengerAppRoot/BaseURI/Python) — the bundle's .htaccess overwrites it
-  # and /api stops reaching Django. Save it and re-attach after the unzip.
-  HTACCESS_BLOCK=""
-  if [ -f "$DOCROOT/.htaccess" ]; then
-    HTACCESS_BLOCK="$(awk '/CLOUDLINUX PASSENGER CONFIGURATION BEGIN/,/CLOUDLINUX PASSENGER CONFIGURATION END/' "$DOCROOT/.htaccess")"
-  fi
-  unzip -o "$REPO/frontend/dist.zip" -d "$DOCROOT"
-  # dist/ can be a site-dist git worktree on the build machine — never
-  # leave a .git dir sitting in the public webroot.
-  rm -rf "$DOCROOT/.git"
-  if [ -n "$HTACCESS_BLOCK" ] && ! grep -q "CLOUDLINUX PASSENGER CONFIGURATION BEGIN" "$DOCROOT/.htaccess"; then
-    printf '%s\n\n' "$HTACCESS_BLOCK" | cat - "$DOCROOT/.htaccess" > "$DOCROOT/.htaccess.new"
-    mv "$DOCROOT/.htaccess.new" "$DOCROOT/.htaccess"
-    echo "    restored Passenger block in $DOCROOT/.htaccess"
-  fi
+  for DOCROOT in $DOCROOTS; do
+    echo "    docroot: $DOCROOT"
+    mkdir -p "$DOCROOT"
+    # The docroot .htaccess carries cPanel's CloudLinux Passenger block
+    # (PassengerAppRoot/BaseURI/Python) — the bundle's .htaccess overwrites it
+    # and /api stops reaching Django. Save it and re-attach after the unzip.
+    HTACCESS_BLOCK=""
+    if [ -f "$DOCROOT/.htaccess" ]; then
+      HTACCESS_BLOCK="$(awk '/CLOUDLINUX PASSENGER CONFIGURATION BEGIN/,/CLOUDLINUX PASSENGER CONFIGURATION END/' "$DOCROOT/.htaccess")"
+    fi
+    unzip -o "$REPO/frontend/dist.zip" -d "$DOCROOT"
+    # dist/ can be a site-dist git worktree on the build machine — never
+    # leave a .git dir sitting in the public webroot.
+    rm -rf "$DOCROOT/.git"
+    if [ -n "$HTACCESS_BLOCK" ] && ! grep -q "CLOUDLINUX PASSENGER CONFIGURATION BEGIN" "$DOCROOT/.htaccess"; then
+      printf '%s\n\n' "$HTACCESS_BLOCK" | cat - "$DOCROOT/.htaccess" > "$DOCROOT/.htaccess.new"
+      mv "$DOCROOT/.htaccess.new" "$DOCROOT/.htaccess"
+      echo "    restored Passenger block in $DOCROOT/.htaccess"
+    fi
+  done
 fi
 
 echo "==> Restarting app..."
