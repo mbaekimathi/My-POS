@@ -46,7 +46,13 @@ if [ -z "$DOCROOT" ]; then
       [ -d "$d" ] && { DOCROOT="$d"; break; }
     done
   fi
-  DOCROOT="${DOCROOT:-$HOME/public_html}"
+  DOCROOT="${DOCROOT:-}"
+fi
+if [ -z "$DOCROOT" ]; then
+  echo "!! Could not detect the docroot (userdata unreadable?)."
+  echo "   Refusing to guess — run with DOCROOT=<path> bash deploy.sh"
+  echo "   (check cPanel -> Domains -> <domain> -> Document Root)."
+  exit 1
 fi
 echo "    docroot: $DOCROOT"
 mkdir -p "$DOCROOT"
