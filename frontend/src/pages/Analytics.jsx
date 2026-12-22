@@ -1,8 +1,15 @@
+import { useState } from "react";
 import {
   ArrowDownToLine,
+  Ban,
+  CalendarDays,
   ChartColumn,
+  HandCoins,
+  PackageOpen,
   ReceiptText,
+  ShoppingBasket,
   ShoppingCart,
+  Store,
   Table2,
   Timer,
   Wallet,
@@ -11,79 +18,96 @@ import {
   AnalyticsShell,
   byDay,
   CLS_COLLECTED,
+  CLS_PARTIAL,
   CLS_UNPAID,
   ColChart,
   Empty,
+  eyeBtn,
   fmtDay,
   fmtNum,
+  HBar,
+  KIND_LABELS,
   MODE_LABELS,
   MoneyMovementPanel,
   MoneyMovementTable,
+  numChan,
   Panel,
   RawTable,
 } from "../components/analytics";
 import { PAYMENT_MODES } from "../components/DrawingModal";
-import { StatCard } from "../components/ui";
+import { Badge, StatCard } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
+import { DailyTable } from "./AnalyticsRevenue";
 
-// Sales side: value of receipts issued in the filtered period —
-// confirmed + pending (partially paid + unpaid) receipts + credits +
-// gifts = total sales. Revenue side: money received in the period —
-// collections on the period's sale receipts + earlier pending receipts
-// paid + credit payments = total collected, then + prepayments
-// − returns − expenses = revenue.
-const SALES_KEYS = [
-  "receipts",
-  "confirmed",
-  "pending_sales",
-  "credits_issued",
-  "gift",
-  "issued",
-];
-const REV_KEYS = ["rev_sales", "rev_previous", "rev_credits", "rev_total"];
-const MOVEMENT_KEYS = ["prepayments", "returns", "expenses", "revenue"];
+// "Total sales" / "Total collected" / "Total revenue" get their own
+// tone so the headline figures stand out from the source columns.
+const CLS_TOTAL = "font-bold text-violet-600 dark:text-violet-400";
 
-function dayRows(sales, revenue, modes) {
-  const salesDays = new Map((sales.daily ?? []).map((d) => [d.date, d]));
-  const revDays = new Map((revenue.daily ?? []).map((d) => [d.date, d]));
-  const dates = [...new Set([...salesDays.keys(), ...revDays.keys()])]
-    .sort()
-    .reverse();
+// One row per date covering both sides: the sales fields come from
+// `sales.daily` (receipts issued that day — cash/credit/gift split)
+// and the money fields from `revenue.daily` (collections by source,
+// movements and till withdrawals). `sold` = total sales issued,
+// `total` = total collected — named to match DailyTable's fields.
+function combineDays(sales, revenue) {
+  const issued = new Map((sales?.daily ?? []).map((d) => [d.date, d]));
+  const money = new Map((revenue?.daily ?? []).map((d) => [d.date, d]));
+  const dates = [...new Set([...issued.keys(), ...money.keys()])].sort();
   return dates.map((dt) => {
-    const s = salesDays.get(dt);
-    const r = revDays.get(dt);
+    const s = issued.get(dt) ?? {};
+    const r = money.get(dt) ?? {};
     return {
-      _key: dt,
-      date: fmtDay(dt),
-      receipts: s?.receipts,
-      confirmed: s?.confirmed,
-      pending_sales: Number(s?.partial ?? 0) + Number(s?.pending ?? 0),
-      credits_issued:
-        Number(s?.credit_paid ?? 0) +
-        Number(s?.credit_partial ?? 0) +
-        Number(s?.credit_unpaid ?? 0),
-      gift: s?.gift,
-      issued: s?.total,
-      ...Object.fromEntries(
-        modes.map((m) => [`mode_${m}`, r?.modes?.[m] ?? 0]),
-      ),
-      rev_sales: r?.sales,
-      rev_previous: r?.previous,
-      rev_credits: r?.credits,
-      rev_total: r?.total,
-      prepayments: r?.prepayments,
-      returns: r?.returns,
-      expenses: r?.expenses,
-      revenue: r?.revenue,
+      date: dt,
+      receipts: Number(s.receipts ?? 0),
+      confirmed: Number(s.confirmed ?? 0),
+      partial: Number(s.partial ?? 0),
+      pending: Number(s.pending ?? 0),
+      cash_sales:
+        Number(s.confirmed ?? 0) +
+        Number(s.partial ?? 0) +
+        Number(s.pending ?? 0),
+      credit_sales:
+        Number(s.credit_paid ?? 0) +
+        Number(s.credit_partial ?? 0) +
+        Number(s.credit_unpaid ?? 0),
+      gift: Number(s.gift ?? 0),
+      sold: Number(s.total ?? 0),
+      collected: Number(r.sales ?? 0),
+      previous: Number(r.previous ?? 0),
+      credits: Number(r.credits ?? 0),
+      total: Number(r.total ?? 0),
+      sales_modes: r.sales_modes ?? {},
+      prepayments: Number(r.prepayments ?? 0),
+      returns: Number(r.returns ?? 0),
+      expenses: Number(r.expenses ?? 0),
+      banked: Number(r.banked ?? 0),
+      drawings: Number(r.drawings ?? 0),
+      banked_modes: r.banked_modes ?? {},
+      drawings_modes: r.drawings_modes ?? {},
+      banked_est: r.banked_est ?? [],
+      txn_costs: Number(r.txn_costs ?? 0),
+      revenue: Number(r.revenue ?? 0),
     };
   });
 }
 
-function OverviewVisual({ sales, revenue, drill }) {
+function SalesRevenueVisual({ sales, revenue, drill }) {
   if (!sales || !revenue) return null;
+  const days = combineDays(sales, revenue);
+  const maxBranch = Math.max(
+    ...(sales.by_branch ?? []).map((b) => Number(b.total)),
+    0,
+  );
+  const maxKind = Math.max(
+    ...(sales.by_kind ?? []).map((k) => Number(k.total)),
+    0,
+  );
+  const maxMode = Math.max(
+    ...Object.values(revenue.by_mode ?? {}).map(Number),
+    0,
+  );
   return (
     <>
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
           icon={ReceiptText}
           label="Receipts"
@@ -93,10 +117,24 @@ function OverviewVisual({ sales, revenue, drill }) {
         />
         <StatCard
           icon={ShoppingCart}
-          label="Total sales"
+          label="Sales value"
           value={fmtNum(sales.total)}
-          sub="Confirmed + pending + credits + gifts"
+          sub="Value of issued receipts"
+          tone="emerald"
+        />
+        <StatCard
+          icon={ShoppingBasket}
+          label="Avg. basket"
+          value={fmtNum(sales.avg_basket)}
+          sub="Per receipt"
           tone="violet"
+        />
+        <StatCard
+          icon={PackageOpen}
+          label="Items sold"
+          value={fmtNum(sales.items_qty)}
+          sub="Units on sales & credits"
+          tone="amber"
         />
         <StatCard
           icon={ArrowDownToLine}
@@ -113,73 +151,259 @@ function OverviewVisual({ sales, revenue, drill }) {
           tone="amber"
         />
         <StatCard
-          icon={Wallet}
+          icon={HandCoins}
           label="Revenue"
           value={fmtNum(revenue.revenue)}
           sub="Collected + prepayments − returns − expenses"
-          tone="emerald"
+          tone="violet"
         />
       </div>
 
+      <Panel
+        icon={CalendarDays}
+        title="Daily sales & collections"
+        sub="Value of receipts issued vs money received per day"
+        tone="from-indigo-600 to-violet-600"
+      >
+        {days.length === 0 ? (
+          <Empty text="No activity in this range." />
+        ) : (
+          <>
+            <div className="grid gap-6 px-5 pt-5 lg:grid-cols-2">
+              <div>
+                <p className="mb-3 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                  Sales issued
+                </p>
+                {sales.daily.length === 0 ? (
+                  <Empty text="No receipts issued in this range." />
+                ) : (
+                  <ColChart
+                    data={sales.daily.map((d) => ({
+                      label: fmtDay(d.date),
+                      title: `${fmtDay(d.date)} · ${d.receipts} receipts`,
+                      value: d.total,
+                      to: drill.receipts(d.date),
+                    }))}
+                  />
+                )}
+              </div>
+              <div>
+                <p className="mb-3 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                  Money received
+                </p>
+                {revenue.daily.length === 0 ? (
+                  <Empty text="No payments received in this range." />
+                ) : (
+                  <ColChart
+                    data={revenue.daily.map((d) => ({
+                      label: fmtDay(d.date),
+                      value: d.total,
+                      to: drill.report(d.date),
+                    }))}
+                    tone="from-emerald-500 to-teal-500"
+                  />
+                )}
+              </div>
+            </div>
+            <DailyTable daily={days} drill={drill} />
+          </>
+        )}
+      </Panel>
+
       <div className="grid gap-4 lg:grid-cols-2">
         <Panel
-          icon={ShoppingCart}
-          title="Daily sales issued"
-          sub="Value of receipts issued per day"
-          tone="from-indigo-600 to-violet-600"
+          icon={ReceiptText}
+          title="By transaction type"
+          sub="Receipts issued, by kind"
+          tone="from-violet-500 to-purple-600"
+          right={
+            sales.cancelled.count > 0 ? (
+              <Badge tone="rose">
+                <Ban className="h-3 w-3" />
+                {sales.cancelled.count} cancelled ·{" "}
+                {fmtNum(sales.cancelled.total)}
+              </Badge>
+            ) : undefined
+          }
         >
-          {sales.daily.length === 0 ? (
-            <Empty text="No receipts issued in this range." />
-          ) : (
-            <ColChart
-              data={sales.daily.map((d) => ({
-                label: fmtDay(d.date),
-                title: `${fmtDay(d.date)} · ${d.receipts} receipts`,
-                value: d.total,
-                to: drill.receipts(d.date),
-              }))}
-            />
-          )}
+          <div className="space-y-3.5 px-5 py-5">
+            {sales.by_kind.map((k) => (
+              <HBar
+                key={k.kind}
+                label={`${KIND_LABELS[k.kind] ?? k.kind} · ${k.count}`}
+                value={k.total}
+                max={maxKind}
+              />
+            ))}
+          </div>
         </Panel>
 
         <Panel
-          icon={Wallet}
-          title="Daily collections"
-          sub="Money received per day"
-          tone="from-emerald-500 to-teal-600"
+          icon={Timer}
+          title="Payment status"
+          sub="Sale & credit receipts in range"
+          tone="from-amber-500 to-orange-600"
         >
-          {revenue.daily.length === 0 ? (
-            <Empty text="No payments received in this range." />
-          ) : (
-            <ColChart
-              data={revenue.daily.map((d) => ({
-                label: fmtDay(d.date),
-                value: d.total,
-                to: drill.report(d.date),
-              }))}
-              tone="from-emerald-500 to-teal-500"
-            />
-          )}
+          <div className="grid grid-cols-3 divide-x divide-slate-100 dark:divide-white/5">
+            {[
+              {
+                label: "Confirmed",
+                count: sales.status.confirmed,
+                cls: CLS_COLLECTED,
+              },
+              {
+                label: "Partial",
+                count: sales.status.partial.count,
+                sub: sales.status.partial.balance,
+                cls: CLS_PARTIAL,
+              },
+              {
+                label: "Pending",
+                count: sales.status.pending.count,
+                sub: sales.status.pending.balance,
+                cls: CLS_UNPAID,
+              },
+            ].map((s) => (
+              <div
+                key={s.label}
+                className="min-w-0 px-2 py-4 text-center sm:px-5 sm:py-5"
+              >
+                <p
+                  className={`font-display text-xl font-bold tabular-nums sm:text-2xl ${s.cls}`}
+                >
+                  {fmtNum(s.count)}
+                </p>
+                <p className="mt-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  {s.label}
+                </p>
+                {s.sub != null && (
+                  <p className="mt-0.5 text-xs text-slate-400 tabular-nums">
+                    {fmtNum(s.sub)} owed
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
         </Panel>
       </div>
 
-      <MoneyMovementPanel revenue={revenue} />
+      <Panel
+        icon={Store}
+        title="Sales by branch"
+        sub="Receipt value per branch"
+        tone="from-emerald-500 to-teal-600"
+      >
+        {sales.by_branch.length === 0 ? (
+          <Empty text="No branch activity in this range." />
+        ) : (
+          <div className="space-y-3.5 px-5 py-5">
+            {sales.by_branch.map((b) => (
+              <HBar
+                key={b.branch_id}
+                label={`${b.branch__name} · ${b.receipts} receipts`}
+                value={b.total}
+                max={maxBranch}
+                tone="from-emerald-500 to-teal-500"
+              />
+            ))}
+          </div>
+        )}
+      </Panel>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Panel
+          icon={Wallet}
+          title="Collected by channel"
+          sub="Payment mode split"
+          tone="from-emerald-500 to-teal-600"
+        >
+          {maxMode === 0 ? (
+            <Empty text="No payments recorded." />
+          ) : (
+            <div className="space-y-3.5 px-5 py-5">
+              {PAYMENT_MODES.map(([m]) =>
+                Number(revenue.by_mode?.[m]) ? (
+                  <HBar
+                    key={m}
+                    label={MODE_LABELS[m] ?? m}
+                    value={revenue.by_mode[m]}
+                    max={maxMode}
+                    tone="from-emerald-500 to-teal-500"
+                  />
+                ) : null,
+              )}
+            </div>
+          )}
+        </Panel>
+
+        <MoneyMovementPanel revenue={revenue} />
+      </div>
     </>
   );
 }
 
-function OverviewRaw({ sales, revenue, drill, query }) {
+// The day's full story as one equation per side: Cash sales + Credit
+// sales + Gifts = Total sales; Collected that day + Earlier receipts
+// paid + Credits paid = Total collected; + Prepayments − Returns
+// − Expenses = Total revenue. Eyes in the headers unhide splits —
+// the cash-sales paid/part-paid/pending columns and each money
+// figure's channel split inside its cell.
+function SalesRevenueRaw({ sales, revenue, drill, query }) {
+  const [cashSplit, setCashSplit] = useState(false);
+  const [collSplit, setCollSplit] = useState(false);
+  const [bankedSplit, setBankedSplit] = useState(false);
+  const [drawSplit, setDrawSplit] = useState(false);
   if (!sales || !revenue) return null;
-  const modes = PAYMENT_MODES.map(([m]) => m).filter(
-    (m) =>
-      Number(revenue.by_mode?.[m] ?? 0) !== 0 &&
-      (revenue.daily ?? []).some((d) => Number(d.modes?.[m] ?? 0) !== 0),
+  const days = [...combineDays(sales, revenue)].reverse();
+  const modeKeys = PAYMENT_MODES.map(([m]) => m).filter((m) =>
+    days.some((d) => Number(d.sales_modes?.[m] ?? 0) !== 0),
   );
-  const rows = dayRows(sales, revenue, modes);
-  const sum = {};
-  for (const k of [...SALES_KEYS, ...REV_KEYS, ...MOVEMENT_KEYS]) sum[k] = 0;
-  for (const r of rows) {
-    for (const k of Object.keys(sum)) sum[k] += Number(r[k] ?? 0);
+  const bankedKeys = PAYMENT_MODES.map(([m]) => m).filter((m) =>
+    days.some((d) => Number(d.banked_modes?.[m] ?? 0) !== 0),
+  );
+  const drawKeys = PAYMENT_MODES.map(([m]) => m).filter((m) =>
+    days.some((d) => Number(d.drawings_modes?.[m] ?? 0) !== 0),
+  );
+  const flat = days.map((d) => ({
+    ...d,
+    _key: d.date,
+    ...Object.fromEntries(
+      modeKeys.map((m) => [`smode_${m}`, d.sales_modes?.[m] ?? 0]),
+    ),
+    ...Object.fromEntries(
+      bankedKeys.map((m) => [`bmode_${m}`, d.banked_modes?.[m] ?? 0]),
+    ),
+    ...Object.fromEntries(
+      drawKeys.map((m) => [`dmode_${m}`, d.drawings_modes?.[m] ?? 0]),
+    ),
+  }));
+  const keys = [
+    ...modeKeys.map((m) => `smode_${m}`),
+    "receipts",
+    "confirmed",
+    "partial",
+    "pending",
+    "cash_sales",
+    "credit_sales",
+    "gift",
+    "sold",
+    "collected",
+    "previous",
+    "credits",
+    "total",
+    "prepayments",
+    "returns",
+    "expenses",
+    "revenue",
+    ...bankedKeys.map((m) => `bmode_${m}`),
+    "banked",
+    ...drawKeys.map((m) => `dmode_${m}`),
+    "drawings",
+    "txn_costs",
+  ];
+  const sum = { _key: "total" };
+  for (const k of keys) {
+    sum[k] = flat.reduce((a, d) => a + Number(d[k] ?? 0), 0);
   }
   const num = (key) => (r) => (
     <span className={r._key === "total" ? "font-bold" : undefined}>
@@ -190,8 +414,8 @@ function OverviewRaw({ sales, revenue, drill, query }) {
     <>
       <Panel
         icon={Table2}
-        title="Sales & revenue per day"
-        sub="Total sales = confirmed + pending receipts + credits + gifts · Revenue = collections (period receipts + earlier pending + credits) + prepayments − returns − expenses"
+        title="Daily sales & collections"
+        sub="Follow the +'s: Cash sales + Credit sales + Gifts = Total sales; Collected that day + Earlier receipts paid + Credits paid = Total collected; + Prepayments − Returns − Expenses = Total revenue. An eye in a header unhides that figure's split — a * marks M-Pesa bankings estimated from the day's collections. Banked / Drawings / Txn costs are till withdrawals — money moved out of the drawer, not a cost against revenue."
         tone="from-indigo-600 to-violet-600"
       >
         <RawTable
@@ -206,7 +430,7 @@ function OverviewRaw({ sales, revenue, drill, query }) {
                 r._key === "total" ? (
                   <span className="font-bold">Total</span>
                 ) : (
-                  r.date
+                  fmtDay(r._key)
                 ),
             },
             {
@@ -216,30 +440,54 @@ function OverviewRaw({ sales, revenue, drill, query }) {
               to: byDay(drill.receipts),
               render: num("receipts"),
             },
+            ...(cashSplit
+              ? [
+                  {
+                    key: "confirmed",
+                    label: "Paid",
+                    right: true,
+                    className: CLS_COLLECTED,
+                    to: byDay((d) =>
+                      drill.receipts(d, "&kind=SALE&status=CONFIRMED"),
+                    ),
+                    render: num("confirmed"),
+                  },
+                  {
+                    key: "partial",
+                    label: "Part-paid",
+                    right: true,
+                    className: CLS_PARTIAL,
+                    to: byDay((d) =>
+                      drill.receipts(d, "&kind=SALE&status=PARTIAL"),
+                    ),
+                    render: num("partial"),
+                  },
+                  {
+                    key: "pending",
+                    label: "Pending",
+                    right: true,
+                    className: CLS_UNPAID,
+                    to: byDay((d) =>
+                      drill.receipts(d, "&kind=SALE&status=PENDING"),
+                    ),
+                    render: num("pending"),
+                  },
+                ]
+              : []),
             {
-              key: "confirmed",
-              label: "Confirmed receipts",
+              key: "cash_sales",
+              label: eyeBtn("Cash sales", cashSplit, setCashSplit),
               right: true,
-              className: CLS_COLLECTED,
-              to: byDay((d) =>
-                drill.receipts(d, "&kind=SALE&status=CONFIRMED"),
-              ),
-              render: num("confirmed"),
-            },
-            {
-              key: "pending_sales",
-              label: "Pending receipts",
-              right: true,
-              className: CLS_UNPAID,
+              className: CLS_TOTAL,
               to: byDay((d) => drill.receipts(d, "&kind=SALE")),
-              render: num("pending_sales"),
+              render: num("cash_sales"),
             },
             {
-              key: "credits_issued",
-              label: "Credits",
+              key: "credit_sales",
+              label: "Credit sales",
               right: true,
               to: byDay((d) => drill.receipts(d, "&kind=CREDIT")),
-              render: num("credits_issued"),
+              render: num("credit_sales"),
             },
             {
               key: "gift",
@@ -249,52 +497,45 @@ function OverviewRaw({ sales, revenue, drill, query }) {
               render: num("gift"),
             },
             {
-              key: "issued",
+              key: "sold",
               label: "Total sales",
               right: true,
+              className: CLS_TOTAL,
               to: byDay(drill.receipts),
-              render: num("issued"),
+              render: num("sold"),
             },
             {
-              key: "rev_sales",
-              label: "From confirmed receipts",
+              key: "collected",
+              label: eyeBtn("Collected that day", collSplit, setCollSplit),
               right: true,
               className: CLS_COLLECTED,
               to: byDay(drill.report),
-              render: num("rev_sales"),
+              render: numChan("collected", "smode", modeKeys, collSplit),
             },
             {
-              key: "rev_previous",
-              label: "From earlier pending",
+              key: "previous",
+              label: "Earlier receipts paid",
               right: true,
               className: CLS_COLLECTED,
               to: byDay(drill.report),
-              render: num("rev_previous"),
+              render: num("previous"),
             },
             {
-              key: "rev_credits",
-              label: "From paid credits",
+              key: "credits",
+              label: "Credits paid",
               right: true,
               className: CLS_COLLECTED,
               to: byDay(drill.report),
-              render: num("rev_credits"),
+              render: num("credits"),
             },
             {
-              key: "rev_total",
+              key: "total",
               label: "Total collected",
               right: true,
-              className: CLS_COLLECTED,
+              className: CLS_TOTAL,
               to: byDay(drill.report),
-              render: num("rev_total"),
+              render: num("total"),
             },
-            ...modes.map((m) => ({
-              key: `mode_${m}`,
-              label: MODE_LABELS[m] ?? m,
-              right: true,
-              className: CLS_COLLECTED,
-              to: byDay(drill.report),
-              render: num(`mode_${m}`),
-            })),
             {
               key: "prepayments",
               label: "Prepayments",
@@ -305,7 +546,7 @@ function OverviewRaw({ sales, revenue, drill, query }) {
             },
             {
               key: "returns",
-              label: "Returns",
+              label: "− Returns",
               right: true,
               className: CLS_UNPAID,
               to: byDay(drill.report),
@@ -313,7 +554,7 @@ function OverviewRaw({ sales, revenue, drill, query }) {
             },
             {
               key: "expenses",
-              label: "Expenses",
+              label: "− Expenses",
               right: true,
               className: CLS_UNPAID,
               to: byDay(drill.report),
@@ -321,34 +562,44 @@ function OverviewRaw({ sales, revenue, drill, query }) {
             },
             {
               key: "revenue",
-              label: "Revenue",
+              label: "Total revenue",
               right: true,
-              className: CLS_COLLECTED,
+              className: CLS_TOTAL,
               to: byDay(drill.report),
               render: num("revenue"),
             },
+            {
+              key: "banked",
+              label: eyeBtn("Banked", bankedSplit, setBankedSplit),
+              right: true,
+              className: "text-slate-500 dark:text-slate-300",
+              to: byDay(drill.report),
+              render: numChan(
+                "banked",
+                "bmode",
+                bankedKeys,
+                bankedSplit,
+                "banked_est",
+              ),
+            },
+            {
+              key: "drawings",
+              label: eyeBtn("Drawings", drawSplit, setDrawSplit),
+              right: true,
+              className: "text-slate-500 dark:text-slate-300",
+              to: byDay(drill.report),
+              render: numChan("drawings", "dmode", drawKeys, drawSplit),
+            },
+            {
+              key: "txn_costs",
+              label: "Txn costs",
+              right: true,
+              className: "text-slate-500 dark:text-slate-300",
+              to: byDay(drill.report),
+              render: num("txn_costs"),
+            },
           ]}
-          rows={[
-            ...rows,
-            ...(rows.length
-              ? [
-                  {
-                    _key: "total",
-                    ...Object.fromEntries(
-                      modes.map((m) => [
-                        `mode_${m}`,
-                        revenue.by_mode?.[m] ?? 0,
-                      ]),
-                    ),
-                    ...Object.fromEntries(
-                      [...SALES_KEYS, ...REV_KEYS, ...MOVEMENT_KEYS].map(
-                        (k) => [k, sum[k]],
-                      ),
-                    ),
-                  },
-                ]
-              : []),
-          ]}
+          rows={[...flat, ...(days.length ? [sum] : [])]}
         />
       </Panel>
       <MoneyMovementTable revenue={revenue} query={query} />
@@ -363,17 +614,17 @@ export default function Analytics() {
   return (
     <AnalyticsShell
       icon={ChartColumn}
-      title="Analytics"
+      title="Sales & Revenue"
       blurb={
         selfOnly
-          ? "Your personal sales performance — receipts you've served."
-          : "Sales issued and money received, per day — receipt mix, payment status and channel split."
+          ? "Your personal sales performance — receipts you've served and money collected against them."
+          : "Sales issued and money received, per day — receipt mix, payment status, branch and channel split."
       }
       visual={(d, drill) => (
-        <OverviewVisual sales={d.sales} revenue={d.revenue} drill={drill} />
+        <SalesRevenueVisual sales={d.sales} revenue={d.revenue} drill={drill} />
       )}
       raw={(d, drill, ctx) => (
-        <OverviewRaw
+        <SalesRevenueRaw
           sales={d.sales}
           revenue={d.revenue}
           drill={drill}

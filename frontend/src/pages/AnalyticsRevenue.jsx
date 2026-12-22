@@ -2,8 +2,6 @@ import { useState } from "react";
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
-  Eye,
-  EyeOff,
   HandCoins,
   Table2,
   Timer,
@@ -16,12 +14,14 @@ import {
   CLS_UNPAID,
   ColChart,
   Empty,
+  eyeBtn,
   fmtDay,
   fmtNum,
   HBar,
   MODE_LABELS,
   MoneyMovementPanel,
   MoneyMovementTable,
+  numChan,
   Panel,
   RawTable,
 } from "../components/analytics";
@@ -69,7 +69,7 @@ function mergeDays(revenue, sales) {
 
 // The compact money table under the collections chart — same chain as
 // the raw table, minus the movements.
-function DailyTable({ daily, drill }) {
+export function DailyTable({ daily, drill }) {
   return (
     <RawTable
       minWidth="36rem"
@@ -274,78 +274,6 @@ function RevenueRaw({ revenue, sales, drill, query }) {
     <span className={r._key === "total" ? "font-bold" : undefined}>
       {fmtNum(r[key] ?? 0)}
     </span>
-  );
-  // The payment-channel split of a figure, rendered inside its cell as
-  // a tidy two-column list when the column's eye is toggled on. A `*`
-  // marks channels whose amount is an estimate (M-Pesa bankings are
-  // taken as the day's collections when nothing was recorded).
-  const CHAN_SHORT = {
-    MPESA: "M-Pesa",
-    MPESA_TILL: "M-Pesa Till",
-    MPESA_PAYBILL: "Paybill",
-    MPESA_POCHI: "Pochi",
-    MPESA_PHONE: "Phone no.",
-    VISA: "Visa",
-    CASH: "Cash",
-  };
-  const CHAN_STYLE = {
-    CASH: "text-emerald-600 dark:text-emerald-400",
-    MPESA: "text-green-600 dark:text-green-400",
-    MPESA_TILL: "text-teal-600 dark:text-teal-400",
-    MPESA_PAYBILL: "text-cyan-600 dark:text-cyan-400",
-    MPESA_POCHI: "text-sky-600 dark:text-sky-400",
-    MPESA_PHONE: "text-lime-600 dark:text-lime-400",
-    VISA: "text-blue-600 dark:text-blue-400",
-  };
-  const chan = (r, prefix, modes, est) => {
-    const estSet = new Set(est ?? []);
-    const parts = modes
-      .map((m) => [m, Number(r[`${prefix}_${m}`] ?? 0)])
-      .filter(([, v]) => v !== 0);
-    if (!parts.length) return null;
-    return (
-      <div className="mt-1 inline-block min-w-[7.5rem] space-y-0.5 text-[11px] leading-4 tabular-nums">
-        {parts.map(([m, v]) => (
-          <div
-            key={m}
-            className={`grid grid-cols-[1fr_auto] gap-x-3 whitespace-nowrap ${
-              CHAN_STYLE[m] ?? "text-slate-500 dark:text-slate-300"
-            }`}
-          >
-            <span
-              className={`font-medium ${estSet.has(m) ? "italic" : ""}`}
-            >
-              {CHAN_SHORT[m] ?? MODE_LABELS[m] ?? m}
-              {estSet.has(m) ? "*" : ""}
-            </span>
-            <span className="text-right font-semibold">{fmtNum(v)}</span>
-          </div>
-        ))}
-      </div>
-    );
-  };
-  const numChan = (key, prefix, modes, on, estKey) => (r) => (
-    <>
-      <span className={r._key === "total" ? "font-bold" : undefined}>
-        {fmtNum(r[key] ?? 0)}
-      </span>
-      {on && chan(r, prefix, modes, estKey ? r[estKey] : null)}
-    </>
-  );
-  const eyeBtn = (label, on, set) => (
-    <button
-      type="button"
-      onClick={() => set((s) => !s)}
-      className="inline-flex items-center gap-1.5 hover:text-indigo-500 dark:hover:text-indigo-300"
-      title={on ? "Hide the channel split" : "Show the channel split"}
-    >
-      {on ? (
-        <EyeOff className="h-3 w-3" />
-      ) : (
-        <Eye className="h-3 w-3" />
-      )}
-      {label}
-    </button>
   );
   return (
     <>
