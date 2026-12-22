@@ -1,77 +1,110 @@
 #!/usr/bin/env bash
-# One-command cPanel deploy: pull latest main, refresh the frontend
-# docroot from the committed frontend/dist.zip, restart Passenger.
-# Usage (from the repo clone on the server): bash deploy.sh
+# Generic cPanel deploy — works for any app dropped into a repo clone.
+#
+#   bash deploy.sh
+#
+# Everything is auto-detected from the script's own directory; nothing is
+# hardcoded to this app. Steps that don't apply are skipped:
+#
+#   1. git pull origin main
+#   2. backend deps + migrations  (if a manage.py exists)
+#   3. frontend docroot refresh   (if frontend/dist.zip exists)
+#   4. Passenger restart          (tmp/restart.txt at the app root(s))
+#
+# Overrides: DOCROOT=<path>  VENV=<path>  DEPLOY_SERVICE=<systemd unit>
 set -e
 cd "$(dirname "$0")"
+REPO="$(pwd)"
 
 echo "==> Pulling latest code..."
 git pull origin main
 
-echo "==> Installing backend deps + running migrations..."
-# Point VENV at the app's cPanel virtualenv
-# (~/virtualenv/<app-dir>/<python-version>). Defaults to a venv named after
-# this repo directory.
-VENV="${VENV:-$(ls -d "$HOME"/virtualenv/"$(basename "$PWD")"/*/ "$HOME"/virtualenv/*/*/ 2>/dev/null | head -1)}"
-if [ -n "$VENV" ] && [ -f "${VENV}bin/activate" ]; then
-  source "${VENV}bin/activate"
-  pip install -r backend/requirements.txt
-  (cd backend && python manage.py migrate --noinput)
-else
-  echo "!! No virtualenv found — skipping pip install/migrate."
-  echo "   Run: source ~/virtualenv/<app>/<py-ver>/bin/activate &&"
-  echo "        pip install -r backend/requirements.txt &&"
-  echo "        (cd backend && python manage.py migrate --noinput)"
-fi
+# --- locate the Django backend (repo root or a backend/ subdir) ---
+BACKEND=""
+for d in "$REPO/backend" "$REPO"; do
+  [ -f "$d/manage.py" ] && { BACKEND="$d"; break; }
+done
 
-echo "==> Updating frontend docroot..."
-# Resolve the subdomain's docroot from cPanel userdata (each domain file
-# has a "documentroot: <path>" line; relative paths resolve under $HOME).
-# Prefer the docroot already serving this app (index.html or assets/),
-# else the first non-public_html docroot, else ~/public_html.
-# DOCROOT=<path> env var still overrides.
-if [ -z "$DOCROOT" ]; then
-  ROOTS="$(grep -h '^documentroot:' /var/cpanel/userdata/"$(whoami)"/* 2>/dev/null | awk '{print $2}' | sort -u)"
-  for d in $ROOTS; do
-    case "$d" in /*) ;; *) d="$HOME/$d" ;; esac
-    if [ -f "$d/index.html" ] || [ -d "$d/assets" ]; then DOCROOT="$d"; break; fi
-  done
-  if [ -z "$DOCROOT" ]; then
-    for d in $ROOTS; do
-      case "$d" in
-        /*) ;;
-        *) d="$HOME/$d" ;;
-      esac
-      case "$d" in */public_html) continue ;; esac
-      [ -d "$d" ] && { DOCROOT="$d"; break; }
-    done
+if [ -n "$BACKEND" ]; then
+  echo "==> Installing backend deps + running migrations..."
+  # cPanel Python App venvs live at ~/virtualenv/<app-dir>/<py-version>/
+  # — try the repo's dir name first, then any venv on the account, then
+  # a venv inside the clone itself.
+  VENV="${VENV:-$(ls -d "$HOME"/virtualenv/"$(basename "$REPO")"/*/ "$HOME"/virtualenv/*/*/ "$REPO"/venv "$REPO"/.venv "$BACKEND"/venv 2>/dev/null | head -1)}"
+  if [ -n "$VENV" ] && [ -f "${VENV}/bin/activate" ]; then
+    source "${VENV}/bin/activate"
+    REQ="$BACKEND/requirements.txt"; [ -f "$REQ" ] || REQ="$REPO/requirements.txt"
+    [ -f "$REQ" ] && pip install -r "$REQ"
+    (cd "$BACKEND" && python manage.py migrate --noinput)
+    # Harmless when the app doesn't collect statics.
+    (cd "$BACKEND" && python manage.py collectstatic --noinput 2>/dev/null) || true
+  else
+    echo "!! No virtualenv found — skipping pip install/migrate."
+    echo "   Run: source ~/virtualenv/<app>/<py-ver>/bin/activate &&"
+    echo "        pip install -r $BACKEND/requirements.txt &&"
+    echo "        (cd $BACKEND && python manage.py migrate --noinput)"
   fi
-  DOCROOT="${DOCROOT:-}"
-fi
-if [ -z "$DOCROOT" ]; then
-  echo "!! Could not detect the docroot (userdata unreadable?)."
-  echo "   Refusing to guess — run with DOCROOT=<path> bash deploy.sh"
-  echo "   (check cPanel -> Domains -> <domain> -> Document Root)."
-  exit 1
-fi
-echo "    docroot: $DOCROOT"
-mkdir -p "$DOCROOT"
-# The docroot .htaccess carries cPanel's CloudLinux Passenger block
-# (PassengerAppRoot/BaseURI/Python) — the bundle's .htaccess overwrites it
-# and /api stops reaching Django. Save it and re-attach after the unzip.
-HTACCESS_BLOCK=""
-if [ -f "$DOCROOT/.htaccess" ]; then
-  HTACCESS_BLOCK="$(awk '/CLOUDLINUX PASSENGER CONFIGURATION BEGIN/,/CLOUDLINUX PASSENGER CONFIGURATION END/' "$DOCROOT/.htaccess")"
-fi
-unzip -o frontend/dist.zip -d "$DOCROOT"
-if [ -n "$HTACCESS_BLOCK" ] && ! grep -q "CLOUDLINUX PASSENGER CONFIGURATION BEGIN" "$DOCROOT/.htaccess"; then
-  printf '%s\n\n' "$HTACCESS_BLOCK" | cat - "$DOCROOT/.htaccess" > "$DOCROOT/.htaccess.new"
-  mv "$DOCROOT/.htaccess.new" "$DOCROOT/.htaccess"
-  echo "    restored Passenger block in $DOCROOT/.htaccess"
 fi
 
-echo "==> Restarting backend (Passenger)..."
-mkdir -p tmp
-touch tmp/restart.txt
+if [ -f "$REPO/frontend/dist.zip" ]; then
+  echo "==> Updating frontend docroot..."
+  # Resolve the subdomain's docroot from cPanel userdata (each domain file
+  # has a "documentroot: <path>" line; relative paths resolve under $HOME).
+  # Prefer the docroot already serving this app (index.html or assets/),
+  # else the first non-public_html docroot, else ~/public_html.
+  if [ -z "$DOCROOT" ]; then
+    ROOTS="$(grep -h '^documentroot:' /var/cpanel/userdata/"$(whoami)"/* 2>/dev/null | awk '{print $2}' | sort -u)"
+    for d in $ROOTS; do
+      case "$d" in /*) ;; *) d="$HOME/$d" ;; esac
+      if [ -f "$d/index.html" ] || [ -d "$d/assets" ]; then DOCROOT="$d"; break; fi
+    done
+    if [ -z "$DOCROOT" ]; then
+      for d in $ROOTS; do
+        case "$d" in
+          /*) ;;
+          *) d="$HOME/$d" ;;
+        esac
+        case "$d" in */public_html) continue ;; esac
+        [ -d "$d" ] && { DOCROOT="$d"; break; }
+      done
+    fi
+    DOCROOT="${DOCROOT:-}"
+  fi
+  if [ -z "$DOCROOT" ]; then
+    echo "!! Could not detect the docroot (userdata unreadable?)."
+    echo "   Refusing to guess — run with DOCROOT=<path> bash deploy.sh"
+    echo "   (check cPanel -> Domains -> <domain> -> Document Root)."
+    exit 1
+  fi
+  echo "    docroot: $DOCROOT"
+  mkdir -p "$DOCROOT"
+  # The docroot .htaccess carries cPanel's CloudLinux Passenger block
+  # (PassengerAppRoot/BaseURI/Python) — the bundle's .htaccess overwrites it
+  # and /api stops reaching Django. Save it and re-attach after the unzip.
+  HTACCESS_BLOCK=""
+  if [ -f "$DOCROOT/.htaccess" ]; then
+    HTACCESS_BLOCK="$(awk '/CLOUDLINUX PASSENGER CONFIGURATION BEGIN/,/CLOUDLINUX PASSENGER CONFIGURATION END/' "$DOCROOT/.htaccess")"
+  fi
+  unzip -o "$REPO/frontend/dist.zip" -d "$DOCROOT"
+  if [ -n "$HTACCESS_BLOCK" ] && ! grep -q "CLOUDLINUX PASSENGER CONFIGURATION BEGIN" "$DOCROOT/.htaccess"; then
+    printf '%s\n\n' "$HTACCESS_BLOCK" | cat - "$DOCROOT/.htaccess" > "$DOCROOT/.htaccess.new"
+    mv "$DOCROOT/.htaccess.new" "$DOCROOT/.htaccess"
+    echo "    restored Passenger block in $DOCROOT/.htaccess"
+  fi
+fi
+
+echo "==> Restarting app..."
+# Passenger restarts on <app-root>/tmp/restart.txt — touch it at the repo
+# root and wherever passenger_wsgi.py / manage.py live so any app-root
+# layout is covered.
+for d in "$REPO" "$BACKEND" $(dirname "$(find "$REPO" -maxdepth 2 -name passenger_wsgi.py 2>/dev/null | head -1)" 2>/dev/null); do
+  [ -n "$d" ] && mkdir -p "$d/tmp" && touch "$d/tmp/restart.txt"
+done
+# Gunicorn/systemd hosts: DEPLOY_SERVICE=<unit> restarts the service too.
+if [ -n "$DEPLOY_SERVICE" ]; then
+  systemctl --user restart "$DEPLOY_SERVICE" 2>/dev/null \
+    || sudo systemctl restart "$DEPLOY_SERVICE" 2>/dev/null \
+    || echo "!! Could not restart $DEPLOY_SERVICE"
+fi
 
 echo "==> Done. Hard-refresh the site (Ctrl+Shift+R) to see frontend changes."

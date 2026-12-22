@@ -21,5 +21,5 @@ git diff --cached --quiet
 if errorlevel 1 git commit -m "%MSG%"
 git push origin main
 
-echo ==^> Pushed. On the server run: cd ~/raya-backend ^&^& bash deploy.sh
+echo ==^> Pushed. On the server run: cd ^<this repo's clone^> ^&^& bash deploy.sh
 endlocal
