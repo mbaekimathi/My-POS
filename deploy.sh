@@ -50,7 +50,19 @@ if [ -z "$DOCROOT" ]; then
 fi
 echo "    docroot: $DOCROOT"
 mkdir -p "$DOCROOT"
+# The docroot .htaccess carries cPanel's CloudLinux Passenger block
+# (PassengerAppRoot/BaseURI/Python) — the bundle's .htaccess overwrites it
+# and /api stops reaching Django. Save it and re-attach after the unzip.
+HTACCESS_BLOCK=""
+if [ -f "$DOCROOT/.htaccess" ]; then
+  HTACCESS_BLOCK="$(awk '/CLOUDLINUX PASSENGER CONFIGURATION BEGIN/,/CLOUDLINUX PASSENGER CONFIGURATION END/' "$DOCROOT/.htaccess")"
+fi
 unzip -o frontend/dist.zip -d "$DOCROOT"
+if [ -n "$HTACCESS_BLOCK" ] && ! grep -q "CLOUDLINUX PASSENGER CONFIGURATION BEGIN" "$DOCROOT/.htaccess"; then
+  printf '%s\n\n' "$HTACCESS_BLOCK" | cat - "$DOCROOT/.htaccess" > "$DOCROOT/.htaccess.new"
+  mv "$DOCROOT/.htaccess.new" "$DOCROOT/.htaccess"
+  echo "    restored Passenger block in $DOCROOT/.htaccess"
+fi
 
 echo "==> Restarting backend (Passenger)..."
 mkdir -p tmp
