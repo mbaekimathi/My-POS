@@ -32,6 +32,13 @@ const CONTRACTS = [
   ["PROBATION", "Probation"],
 ];
 
+const PAYMENT_METHODS = [
+  ["BANK", "Bank transfer"],
+  ["MPESA", "M-Pesa"],
+  ["CASH", "Cash"],
+  ["CHEQUE", "Cheque"],
+];
+
 const fieldCls =
   "w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 shadow-sm transition-all placeholder:text-slate-400 hover:border-slate-300 focus:outline-none focus:ring-4 focus:border-indigo-500 focus:ring-indigo-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:placeholder:text-slate-500 dark:hover:border-white/20 dark:focus:border-indigo-400";
 
@@ -39,6 +46,7 @@ const amountCls =
   "w-28 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm text-right tabular-nums text-slate-900 shadow-sm transition-all focus:outline-none focus:ring-2 focus:border-indigo-500 focus:ring-indigo-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:focus:border-indigo-400";
 
 const EMPTY_PROFILE = {
+  id_number: "",
   kra_pin: "",
   nssf_number: "",
   sha_number: "",
@@ -51,6 +59,7 @@ const EMPTY_PROFILE = {
   bank_account: "",
   account_name: "",
   mpesa_phone: "",
+  payment_method: "",
 };
 
 function Field({ label, children }) {
@@ -114,7 +123,7 @@ export default function PayrollEmployees() {
     setLoading(true);
     try {
       const [userList, itemList] = await Promise.all([
-        api("/admin/users/"),
+        api("/payroll/employees/?all=1"),
         api("/payroll/pay-items/"),
       ]);
       setUsers(userList);
@@ -347,6 +356,9 @@ export default function PayrollEmployees() {
                             {ROLE_LABELS[u.role] ?? u.role}
                           </p>
                         </div>
+                        {u.is_active === false && (
+                          <Badge tone="violet">Payslip only</Badge>
+                        )}
                         {u.status !== "APPROVED" && (
                           <Badge tone="amber">{u.status}</Badge>
                         )}
@@ -406,6 +418,13 @@ export default function PayrollEmployees() {
                     disabled={!canManage}
                     className="grid gap-4 p-4 sm:grid-cols-2 sm:p-5 lg:grid-cols-3"
                   >
+                    <Field label="ID number">
+                      <input
+                        className={fieldCls}
+                        value={form.id_number}
+                        onChange={set("id_number")}
+                      />
+                    </Field>
                     <Field label="KRA PIN">
                       <input
                         className={fieldCls}
@@ -457,52 +476,74 @@ export default function PayrollEmployees() {
                         onChange={set("contract_end")}
                       />
                     </Field>
-                    <Field label="Bank name">
-                      <input
+                    <Field label="Payment method">
+                      <select
                         className={fieldCls}
-                        value={form.bank_name}
-                        onChange={set("bank_name")}
-                        placeholder="e.g. KCB"
-                      />
+                        value={form.payment_method}
+                        onChange={set("payment_method")}
+                      >
+                        <option value="">Auto — filled details</option>
+                        {PAYMENT_METHODS.map(([v, l]) => (
+                          <option key={v} value={v}>
+                            {l}
+                          </option>
+                        ))}
+                      </select>
                     </Field>
-                    <Field label="Bank branch">
-                      <input
-                        className={fieldCls}
-                        value={form.bank_branch}
-                        onChange={set("bank_branch")}
-                      />
-                    </Field>
-                    <Field label="Bank code">
-                      <input
-                        className={fieldCls}
-                        value={form.bank_code}
-                        onChange={set("bank_code")}
-                        placeholder="EFT bank/branch code"
-                      />
-                    </Field>
-                    <Field label="Account number">
-                      <input
-                        className={fieldCls}
-                        value={form.bank_account}
-                        onChange={set("bank_account")}
-                      />
-                    </Field>
-                    <Field label="Account name">
-                      <input
-                        className={fieldCls}
-                        value={form.account_name}
-                        onChange={set("account_name")}
-                        placeholder="Defaults to employee name"
-                      />
-                    </Field>
-                    <Field label="M-Pesa phone">
-                      <input
-                        className={fieldCls}
-                        value={form.mpesa_phone}
-                        onChange={set("mpesa_phone")}
-                        placeholder="2547…"
-                      />
-                    </Field>
+                    {(!form.payment_method ||
+                      form.payment_method === "BANK") && (
+                      <>
+                        <Field label="Bank name">
+                          <input
+                            className={fieldCls}
+                            value={form.bank_name}
+                            onChange={set("bank_name")}
+                            placeholder="e.g. KCB"
+                          />
+                        </Field>
+                        <Field label="Bank branch">
+                          <input
+                            className={fieldCls}
+                            value={form.bank_branch}
+                            onChange={set("bank_branch")}
+                          />
+                        </Field>
+                        <Field label="Bank code">
+                          <input
+                            className={fieldCls}
+                            value={form.bank_code}
+                            onChange={set("bank_code")}
+                            placeholder="EFT bank/branch code"
+                          />
+                        </Field>
+                        <Field label="Account number">
+                          <input
+                            className={fieldCls}
+                            value={form.bank_account}
+                            onChange={set("bank_account")}
+                          />
+                        </Field>
+                        <Field label="Account name">
+                          <input
+                            className={fieldCls}
+                            value={form.account_name}
+                            onChange={set("account_name")}
+                            placeholder="Defaults to employee name"
+                          />
+                        </Field>
+                      </>
+                    )}
+                    {(!form.payment_method ||
+                      form.payment_method === "MPESA") && (
+                      <Field label="M-Pesa phone">
+                        <input
+                          className={fieldCls}
+                          value={form.mpesa_phone}
+                          onChange={set("mpesa_phone")}
+                          placeholder="2547…"
+                        />
+                      </Field>
+                    )}
                   </fieldset>
                 </Card>
 

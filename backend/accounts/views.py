@@ -67,7 +67,11 @@ class AdminUserListView(generics.ListAPIView):
     permission_classes = [IsAdminItSupportOrBranchManager]
 
     def get_queryset(self):
-        qs = User.objects.prefetch_related("branches").order_by("-date_joined")
+        # is_active=False rows are payslip-only employees registered via
+        # payroll — they have no account access and are managed there.
+        qs = User.objects.filter(is_active=True).prefetch_related(
+            "branches"
+        ).order_by("-date_joined")
         user = self.request.user
         if (
             user.role == "BRANCH_MANAGER"

@@ -1,7 +1,12 @@
+import secrets
+
 from django.db import transaction
 from rest_framework import serializers
 
+from accounts.models import User
+
 from .models import (
+    PAYMENT_METHODS,
     EmployeePayItem,
     EmployeeProfile,
     PayeBand,
@@ -18,12 +23,165 @@ class EmployeeProfileSerializer(serializers.ModelSerializer):
     class Meta:
         model = EmployeeProfile
         fields = [
-            "kra_pin", "nssf_number", "sha_number", "contract_status",
-            "contract_start", "contract_end",
+            "id_number", "kra_pin", "nssf_number", "sha_number",
+            "contract_status", "contract_start", "contract_end",
             "bank_name", "bank_branch", "bank_code", "bank_account",
-            "account_name", "mpesa_phone", "updated_at",
+            "account_name", "mpesa_phone", "payment_method", "updated_at",
         ]
         read_only_fields = ["updated_at"]
+
+
+class PayrollEmployeeSerializer(serializers.ModelSerializer):
+    """A payslip employee in the payroll directory — any user with a
+    payroll profile (or, with ?all=1, every payroll-eligible account).
+    `is_active=False` marks a payslip-only employee with no login."""
+
+    full_name = serializers.CharField(read_only=True)
+    profile_photo = serializers.SerializerMethodField()
+    registered = serializers.SerializerMethodField()
+    contract_status = serializers.SerializerMethodField()
+
+    class Meta:
+        model = User
+        fields = [
+            "id", "first_name", "last_name", "full_name", "login_code",
+            "email", "phone", "profile_photo", "status", "role",
+            "is_active", "registered", "contract_status",
+        ]
+
+    def get_profile_photo(self, obj):
+        if not obj.profile_photo:
+            return None
+        request = self.context.get("request")
+        url = obj.profile_photo.url
+        return request.build_absolute_uri(url) if request else url
+
+    def get_registered(self, obj):
+        return getattr(obj, "payroll_profile", None) is not None
+
+    def get_contract_status(self, obj):
+        profile = getattr(obj, "payroll_profile", None)
+        return profile.contract_status if profile else None
+
+
+def _free_login_code():
+    for _ in range(100):
+        code = f"{secrets.randbelow(1_000_000):06d}"
+        if not User.objects.filter(login_code=code).exists():
+            return code
+    raise serializers.ValidationError(
+        {"login_code": "Could not allocate an employee code — supply one."}
+    )
+
+
+class PayrollEmployeeCreateSerializer(serializers.Serializer):
+    """Register a payslip-only employee — a login-disabled user plus
+    their payroll profile, created atomically. `login_code` doubles as
+    the employee code printed on payslips; blank auto-generates one.
+    A blank email is replaced by a unique placeholder (User.email is
+    unique) — payslip employees are not expected to receive mail."""
+
+    first_name = serializers.CharField(max_length=150)
+    last_name = serializers.CharField(max_length=150)
+    phone = serializers.CharField(
+        max_length=20, required=False, allow_blank=True
+    )
+    email = serializers.EmailField(required=False, allow_blank=True)
+    login_code = serializers.CharField(
+        max_length=6, required=False, allow_blank=True
+    )
+    id_number = serializers.CharField(
+        max_length=20, required=False, allow_blank=True
+    )
+    kra_pin = serializers.CharField(
+        max_length=20, required=False, allow_blank=True
+    )
+    nssf_number = serializers.CharField(
+        max_length=30, required=False, allow_blank=True
+    )
+    sha_number = serializers.CharField(
+        max_length=30, required=False, allow_blank=True
+    )
+    contract_status = serializers.ChoiceField(
+        choices=EmployeeProfile.Contract.choices,
+        default=EmployeeProfile.Contract.PERMANENT,
+    )
+    contract_start = serializers.DateField(required=False, allow_null=True)
+    contract_end = serializers.DateField(required=False, allow_null=True)
+    bank_name = serializers.CharField(
+        max_length=120, required=False, allow_blank=True
+    )
+    bank_branch = serializers.CharField(
+        max_length=120, required=False, allow_blank=True
+    )
+    bank_code = serializers.CharField(
+        max_length=20, required=False, allow_blank=True
+    )
+    bank_account = serializers.CharField(
+        max_length=40, required=False, allow_blank=True
+    )
+    account_name = serializers.CharField(
+        max_length=150, required=False, allow_blank=True
+    )
+    mpesa_phone = serializers.CharField(
+        max_length=20, required=False, allow_blank=True
+    )
+    payment_method = serializers.ChoiceField(
+        choices=PAYMENT_METHODS, required=False, allow_blank=True
+    )
+
+    def validate_login_code(self, value):
+        if not value:
+            return value
+        if not value.isdigit() or len(value) != 6:
+            raise serializers.ValidationError(
+                "Employee code must be exactly 6 digits."
+            )
+        if User.objects.filter(login_code=value).exists():
+            raise serializers.ValidationError("That code is already taken.")
+        return value
+
+    def validate_email(self, value):
+        if value and User.objects.filter(email=value).exists():
+            raise serializers.ValidationError(
+                "A user with this email already exists."
+            )
+        return value
+
+    def validate(self, attrs):
+        start = attrs.get("contract_start")
+        end = attrs.get("contract_end")
+        if start and end and end < start:
+            raise serializers.ValidationError(
+                {"contract_end": "Contract end is before the start date."}
+            )
+        return attrs
+
+    @transaction.atomic
+    def create(self, validated_data):
+        profile_keys = {
+            "id_number", "kra_pin", "nssf_number", "sha_number",
+            "contract_status", "contract_start", "contract_end",
+            "bank_name", "bank_branch", "bank_code", "bank_account",
+            "account_name", "mpesa_phone", "payment_method",
+        }
+        profile_data = {
+            k: validated_data.pop(k) for k in profile_keys if k in validated_data
+        }
+        login_code = validated_data.pop("login_code", "") or _free_login_code()
+        email = validated_data.pop("email", "") or f"{login_code}@payroll.local"
+        user = User(
+            login_code=login_code,
+            email=email,
+            status=User.Status.APPROVED,
+            role=User.Role.BRANCH_EMPLOYEE,
+            is_active=False,
+            **validated_data,
+        )
+        user.set_unusable_password()
+        user.save()
+        EmployeeProfile.objects.create(user=user, **profile_data)
+        return user
 
 
 class PayItemSerializer(serializers.ModelSerializer):

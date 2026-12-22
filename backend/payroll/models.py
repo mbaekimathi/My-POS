@@ -4,6 +4,14 @@ from django.conf import settings
 from django.db import models
 
 
+PAYMENT_METHODS = [
+    ("BANK", "Bank transfer"),
+    ("MPESA", "M-Pesa"),
+    ("CASH", "Cash"),
+    ("CHEQUE", "Cheque"),
+]
+
+
 class EmployeeProfile(models.Model):
     """Payroll details for one staff member — statutory numbers, contract
     status and payment destinations (bank for EFT / M-Pesa for B2C)."""
@@ -19,6 +27,7 @@ class EmployeeProfile(models.Model):
         on_delete=models.CASCADE,
         related_name="payroll_profile",
     )
+    id_number = models.CharField("ID number", max_length=20, blank=True)
     kra_pin = models.CharField("KRA PIN", max_length=20, blank=True)
     nssf_number = models.CharField("NSSF number", max_length=30, blank=True)
     sha_number = models.CharField("SHA number", max_length=30, blank=True)
@@ -42,6 +51,13 @@ class EmployeeProfile(models.Model):
     )
     mpesa_phone = models.CharField(
         max_length=20, blank=True, help_text="M-Pesa number for B2C payment (defaults to phone)."
+    )
+    payment_method = models.CharField(
+        max_length=10,
+        choices=PAYMENT_METHODS,
+        blank=True,
+        help_text="Preferred pay channel — blank falls back to whichever "
+        "of bank/M-Pesa details are filled.",
     )
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -261,14 +277,6 @@ class Payslip(models.Model):
 
     def __str__(self):
         return f"{self.payslip_number} · {self.employee.full_name}"
-
-
-PAYMENT_METHODS = [
-    ("BANK", "Bank transfer"),
-    ("MPESA", "M-Pesa"),
-    ("CASH", "Cash"),
-    ("CHEQUE", "Cheque"),
-]
 
 
 class SalaryAdvance(models.Model):

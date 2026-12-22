@@ -2433,9 +2433,34 @@ Sidebar: `/{role}/hr-management` nav gets **Payroll** (→
   `EmployeePayroll.jsx` — per-employee payroll portal: read-only
   profile snapshot, pay items and payslip history with PDF downloads
   (`EmployeePayroll` links back to Employee setup for managers).
+  The portal lists **registered payslip employees** (users with an
+  `EmployeeProfile`) from `GET /api/payroll/employees/`, and managers
+  get a "Register employee" popup (`PayrollEmployeeModal.jsx`) →
+  `POST /api/payroll/employees/` — registers a **payslip-only**
+  employee: a login-disabled `User` (`is_active=False`, unusable
+  password, status APPROVED, role BRANCH_EMPLOYEE → "Employee" on
+  payslips) plus their `EmployeeProfile` atomically. The form takes
+  name / ID number / phone / optional email + statutory numbers (all
+  optional) + contract (end optional) + a `payment_method` dropdown
+  that shows the matching inputs (bank fields / M-Pesa phone / none
+  for cash-cheque). `login_code` doubles as the employee code —
+  auto-generated unique 6-digit, not asked for in the form; a blank
+  email gets a `<code>@payroll.local` placeholder (`User.email` is
+  unique). The run's EFT/B2C CSV split honors `payment_method`
+  (BANK→EFT, MPESA→B2C, cash/cheque→neither; blank = filled-details
+  fallback). `GET /api/payroll/employees/?all=1`
+  widens the directory to every payroll-eligible account (profiled
+  OR active) — the Employee Setup picker uses it so payslip-only
+  employees can be assigned pay items. `AdminUserListView`
+  (`/api/admin/users/`) filters `is_active=True`, so payslip-only
+  records never appear in account admin / permission pages; rows
+  with `is_active=false` get a "Payslip only" badge in payroll lists.
 - `employees` → `PayrollEmployees.jsx` — two-pane per-employee setup
-  (profile: KRA PIN / NSSF / SHA / contract status + start/end dates /
-  bank for EFT / M-Pesa for B2C; plus assigned pay items with amounts).
+  (profile: ID number / KRA PIN / NSSF / SHA / contract status +
+  start/end dates / `payment_method` dropdown that switches the
+  visible fields — bank for EFT, M-Pesa for B2C, nothing for
+  cash/cheque; blank falls back to whichever details are filled; plus
+  assigned pay items with amounts).
 - `pay-items` → `PayrollPayItems.jsx` — reusable pay-item catalogue
   (kind EARNING/DEDUCTION × category BASIC/ALLOWANCE/OVERTIME/LOAN/SACCO/
   OTHER, `taxable` flag on earnings).

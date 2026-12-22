@@ -3,7 +3,7 @@ import io
 from decimal import Decimal
 
 from django.db import transaction
-from django.db.models import Count, F, Sum, Value
+from django.db.models import Count, F, Q, Sum, Value
 from django.db.models.functions import Coalesce
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
@@ -35,6 +35,8 @@ from .permissions import PayrollAccess
 from .serializers import (
     EmployeePayItemSerializer,
     EmployeeProfileSerializer,
+    PayrollEmployeeCreateSerializer,
+    PayrollEmployeeSerializer,
     PayrollPaymentSerializer,
     PayrollRunSerializer,
     PayslipListSerializer,
@@ -96,6 +98,42 @@ def _employee_payload(user):
             user.salary_advances.select_related("issued_by"), many=True
         ).data,
     }
+
+
+class PayrollEmployeeListCreateView(APIView):
+    """The payroll directory. GET lists registered payslip employees —
+    users with a payroll profile (?all=1 widens it to every
+    payroll-eligible account, for the Employee Setup picker). POST
+    registers a payslip-only employee: a login-disabled user record
+    (is_active=False — nothing can authenticate as it) plus their
+    EmployeeProfile, so they get payslips but no account access."""
+
+    permission_classes = [PayrollAccess]
+
+    def get(self, request):
+        if request.query_params.get("all"):
+            qs = User.objects.filter(
+                Q(is_active=True) | Q(payroll_profile__isnull=False)
+            )
+        else:
+            qs = User.objects.filter(payroll_profile__isnull=False)
+        qs = qs.select_related("payroll_profile").order_by(
+            "first_name", "last_name"
+        )
+        return Response(
+            PayrollEmployeeSerializer(
+                qs, many=True, context={"request": request}
+            ).data
+        )
+
+    def post(self, request):
+        serializer = PayrollEmployeeCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        user = serializer.save()
+        return Response(
+            PayrollEmployeeSerializer(user, context={"request": request}).data,
+            status=status.HTTP_201_CREATED,
+        )
 
 
 class EmployeePayrollDetailView(APIView):
@@ -513,6 +551,7 @@ class PayrollRunExportView(APIView):
             for slip in slips
             for emp in [_slip_emp(slip)]
             if emp.get("bank_account")
+            and emp.get("payment_method", "") in ("", "BANK")
         ]
         return _csv_response(
             f"payroll-{label}-eft.csv",
@@ -534,7 +573,13 @@ class PayrollRunExportView(APIView):
             for slip in slips
             for emp in [_slip_emp(slip)]
             if (emp.get("mpesa_phone") or slip.employee.phone)
-            and not emp.get("bank_account")
+            and (
+                emp.get("payment_method") == "MPESA"
+                or (
+                    not emp.get("payment_method")
+                    and not emp.get("bank_account")
+                )
+            )
         ]
         return _csv_response(
             f"payroll-{label}-mpesa.csv",

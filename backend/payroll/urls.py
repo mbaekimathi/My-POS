@@ -12,6 +12,7 @@ from .views import (
     PaymentReceiptPdfView,
     PayrollRunDetailView,
     PayrollRunExportView,
+    PayrollEmployeeListCreateView,
     PayrollRunListCreateView,
     PayrollRunTransitionView,
     PayslipListView,
@@ -20,6 +21,11 @@ from .views import (
 )
 
 urlpatterns = [
+    path(
+        "payroll/employees/",
+        PayrollEmployeeListCreateView.as_view(),
+        name="payroll_employees",
+    ),
     path(
         "payroll/employees/<int:user_id>/",
         EmployeePayrollDetailView.as_view(),

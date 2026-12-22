@@ -1282,6 +1282,7 @@ export default function EmployeePayroll() {
           ) : (
             <div className="space-y-4">
               <ModalSection label="Statutory numbers">
+                <KV label="ID number" value={profile.id_number} />
                 <KV label="KRA PIN" value={profile.kra_pin} />
                 <KV label="NSSF no" value={profile.nssf_number} />
                 <KV label="SHA no" value={profile.sha_number} />
@@ -1295,6 +1296,10 @@ export default function EmployeePayroll() {
                 <KV label="End" value={fmtD(profile.contract_end)} />
               </ModalSection>
               <ModalSection label="Payment details">
+                <KV
+                  label="Method"
+                  value={METHOD_LABELS[profile.payment_method]}
+                />
                 <KV
                   label="Bank"
                   value={

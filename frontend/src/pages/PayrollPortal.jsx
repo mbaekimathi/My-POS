@@ -2,6 +2,7 @@ import {
   ChevronRight,
   Search,
   Settings2,
+  UserRoundPlus,
   UsersRound,
   Wallet,
 } from "lucide-react";
@@ -9,9 +10,11 @@ import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import DashboardLayout from "../components/DashboardLayout";
 import PageHero from "../components/PageHero";
+import PayrollEmployeeModal from "../components/PayrollEmployeeModal";
 import {
   Avatar,
   Badge,
+  Button,
   Card,
   ErrorState,
   Spinner,
@@ -30,11 +33,23 @@ const STATUS_TONES = {
   REJECTED: "rose",
 };
 
+const CONTRACT_LABELS = {
+  PERMANENT: "Permanent",
+  CONTRACT: "Fixed-term contract",
+  CASUAL: "Casual",
+  PROBATION: "Probation",
+};
+
 export default function PayrollPortal() {
   const { user: me } = useAuth();
   const toast = useToast();
   const navigate = useNavigate();
   const base = roleBase(me);
+  const canManage =
+    me?.is_staff ||
+    ["ADMIN", "IT_SUPPORT", "COMPANY_MANAGER", "COMPANY_ACCOUNTANT"].includes(
+      me?.role
+    );
 
   const nav = [
     {
@@ -53,10 +68,11 @@ export default function PayrollPortal() {
   const [users, setUsers] = useState(null);
   const [loadError, setLoadError] = useState(null);
   const [search, setSearch] = useState("");
+  const [registerOpen, setRegisterOpen] = useState(false);
 
   const load = useCallback(async () => {
     try {
-      setUsers(await api("/admin/users/"));
+      setUsers(await api("/payroll/employees/"));
       setLoadError(null);
     } catch (err) {
       setLoadError(err.message);
@@ -68,13 +84,19 @@ export default function PayrollPortal() {
     load();
   }, [load]);
 
+  const onRegistered = (employee) => {
+    toast.success(`${employee.full_name} registered for payroll.`);
+    load();
+    navigate(`${base}/hr-management/payroll/portal/${employee.id}`);
+  };
+
   const needle = search.trim().toLowerCase();
   const visible = (users ?? [])
     .filter(
       (u) =>
         !needle ||
         u.full_name.toLowerCase().includes(needle) ||
-        u.email.toLowerCase().includes(needle) ||
+        (u.email ?? "").toLowerCase().includes(needle) ||
         (u.login_code ?? "").includes(needle)
     )
     .sort((a, b) => a.full_name.localeCompare(b.full_name));
@@ -85,18 +107,26 @@ export default function PayrollPortal() {
         <PageHero
           icon={Wallet}
           title="Payroll"
-          sub="Each employee's payroll portal — profile, pay items and payslip history."
+          sub="Each registered employee's payroll portal — profile, pay items and payslip history."
         >
-          <div className="relative w-full sm:w-auto">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-            <input
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search name, email, code…"
-              className={inputCls}
-              aria-label="Search employees"
-            />
+          <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
+            <div className="relative w-full sm:w-auto">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search name, email, code…"
+                className={inputCls}
+                aria-label="Search employees"
+              />
+            </div>
+            {canManage && (
+              <Button size="sm" onClick={() => setRegisterOpen(true)}>
+                <UserRoundPlus className="h-4 w-4" />
+                Register employee
+              </Button>
+            )}
           </div>
         </PageHero>
 
@@ -115,7 +145,9 @@ export default function PayrollPortal() {
             <ul className="divide-y divide-slate-100 dark:divide-white/5">
               {visible.length === 0 && (
                 <li className="px-5 py-12 text-center text-sm text-slate-400">
-                  No employees match your search.
+                  {users.length === 0
+                    ? "No employees registered for payroll yet."
+                    : "No employees match your search."}
                 </li>
               )}
               {visible.map((u) => (
@@ -140,8 +172,14 @@ export default function PayrollPortal() {
                       </p>
                       <p className="truncate text-xs text-slate-400">
                         {ROLE_LABELS[u.role] ?? u.role} · {u.login_code}
+                        {u.contract_status
+                          ? ` · ${CONTRACT_LABELS[u.contract_status] ?? u.contract_status}`
+                          : ""}
                       </p>
                     </div>
+                    {!u.is_active && (
+                      <Badge tone="violet">Payslip only</Badge>
+                    )}
                     {u.status !== "APPROVED" && (
                       <Badge tone={STATUS_TONES[u.status] ?? "slate"}>
                         {u.status}
@@ -155,6 +193,12 @@ export default function PayrollPortal() {
           </Card>
         )}
       </div>
+
+      <PayrollEmployeeModal
+        open={registerOpen}
+        onClose={() => setRegisterOpen(false)}
+        onSaved={onRegistered}
+      />
     </DashboardLayout>
   );
 }

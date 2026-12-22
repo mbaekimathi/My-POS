@@ -215,6 +215,7 @@ def compute_employee(user, period_start, period_end, exclude_advance_ids=()):
                 "name": user.full_name,
                 "login_code": user.login_code,
                 "role": user.get_role_display(),
+                "id_number": profile.id_number if profile else "",
                 "kra_pin": profile.kra_pin if profile else "",
                 "nssf_number": profile.nssf_number if profile else "",
                 "sha_number": profile.sha_number if profile else "",
@@ -230,6 +231,9 @@ def compute_employee(user, period_start, period_end, exclude_advance_ids=()):
                 ),
                 "mpesa_phone": (
                     profile.effective_mpesa_phone if profile else user.phone
+                ),
+                "payment_method": (
+                    profile.payment_method if profile else ""
                 ),
             },
             "proration": {
