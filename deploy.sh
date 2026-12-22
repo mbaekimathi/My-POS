@@ -28,9 +28,16 @@ done
 if [ -n "$BACKEND" ]; then
   echo "==> Installing backend deps + running migrations..."
   # cPanel Python App venvs live at ~/virtualenv/<app-dir>/<py-version>/
-  # — try the repo's dir name first, then any venv on the account, then
-  # a venv inside the clone itself.
-  VENV="${VENV:-$(ls -d "$HOME"/virtualenv/"$(basename "$REPO")"/*/ "$HOME"/virtualenv/*/*/ "$REPO"/venv "$REPO"/.venv "$BACKEND"/venv 2>/dev/null | head -1)}"
+  # — try the repo's dir name first, then a venv inside the clone, then
+  # any venv on the account. (Don't `ls -d` these — ls re-sorts and
+  # alphabetically-earlier apps steal the pick, e.g. CHAT-* < MY-*.)
+  if [ -z "$VENV" ]; then
+    for v in "$HOME"/virtualenv/"$(basename "$REPO")"/*/ \
+             "$REPO"/venv "$REPO"/.venv "$BACKEND"/venv \
+             "$HOME"/virtualenv/*/*/; do
+      [ -f "$v/bin/activate" ] && { VENV="$v"; break; }
+    done
+  fi
   if [ -n "$VENV" ] && [ -f "${VENV}/bin/activate" ]; then
     source "${VENV}/bin/activate"
     REQ="$BACKEND/requirements.txt"; [ -f "$REQ" ] || REQ="$REPO/requirements.txt"
@@ -48,16 +55,29 @@ fi
 
 if [ -f "$REPO/frontend/dist.zip" ]; then
   echo "==> Updating frontend docroot..."
-  # Resolve the subdomain's docroot from cPanel userdata (each domain file
-  # has a "documentroot: <path>" line; relative paths resolve under $HOME).
-  # Prefer the docroot already serving this app (index.html or assets/),
-  # else the first non-public_html docroot, else ~/public_html.
+  # Resolve the app's docroot from cPanel userdata (each domain file has
+  # a "documentroot: <path>" line; relative paths resolve under $HOME).
+  # Certain pick first: our Passenger block names this repo as the app
+  # root, so the docroot whose .htaccess carries it is ours. Then the
+  # heuristics — a docroot already serving this bundle (index.html or
+  # assets/) — with ~/public_html LAST (it's the main domain's root;
+  # deploying here by accident overwrites the main site).
   if [ -z "$DOCROOT" ]; then
     ROOTS="$(grep -h '^documentroot:' /var/cpanel/userdata/"$(whoami)"/* 2>/dev/null | awk '{print $2}' | sort -u)"
     for d in $ROOTS; do
       case "$d" in /*) ;; *) d="$HOME/$d" ;; esac
-      if [ -f "$d/index.html" ] || [ -d "$d/assets" ]; then DOCROOT="$d"; break; fi
+      grep -qsF "$REPO" "$d/.htaccess" 2>/dev/null && { DOCROOT="$d"; break; }
     done
+    if [ -z "$DOCROOT" ]; then
+      for d in $ROOTS; do
+        case "$d" in
+          /*) ;;
+          *) d="$HOME/$d" ;;
+        esac
+        case "$d" in */public_html) continue ;; esac
+        if [ -f "$d/index.html" ] || [ -d "$d/assets" ]; then DOCROOT="$d"; break; fi
+      done
+    fi
     if [ -z "$DOCROOT" ]; then
       for d in $ROOTS; do
         case "$d" in
