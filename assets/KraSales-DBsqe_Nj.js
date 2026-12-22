@@ -1,1 +1,0 @@
-import{n as e}from"./AuthContext-Cy_Sk5mR.js";import{q as t}from"./index-pICVg3t_.js";import{t as n}from"./kraNav-BUsUZbPi.js";import r from"./AnalyticsSales-DYw7CBPt.js";import{a as i}from"./vendor-B31RjuVh.js";var a=i();function o(){let{user:i}=e();return(0,a.jsx)(r,{nav:n(i),filterPersistKey:t,sampleView:!0})}export{o as default};

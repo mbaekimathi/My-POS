@@ -1,0 +1,1 @@
+import{St as e}from"./index-_UDRFHkr.js";import{t}from"./ReportsList-xe0l1Vmt.js";import{m as n,n as r}from"./AuthContext-0b1LuAio.js";import{t as i}from"./accountsNav-Nk8eiHh-.js";import{a}from"./vendor-B31RjuVh.js";var o=a();function s(){let{user:a}=r(),s=n(a),c=i(s);return(0,o.jsx)(e,{nav:c,title:`Daily Reports`,children:(0,o.jsx)(t,{})})}export{s as default};
