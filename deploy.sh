@@ -12,6 +12,8 @@
 #   4. Passenger restart          (tmp/restart.txt at the app root(s))
 #
 # Overrides: DOCROOT=<path>  VENV=<path>  DEPLOY_SERVICE=<systemd unit>
+# A .deploy-docroots file at the repo root (one docroot per line, ~
+# allowed) overrides docroot auto-detection entirely.
 set -e
 cd "$(dirname "$0")"
 REPO="$(pwd)"
@@ -65,7 +67,16 @@ if [ -f "$REPO/frontend/dist.zip" ]; then
   # ~/public_html LAST (it's the main domain's root; deploying here by
   # accident overwrites the main site).
   DOCROOTS=""
-  if [ -z "$DOCROOT" ]; then
+  if [ -n "$DOCROOT" ]; then
+    DOCROOTS=" $DOCROOT"
+  elif [ -f "$REPO/.deploy-docroots" ]; then
+    while IFS= read -r d; do
+      case "$d" in ''|\#*) continue ;; esac
+      case "$d" in ~*) d="$HOME${d#\~}" ;; esac
+      DOCROOTS="$DOCROOTS $d"
+    done < "$REPO/.deploy-docroots"
+  fi
+  if [ -z "$DOCROOT" ] && [ -z "$DOCROOTS" ]; then
     ROOTS="$(grep -h '^documentroot:' /var/cpanel/userdata/"$(whoami)"/* 2>/dev/null | awk '{print $2}')"
     # Normalise to absolute paths. userdata usually stores absolute
     # docroots; a relative value is relative to /, NOT $HOME — resolving
@@ -89,17 +100,20 @@ if [ -f "$REPO/frontend/dist.zip" ]; then
     if [ -z "$DOCROOTS" ]; then
       for d in $DIRS; do
         case "$d" in */public_html) continue ;; esac
+        # A Passenger block that names a DIFFERENT app root means this
+        # docroot serves another app — never unzip into it. (Any block
+        # naming THIS repo already matched above.)
+        grep -qs "PassengerAppRoot" "$d/.htaccess" 2>/dev/null && continue
         if [ -f "$d/index.html" ] || [ -d "$d/assets" ]; then DOCROOTS=" $d"; break; fi
       done
     fi
     if [ -z "$DOCROOTS" ]; then
       for d in $DIRS; do
         case "$d" in */public_html) continue ;; esac
+        grep -qs "PassengerAppRoot" "$d/.htaccess" 2>/dev/null && continue
         [ -d "$d" ] && { DOCROOTS=" $d"; break; }
       done
     fi
-  else
-    DOCROOTS=" $DOCROOT"
   fi
   if [ -z "$DOCROOTS" ]; then
     echo "!! Could not detect the docroot (userdata unreadable?)."
