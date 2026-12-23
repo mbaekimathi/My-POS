@@ -44,16 +44,28 @@ export const sessionCoverageFrom = (s) =>
  *  disabled — so callers can tell an empty list from a still-loading
  *  or denied one (roles without till access get a 403 → ready, []).
  *  `branchId` scopes the list server-side (`?branch=`) — for pages
- *  that only ever show one branch's receipts. */
+ *  that only ever show one branch's receipts. `persistKey` stores the
+ *  pick in localStorage so one selection runs across every page that
+ *  shares the key: a stored session id is restored over the freshest
+ *  default, a stored "" keeps "All sessions" (all-time), and a stored
+ *  id missing from the list self-cleans and falls back to the
+ *  freshest. */
 export function useTillSessionRange(
   onRange,
   enabled = true,
   autoPick = true,
-  branchId = ""
+  branchId = "",
+  persistKey = ""
 ) {
   const [sessions, setSessions] = useState([]);
   const [sessionId, setSessionId] = useState("");
   const [ready, setReady] = useState(false);
+  // The last explicit pick shared via persistKey — "" = "All
+  // sessions", null = nothing stored. Read once at mount; the fetch
+  // below applies it.
+  const [stored] = useState(() =>
+    enabled && persistKey ? localStorage.getItem(persistKey) : null
+  );
 
   useEffect(() => {
     if (!enabled) return;
@@ -63,16 +75,33 @@ export function useTillSessionRange(
         if (!alive) return;
         const list = Array.isArray(d) ? d : [];
         setSessions(list);
-        // The freshest coverage window: the live till when one is
-        // open, else the most recent session — the list comes back
-        // newest-first either way.
-        const def = list.find((s) => s.is_open) ?? list[0];
-        if (def && autoPick) {
-          setSessionId(String(def.id));
-          onRange({
-            from: sessionCoverageFrom(def),
-            to: def.closed_at || "",
-          });
+        if (autoPick) {
+          if (stored === "") {
+            // Persisted "All sessions" — same as a manual empty pick.
+            onRange(EMPTY_RANGE);
+          } else {
+            // A persisted pick wins while it's still listed; a stale
+            // one clears and falls back to the freshest coverage
+            // window (live till when open, else the most recent —
+            // the list comes back newest-first either way).
+            const kept =
+              stored && list.find((s) => String(s.id) === stored);
+            if (persistKey && stored && !kept) {
+              try {
+                localStorage.removeItem(persistKey);
+              } catch {
+                /* storage unavailable */
+              }
+            }
+            const def = kept ?? list.find((s) => s.is_open) ?? list[0];
+            if (def) {
+              setSessionId(String(def.id));
+              onRange({
+                from: sessionCoverageFrom(def),
+                to: def.closed_at || "",
+              });
+            }
+          }
         }
         setReady(true);
       })
@@ -82,15 +111,28 @@ export function useTillSessionRange(
     return () => {
       alive = false;
     };
-  }, [onRange, enabled, autoPick, branchId]);
+  }, [onRange, enabled, autoPick, branchId, persistKey, stored]);
 
   const session =
     sessions.find((s) => String(s.id) === sessionId) ?? null;
   const branch = session?.branch ?? "";
 
+  const remember = useCallback(
+    (id) => {
+      if (!persistKey) return;
+      try {
+        localStorage.setItem(persistKey, id);
+      } catch {
+        /* storage unavailable — the pick still works per page */
+      }
+    },
+    [persistKey]
+  );
+
   const pickSession = useCallback(
     (id) => {
       setSessionId(id);
+      remember(id);
       const s = sessions.find((x) => String(x.id) === id);
       // "All sessions" (empty pick) resets the range to all-time.
       onRange(
@@ -102,10 +144,13 @@ export function useTillSessionRange(
           : EMPTY_RANGE
       );
     },
-    [sessions, onRange]
+    [sessions, onRange, remember]
   );
 
-  const clearSession = useCallback(() => setSessionId(""), []);
+  const clearSession = useCallback(() => {
+    setSessionId("");
+    remember("");
+  }, [remember]);
 
   return {
     sessions,

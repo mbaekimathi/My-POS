@@ -5747,6 +5747,7 @@ class AnalyticsView(APIView):
                 "sale_collected_later": Decimal("0"),
                 "credit_collected": Decimal("0"),
                 "credit_collected_later": Decimal("0"),
+                "sale_collected_modes": {},
             }
 
         daily_map = {}
@@ -5817,7 +5818,7 @@ class AnalyticsView(APIView):
                 day=TruncDate("created_at"),
                 sale_day=TruncDate("sale__created_at"),
             )
-            .values("day", "sale_day", "sale__kind")
+            .values("day", "sale_day", "sale__kind", "mode")
             .annotate(total=Sum("amount"))
         ):
             key = str(r["day"])
@@ -5826,6 +5827,14 @@ class AnalyticsView(APIView):
             if r["sale_day"] == r["day"]:
                 d["collected"] += r["total"]
                 d[f"{kind}_collected"] += r["total"]
+                if kind == "sale":
+                    # Same figure+split as revenue.daily's `sales`/
+                    # `sales_modes` — payments on same-day SALE receipts
+                    # (voided ones included: money-in still counts).
+                    modes = d["sale_collected_modes"]
+                    modes[r["mode"]] = modes.get(
+                        r["mode"], Decimal("0")
+                    ) + r["total"]
             else:
                 d["collected_other"] += r["total"]
                 issued = daily_map.get(str(r["sale_day"]))

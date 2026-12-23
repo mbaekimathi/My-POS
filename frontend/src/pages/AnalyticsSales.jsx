@@ -24,9 +24,11 @@ import {
   fmtNum,
   HBar,
   KIND_LABELS,
+  numChan,
   Panel,
   RawTable,
 } from "../components/analytics";
+import { PAYMENT_MODES } from "../components/DrawingModal";
 import { Badge, StatCard } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 
@@ -198,8 +200,11 @@ const CLS_TOTAL = "font-bold text-violet-600 dark:text-violet-400";
 // What was sold each day — issue-day value only, nothing about when the
 // money arrived: Cash sales (confirmed + part-paid + pending — the
 // status split stays hidden) + Credit sales + Gifts = Total sales.
-// "Cash breakdown" in the header unhides the status split as three
-// columns next to Cash sales.
+// "Cash breakdown" in the header unhides the settlement split as three
+// columns next to Cash sales: Paid (the day's collected money on its
+// sale receipts — identical to the revenue page's "Collected that
+// day", with the channel split) + Part-paid (still owed on part-paid
+// receipts) + Pending (unpaid value) — collected + owed = issued.
 function SalesRaw({ sales, drill }) {
   const [split, setSplit] = useState(false);
   if (!sales) return null;
@@ -217,11 +222,21 @@ function SalesRaw({ sales, drill }) {
         Number(d.credit_partial ?? 0) +
         Number(d.credit_unpaid ?? 0),
     }));
+  const collKeys = PAYMENT_MODES.map(([m]) => m).filter((m) =>
+    days.some((d) => Number(d.sale_collected_modes?.[m] ?? 0) !== 0),
+  );
+  const flat = days.map((d) => ({
+    ...d,
+    ...Object.fromEntries(
+      collKeys.map((m) => [`kmode_${m}`, d.sale_collected_modes?.[m] ?? 0]),
+    ),
+  }));
   const keys = [
+    ...collKeys.map((m) => `kmode_${m}`),
     "receipts",
     "cash_sales",
-    "confirmed",
-    "partial",
+    "sale_collected",
+    "partial_due",
     "pending",
     "credit_sales",
     "gift",
@@ -229,7 +244,7 @@ function SalesRaw({ sales, drill }) {
   ];
   const sum = { _key: "total" };
   for (const k of keys) {
-    sum[k] = days.reduce((a, d) => a + Number(d[k] ?? 0), 0);
+    sum[k] = flat.reduce((a, d) => a + Number(d[k] ?? 0), 0);
   }
   const num = (key) => (r) => (
     <span className={r._key === "total" ? "font-bold" : undefined}>
@@ -240,7 +255,7 @@ function SalesRaw({ sales, drill }) {
     <Panel
       icon={Table2}
       title="Daily sales"
-      sub="What was sold that day only: Cash sales (confirmed + part-paid + pending — the eye on the column unhides the split) + Credit sales + Gifts = Total sales."
+      sub="What was sold that day only: Cash sales + Credit sales + Gifts = Total sales. The eye unhides the settlement split — Paid is the day's collected money on its sale receipts (same figure as the revenue page's Collected that day, with the channel split), Part-paid is what's still owed on part-paid receipts, Pending the fully unpaid value: collected + owed = issued."
       tone="from-indigo-600 to-violet-600"
     >
       <RawTable
@@ -261,8 +276,8 @@ function SalesRaw({ sales, drill }) {
           { key: "receipts", label: "Receipts", right: true, to: byDay(drill.receipts), render: num("receipts") },
           ...(split
             ? [
-                { key: "confirmed", label: "Paid", right: true, className: CLS_COLLECTED, to: byDay((d) => drill.receipts(d, "&kind=SALE&status=CONFIRMED")), render: num("confirmed") },
-                { key: "partial", label: "Part-paid", right: true, className: CLS_PARTIAL, to: byDay((d) => drill.receipts(d, "&kind=SALE&status=PARTIAL")), render: num("partial") },
+                { key: "sale_collected", label: "Paid", right: true, className: CLS_COLLECTED, to: byDay((d) => drill.receipts(d, "&kind=SALE")), render: numChan("sale_collected", "kmode", collKeys, split) },
+                { key: "partial_due", label: "Part-paid", right: true, className: CLS_PARTIAL, to: byDay((d) => drill.receipts(d, "&kind=SALE&status=PARTIAL")), render: num("partial_due") },
                 { key: "pending", label: "Pending", right: true, className: CLS_UNPAID, to: byDay((d) => drill.receipts(d, "&kind=SALE&status=PENDING")), render: num("pending") },
               ]
             : []),
@@ -292,7 +307,7 @@ function SalesRaw({ sales, drill }) {
           { key: "gift", label: "Gifts", right: true, to: byDay((d) => drill.receipts(d, "&kind=GIFT")), render: num("gift") },
           { key: "total", label: "Total sales", right: true, className: CLS_TOTAL, to: byDay(drill.receipts), render: num("total") },
         ]}
-        rows={[...days, ...(days.length ? [sum] : [])]}
+        rows={[...flat, ...(flat.length ? [sum] : [])]}
       />
     </Panel>
   );

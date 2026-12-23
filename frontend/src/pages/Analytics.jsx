@@ -61,6 +61,8 @@ function combineDays(sales, revenue) {
       confirmed: Number(s.confirmed ?? 0),
       partial: Number(s.partial ?? 0),
       pending: Number(s.pending ?? 0),
+      sale_collected: Number(s.sale_collected ?? 0),
+      partial_due: Number(s.partial_due ?? 0),
       cash_sales:
         Number(s.confirmed ?? 0) +
         Number(s.partial ?? 0) +
@@ -380,8 +382,8 @@ function SalesRevenueRaw({ sales, revenue, drill, query }) {
   const keys = [
     ...modeKeys.map((m) => `smode_${m}`),
     "receipts",
-    "confirmed",
-    "partial",
+    "sale_collected",
+    "partial_due",
     "pending",
     "cash_sales",
     "credit_sales",
@@ -415,7 +417,7 @@ function SalesRevenueRaw({ sales, revenue, drill, query }) {
       <Panel
         icon={Table2}
         title="Daily sales & collections"
-        sub="Follow the +'s: Cash sales + Credit sales + Gifts = Total sales; Collected that day + Earlier receipts paid + Credits paid = Total collected; + Prepayments − Returns − Expenses = Total revenue. An eye in a header unhides that figure's split — a * marks M-Pesa bankings estimated from the day's collections. Banked / Drawings / Txn costs are till withdrawals — money moved out of the drawer, not a cost against revenue."
+        sub="Follow the +'s: Cash sales + Credit sales + Gifts = Total sales; Collected that day + Earlier receipts paid + Credits paid = Total collected; + Prepayments − Returns − Expenses = Total revenue. An eye in a header unhides that figure's split — under Cash sales, Paid is the day's collected money (= Collected that day, with the channel split), Part-paid / Pending the still-owed value: collected + owed = issued. A * marks M-Pesa bankings estimated from the day's collections. Banked / Drawings / Txn costs are till withdrawals — money moved out of the drawer, not a cost against revenue."
         tone="from-indigo-600 to-violet-600"
       >
         <RawTable
@@ -443,24 +445,27 @@ function SalesRevenueRaw({ sales, revenue, drill, query }) {
             ...(cashSplit
               ? [
                   {
-                    key: "confirmed",
+                    key: "sale_collected",
                     label: "Paid",
                     right: true,
                     className: CLS_COLLECTED,
-                    to: byDay((d) =>
-                      drill.receipts(d, "&kind=SALE&status=CONFIRMED"),
+                    to: byDay((d) => drill.receipts(d, "&kind=SALE")),
+                    render: numChan(
+                      "sale_collected",
+                      "smode",
+                      modeKeys,
+                      cashSplit,
                     ),
-                    render: num("confirmed"),
                   },
                   {
-                    key: "partial",
+                    key: "partial_due",
                     label: "Part-paid",
                     right: true,
                     className: CLS_PARTIAL,
                     to: byDay((d) =>
                       drill.receipts(d, "&kind=SALE&status=PARTIAL"),
                     ),
-                    render: num("partial"),
+                    render: num("partial_due"),
                   },
                   {
                     key: "pending",

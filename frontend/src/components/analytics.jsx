@@ -23,7 +23,13 @@ import {
   TillSessionSelect,
   useTillSessionRange,
 } from "./TillSessionFilter";
-import { EMPTY_RANGE, iso, useDateRange } from "../lib/dateRange";
+import {
+  ANALYTICS_FILTER_KEY,
+  EMPTY_RANGE,
+  iso,
+  SESSION_FILTER_KEY,
+  useDateRange,
+} from "../lib/dateRange";
 import { useKraSample, useKraView } from "../lib/kraView";
 import { useRequestGate } from "../lib/requestGate";
 import { PAYMENT_MODES } from "./DrawingModal";
@@ -381,7 +387,7 @@ export function RawTable({
           <tr className={theadCls}>
             {columns.map((c, i) => (
               <th
-                key={c.label}
+                key={c.key ?? i}
                 className={`${c.right ? thRight : thCls}${i === 0 ? " pl-5" : ""}${
                   i === last ? " pr-5" : ""
                 } sticky top-0 z-20 border-b border-slate-200/80 bg-slate-50 dark:border-white/5 dark:bg-[#0a0f1e]${
@@ -405,7 +411,7 @@ export function RawTable({
                   const content = c.render ? c.render(r, i) : r[c.key];
                   return (
                     <td
-                      key={c.label}
+                      key={c.key ?? j}
                       className={`${c.right ? numCls : "px-4 py-3"}${
                         j === 0 ? " pl-5 sticky left-0" : ""
                       }${j === last ? " pr-5" : ""}${
@@ -878,7 +884,11 @@ export function MoneyMovementTable({ revenue, query }) {
  *  range to the session's coverage window (previous same-branch till's
  *  close → this till's close) and locks the branch filter to the
  *  session's branch; the live till is pre-picked when one is open.
- *  KRA pages pass `filterPersistKey` and keep the shared calendar —
+ *  The pick persists in `SESSION_FILTER_KEY` so a session selected on
+ *  one analytics page applies to them all (a stored "All sessions"
+ *  stays all-time; the DateFilter fallback for roles without till
+ *  access likewise shares `ANALYTICS_FILTER_KEY`). KRA pages pass
+ *  `filterPersistKey` and keep the shared calendar —
  *  as does any role that can't list till sessions (empty/denied fetch
  *  falls back to the DateFilter). */
 export function AnalyticsShell({
@@ -931,7 +941,15 @@ export function AnalyticsShell({
     sessionId,
     pickSession,
     ready: sessionsReady,
-  } = useTillSessionRange(onRange, sessionFilter);
+  } = useTillSessionRange(
+    onRange,
+    sessionFilter,
+    true,
+    "",
+    // The pick is shared: a session selected on one analytics page
+    // stays selected on every other analytics page.
+    SESSION_FILTER_KEY
+  );
   // A session's coverage window belongs to its branch — while one is
   // picked the branch filter follows it (a branch-less "general" till
   // scopes to all branches).
@@ -1015,7 +1033,7 @@ export function AnalyticsShell({
             ) : (
               <DateFilter
                 onChange={onRange}
-                persistKey={filterPersistKey}
+                persistKey={filterPersistKey || ANALYTICS_FILTER_KEY}
                 defaultMode={defaultPeriod ? "period" : "all"}
                 defaultFrom={defaultPeriod?.from}
                 defaultTo={defaultPeriod?.to}

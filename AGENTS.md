@@ -1197,7 +1197,10 @@ accept ISO datetimes; open sessions get an open `to` = live; the
 "All sessions" pick resets the range to all-time. Once the
 sessions list loads the pick **defaults to the freshest
 session** — the live (open) till when one is open, else the
-most recent (the API lists newest first).
+most recent (the API lists newest first). An optional `persistKey`
+arg stores the pick in localStorage so pages sharing the key restore
+it ("" = "All sessions"); only the analytics shell passes one today
+(`SESSION_FILTER_KEY`).
 `GET /api/till/sessions/` is
 `SectionAccess("accounts", read=("production",))` so production roles
 can list (not open) sessions.
@@ -2063,6 +2066,13 @@ receipts (earlier pending sales and credits being settled; a
 collection-only day still gets a row) — `collected_later` is booked
 on the receipt's issue day for money that arrived on another day, so
 a day's fully-paid value reconciles as collected + collected_later —
+each day also carries `sale_collected_modes` (channel split of
+`sale_collected` — identical to revenue.daily's `sales`/`sales_modes`).
+The sales daily tables use them for a settlement split: "Paid" =
+`sale_collected` (the day's collected money on its own sale receipts —
+same figure as the revenue side's "Collected that day"), "Part-paid" =
+`partial_due` (still owed on part-paid receipts), "Pending" = unpaid
+value — collected + owed = issued cash-sales value —
 the sales page's raw table renders only that day's own sales story
 (Total issued → "Collected that day" = `collected` → "Paid later" =
 `collected_later`; `collected_other` — other days' money collected
@@ -2148,14 +2158,22 @@ close, so floating receipts are absorbed), the branch select locks to
 the session's branch (branch-less "general" tills = all branches), the
 freshest session is pre-picked (live till when open, else the most
 recent), and "All sessions" resets to
-all-time. Every page using the picker holds its first `load()` until
+all-time. **The pick is shared across every analytics page** —
+`AnalyticsShell` passes `SESSION_FILTER_KEY` (`"ma_session_filter"`,
+`lib/dateRange.js`) as `useTillSessionRange`'s `persistKey`, so a
+session selected on one analytics page is restored on the others
+instead of the freshest default, and a persisted "All sessions" stays
+all-time; a stored id missing from the fetched list self-cleans and
+falls back to the freshest. Every page using the picker holds its first `load()` until
 `sessionsReady` — the mount-time unfiltered query otherwise races the
 auto-pick's filtered one and the heavier response lands last, leaving
 whole-dataset data on screen; each `load()` also runs through
 `useRequestGate()` (`lib/requestGate.js`) so a stale in-flight
 response can never overwrite the newest filter's data. When the `/till/sessions/` fetch settles empty — e.g.
 BRANCH_EMPLOYEE, whose only section is `analytics` and gets a 403 —
-the shell falls back to the `DateFilter` (`ready` flag on the hook).
+the shell falls back to the `DateFilter` (`ready` flag on the hook) —
+that fallback also shares one selection across the analytics pages
+via `ANALYTICS_FILTER_KEY` (`"ma_analytics_filter"`).
 KRA pages pass `filterPersistKey` to `AnalyticsShell` (only
 `kra/sales`) and keep the shared calendar; `useTillSessionRange`'s
 `enabled` arg skips the fetch for them — + branch filter +

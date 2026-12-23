@@ -11,6 +11,17 @@ export const EMPTY_RANGE = { from: "", to: "" };
  *  on /kra carries the same selection to every kra/* page. */
 export const KRA_FILTER_KEY = "ma_kra_filter";
 
+/** localStorage key the analytics pages' till-session pick shares —
+ *  a session picked on one analytics page stays picked on the others;
+ *  a stored "" means the user chose "All sessions". */
+export const SESSION_FILTER_KEY = "ma_session_filter";
+
+/** localStorage key the analytics pages' fallback DateFilters share —
+ *  for roles the till-session picker doesn't serve (empty/denied
+ *  sessions fetch) a range picked on one analytics page follows to
+ *  the others. */
+export const ANALYTICS_FILTER_KEY = "ma_analytics_filter";
+
 /** Writes the active range's ?from/&to= params (YYYY-MM-DD) into a
  *  URLSearchParams. All-time ranges contribute nothing. */
 export function withRange(range, params = new URLSearchParams()) {
