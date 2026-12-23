@@ -12,8 +12,11 @@ import {
   Plus,
   Printer,
   ReceiptText,
+  Trash2,
+  Undo2,
   UsersRound,
   Wallet,
+  X,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
@@ -80,14 +83,6 @@ const METHODS = [
 ];
 
 const METHOD_LABELS = Object.fromEntries(METHODS);
-
-const DEDUCTION_CATEGORIES = [
-  ["LOAN", "Loan repayment"],
-  ["SACCO", "SACCO deduction"],
-  ["OTHER", "Other"],
-];
-
-const DEDUCTION_CATEGORY_LABELS = Object.fromEntries(DEDUCTION_CATEGORIES);
 
 const fieldCls =
   "w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 shadow-sm transition-all placeholder:text-slate-400 hover:border-slate-300 focus:outline-none focus:ring-4 focus:border-indigo-500 focus:ring-indigo-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:placeholder:text-slate-500 dark:hover:border-white/20 dark:focus:border-indigo-400";
@@ -533,96 +528,178 @@ function AdvanceModal({ employee, onClose, onSaved }) {
   );
 }
 
-function DeductionModal({ employee, items = [], advances = [], onClose, onSaved }) {
+function DeductionModal({ employee, onClose, onSaved }) {
   const toast = useToast();
-  const [catalog, setCatalog] = useState(null);
-  const [catalogError, setCatalogError] = useState(null);
+  const [options, setOptions] = useState({ categories: [], kinds: [] });
+  const [adding, setAdding] = useState(null); // "category" | "kind" | null
+  const [newName, setNewName] = useState("");
+  const [addBusy, setAddBusy] = useState(false);
   const [form, setForm] = useState({
-    name: "",
-    category: "LOAN",
+    category: "",
+    kind: "",
+    incident_on: today(),
+    activity_amount: "",
     amount: "",
-    after_advances: true,
+    description: "",
   });
-  const [suggestOpen, setSuggestOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState(null);
 
   useEffect(() => {
     let live = true;
-    api("/payroll/pay-items/")
-      .then((list) => live && setCatalog(list))
-      .catch((err) => live && setCatalogError(err.message));
+    Promise.all([
+      api("/payroll/deduction-categories/"),
+      api("/payroll/deduction-kinds/"),
+    ])
+      .then(([categories, kinds]) => {
+        if (!live) return;
+        setOptions({ categories, kinds });
+        setForm((f) => ({
+          ...f,
+          category: f.category || categories[0]?.name || "",
+          kind: f.kind || kinds[0]?.name || "",
+        }));
+      })
+      .catch((err) => live && toast.error(err.message));
     return () => {
       live = false;
     };
-  }, []);
+  }, [toast]);
 
-  const deductions = (catalog ?? []).filter(
-    (p) => p.kind === "DEDUCTION" && p.is_active
-  );
-  const needle = form.name.trim().toLowerCase();
-  const existing = needle
-    ? (deductions.find(
-        (p) => p.name.trim().toLowerCase() === needle
-      ) ?? null)
-    : null;
-  const suggestions = deductions
-    .filter((p) => !needle || p.name.toLowerCase().includes(needle))
-    .slice(0, 6);
-  const assigned = existing
-    ? (items.find((i) => i.pay_item.id === existing.id) ?? null)
-    : null;
-  const assignedIds = new Set(items.map((i) => i.pay_item.id));
-  const openAdvances = advances.filter(
-    (a) => Number(a.outstanding) > 0.004
+  const set = (key) => (e) =>
+    setForm((f) => {
+      const next = { ...f, [key]: e.target.value };
+      // The deduction defaults to the incident's full value until the
+      // user overrides it.
+      if (key === "activity_amount" && !f.amount) {
+        next.amount = e.target.value;
+      }
+      return next;
+    });
+
+  const pick = (key) => (e) => {
+    if (e.target.value === "__new__") {
+      setAdding(key);
+      setNewName("");
+      return;
+    }
+    set(key)(e);
+  };
+
+  const addOption = async () => {
+    const name = newName.trim();
+    if (!name) return;
+    setAddBusy(true);
+    try {
+      const created = await api(
+        adding === "category"
+          ? "/payroll/deduction-categories/"
+          : "/payroll/deduction-kinds/",
+        { method: "POST", body: { name } }
+      );
+      const listKey = adding === "category" ? "categories" : "kinds";
+      setOptions((o) => ({
+        ...o,
+        [listKey]: [...o[listKey], created].sort((a, b) =>
+          a.name.localeCompare(b.name)
+        ),
+      }));
+      setForm((f) => ({ ...f, [adding]: created.name }));
+      setAdding(null);
+      setNewName("");
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setAddBusy(false);
+    }
+  };
+
+  const optionField = (key, label, list) => (
+    <div className="space-y-1.5">
+      <label
+        htmlFor={`ded-${key}`}
+        className="block text-sm font-semibold text-slate-700 dark:text-slate-300"
+      >
+        {label}
+      </label>
+      {adding === key ? (
+        <div className="flex items-center gap-2">
+          <input
+            id={`ded-${key}`}
+            className={fieldCls}
+            value={newName}
+            autoFocus
+            placeholder={`New ${label.toLowerCase()}…`}
+            onChange={(e) => setNewName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                addOption();
+              }
+              if (e.key === "Escape") setAdding(null);
+            }}
+          />
+          <Button
+            type="button"
+            size="sm"
+            loading={addBusy}
+            onClick={addOption}
+          >
+            Add
+          </Button>
+          <button
+            type="button"
+            onClick={() => setAdding(null)}
+            className="shrink-0 rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-white/10"
+            aria-label="Cancel"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      ) : (
+        <select
+          id={`ded-${key}`}
+          className={fieldCls}
+          value={form[key]}
+          onChange={pick(key)}
+        >
+          {list.map((o) => (
+            <option key={o.id} value={o.name}>
+              {o.name}
+            </option>
+          ))}
+          <option value="__new__">+ Add new…</option>
+        </select>
+      )}
+      {fieldError(formError, key) && (
+        <p className="text-xs text-rose-500">{fieldError(formError, key)}</p>
+      )}
+    </div>
   );
 
   const submit = async (e) => {
     e.preventDefault();
     setFormError(null);
-    if (!needle) {
-      setFormError({ data: { name: "Name or pick a deduction." } });
+    if (!(Number(form.activity_amount) > 0)) {
+      setFormError({
+        data: { activity_amount: "Enter what the incident cost." },
+      });
       return;
     }
     if (!(Number(form.amount) > 0)) {
-      setFormError({ data: { amount: "Enter the deduction amount." } });
+      setFormError({ data: { amount: "Enter the amount to deduct." } });
       return;
     }
     setSubmitting(true);
     try {
-      let payItem = existing;
-      if (!payItem) {
-        payItem = await api("/payroll/pay-items/", {
-          method: "POST",
-          body: {
-            name: form.name.trim(),
-            kind: "DEDUCTION",
-            category: form.category,
-            taxable: false,
-          },
-        });
-      }
-      const saved = assigned
-        ? await api(`/payroll/employee-items/${assigned.id}/`, {
-            method: "PATCH",
-            body: {
-              amount: form.amount,
-              after_advances: form.after_advances,
-              is_active: true,
-            },
-          })
-        : await api(`/payroll/employees/${employee.id}/items/`, {
-            method: "POST",
-            body: {
-              pay_item_id: payItem.id,
-              amount: form.amount,
-              after_advances: form.after_advances,
-            },
-          });
-      toast.success(
-        `${payItem.name} ${assigned ? "updated" : "registered"} — deducts ${fmt(form.amount)} per run.`
+      const entry = await api(
+        `/payroll/employees/${employee.id}/deductions/`,
+        { method: "POST", body: form }
       );
-      onSaved?.(saved);
+      toast.success(
+        `${entry.kind || "Deduction"} logged — tick it and Apply to deduct it on the next payroll run.`
+      );
+      onSaved?.(entry);
     } catch (err) {
       setFormError(err);
     } finally {
@@ -634,158 +711,70 @@ function DeductionModal({ employee, items = [], advances = [], onClose, onSaved 
     <ModalShell
       icon={PiggyBank}
       iconCls="bg-gradient-to-br from-rose-500 to-pink-600 shadow-rose-600/25"
-      title="Register deduction"
-      sub={`${employee.full_name} — held until salary advances clear`}
+      title="Log deduction"
+      sub={`${employee.full_name} — deducted once applied, on the next payroll run`}
       onClose={onClose}
     >
       <form onSubmit={submit} className="space-y-4">
-        <div className="relative space-y-1.5">
-          <label
-            htmlFor="ded-name"
-            className="block text-sm font-semibold text-slate-700 dark:text-slate-300"
-          >
-            Deduction
-          </label>
-          <input
-            id="ded-name"
-            className={fieldCls}
-            value={form.name}
-            autoComplete="off"
-            placeholder="e.g. NHIF arrears, staff loan…"
-            onChange={(e) => {
-              setForm((f) => ({ ...f, name: e.target.value }));
-              setSuggestOpen(true);
-            }}
-            onFocus={() => setSuggestOpen(true)}
-            onBlur={() => setSuggestOpen(false)}
-          />
-          {suggestOpen && suggestions.length > 0 && (
-            <ul className="scroll-slim absolute inset-x-0 top-full z-10 mt-1 max-h-44 overflow-y-auto rounded-xl border border-slate-200 bg-white py-1 shadow-xl dark:border-white/10 dark:bg-slate-900">
-              {suggestions.map((p) => (
-                <li key={p.id}>
-                  <button
-                    type="button"
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      setForm((f) => ({ ...f, name: p.name }));
-                      setSuggestOpen(false);
-                    }}
-                    className="flex w-full items-center gap-2 px-3.5 py-2 text-left text-sm transition-colors hover:bg-indigo-50 dark:hover:bg-indigo-500/10"
-                  >
-                    <span className="min-w-0 flex-1 truncate font-medium">
-                      {p.name}
-                    </span>
-                    <span className="text-xs text-slate-400">
-                      {DEDUCTION_CATEGORY_LABELS[p.category] ?? p.category}
-                    </span>
-                    {assignedIds.has(p.id) && (
-                      <Badge tone="amber">assigned</Badge>
-                    )}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-          {fieldError(formError, "name") ? (
-            <p className="text-xs text-rose-500">
-              {fieldError(formError, "name")}
-            </p>
-          ) : existing ? (
-            <p className="text-xs text-indigo-500 dark:text-indigo-400">
-              Existing deduction ·{" "}
-              {DEDUCTION_CATEGORY_LABELS[existing.category] ??
-                existing.category}
-              {assigned && " · already assigned — saving updates it"}
-            </p>
-          ) : needle ? (
-            <p className="text-xs text-slate-400">
-              New deduction — pick its category below.
-            </p>
-          ) : (
-            <p className="text-xs text-slate-400">
-              Type to search saved deductions or create a new one.
-            </p>
-          )}
+        <div className="grid grid-cols-2 gap-3">
+          {optionField("category", "Category", options.categories)}
+          {optionField("kind", "Type of deduction", options.kinds)}
         </div>
 
-        {!existing && (
-          <div className="space-y-1.5">
-            <label
-              htmlFor="ded-category"
-              className="block text-sm font-semibold text-slate-700 dark:text-slate-300"
-            >
-              Category
-            </label>
-            <select
-              id="ded-category"
-              className={fieldCls}
-              value={form.category}
-              onChange={(e) =>
-                setForm((f) => ({ ...f, category: e.target.value }))
-              }
-            >
-              {DEDUCTION_CATEGORIES.map(([v, l]) => (
-                <option key={v} value={v}>
-                  {l}
-                </option>
-              ))}
-            </select>
-            {fieldError(formError, "category") && (
-              <p className="text-xs text-rose-500">
-                {fieldError(formError, "category")}
-              </p>
-            )}
-          </div>
-        )}
-
         <Input
-          label="Amount per payroll run"
-          name="ded-amount"
-          type="number"
-          min="0.01"
-          step="0.01"
-          inputMode="decimal"
-          value={form.amount}
-          onChange={(e) =>
-            setForm((f) => ({ ...f, amount: e.target.value }))
-          }
-          error={fieldError(formError, "amount")}
+          label="Date of activity"
+          name="incident_on"
+          type="date"
+          value={form.incident_on}
+          onChange={set("incident_on")}
+          error={fieldError(formError, "incident_on")}
           required
         />
 
-        <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-amber-200/80 bg-amber-50/50 px-3.5 py-3 transition-colors hover:bg-amber-50 dark:border-amber-500/20 dark:bg-amber-500/[0.06] dark:hover:bg-amber-500/10">
-          <input
-            type="checkbox"
-            checked={form.after_advances}
-            onChange={(e) =>
-              setForm((f) => ({ ...f, after_advances: e.target.checked }))
-            }
-            className="mt-0.5 h-4 w-4 rounded border-slate-300 text-amber-600 focus:ring-amber-500/30 dark:border-white/20 dark:bg-white/10"
+        <div className="grid grid-cols-2 gap-3">
+          <Input
+            label="Activity amount"
+            name="activity_amount"
+            type="number"
+            min="0.01"
+            step="0.01"
+            inputMode="decimal"
+            value={form.activity_amount}
+            onChange={set("activity_amount")}
+            hint="What the incident cost"
+            error={fieldError(formError, "activity_amount")}
+            required
           />
-          <span className="text-xs">
-            <span className="block font-semibold text-amber-800 dark:text-amber-300">
-              Deduct only after advances are cleared
-            </span>
-            <span className="mt-0.5 block text-amber-700/80 dark:text-amber-400/70">
-              {openAdvances.length > 0
-                ? `${openAdvances.length} advance${openAdvances.length === 1 ? "" : "s"} outstanding — this deduction stays off payslips until they're fully recovered.`
-                : "The deduction is skipped on payslips while a salary advance is outstanding, then resumes automatically."}
-            </span>
-          </span>
-        </label>
+          <Input
+            label="Amount to deduct"
+            name="ded-amount"
+            type="number"
+            min="0.01"
+            step="0.01"
+            inputMode="decimal"
+            value={form.amount}
+            onChange={set("amount")}
+            hint="Recovered from pay"
+            error={fieldError(formError, "amount")}
+            required
+          />
+        </div>
 
-        {catalogError && (
-          <p className="text-xs text-amber-600 dark:text-amber-400">
-            Saved deductions couldn't load ({catalogError}) — a new one will
-            be created on save.
-          </p>
-        )}
+        <Input
+          label="Detail"
+          name="description"
+          value={form.description}
+          onChange={set("description")}
+          placeholder="e.g. 3 glasses broken at the counter"
+          error={fieldError(formError, "description")}
+        />
+
         {formError?.message && !formError?.data && (
           <p className="text-sm text-rose-500">{formError.message}</p>
         )}
         <Button type="submit" loading={submitting} className="w-full">
           <PiggyBank className="h-4 w-4" />
-          {assigned ? "Update deduction" : "Register deduction"}
+          Log deduction
         </Button>
       </form>
     </ModalShell>
@@ -1151,18 +1140,21 @@ export default function EmployeePayroll() {
           },
           {
             icon: PiggyBank,
-            label: "Register deduction",
+            label: "Log deduction",
             onClick: () => setDeductionOpen(true),
           },
         ]
       : []),
   ];
 
-  const [data, setData] = useState(null); // {employee, profile, items, payslips, payments, advances}
+  const [data, setData] = useState(null); // {employee, profile, items, payslips, payments, advances, deductions}
   const [loadError, setLoadError] = useState(null);
   const [payOpen, setPayOpen] = useState(false);
   const [advanceOpen, setAdvanceOpen] = useState(false);
   const [deductionOpen, setDeductionOpen] = useState(false);
+  const [selected, setSelected] = useState(() => new Set());
+  const [applyBusy, setApplyBusy] = useState(false);
+  const [entryBusy, setEntryBusy] = useState(null);
   const [panel, setPanel] = useState(null); // "profile" | "items" | null
   const [receipt, setReceipt] = useState(null); // {kind, obj, path, filename, title}
 
@@ -1198,12 +1190,84 @@ export default function EmployeePayroll() {
       title: `Advance voucher ${adv.advance_number}`,
     });
 
+  const toggleDeduction = (id) =>
+    setSelected((s) => {
+      const next = new Set(s);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+
+  const applySelected = async () => {
+    if (selected.size === 0) return;
+    setApplyBusy(true);
+    try {
+      await api(`/payroll/employees/${userId}/deductions/apply/`, {
+        method: "POST",
+        body: { ids: [...selected] },
+      });
+      toast.success(
+        `${selected.size} deduction${selected.size === 1 ? "" : "s"} applied — deducted on the next payroll run.`
+      );
+      setSelected(new Set());
+      load();
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setApplyBusy(false);
+    }
+  };
+
+  const removeDeduction = async (d) => {
+    setEntryBusy(d.id);
+    try {
+      await api(`/payroll/deductions/${d.id}/`, { method: "DELETE" });
+      toast.success("Deduction removed.");
+      setSelected((s) => {
+        const next = new Set(s);
+        next.delete(d.id);
+        return next;
+      });
+      load();
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setEntryBusy(null);
+    }
+  };
+
+  const unapplyDeduction = async (d) => {
+    setEntryBusy(d.id);
+    try {
+      await api(`/payroll/deductions/${d.id}/`, {
+        method: "PATCH",
+        body: { applied: false },
+      });
+      toast.success("Deduction moved back to pending.");
+      load();
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setEntryBusy(null);
+    }
+  };
+
   const emp = data?.employee;
   const profile = data?.profile;
   const items = data?.items ?? [];
   const payslips = data?.payslips ?? [];
   const payments = data?.payments ?? [];
   const advances = data?.advances ?? [];
+  const deductions = data?.deductions ?? [];
+
+  const pendingDeductions = deductions.filter((d) => !d.applied);
+  const pendingTotal = pendingDeductions.reduce(
+    (s, d) => s + Number(d.amount || 0),
+    0
+  );
+  const selectedTotal = pendingDeductions
+    .filter((d) => selected.has(d.id))
+    .reduce((s, d) => s + Number(d.amount || 0), 0);
 
   const payableSlips = payslips.filter(
     (s) => Number(s.balance ?? s.net) > 0.004
@@ -1300,6 +1364,173 @@ export default function EmployeePayroll() {
                   <ChevronRight className="h-4.5 w-4.5 shrink-0 text-slate-300 transition-transform group-hover:translate-x-0.5 group-hover:text-indigo-500 dark:text-slate-600" />
                 </button>
               </div>
+            </Card>
+
+            {/* Deduction log — breakages, losses, deficits */}
+            <Card className="overflow-hidden p-0">
+              <div className="flex items-center justify-between gap-3 border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
+                <div>
+                  <h3 className="font-display font-semibold">Deductions</h3>
+                  <p className="mt-0.5 text-xs text-slate-400">
+                    Tick entries, then Apply — deducted on the next payroll
+                    run.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Badge tone="rose">{deductions.length}</Badge>
+                  {canManage && (
+                    <Button
+                      size="sm"
+                      onClick={() => setDeductionOpen(true)}
+                    >
+                      <Plus className="h-4 w-4" />
+                      Log deduction
+                    </Button>
+                  )}
+                </div>
+              </div>
+              <div className="overflow-x-auto scroll-slim">
+                <table className="w-full min-w-[52rem] text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-200/80 bg-slate-50/60 text-left text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
+                      {canManage && <th className="w-10 px-4 py-3" />}
+                      <th className="px-4 py-3">Date</th>
+                      <th className="px-4 py-3">Category</th>
+                      <th className="px-4 py-3">Type</th>
+                      <th className="px-4 py-3">Detail</th>
+                      <th className="px-4 py-3 text-right">Activity</th>
+                      <th className="px-4 py-3 text-right">To deduct</th>
+                      <th className="px-4 py-3">Status</th>
+                      {canManage && (
+                        <th className="w-14 px-4 py-3 text-right" />
+                      )}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+                    {deductions.map((d) => (
+                      <tr
+                        key={d.id}
+                        className="transition-colors hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
+                      >
+                        {canManage && (
+                          <td className="px-4 py-3">
+                            {!d.applied && (
+                              <input
+                                type="checkbox"
+                                checked={selected.has(d.id)}
+                                onChange={() => toggleDeduction(d.id)}
+                                className="h-4 w-4 rounded border-slate-300 text-rose-500 focus:ring-rose-500/30 dark:border-white/20 dark:bg-white/10"
+                                aria-label={`Select ${d.kind || "deduction"} of ${fmt(d.amount)}`}
+                              />
+                            )}
+                          </td>
+                        )}
+                        <td className="px-4 py-3">{fmtD(d.incident_on)}</td>
+                        <td className="px-4 py-3 text-slate-500 dark:text-slate-400">
+                          {d.category}
+                        </td>
+                        <td className="px-4 py-3 font-medium">{d.kind}</td>
+                        <td className="max-w-44 truncate px-4 py-3 text-slate-500 dark:text-slate-400">
+                          {d.description || "—"}
+                        </td>
+                        <td className="px-4 py-3 text-right tabular-nums text-slate-500 dark:text-slate-400">
+                          {fmt(d.activity_amount)}
+                        </td>
+                        <td className="px-4 py-3 text-right font-semibold tabular-nums text-rose-500 dark:text-rose-400">
+                          −{fmt(d.amount)}
+                        </td>
+                        <td className="px-4 py-3">
+                          {!d.applied ? (
+                            <Badge tone="amber">Pending</Badge>
+                          ) : d.payslip_number ? (
+                            <Badge tone="emerald">
+                              Applied · {d.period ?? d.payslip_number}
+                            </Badge>
+                          ) : (
+                            <Badge tone="indigo">Queued</Badge>
+                          )}
+                        </td>
+                        {canManage && (
+                          <td className="px-4 py-3 text-right">
+                            {!d.applied ? (
+                              <button
+                                onClick={() => removeDeduction(d)}
+                                disabled={entryBusy === d.id}
+                                className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-rose-50 hover:text-rose-500 dark:hover:bg-rose-500/10"
+                                aria-label="Delete deduction"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            ) : (
+                              !d.payslip_number && (
+                                <button
+                                  onClick={() => unapplyDeduction(d)}
+                                  disabled={entryBusy === d.id}
+                                  className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-indigo-500/10"
+                                  aria-label="Unapply deduction"
+                                  title="Move back to pending"
+                                >
+                                  <Undo2 className="h-4 w-4" />
+                                </button>
+                              )
+                            )}
+                          </td>
+                        )}
+                      </tr>
+                    ))}
+                    {deductions.length === 0 && (
+                      <tr>
+                        <td
+                          colSpan={canManage ? 9 : 7}
+                          className="px-5 py-12 text-center text-sm text-slate-400"
+                        >
+                          <PiggyBank className="mx-auto mb-2 h-8 w-8 text-slate-300 dark:text-slate-600" />
+                          No deductions logged — record a breakage, loss or
+                          deficit above.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                  {pendingDeductions.length > 0 && (
+                    <tfoot>
+                      <tr className="border-t border-slate-200/80 bg-slate-50/60 text-sm dark:border-white/5 dark:bg-white/[0.02]">
+                        {canManage && <td className="px-4 py-3" />}
+                        <td
+                          colSpan={5}
+                          className="px-4 py-3 text-xs font-semibold text-slate-500 dark:text-slate-400"
+                        >
+                          {pendingDeductions.length} pending ·{" "}
+                          {selected.size > 0
+                            ? `${selected.size} selected — KES ${fmt(selectedTotal)}`
+                            : "none selected"}
+                        </td>
+                        <td className="px-4 py-3 text-right font-bold tabular-nums text-rose-500 dark:text-rose-400">
+                          −{fmt(pendingTotal)}
+                        </td>
+                        <td colSpan={canManage ? 2 : 1} />
+                      </tr>
+                    </tfoot>
+                  )}
+                </table>
+              </div>
+              {canManage && pendingDeductions.length > 0 && (
+                <div className="flex items-center justify-between gap-3 border-t border-slate-200/80 bg-rose-50/50 px-5 py-3 dark:border-white/5 dark:bg-rose-500/[0.05]">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Applied deductions are queued for the next payroll run —
+                    they can't be edited, only unapplied before the run.
+                  </p>
+                  <Button
+                    size="sm"
+                    loading={applyBusy}
+                    disabled={selected.size === 0}
+                    onClick={applySelected}
+                  >
+                    <PiggyBank className="h-4 w-4" />
+                    Apply selected
+                    {selected.size > 0 && ` (${selected.size})`}
+                  </Button>
+                </div>
+              )}
             </Card>
 
             {/* Payments */}
@@ -1544,8 +1775,6 @@ export default function EmployeePayroll() {
       {deductionOpen && emp && (
         <DeductionModal
           employee={emp}
-          items={items}
-          advances={advances}
           onClose={() => setDeductionOpen(false)}
           onSaved={() => {
             setDeductionOpen(false);

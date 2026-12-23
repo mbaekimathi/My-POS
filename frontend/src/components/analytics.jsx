@@ -25,6 +25,7 @@ import {
 } from "./TillSessionFilter";
 import { EMPTY_RANGE, iso, useDateRange } from "../lib/dateRange";
 import { useKraSample, useKraView } from "../lib/kraView";
+import { useRequestGate } from "../lib/requestGate";
 import { PAYMENT_MODES } from "./DrawingModal";
 import { Card, ErrorState, Spinner } from "./ui";
 
@@ -950,7 +951,9 @@ export function AnalyticsShell({
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
 
+  const gate = useRequestGate();
   const load = useCallback(async () => {
+    const seq = gate.begin();
     setLoading(true);
     try {
       const params = new URLSearchParams();
@@ -959,20 +962,25 @@ export function AnalyticsShell({
       if (effBranch) params.set("branch", effBranch);
       if (status) params.set("status", status);
       const d = await api(`/analytics/?${params}`);
+      // A filter change refires this — only the newest response lands.
+      if (!gate.isCurrent(seq)) return;
       setData(d);
       setBranches(d.branches ?? []);
       setLoadError(null);
     } catch (err) {
+      if (!gate.isCurrent(seq)) return;
       setLoadError(err.message);
       toast.error(err.message);
     } finally {
-      setLoading(false);
+      if (gate.isCurrent(seq)) setLoading(false);
     }
-  }, [range, effBranch, status, toast]);
+  }, [range, effBranch, status, toast, gate]);
 
   useEffect(() => {
-    if (!sampleMode) load();
-  }, [sampleMode, load]);
+    // Wait for the session auto-pick before the first fetch — the
+    // unfiltered mount query is pure waste once the window applies.
+    if (!sampleMode && (!sessionFilter || sessionsReady)) load();
+  }, [sampleMode, sessionFilter, sessionsReady, load]);
 
   const dateCls =
     "rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium shadow-sm focus:outline-none focus:ring-4 focus:ring-indigo-500/15 focus:border-indigo-500 dark:bg-white/5 dark:border-white/10 dark:text-slate-200";

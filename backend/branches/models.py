@@ -167,6 +167,11 @@ class Sale(models.Model):
         PARTIAL = "PARTIAL", "Partial Payment"
         CONFIRMED = "CONFIRMED", "Confirmed"
 
+    class ReceiptStatus(models.TextChoices):
+        PENDING = "PENDING", "Pending"
+        CONFIRMED = "CONFIRMED", "Confirmed"
+        CANCELLED = "CANCELLED", "Cancelled"
+
     branch = models.ForeignKey(
         Branch, on_delete=models.CASCADE, related_name="sales"
     )
@@ -287,6 +292,18 @@ class Sale(models.Model):
     def is_confirmed(self):
         return self.confirmed_at is not None
 
+    @property
+    def receipt_status(self):
+        """Confirmation status — confirmed once stamped (scan-confirm or
+        full payment) or while it carries recorded money; pending
+        otherwise. Reverting to PENDING refunds the payments and clears
+        the stamp."""
+        if self.is_cancelled:
+            return self.ReceiptStatus.CANCELLED
+        if self.is_confirmed or self.amount_paid > 0:
+            return self.ReceiptStatus.CONFIRMED
+        return self.ReceiptStatus.PENDING
+
     def __str__(self):
         return f"{self.receipt_no} · {self.branch.name}"
 
@@ -324,6 +341,48 @@ class SaleKindChange(models.Model):
         return (
             f"{self.sale.receipt_no}: "
             f"{self.from_kind} → {self.to_kind}"
+        )
+
+
+class SaleStatusChange(models.Model):
+    """Audit record of one receipt-status change (confirmed ↔ pending ↔
+    cancelled) — the staff member who made it, the authorised employee
+    whose 6-digit code approved it, and the from/to statuses. A change
+    to PENDING refunds the recorded payments; CANCELLED runs the normal
+    void (stock restored, payments become returns)."""
+
+    sale = models.ForeignKey(
+        Sale, on_delete=models.CASCADE, related_name="status_changes"
+    )
+    from_status = models.CharField(
+        max_length=10, choices=Sale.ReceiptStatus.choices
+    )
+    to_status = models.CharField(
+        max_length=10, choices=Sale.ReceiptStatus.choices
+    )
+    changed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="sale_status_changes",
+    )
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="approved_sale_status_changes",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return (
+            f"{self.sale.receipt_no}: "
+            f"{self.from_status} → {self.to_status}"
         )
 
 

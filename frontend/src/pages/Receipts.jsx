@@ -29,6 +29,7 @@ import {
   withRange,
 } from "../lib/dateRange";
 import { useKraSample, useKraView } from "../lib/kraView";
+import { useRequestGate } from "../lib/requestGate";
 import PageHero from "../components/PageHero";
 import ReceiptDetailModal from "../components/ReceiptDetailModal";
 import ScanConfirmModal from "../components/ScanConfirmModal";
@@ -69,6 +70,145 @@ const KIND_TABS = [
 
 const MODE_ICONS = { CASH: Banknote, VISA: CreditCard };
 const modeIcon = (mode) => MODE_ICONS[mode] ?? Smartphone;
+
+// Collections summary — one card, two bands. The strip shows money
+// collected inside the window on these receipts under their own till
+// (the till report's "This till's receipts" row); the footer carries
+// the reference figures that reconcile it: money belonging to this
+// window collected elsewhere (other tills · earlier receipts ·
+// confirmed later) and the expected collection — face value split
+// Confirmed / Pending / Credits like the report's paper rows.
+function MoneyInCard({ payTotals, session }) {
+  const prior = payTotals.prior ?? {};
+  const late = payTotals.late ?? {};
+  const exp = payTotals.expected ?? {};
+  const otherTotal =
+    Number(payTotals.outside_total ?? 0) +
+    Number(prior.total ?? 0) +
+    Number(late.total ?? 0);
+  const otherParts = [
+    Number(payTotals.outside_total ?? 0) > 0 &&
+      `${fmtNum(payTotals.outside_total)} under other tills`,
+    Number(prior.total ?? 0) > 0 &&
+      `+${fmtNum(prior.total)} earlier receipts`,
+    Number(late.total ?? 0) > 0 &&
+      `${fmtNum(late.total)} confirmed later`,
+  ].filter(Boolean);
+  const expParts = [
+    ["confirmed", exp.confirmed, "text-emerald-600 dark:text-emerald-400"],
+    ["pending", exp.pending, "text-amber-600 dark:text-amber-400"],
+    ["credits", exp.credits, "text-violet-600 dark:text-violet-400"],
+    ["owed", exp.owed, "text-rose-600 dark:text-rose-400"],
+  ].filter(([, v]) => Number(v) > 0);
+  return (
+    <Card className="mb-4 overflow-hidden p-0">
+      <div className="flex items-stretch overflow-x-auto scroll-slim">
+        <div className="flex shrink-0 flex-col justify-center gap-0.5 bg-gradient-to-br from-indigo-600 to-violet-600 px-5 py-3.5 text-white">
+          <span className="text-[10px] font-bold uppercase tracking-widest text-indigo-200">
+            Money in
+          </span>
+          <span className="font-display text-xl font-bold leading-tight tabular-nums">
+            {fmtNum(payTotals.session_total ?? 0)}
+          </span>
+          <span
+            className="mt-0.5 max-w-44 text-[10px] font-medium leading-snug text-indigo-100"
+            title={`${fmtNum(payTotals.total)} collected on these receipts across all sessions`}
+          >
+            {session ? "this till" : "this window"} · of{" "}
+            {fmtNum(payTotals.total)} overall
+          </span>
+        </div>
+        <div className="flex flex-1 items-stretch divide-x divide-slate-100 dark:divide-white/5">
+          {PAYMENT_METHOD_MODES.map(([mode, label]) => {
+            const amt = Number(payTotals.session_modes?.[mode] ?? 0);
+            const Icon = modeIcon(mode);
+            return (
+              <div
+                key={mode}
+                className="flex min-w-[7.5rem] flex-1 flex-col justify-center gap-0.5 px-4 py-3"
+              >
+                <span className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:text-slate-500">
+                  <Icon className="h-3 w-3" />
+                  {label}
+                </span>
+                <span
+                  className={`font-display text-base font-bold tabular-nums ${
+                    amt
+                      ? "text-slate-900 dark:text-slate-100"
+                      : "text-slate-300 dark:text-slate-600"
+                  }`}
+                >
+                  {fmtNum(amt)}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+        <div className="flex shrink-0 flex-col justify-center gap-1 border-l border-slate-100 px-5 py-3 dark:border-white/5">
+          <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500">
+            Receipts
+          </span>
+          <span className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs font-semibold">
+            <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+              {payTotals.confirmed} confirmed
+            </span>
+            <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400">
+              <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+              {payTotals.partial} partial
+            </span>
+            <span className="inline-flex items-center gap-1 text-slate-400 dark:text-slate-500">
+              <span className="h-1.5 w-1.5 rounded-full bg-slate-300 dark:bg-slate-600" />
+              {payTotals.pending} pending
+            </span>
+          </span>
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center gap-x-8 gap-y-1.5 border-t border-slate-100 px-5 py-2.5 text-xs dark:border-white/5">
+        {otherTotal > 0 && (
+          <span
+            className="inline-flex flex-wrap items-baseline gap-x-2 gap-y-0.5"
+            title="Money belonging to this window's receipts but collected under other tills, or earlier receipts settled this window"
+          >
+            <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500">
+              Other sessions
+            </span>
+            <span className="font-display font-bold tabular-nums text-amber-600 dark:text-amber-400">
+              {fmtNum(otherTotal)}
+            </span>
+            <span className="text-[11px] text-slate-400 dark:text-slate-500">
+              {otherParts.join(" · ")}
+            </span>
+          </span>
+        )}
+        {Number(exp.total ?? 0) > 0 && (
+          <span
+            className="inline-flex flex-wrap items-baseline gap-x-2 gap-y-0.5"
+            title="Face value of the filtered receipts — the report's Confirmed / Pending / Credit rows"
+          >
+            <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500">
+              Expected
+            </span>
+            <span className="font-display font-bold tabular-nums text-slate-800 dark:text-slate-100">
+              {fmtNum(exp.total)}
+            </span>
+            <span className="inline-flex flex-wrap items-baseline gap-x-1.5 text-[11px] text-slate-400 dark:text-slate-500">
+              {expParts.map(([label, v, cls], i) => (
+                <span key={label} className="inline-flex items-baseline gap-1">
+                  {i > 0 && <span aria-hidden="true">·</span>}
+                  {label}{" "}
+                  <span className={`font-semibold tabular-nums ${cls}`}>
+                    {fmtNum(v)}
+                  </span>
+                </span>
+              ))}
+            </span>
+          </span>
+        )}
+      </div>
+    </Card>
+  );
+}
 
 export {
   KIND_TONES,
@@ -169,7 +309,9 @@ export default function Receipts({
     return () => clearTimeout(t);
   }, [q]);
 
+  const gate = useRequestGate();
   const load = useCallback(async () => {
+    const seq = gate.begin();
     setLoading(true);
     try {
       const params = withRange(range);
@@ -180,20 +322,26 @@ export default function Receipts({
       if (qLive) params.set("q", qLive);
       const qs = params.toString();
       const data = await api(`/receipts/${qs ? `?${qs}` : ""}`);
+      // The mount-time unfiltered fetch can outlast the session
+      // auto-pick's filtered one — drop whichever lost the race.
+      if (!gate.isCurrent(seq)) return;
       setReceipts(data.rows ?? []);
       setPayTotals(data.payment_totals ?? null);
       setLoadError(null);
     } catch (err) {
+      if (!gate.isCurrent(seq)) return;
       setLoadError(err.message);
       toast.error(err.message);
     } finally {
-      setLoading(false);
+      if (gate.isCurrent(seq)) setLoading(false);
     }
-  }, [effBranch, kind, conflictOnly, qLive, range, toast]);
+  }, [effBranch, kind, conflictOnly, qLive, range, toast, gate]);
 
   useEffect(() => {
-    if (!sampleMode) load();
-  }, [sampleMode, load]);
+    // Wait for the session auto-pick before the first fetch — the
+    // unfiltered mount query is pure waste once the window applies.
+    if (!sampleMode && (!sessionFilter || sessionsReady)) load();
+  }, [sampleMode, sessionFilter, sessionsReady, load]);
 
   const sampleReceipts = (
     sample?.categories.find((c) => c.key === "sales")?.rows ?? []
@@ -290,107 +438,7 @@ export default function Receipts({
         </PageHero>
 
         {!sampleMode && statusFilterable && payTotals?.receipts > 0 && (
-          <Card className="mb-4 overflow-hidden p-0">
-            <div className="flex items-stretch overflow-x-auto scroll-slim">
-              <div className="flex shrink-0 flex-col justify-center gap-0.5 bg-gradient-to-br from-indigo-600 to-violet-600 px-5 py-3.5 text-white">
-                <span className="text-[10px] font-bold uppercase tracking-widest text-indigo-200">
-                  Money in
-                </span>
-                <span className="font-display text-xl font-bold leading-tight tabular-nums">
-                  {fmtNum(payTotals.total)}
-                </span>
-                {Number(payTotals.outside_total ?? 0) > 0 && (
-                  <span
-                    className="text-[11px] font-semibold tabular-nums text-amber-300"
-                    title={`${fmtNum(payTotals.outside_total)} paid outside the receipts' till sessions — collected for other sessions`}
-                  >
-                    / {fmtNum(payTotals.outside_total)} other sessions
-                  </span>
-                )}
-                {(Number(payTotals.late?.total ?? 0) > 0 ||
-                  Number(payTotals.prior?.total ?? 0) > 0) && (
-                  <span
-                    className="mt-0.5 max-w-44 text-[10px] font-medium leading-snug text-indigo-100"
-                    title={[
-                      payTotals.late?.receipts > 0 &&
-                        `${payTotals.late.receipts} receipt${
-                          payTotals.late.receipts === 1 ? "" : "s"
-                        } confirmed later in another till`,
-                      payTotals.prior?.receipts > 0 &&
-                        `${payTotals.prior.receipts} earlier receipt${
-                          payTotals.prior.receipts === 1 ? "" : "s"
-                        } collected in this period`,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  >
-                    {[
-                      Number(payTotals.late?.total ?? 0) > 0 &&
-                        `${fmtNum(payTotals.late.total)} confirmed later`,
-                      Number(payTotals.prior?.total ?? 0) > 0 &&
-                        `+${fmtNum(payTotals.prior.total)} for earlier days`,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </span>
-                )}
-              </div>
-              <div className="flex flex-1 items-stretch divide-x divide-slate-100 dark:divide-white/5">
-                {PAYMENT_METHOD_MODES.map(([mode, label]) => {
-                  const amt = Number(payTotals.modes?.[mode] ?? 0);
-                  const out = Number(payTotals.outside_modes?.[mode] ?? 0);
-                  const Icon = modeIcon(mode);
-                  return (
-                    <div
-                      key={mode}
-                      className="flex min-w-[7.5rem] flex-1 flex-col justify-center gap-0.5 px-4 py-3"
-                    >
-                      <span className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:text-slate-500">
-                        <Icon className="h-3 w-3" />
-                        {label}
-                      </span>
-                      <span
-                        className={`font-display text-base font-bold tabular-nums ${
-                          amt
-                            ? "text-slate-900 dark:text-slate-100"
-                            : "text-slate-300 dark:text-slate-600"
-                        }`}
-                      >
-                        {fmtNum(amt)}
-                      </span>
-                      {out > 0 && (
-                        <span
-                          className="text-[11px] font-semibold tabular-nums text-amber-600 dark:text-amber-400"
-                          title={`${fmtNum(out)} paid outside the receipt's till session — collected for other sessions`}
-                        >
-                          / {fmtNum(out)} outside
-                        </span>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-              <div className="flex shrink-0 flex-col justify-center gap-1 border-l border-slate-100 px-5 py-3 dark:border-white/5">
-                <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500">
-                  Receipts
-                </span>
-                <span className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs font-semibold">
-                  <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
-                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                    {payTotals.confirmed} confirmed
-                  </span>
-                  <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400">
-                    <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-                    {payTotals.partial} partial
-                  </span>
-                  <span className="inline-flex items-center gap-1 text-slate-400 dark:text-slate-500">
-                    <span className="h-1.5 w-1.5 rounded-full bg-slate-300 dark:bg-slate-600" />
-                    {payTotals.pending} pending
-                  </span>
-                </span>
-              </div>
-            </div>
-          </Card>
+          <MoneyInCard payTotals={payTotals} session={session} />
         )}
 
         <div className="mb-4 flex flex-wrap items-center gap-3">

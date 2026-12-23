@@ -9,10 +9,11 @@ historical payslip never changes when salaries or rates are edited later.
 import calendar
 from decimal import Decimal, ROUND_HALF_UP
 
-from django.db.models import F, Sum
+from django.db.models import F, Q, Sum
 
 from .models import (
     AdvanceRecovery,
+    DeductionEntry,
     PayeBand,
     PayrollRun,
     Payslip,
@@ -108,8 +109,13 @@ def _proration(profile, period_start, period_end):
 PRORATED_CATEGORIES = {"BASIC", "ALLOWANCE"}
 
 
-def compute_employee(user, period_start, period_end, exclude_advance_ids=()):
-    """Full payslip computation for one employee over the period."""
+def compute_employee(
+    user, period_start, period_end, exclude_advance_ids=(), payslip=None
+):
+    """Full payslip computation for one employee over the period.
+    `payslip` is the slip being recomputed on a draft recalculate —
+    deduction entries already stamped to it are kept in the computation
+    alongside freshly applied ones."""
     profile = getattr(user, "payroll_profile", None)
     factor, days_paid, days_in_period = _proration(
         profile, period_start, period_end
@@ -151,6 +157,28 @@ def compute_employee(user, period_start, period_end, exclude_advance_ids=()):
             earnings.append(entry)
         else:
             deductions.append(entry)
+
+    # Applied deduction-log entries — one-off breakages/losses/deficits
+    # ticked for this month's pay. Entries already stamped to the slip
+    # being recomputed stay; still-unstamped applied ones join now.
+    log_entries = list(
+        user.deduction_entries.filter(
+            Q(applied_at__isnull=False)
+            & (Q(payslip__isnull=True) | Q(payslip=payslip))
+        ).order_by("incident_on", "id")
+    )
+    for entry in log_entries:
+        name = entry.kind
+        if entry.description:
+            name = f"{name} · {entry.description}"
+        deductions.append(
+            {
+                "name": name,
+                "category": entry.category,
+                "amount": str(_q(entry.amount)),
+                "base_amount": None,
+            }
+        )
 
     gross = sum(Decimal(e["amount"]) for e in earnings)
     taxable_earnings = sum(
@@ -259,6 +287,7 @@ def compute_employee(user, period_start, period_end, exclude_advance_ids=()):
             "deductions": deductions,
             "statutory": statutory,
             "advance_recoveries": advance_recoveries,
+            "deduction_entry_ids": [e.id for e in log_entries],
             "taxable_earnings": str(_q(taxable_earnings)),
             "taxable_income": str(_q(taxable_income)),
             "personal_relief": relief,
@@ -320,7 +349,11 @@ def generate_payslips(run):
             else ()
         )
         result = compute_employee(
-            user, period_start, period_end, exclude_advance_ids=manual_ids
+            user,
+            period_start,
+            period_end,
+            exclude_advance_ids=manual_ids,
+            payslip=slip,
         )
         if slip is None:
             seq += 1
@@ -338,6 +371,15 @@ def generate_payslips(run):
         ):
             setattr(slip, key, result[key])
         slip.save()
+        # Stamp the deduction-log entries this slip deducted, and release
+        # any it no longer covers (unapplied since the last recalculate).
+        entry_ids = result["breakdown"]["deduction_entry_ids"]
+        DeductionEntry.objects.filter(pk__in=entry_ids).update(
+            payslip=slip
+        )
+        DeductionEntry.objects.filter(payslip=slip).exclude(
+            pk__in=entry_ids
+        ).update(payslip=None)
         # Rebuild the engine's advance-recovery rows to match the fresh
         # snapshot; manual pay-time rows are left untouched.
         slip.advance_recoveries.filter(payment__isnull=True).delete()

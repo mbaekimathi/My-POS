@@ -22,6 +22,7 @@ import {
   useTillSessionRange,
 } from "../components/TillSessionFilter";
 import { iso, useDateRange, withRange } from "../lib/dateRange";
+import { useRequestGate } from "../lib/requestGate";
 import PageHero from "../components/PageHero";
 import {
   Badge,
@@ -112,10 +113,13 @@ export default function ProductionAnalytics() {
     sessionId,
     branch,
     pickSession,
+    ready: sessionsReady,
   } = useTillSessionRange(onRange);
 
+  const gate = useRequestGate();
   const load = useCallback(
     async ({ silent = false } = {}) => {
+      const seq = gate.begin();
       if (!silent) setLoading(true);
       try {
         const qs = withRange(range).toString();
@@ -160,6 +164,7 @@ export default function ProductionAnalytics() {
           ),
           api(`/branches/sales-summary/${salesSuffix}`),
         ]);
+        if (!gate.isCurrent(seq)) return;
         setHistory(
           moveData.filter(
             (m) => m.batch || (m.reason ?? "").startsWith(REASON_PREFIX)
@@ -222,18 +227,19 @@ export default function ProductionAnalytics() {
         );
         setLoadError(null);
       } catch (err) {
+        if (!gate.isCurrent(seq)) return;
         setLoadError(err.message);
         if (!silent) toast.error(err.message);
       } finally {
-        setLoading(false);
+        if (gate.isCurrent(seq)) setLoading(false);
       }
     },
-    [range, branch, toast, stockBranch]
+    [range, branch, toast, stockBranch, gate]
   );
 
   useEffect(() => {
-    load();
-  }, [load]);
+    if (sessionsReady) load();
+  }, [sessionsReady, load]);
 
   const feed = useStockFeed();
   useEffect(() => {

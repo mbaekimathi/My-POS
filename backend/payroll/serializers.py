@@ -7,6 +7,9 @@ from accounts.models import User
 
 from .models import (
     PAYMENT_METHODS,
+    DeductionCategory,
+    DeductionEntry,
+    DeductionKind,
     EmployeePayItem,
     EmployeeProfile,
     PayeBand,
@@ -228,6 +231,98 @@ class EmployeePayItemSerializer(serializers.ModelSerializer):
             "id", "pay_item", "pay_item_id", "amount", "is_active",
             "after_advances",
         ]
+
+
+class _DeductionOptionSerializer(serializers.ModelSerializer):
+    """A name-only option in the deduction category/type catalogs."""
+
+    class Meta:
+        fields = ["id", "name"]
+
+    def validate_name(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError("Name is required.")
+        model = self.Meta.model
+        clash = model.objects.filter(name__iexact=value)
+        if self.instance:
+            clash = clash.exclude(pk=self.instance.pk)
+        if clash.exists():
+            raise serializers.ValidationError(
+                f'"{clash.first().name}" already exists.'
+            )
+        return value
+
+
+class DeductionCategorySerializer(_DeductionOptionSerializer):
+    class Meta(_DeductionOptionSerializer.Meta):
+        model = DeductionCategory
+
+
+class DeductionKindSerializer(_DeductionOptionSerializer):
+    class Meta(_DeductionOptionSerializer.Meta):
+        model = DeductionKind
+
+
+def _deduction_option(model, value, label):
+    value = value.strip()
+    obj = model.objects.filter(name__iexact=value).first()
+    if obj is None:
+        raise serializers.ValidationError(
+            f'Unknown {label} — add "{value}" to the list first.'
+        )
+    return obj.name
+
+
+class DeductionEntrySerializer(serializers.ModelSerializer):
+    """One row in an employee's deduction log — the incident's category,
+    type, date and value, the amount to recover and where it landed.
+    `applied` rows are queued for the next payroll run; `payslip` is
+    stamped once a run actually deducts them."""
+
+    applied = serializers.BooleanField(read_only=True)
+    applied_by_name = serializers.CharField(
+        source="applied_by.full_name", read_only=True, default=None
+    )
+    recorded_by_name = serializers.CharField(
+        source="recorded_by.full_name", read_only=True, default=None
+    )
+    payslip_number = serializers.CharField(
+        source="payslip.payslip_number", read_only=True, default=None
+    )
+    period = serializers.CharField(
+        source="payslip.run.period_label", read_only=True, default=None
+    )
+
+    class Meta:
+        model = DeductionEntry
+        fields = [
+            "id", "category", "kind", "description", "incident_on",
+            "activity_amount", "amount", "applied", "applied_at",
+            "applied_by_name", "payslip_number", "period",
+            "recorded_by_name", "created_at",
+        ]
+        read_only_fields = ["applied_at"]
+
+    def validate_category(self, value):
+        return _deduction_option(DeductionCategory, value, "category")
+
+    def validate_kind(self, value):
+        return _deduction_option(DeductionKind, value, "deduction type")
+
+    def validate_activity_amount(self, value):
+        if value <= 0:
+            raise serializers.ValidationError(
+                "Activity amount must be positive."
+            )
+        return value
+
+    def validate_amount(self, value):
+        if value <= 0:
+            raise serializers.ValidationError(
+                "Deduction amount must be positive."
+            )
+        return value
 
 
 class PayeBandSerializer(serializers.ModelSerializer):

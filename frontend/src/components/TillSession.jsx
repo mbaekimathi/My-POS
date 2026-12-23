@@ -219,123 +219,176 @@ const fmtDur = (a, b) => {
   return `${m}m`;
 };
 
-function MetaBit({ label, children }) {
+function Stat({ label, children }) {
   return (
-    <span className="inline-flex items-baseline gap-1.5">
-      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+    <div className="bg-white px-4 py-3 dark:bg-slate-900">
+      <dt className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
         {label}
-      </span>
-      <span className="font-semibold text-slate-600 dark:text-slate-300">
+      </dt>
+      <dd className="mt-0.5 text-sm font-semibold text-slate-700 dark:text-slate-200">
         {children}
-      </span>
-    </span>
+      </dd>
+    </div>
   );
 }
 
-export function TillSessionTitle({ session, data, onEdits }) {
+/** Session header — a hero card: gradient accent strip over the icon
+ *  tile, branch name + status/edited pills, the owner and open→close
+ *  window (with a duration chip), then a hairline stat strip for the
+ *  float, coverage window, opening variance and who closed it. The
+ *  grid reflows to two columns on small screens. `actions` renders
+ *  top-right on the session page (the printable report passes none);
+ *  `onEdits` makes the EDITED badge a button. */
+export function TillSessionTitle({ session, data, onEdits, actions }) {
   const closed = session?.closed_at;
   const owner = session?.opened_by_name;
   const closedByOther =
     session?.closed_by_name && session.closed_by_name !== owner;
   const variance =
     data?.opening_variance != null ? Number(data.opening_variance) : null;
-  return (
-    <>
-      <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/25">
-        <Vault className="h-5.5 w-5.5" />
-      </span>
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <h2 className="font-display text-xl font-extrabold tracking-tight sm:text-2xl">
-            {session ? (session.branch_name ?? "GENERAL") : "Till"}
-          </h2>
-          {session && (
-            <Badge tone={session.is_open ? "emerald" : "slate"}>
-              {session.is_open ? "OPEN" : "CLOSED"}
-            </Badge>
-          )}
-          {session?.edits?.length > 0 &&
-            (onEdits ? (
-              <button
-                type="button"
-                onClick={onEdits}
-                className={editedBadgeCls}
-                title="See what was edited"
-              >
-                <FileDiff className="h-3 w-3" />
-                EDITED
-              </button>
-            ) : (
-              <span className={editedBadgeCls}>
-                <FileDiff className="h-3 w-3" />
-                EDITED
-              </span>
-            ))}
-        </div>
-        {session && (
-          <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
-            {/* Till owner */}
-            <span className="inline-flex items-center gap-1.5 font-bold text-slate-800 dark:text-slate-100">
-              <UserRound className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
-              {owner ?? "Unknown user"}
-              {owner && (
-                <span className="font-medium text-slate-400 dark:text-slate-500">
-                  &rsquo;s till
-                </span>
-              )}
-            </span>
-            {/* From → to window + duration */}
-            <span className="inline-flex items-center gap-1.5 font-bold tabular-nums text-slate-800 dark:text-slate-100">
-              <CalendarClock className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
-              {fmtDT(session.opened_at)}
-              <MoveRight className="h-3.5 w-3.5 shrink-0 text-slate-300 dark:text-slate-600" />
-              {closed ? (
-                fmtDT(closed)
-              ) : (
-                <span className="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400">
-                  <span className="relative flex h-2 w-2">
-                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
-                    <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
+
+  const stats = session
+    ? [
+        { label: "Float", value: fmtFloats(session.floats) },
+        {
+          label: "Covers",
+          value: data?.window_start
+            ? `since ${fmtDT(data.window_start)}`
+            : "all earlier activity",
+        },
+        ...(variance != null
+          ? [
+              {
+                label: "Variance",
+                value: (
+                  <span
+                    className={`tabular-nums ${
+                      variance > 0
+                        ? "text-emerald-600 dark:text-emerald-400"
+                        : variance < 0
+                          ? "text-rose-600 dark:text-rose-400"
+                          : ""
+                    }`}
+                  >
+                    {variance > 0 ? "+" : ""}
+                    {fmtNum(variance)}
+                    {session.variance_reason
+                      ? ` (${session.variance_reason})`
+                      : ""}
                   </span>
-                  running
+                ),
+              },
+            ]
+          : []),
+        ...(closedByOther
+          ? [{ label: "Closed by", value: session.closed_by_name }]
+          : []),
+      ]
+    : [];
+  const statCols =
+    { 2: "sm:grid-cols-2", 3: "sm:grid-cols-3", 4: "sm:grid-cols-4" }[
+      stats.length
+    ] ?? "sm:grid-cols-4";
+
+  return (
+    <Card className="w-full overflow-hidden">
+      {/* Gradient accent strip — a slim brand line across the card top */}
+      <div className="h-1 bg-gradient-to-r from-indigo-600 via-violet-500 to-fuchsia-500" />
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-3 px-4 py-4 sm:px-5">
+        <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-lg shadow-indigo-600/25 ring-4 ring-indigo-600/10 dark:ring-indigo-400/10">
+          <Vault className="h-6 w-6" />
+        </span>
+        <div className="min-w-0 flex-1 basis-52">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h2 className="font-display text-xl font-extrabold tracking-tight sm:text-2xl">
+              {session ? (session.branch_name ?? "GENERAL") : "Till"}
+            </h2>
+            {session && (
+              <Badge tone={session.is_open ? "emerald" : "slate"}>
+                <span className="relative flex h-1.5 w-1.5">
+                  {session.is_open && (
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+                  )}
+                  <span
+                    className={`relative inline-flex h-1.5 w-1.5 rounded-full ${
+                      session.is_open ? "bg-emerald-500" : "bg-slate-400"
+                    }`}
+                  />
                 </span>
-              )}
-              <span className="rounded-md bg-indigo-50 px-1.5 py-px text-[10px] font-extrabold uppercase tracking-wide text-indigo-600 ring-1 ring-inset ring-indigo-200/70 dark:bg-indigo-500/10 dark:text-indigo-300 dark:ring-indigo-400/20">
-                {fmtDur(session.opened_at, closed ?? Date.now())}
-              </span>
-            </span>
-            <MetaBit label="Float">{fmtFloats(session.floats)}</MetaBit>
-            <MetaBit label="Covers">
-              {data?.window_start
-                ? `since ${fmtDT(data.window_start)}`
-                : "all earlier activity"}
-            </MetaBit>
-            {variance != null && (
-              <MetaBit label="Variance">
-                <span
-                  className={`tabular-nums ${
-                    variance > 0
-                      ? "text-emerald-600 dark:text-emerald-400"
-                      : variance < 0
-                        ? "text-rose-600 dark:text-rose-400"
-                        : ""
-                  }`}
+                {session.is_open ? "OPEN" : "CLOSED"}
+              </Badge>
+            )}
+            {session?.edits?.length > 0 &&
+              (onEdits ? (
+                <button
+                  type="button"
+                  onClick={onEdits}
+                  className={editedBadgeCls}
+                  title="See what was edited"
                 >
-                  {variance > 0 ? "+" : ""}
-                  {fmtNum(variance)}
+                  <FileDiff className="h-3 w-3" />
+                  EDITED
+                </button>
+              ) : (
+                <span className={editedBadgeCls}>
+                  <FileDiff className="h-3 w-3" />
+                  EDITED
                 </span>
-                {session.variance_reason
-                  ? ` (${session.variance_reason})`
-                  : ""}
-              </MetaBit>
-            )}
-            {closedByOther && (
-              <MetaBit label="Closed by">{session.closed_by_name}</MetaBit>
-            )}
+              ))}
+          </div>
+          {session && (
+            <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
+              {/* Till owner */}
+              <span className="inline-flex items-center gap-1.5 font-bold text-slate-800 dark:text-slate-100">
+                <UserRound className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
+                {owner ?? "Unknown user"}
+                {owner && (
+                  <span className="font-medium text-slate-400 dark:text-slate-500">
+                    &rsquo;s till
+                  </span>
+                )}
+              </span>
+              {/* From → to window + duration */}
+              <span className="inline-flex items-center gap-1.5 font-bold tabular-nums text-slate-800 dark:text-slate-100">
+                <CalendarClock className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
+                {fmtDT(session.opened_at)}
+                <MoveRight className="h-3.5 w-3.5 shrink-0 text-slate-300 dark:text-slate-600" />
+                {closed ? (
+                  fmtDT(closed)
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400">
+                    <span className="relative flex h-2 w-2">
+                      <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+                      <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
+                    </span>
+                    running
+                  </span>
+                )}
+                <span className="rounded-md bg-indigo-50 px-1.5 py-px text-[10px] font-extrabold uppercase tracking-wide text-indigo-600 ring-1 ring-inset ring-indigo-200/70 dark:bg-indigo-500/10 dark:text-indigo-300 dark:ring-indigo-400/20">
+                  {fmtDur(session.opened_at, closed ?? Date.now())}
+                </span>
+              </span>
+            </div>
+          )}
+        </div>
+        {actions && (
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {actions}
           </div>
         )}
       </div>
-    </>
+      {stats.length > 0 && (
+        <dl
+          className={`grid grid-cols-2 gap-px border-t border-slate-200/80 bg-slate-200/70 dark:border-white/10 dark:bg-white/10 ${statCols}`}
+        >
+          {stats.map((s) => (
+            <Stat key={s.label} label={s.label}>
+              {s.value}
+            </Stat>
+          ))}
+        </dl>
+      )}
+    </Card>
   );
 }
 

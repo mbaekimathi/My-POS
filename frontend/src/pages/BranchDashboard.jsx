@@ -1514,13 +1514,13 @@ export default function BranchDashboard() {
                               disabled={out}
                               className={`group relative flex w-full flex-col overflow-hidden rounded-xl border border-slate-200/80 bg-white text-left shadow-sm transition-all hover:-translate-y-0.5 hover:shadow-md disabled:cursor-not-allowed disabled:opacity-55 disabled:hover:translate-y-0 dark:border-white/10 dark:bg-white/[0.04] ${t.hover}`}
                             >
-                              <div className="relative flex h-14 items-center justify-center overflow-hidden bg-slate-100 dark:bg-white/5">
+                              <div className="relative flex aspect-[4/3] items-center justify-center overflow-hidden bg-slate-100 p-1.5 dark:bg-white/5">
                                 {it.image ? (
                                   <img
                                     src={it.image}
                                     alt={it.name}
                                     loading="lazy"
-                                    className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                                    className="h-full w-full object-contain transition-transform duration-300 group-hover:scale-105"
                                   />
                                 ) : (
                                   <ShoppingBasket className="h-5 w-5 text-slate-300 transition-transform duration-300 group-hover:scale-110 dark:text-slate-600" />

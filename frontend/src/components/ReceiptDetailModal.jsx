@@ -39,7 +39,12 @@ import { KIND_TITLES } from "./ReceiptModal";
 import Barcode from "./Barcode";
 import CodePromptModal from "./CodePromptModal";
 import LiveSuggestInput from "./LiveSuggestInput";
-import { KIND_TONES, PAYABLE_KINDS } from "./receiptMeta";
+import {
+  KIND_TONES,
+  PAYABLE_KINDS,
+  STATUS_LABELS,
+  STATUS_TONES,
+} from "./receiptMeta";
 import {
   Badge,
   Button,
@@ -76,6 +81,15 @@ const CHANGE_KINDS = [
   { key: "CREDIT", label: "Credit" },
   { key: "GIFT", label: "Gift" },
 ];
+
+const CHANGE_STATUSES = [
+  { key: "CONFIRMED", label: "Confirmed" },
+  { key: "PENDING", label: "Pending" },
+  { key: "CANCELLED", label: "Cancelled" },
+];
+
+const STATUS_BADGE_TONES = { ...STATUS_TONES, CANCELLED: "rose" };
+const STATUS_BADGE_LABELS = { ...STATUS_LABELS, CANCELLED: "Cancelled" };
 
 const MODES = [
   { key: "CASH", label: "Cash", icon: Banknote },
@@ -144,7 +158,8 @@ export default function ReceiptDetailModal({
   const [cancelling, setCancelling] = useState(false);
   const [kindOpen, setKindOpen] = useState(false);
   const [targetKind, setTargetKind] = useState(null);
-  const [kindPrompt, setKindPrompt] = useState(false);
+  const [targetStatus, setTargetStatus] = useState(null);
+  const [changePrompt, setChangePrompt] = useState(false);
   const [kindClient, setKindClient] = useState({
     id: null,
     name: "",
@@ -163,7 +178,8 @@ export default function ReceiptDetailModal({
     setConfirmCancel(false);
     setKindOpen(false);
     setTargetKind(null);
-    setKindPrompt(false);
+    setTargetStatus(null);
+    setChangePrompt(false);
     setKindClient({ id: null, name: "", phone: "" });
     setEtimsError(null);
   }, []);
@@ -204,6 +220,7 @@ export default function ReceiptDetailModal({
 
   const payable = sale && PAYABLE_KINDS.has(sale.kind);
   const balance = sale ? Number(sale.balance) : 0;
+  const paid = sale ? Number(sale.amount_paid) : 0;
   const changeable =
     sale && !sale.is_cancelled && sale.kind !== "QUOTATION";
   const needsClient =
@@ -213,6 +230,24 @@ export default function ReceiptDetailModal({
     (!needsClient ||
       kindClient.id ||
       (kindClient.name.trim() && kindClient.phone.trim()));
+  const changeReady = kindReady || !!targetStatus;
+  // Status axis (the backend's `receipt_status`): confirmed once
+  // stamped or while it carries money — reverting to pending refunds
+  // the payments and clears the stamp.
+  const curStatus =
+    sale && (sale.is_confirmed || paid > 0) ? "CONFIRMED" : "PENDING";
+  const statusHint =
+    targetStatus === "PENDING"
+      ? paid > 0
+        ? `${fmtNum(paid)} collected will be returned to the customer — the receipt goes back to unpaid.`
+        : "The confirmation stamp is removed — the receipt goes back to pending."
+      : targetStatus === "CANCELLED"
+        ? paid > 0
+          ? `${fmtNum(paid)} already collected will be recorded as a return and deducted from the till. Stock moved by this receipt is restored.`
+          : "No payment was collected, so nothing is deducted. Stock moved by this receipt is restored."
+        : targetStatus === "CONFIRMED"
+          ? "Stamps the receipt confirmed by the authorising employee."
+          : null;
 
   // Per-branch POS settings: receipt layout + enabled payment methods.
   // A branchless sale follows the global defaults instead.
@@ -793,25 +828,37 @@ export default function ReceiptDetailModal({
                       Payments
                     </p>
                     <div className="space-y-0.5 text-[11px]">
-                      {sale.payments.map((p) => (
-                        <div
-                          key={p.id}
-                          className="flex items-baseline justify-between gap-2"
-                        >
-                          <span className="min-w-0 font-semibold">
-                            {MODE_LABELS[p.mode] ?? p.mode}
-                            {p.mpesa_code && (
-                              <span className="font-medium text-slate-500">
-                                {" "}
-                                · {p.mpesa_code}
-                              </span>
-                            )}
-                          </span>
-                          <span className="shrink-0 font-bold tabular-nums">
-                            {fmtMoney(p.amount)}
-                          </span>
-                        </div>
-                      ))}
+                      {sale.payments.map((p) => {
+                        const refund = Number(p.amount) < 0;
+                        return (
+                          <div
+                            key={p.id}
+                            className="flex items-baseline justify-between gap-2"
+                          >
+                            <span
+                              className={`min-w-0 font-semibold ${
+                                refund ? "text-rose-600" : ""
+                              }`}
+                            >
+                              {refund ? "Refund · " : ""}
+                              {MODE_LABELS[p.mode] ?? p.mode}
+                              {p.mpesa_code && (
+                                <span className="font-medium text-slate-500">
+                                  {" "}
+                                  · {p.mpesa_code}
+                                </span>
+                              )}
+                            </span>
+                            <span
+                              className={`shrink-0 font-bold tabular-nums ${
+                                refund ? "text-rose-600" : ""
+                              }`}
+                            >
+                              {fmtMoney(p.amount)}
+                            </span>
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 )}
@@ -1002,17 +1049,65 @@ export default function ReceiptDetailModal({
                   </Card>
                 )}
 
+                {sale.status_changes?.length > 0 && (
+                  <Card className="p-4">
+                    <p className="text-xs font-bold uppercase tracking-wide text-slate-400">
+                      Status changes
+                    </p>
+                    <ul className="mt-2 space-y-1.5">
+                      {sale.status_changes.map((c) => (
+                        <li key={c.id}>
+                          <div className="flex items-center gap-1.5">
+                            <Badge
+                              tone={
+                                STATUS_BADGE_TONES[c.from_status] ??
+                                "slate"
+                              }
+                            >
+                              {STATUS_BADGE_LABELS[c.from_status] ??
+                                c.from_status}
+                            </Badge>
+                            <ArrowRight className="h-3 w-3 text-slate-400" />
+                            <Badge
+                              tone={
+                                STATUS_BADGE_TONES[c.to_status] ??
+                                "slate"
+                              }
+                            >
+                              {STATUS_BADGE_LABELS[c.to_status] ??
+                                c.to_status}
+                            </Badge>
+                            <span className="ml-auto text-[11px] text-slate-400">
+                              {fmtDT(c.created_at)}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 text-[11px] text-slate-400">
+                            Approved by {c.approved_by_name ?? "—"}
+                            {c.changed_by_name &&
+                            c.changed_by_name !== c.approved_by_name
+                              ? ` · changed by ${c.changed_by_name}`
+                              : ""}
+                          </p>
+                        </li>
+                      ))}
+                    </ul>
+                  </Card>
+                )}
+
                 {changeable &&
                   (kindOpen ? (
                     <Card className="border-indigo-200 p-4 dark:border-indigo-500/20">
                       <p className="text-sm font-semibold text-indigo-700 dark:text-indigo-300">
-                        Change receipt type
+                        Change receipt
                       </p>
                       <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                        Pick the new type — an authorised employee's
-                        6-digit code approves the change.
+                        Pick the new type or status — an authorised
+                        employee's 6-digit code approves the change.
                       </p>
-                      <div className="mt-3 grid grid-cols-2 gap-1.5">
+                      <p className="mt-3 text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:text-slate-500">
+                        Type
+                      </p>
+                      <div className="mt-1.5 grid grid-cols-2 gap-1.5">
                         {CHANGE_KINDS.filter(
                           (k) => k.key !== sale.kind
                         ).map((k) => {
@@ -1029,7 +1124,10 @@ export default function ReceiptDetailModal({
                                   ? "This receipt has collected payments — cancel it instead."
                                   : undefined
                               }
-                              onClick={() => setTargetKind(k.key)}
+                              onClick={() => {
+                                setTargetKind(k.key);
+                                setTargetStatus(null);
+                              }}
                               className={`rounded-xl border px-3 py-2 text-xs font-bold transition-all disabled:cursor-not-allowed disabled:opacity-40 ${
                                 targetKind === k.key
                                   ? "border-indigo-500 bg-indigo-50 text-indigo-700 ring-2 ring-indigo-500/20 dark:border-indigo-400 dark:bg-indigo-500/10 dark:text-indigo-300"
@@ -1041,6 +1139,37 @@ export default function ReceiptDetailModal({
                           );
                         })}
                       </div>
+                      <p className="mt-3 text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:text-slate-500">
+                        Status
+                      </p>
+                      <div className="mt-1.5 grid grid-cols-2 gap-1.5">
+                        {CHANGE_STATUSES.filter(
+                          (k) => k.key !== curStatus
+                        ).map((k) => (
+                          <button
+                            key={k.key}
+                            type="button"
+                            onClick={() => {
+                              setTargetStatus(k.key);
+                              setTargetKind(null);
+                            }}
+                            className={`rounded-xl border px-3 py-2 text-xs font-bold transition-all ${
+                              targetStatus === k.key
+                                ? k.key === "CANCELLED"
+                                  ? "border-rose-500 bg-rose-50 text-rose-700 ring-2 ring-rose-500/20 dark:border-rose-400 dark:bg-rose-500/10 dark:text-rose-300"
+                                  : "border-indigo-500 bg-indigo-50 text-indigo-700 ring-2 ring-indigo-500/20 dark:border-indigo-400 dark:bg-indigo-500/10 dark:text-indigo-300"
+                                : "border-slate-200 text-slate-500 hover:border-slate-300 hover:text-slate-700 dark:border-white/15 dark:bg-white/5 dark:text-slate-300 dark:hover:border-white/25 dark:hover:bg-white/10 dark:hover:text-slate-100"
+                            }`}
+                          >
+                            {k.label}
+                          </button>
+                        ))}
+                      </div>
+                      {targetStatus && statusHint && (
+                        <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+                          {statusHint}
+                        </p>
+                      )}
                       {needsClient && (
                         <div className="mt-3 space-y-2.5">
                           <LiveSuggestInput
@@ -1087,8 +1216,8 @@ export default function ReceiptDetailModal({
                         <Button
                           size="sm"
                           className="flex-1"
-                          disabled={!kindReady}
-                          onClick={() => setKindPrompt(true)}
+                          disabled={!changeReady}
+                          onClick={() => setChangePrompt(true)}
                         >
                           Authorise &amp; change
                         </Button>
@@ -1099,6 +1228,7 @@ export default function ReceiptDetailModal({
                           onClick={() => {
                             setKindOpen(false);
                             setTargetKind(null);
+                            setTargetStatus(null);
                             setKindClient({
                               id: null,
                               name: "",
@@ -1117,7 +1247,7 @@ export default function ReceiptDetailModal({
                       className="mx-auto flex items-center gap-1.5 text-xs font-semibold text-slate-400 transition-colors hover:text-indigo-500"
                     >
                       <ArrowLeftRight className="h-3.5 w-3.5" />
-                      Change type
+                      Change type or status
                     </button>
                   ))}
 
@@ -1167,33 +1297,80 @@ export default function ReceiptDetailModal({
               </div>
 
               <CodePromptModal
-                open={kindPrompt}
-                title="Authorise type change"
-                hint={`Change ${sale.receipt_no} from ${sale.kind} to ${targetKind}. Enter the 6-digit code of an employee allowed to change receipt types.`}
-                endpoint={`/receipts/${saleId}/kind/`}
-                extraBody={{
-                  kind: targetKind,
-                  ...(needsClient
-                    ? {
-                        client: kindClient.id
-                          ? { id: kindClient.id }
-                          : {
-                              name: kindClient.name,
-                              phone: kindClient.phone,
-                            },
+                open={changePrompt}
+                title={
+                  targetStatus
+                    ? "Authorise status change"
+                    : "Authorise type change"
+                }
+                hint={
+                  targetStatus
+                    ? `Change ${sale.receipt_no} to ${STATUS_BADGE_LABELS[targetStatus] ?? targetStatus}. Enter the 6-digit code of an employee allowed to ${
+                        targetStatus === "CONFIRMED"
+                          ? "change receipt types"
+                          : "void receipts"
+                      }.`
+                    : `Change ${sale.receipt_no} from ${sale.kind} to ${targetKind}. Enter the 6-digit code of an employee allowed to change receipt types.`
+                }
+                endpoint={
+                  targetStatus
+                    ? `/receipts/${saleId}/status/`
+                    : `/receipts/${saleId}/kind/`
+                }
+                extraBody={
+                  targetStatus
+                    ? { status: targetStatus }
+                    : {
+                        kind: targetKind,
+                        ...(needsClient
+                          ? {
+                              client: kindClient.id
+                                ? { id: kindClient.id }
+                                : {
+                                    name: kindClient.name,
+                                    phone: kindClient.phone,
+                                  },
+                            }
+                          : {}),
                       }
-                    : {}),
-                }}
-                submitLabel="Change type"
-                onClose={() => setKindPrompt(false)}
+                }
+                submitLabel={
+                  targetStatus ? "Change status" : "Change type"
+                }
+                onClose={() => setChangePrompt(false)}
                 onDone={(updated) => {
-                  setKindPrompt(false);
-                  const from = sale.kind;
+                  setChangePrompt(false);
+                  const refund = paid > 0;
+                  const from = targetStatus
+                    ? STATUS_BADGE_LABELS[curStatus]
+                    : sale.kind;
                   applySale(updated);
                   onChanged?.();
-                  toast.success(
-                    `Receipt changed from ${from} to ${updated.kind}.`
-                  );
+                  if (targetStatus === "PENDING") {
+                    toast.success(
+                      refund
+                        ? `Receipt reverted to pending — ${fmtNum(
+                            paid
+                          )} returned.`
+                        : "Receipt reverted to pending."
+                    );
+                  } else if (targetStatus === "CANCELLED") {
+                    toast.success(
+                      refund
+                        ? `Receipt cancelled — ${fmtNum(paid)} returned.`
+                        : "Receipt cancelled."
+                    );
+                  } else if (targetStatus === "CONFIRMED") {
+                    toast.success(
+                      `Receipt confirmed by ${
+                        updated.confirmed_by_name ?? "an authorised employee"
+                      }.`
+                    );
+                  } else {
+                    toast.success(
+                      `Receipt changed from ${from} to ${updated.kind}.`
+                    );
+                  }
                 }}
               />
             </>

@@ -30,6 +30,7 @@ from .models import (
     Sale,
     SaleKindChange,
     SaleLine,
+    SaleStatusChange,
     SalePayment,
     TillDrawing,
     TillSession,
@@ -567,6 +568,27 @@ class SaleKindChangeSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "created_at"]
 
 
+class SaleStatusChangeSerializer(serializers.ModelSerializer):
+    changed_by_name = serializers.CharField(
+        source="changed_by.full_name", read_only=True, default=None
+    )
+    approved_by_name = serializers.CharField(
+        source="approved_by.full_name", read_only=True, default=None
+    )
+
+    class Meta:
+        model = SaleStatusChange
+        fields = [
+            "id",
+            "from_status",
+            "to_status",
+            "changed_by_name",
+            "approved_by_name",
+            "created_at",
+        ]
+        read_only_fields = ["id", "created_at"]
+
+
 class DeliverySlipSerializer(serializers.ModelSerializer):
     """The delivery block carried on a sale payload — enough for the
     delivery note the POS prints and a dispatched badge on the receipts
@@ -614,6 +636,7 @@ class SaleSerializer(serializers.ModelSerializer):
     is_confirmed = serializers.BooleanField(read_only=True)
     verification_code = serializers.SerializerMethodField()
     kind_changes = SaleKindChangeSerializer(many=True, read_only=True)
+    status_changes = SaleStatusChangeSerializer(many=True, read_only=True)
     tax_amount = serializers.SerializerMethodField()
     delivery = DeliverySlipSerializer(read_only=True)
 
@@ -656,6 +679,7 @@ class SaleSerializer(serializers.ModelSerializer):
             "confirmed_by_name",
             "verification_code",
             "kind_changes",
+            "status_changes",
             "lines",
             "payments",
             "client_ref",
@@ -826,8 +850,21 @@ class SalePaymentCreateSerializer(serializers.Serializer):
     def create(self, validated_data):
         sale = self.context["sale"]
         user = self.context["request"].user
+        new_total = Decimal("0")
         for p in validated_data["payments"]:
             SalePayment.objects.create(sale=sale, created_by=user, **p)
+            new_total += p["amount"]
+        # `sale.balance` still reads the payments prefetched before the
+        # creates — covering it fully confirms the receipt, so credit
+        # whoever recorded the money (scan-confirm keeps first stamp).
+        if (
+            sale.confirmed_at is None
+            and sale.total > 0
+            and new_total >= sale.balance
+        ):
+            sale.confirmed_at = timezone.now()
+            sale.confirmed_by = user
+            sale.save(update_fields=["confirmed_at", "confirmed_by"])
         return sale
 
 
@@ -874,6 +911,54 @@ class ReceiptKindUpdateSerializer(serializers.Serializer):
             raise serializers.ValidationError(
                 {"client": "Client details are required."}
             )
+        return attrs
+
+
+class ReceiptStatusUpdateSerializer(serializers.Serializer):
+    """Change a receipt's confirmation status — CONFIRMED ↔ PENDING, or
+    to CANCELLED. The `code` of an employee allowed to authorise the
+    transition approves it (the view picks the flag: void rights for
+    PENDING/CANCELLED since collected money may be returned,
+    receipt-kind rights for a bare CONFIRMED stamp). Quotations never
+    join: they moved no stock and carry no payments, so their only
+    meaningful status change stays the plain cancel endpoint."""
+
+    status = serializers.ChoiceField(
+        choices=[
+            Sale.ReceiptStatus.PENDING,
+            Sale.ReceiptStatus.CONFIRMED,
+            Sale.ReceiptStatus.CANCELLED,
+        ]
+    )
+    code = serializers.CharField(max_length=6)
+
+    def validate(self, attrs):
+        sale = self.context["sale"]
+        target = attrs["status"]
+        if sale.is_cancelled:
+            raise serializers.ValidationError(
+                "A cancelled receipt cannot be changed."
+            )
+        if sale.kind == Sale.Kind.QUOTATION:
+            raise serializers.ValidationError(
+                "A quotation's status cannot be changed."
+            )
+        current = sale.receipt_status
+        if target == current:
+            raise serializers.ValidationError(
+                f"This receipt is already "
+                f"{Sale.ReceiptStatus(target).label.lower()}."
+            )
+        if target == Sale.ReceiptStatus.CONFIRMED:
+            # Same gate as scan-confirm: money confirmation only happens
+            # while the branch's till is open.
+            if not TillSession.objects.filter(
+                is_open=True, branch_id=sale.branch_id
+            ).exists():
+                raise serializers.ValidationError(
+                    "The till for this branch is closed — open it "
+                    "before confirming receipts."
+                )
         return attrs
 
 
@@ -1463,6 +1548,17 @@ class SaleCreateSerializer(serializers.Serializer):
                     sale=sale, created_by=served_by, **p
                 )
             )
+        # A receipt paid in full at the till is confirmed by whoever
+        # served it — the receipts list credits them straight away.
+        if (
+            served_by is not None
+            and sale.confirmed_at is None
+            and sale.total > 0
+            and sale.amount_paid >= sale.total
+        ):
+            sale.confirmed_at = sold_at or timezone.now()
+            sale.confirmed_by = served_by
+            sale.save(update_fields=["confirmed_at", "confirmed_by"])
         if sold_at is not None:
             # The sale happened earlier on the till — backdate the sale,
             # its payments and stock movements so daily reports, till

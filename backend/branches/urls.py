@@ -46,6 +46,7 @@ from .views import (
     ReceiptDetailView,
     ReceiptEtimsInvoiceView,
     ReceiptKindChangeView,
+    ReceiptStatusChangeView,
     ReceiptListView,
     ReceiptLookupView,
     ReceiptScanConfirmView,
@@ -229,6 +230,11 @@ urlpatterns = [
         "receipts/<int:pk>/kind/",
         ReceiptKindChangeView.as_view(),
         name="receipt_kind_change",
+    ),
+    path(
+        "receipts/<int:pk>/status/",
+        ReceiptStatusChangeView.as_view(),
+        name="receipt_status_change",
     ),
     path(
         "till/sessions/",

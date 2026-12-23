@@ -86,6 +86,7 @@ from .models import (
     SaleKindChange,
     SaleLine,
     SalePayment,
+    SaleStatusChange,
     TillDrawing,
     TillSession,
     TillSessionEdit,
@@ -108,6 +109,7 @@ from .serializers import (
     FixedExpenseWriteSerializer,
     OfflineReceiptNoSerializer,
     ReceiptKindUpdateSerializer,
+    ReceiptStatusUpdateSerializer,
     SaleCreateSerializer,
     SalePaymentCreateSerializer,
     SaleSerializer,
@@ -1842,6 +1844,20 @@ class ClientPayView(APIView):
                         )
                         left_on[s.pk] -= alloc
                         left -= alloc
+                # Receipts this payment just paid off are confirmed by
+                # the collector — the receipts list shows who settled
+                # them.
+                for s in sales:
+                    if (
+                        left_on[s.pk] <= 0
+                        and s.total > 0
+                        and s.confirmed_at is None
+                    ):
+                        s.confirmed_at = timezone.now()
+                        s.confirmed_by = request.user
+                        s.save(
+                            update_fields=["confirmed_at", "confirmed_by"]
+                        )
 
         retry_on_db_lock(persist)
         return Response(
@@ -2370,6 +2386,8 @@ def receipt_queryset():
         "payments__created_by",
         "kind_changes__changed_by",
         "kind_changes__approved_by",
+        "status_changes__changed_by",
+        "status_changes__approved_by",
     )
 
 
@@ -2487,35 +2505,11 @@ class ReceiptListView(APIView):
                     "sale__branch_id",
                 )
             )
-            modes = {m: Decimal("0") for m in SalePayment.Mode.values}
-            outside = dict.fromkeys(SalePayment.Mode.values, Decimal("0"))
-            tills = _till_map(
-                {p["sale__branch_id"] for p in payments}
-            )
-            for p in payments:
-                modes[p["mode"]] += p["amount"]
-                # Paid outside the receipt's own till session: issued
-                # under one open till but collected under a different
-                # covering till (the "Other till receipt collected"
-                # money). Floating receipts — issued while no till was
-                # open — have no owner till, so they're never outside.
-                home = _open_till(
-                    tills, p["sale__branch_id"], p["sale__created_at"]
-                )
-                if home is None:
-                    continue
-                covering = _covering_till(
-                    tills, p["sale__branch_id"], p["created_at"]
-                )
-                if covering is None or covering.id != home.id:
-                    outside[p["mode"]] += p["amount"]
-            # Window-crossing collections — the note under the total:
-            # `late` = payments on these receipts recorded after the
-            # range (issued this period, confirmed another day under a
-            # later till); `prior` = payments recorded inside the range
-            # on receipts issued before it — collected for earlier
-            # days, and NOT part of `total` (the totals key on the
-            # receipt's issue date).
+            # Window bounds — payments on these receipts are bucketed by
+            # when they were recorded against it: inside the range
+            # (`session` vs `outside`, by which till collected them) or
+            # after it (`late`). `session` + `outside` + `late` = the
+            # all-time `modes`/`total`.
             start, end = date_range(request)
             win_start = (
                 day_start(start)
@@ -2529,13 +2523,57 @@ class ReceiptListView(APIView):
                 and not isinstance(end, datetime.datetime)
                 else end
             )
+            modes = {m: Decimal("0") for m in SalePayment.Mode.values}
+            session = dict.fromkeys(SalePayment.Mode.values, Decimal("0"))
+            outside = dict.fromkeys(SalePayment.Mode.values, Decimal("0"))
+            late_modes = dict.fromkeys(
+                SalePayment.Mode.values, Decimal("0")
+            )
+            tills = _till_map(
+                {p["sale__branch_id"] for p in payments}
+            )
+            paid_end = {}
             late = {"total": Decimal("0"), "receipts": set()}
-            if win_end is not None:
-                for p in payments:
-                    if p["created_at"] > win_end:
-                        late["total"] += p["amount"]
-                        late["receipts"].add(p["sale_id"])
-            prior = {"total": Decimal("0"), "receipts": set()}
+            for p in payments:
+                modes[p["mode"]] += p["amount"]
+                if win_end is not None and p["created_at"] > win_end:
+                    # Confirmed later — money belonging to this window's
+                    # receipts that only arrived on a later day/under a
+                    # later till.
+                    late["total"] += p["amount"]
+                    late["receipts"].add(p["sale_id"])
+                    late_modes[p["mode"]] += p["amount"]
+                    continue
+                paid_end[p["sale_id"]] = (
+                    paid_end.get(p["sale_id"], Decimal("0")) + p["amount"]
+                )
+                # Paid outside the receipt's own till session: issued
+                # under one open till but collected under a different
+                # covering till (the "Other till receipt collected"
+                # money). Floating receipts — issued while no till was
+                # open — have no owner till, so they're never outside.
+                home = _open_till(
+                    tills, p["sale__branch_id"], p["sale__created_at"]
+                )
+                if home is not None:
+                    covering = _covering_till(
+                        tills, p["sale__branch_id"], p["created_at"]
+                    )
+                    if covering is None or covering.id != home.id:
+                        outside[p["mode"]] += p["amount"]
+                        continue
+                session[p["mode"]] += p["amount"]
+            # `prior` = payments recorded inside the range on same-
+            # scoped receipts issued before it — collected for earlier
+            # days, and NOT part of `total` (the totals key on the
+            # receipt's issue date).
+            prior = {
+                "total": Decimal("0"),
+                "receipts": set(),
+                "modes": dict.fromkeys(
+                    SalePayment.Mode.values, Decimal("0")
+                ),
+            }
             if win_start is not None:
                 prior_qs = SalePayment.objects.filter(
                     sale__in=pre_range_qs.filter(
@@ -2547,9 +2585,41 @@ class ReceiptListView(APIView):
                 )
                 if win_end is not None:
                     prior_qs = prior_qs.filter(created_at__lte=win_end)
-                for p in prior_qs.values("sale_id", "amount"):
+                for p in prior_qs.values("sale_id", "mode", "amount"):
                     prior["total"] += p["amount"]
+                    prior["modes"][p["mode"]] += p["amount"]
                     prior["receipts"].add(p["sale_id"])
+            # Expected collection — the face value of the window's
+            # payable receipts split like the till report's paper rows:
+            # Confirmed + Pending + Credits = expected (`confirmed` /
+            # `pending` use the payment position AT the window's end,
+            # `paid_end`, so they reconcile with the daily report's
+            # Confirmed receipts / Pending receipts rows).
+            expected = {
+                "total": Decimal("0"),
+                "confirmed": Decimal("0"),
+                "pending": Decimal("0"),
+                "credits": Decimal("0"),
+            }
+            for row in payable.values("id", "kind", "total"):
+                t = row["total"]
+                expected["total"] += t
+                if row["kind"] == Sale.Kind.CREDIT:
+                    expected["credits"] += t
+                elif paid_end.get(row["id"], Decimal("0")) >= t:
+                    expected["confirmed"] += t
+                else:
+                    expected["pending"] += t
+            collected_end = sum(session.values(), Decimal("0")) + sum(
+                outside.values(), Decimal("0")
+            )
+            expected["owed_end"] = max(
+                expected["total"] - collected_end, Decimal("0")
+            )
+            expected["owed"] = max(
+                expected["total"] - sum(modes.values(), Decimal("0")),
+                Decimal("0"),
+            )
             return Response(
                 {
                     "rows": serializer_class(page, many=True).data,
@@ -2563,19 +2633,26 @@ class ReceiptListView(APIView):
                         "partial": statuses["partial"],
                         "pending": statuses["pending"],
                         "modes": modes,
+                        "session_modes": session,
                         "outside_modes": outside,
                         "total": sum(modes.values(), Decimal("0")),
+                        "session_total": sum(
+                            session.values(), Decimal("0")
+                        ),
                         "outside_total": sum(
                             outside.values(), Decimal("0")
                         ),
                         "late": {
                             "total": late["total"],
                             "receipts": len(late["receipts"]),
+                            "modes": late_modes,
                         },
                         "prior": {
                             "total": prior["total"],
                             "receipts": len(prior["receipts"]),
+                            "modes": prior["modes"],
                         },
+                        "expected": expected,
                     },
                 }
             )
@@ -2928,6 +3005,106 @@ class ReceiptKindChangeView(APIView):
                 serializer.validated_data.get("client"),
                 request.user,
                 approver,
+            )
+        )
+        return Response(
+            SaleSerializer(receipt_queryset().get(pk=pk)).data
+        )
+
+
+@transaction.atomic
+def _change_sale_status(sale, target, user, approver):
+    """Flip a receipt's confirmation status under a row lock.
+
+    PENDING refunds whatever was collected — one compensating negative
+    `SalePayment` per channel that still holds money — and clears the
+    confirmation stamp, so the receipt is unpaid again with the refund
+    landing in the same till channels the money came in through (stock
+    stays deducted — the goods are still out). CONFIRMED stamps
+    `confirmed_at`/`confirmed_by` like scan-confirm. CANCELLED is the
+    normal void. Every change writes a `SaleStatusChange` audit row.
+    """
+    sale = Sale.objects.select_for_update().get(pk=sale.pk)
+    # Re-checked under the lock — a cancel, status change or payment
+    # that raced the request is only visible now.
+    if sale.is_cancelled:
+        raise ValidationError("A cancelled receipt cannot be changed.")
+    current = sale.receipt_status
+    if current == target:
+        return sale  # identical retry — the first change already won
+    if target == Sale.ReceiptStatus.CANCELLED:
+        _cancel_sale(sale, approver)
+    elif target == Sale.ReceiptStatus.PENDING:
+        # Net the payments per channel — earlier refunds already left
+        # negative rows, so only the still-positive balances pay back.
+        net = {}
+        for p in sale.payments.all():
+            net[p.mode] = net.get(p.mode, Decimal("0")) + p.amount
+        for mode, amount in net.items():
+            if amount > 0:
+                SalePayment.objects.create(
+                    sale=sale,
+                    mode=mode,
+                    amount=-amount,
+                    created_by=approver,
+                )
+        if sale.confirmed_at is not None:
+            sale.confirmed_at = None
+            sale.confirmed_by = None
+            sale.save(update_fields=["confirmed_at", "confirmed_by"])
+    else:  # CONFIRMED — the authorising employee attests the receipt.
+        sale.confirmed_at = timezone.now()
+        sale.confirmed_by = approver
+        sale.save(update_fields=["confirmed_at", "confirmed_by"])
+    SaleStatusChange.objects.create(
+        sale=sale,
+        from_status=current,
+        to_status=target,
+        changed_by=user,
+        approved_by=approver,
+    )
+
+
+class ReceiptStatusChangeView(APIView):
+    """Change a receipt's confirmation status (CONFIRMED ↔ PENDING, or
+    to CANCELLED). Any accounts user may request it; the 6-digit `code`
+    of an employee allowed to authorise the transition approves it —
+    `can_void_receipts` for PENDING/CANCELLED (collected money may be
+    returned), `can_change_receipt_kind` for CONFIRMED — and is
+    recorded on the audit row (`SaleStatusChange`, exposed as
+    `status_changes` on the receipt)."""
+
+    permission_classes = [SectionAccess("accounts")]
+
+    def post(self, request, pk):
+        qs = receipt_queryset()
+        ids = branch_scope_ids(request.user)
+        if ids is not None:
+            qs = qs.filter(branch_id__in=ids)
+        try:
+            sale = qs.get(pk=pk)
+        except Sale.DoesNotExist:
+            raise Http404
+        serializer = ReceiptStatusUpdateSerializer(
+            data=request.data, context={"sale": sale}
+        )
+        serializer.is_valid(raise_exception=True)
+        target = serializer.validated_data["status"]
+        approver = user_from_code(serializer.validated_data["code"])
+        if target == Sale.ReceiptStatus.CONFIRMED:
+            if not approver.can_change_receipt_kind:
+                raise PermissionDenied(
+                    f"{approver.full_name} is not allowed to change "
+                    "receipt types."
+                )
+        elif not approver.can_void_receipts:
+            raise PermissionDenied(
+                f"{approver.full_name} is not allowed to void "
+                "receipts."
+            )
+        retry_on_db_lock(
+            lambda: _change_sale_status(
+                sale, target, request.user, approver
             )
         )
         return Response(

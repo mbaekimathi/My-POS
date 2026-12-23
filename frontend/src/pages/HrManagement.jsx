@@ -6,6 +6,7 @@ import {
   ShieldCheck,
   UserCheck,
   UsersRound,
+  Wallet,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
@@ -51,6 +52,11 @@ export default function HrManagement() {
   const base = roleBase(me);
 
   const nav = [
+    {
+      icon: Wallet,
+      label: "Payroll",
+      to: `${base}/hr-management/payroll/portal`,
+    },
     {
       icon: ShieldCheck,
       label: "Permissions",
@@ -129,6 +135,12 @@ export default function HrManagement() {
           title="HR Management"
           sub="All employees — edit details, roles and branches, or suspend access."
         >
+          <Link to={`${base}/hr-management/payroll/portal`}>
+            <Button variant="secondary">
+              <Wallet className="h-4 w-4" />
+              Payroll
+            </Button>
+          </Link>
           <Link to={`${base}/hr-management/permissions`}>
             <Button variant="secondary">
               <ShieldCheck className="h-4 w-4" />

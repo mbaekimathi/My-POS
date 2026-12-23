@@ -20,6 +20,7 @@ import {
   useTillSessionRange,
 } from "../components/TillSessionFilter";
 import { iso, useDateRange, withRange } from "../lib/dateRange";
+import { useRequestGate } from "../lib/requestGate";
 import PageHero from "../components/PageHero";
 import { Badge, Card, ErrorState, Spinner, StatCard } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
@@ -110,10 +111,17 @@ export default function ProductionReport() {
   // them against global stock movements, so narrowing `sold` to one
   // branch's till would corrupt it.
   const { range, onRange } = useDateRange({ from: today, to: today });
-  const { sessions, session, sessionId, pickSession } =
-    useTillSessionRange(onRange);
+  const {
+    sessions,
+    session,
+    sessionId,
+    pickSession,
+    ready: sessionsReady,
+  } = useTillSessionRange(onRange);
 
+  const gate = useRequestGate();
   const load = useCallback(async ({ silent = false } = {}) => {
+    const seq = gate.begin();
     if (!silent) setLoading(true);
     try {
       const qs = withRange(range).toString();
@@ -123,21 +131,25 @@ export default function ProductionReport() {
         api(withStockBranch(`/production-batches/${suffix}`, stockBranch)),
         api(withStockBranch("/production-links/", stockBranch)),
       ]);
+      if (!gate.isCurrent(seq)) return;
       setRows(reportData);
       setBatches(batchData);
       setLinks(linkData);
       setLoadError(null);
     } catch (err) {
+      if (!gate.isCurrent(seq)) return;
       setLoadError(err.message);
       if (!silent) toast.error(err.message);
     } finally {
-      setLoading(false);
+      if (gate.isCurrent(seq)) setLoading(false);
     }
-  }, [range, toast, stockBranch]);
+  }, [range, toast, stockBranch, gate]);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    // Wait for the session auto-pick — otherwise the mount fetch is a
+    // wasted unfiltered query that can land after the filtered one.
+    if (sessionsReady) load();
+  }, [sessionsReady, load]);
 
   const feed = useStockFeed();
   useEffect(() => {

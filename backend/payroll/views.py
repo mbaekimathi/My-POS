@@ -22,6 +22,9 @@ from .engine import (
 )
 from .models import (
     AdvanceRecovery,
+    DeductionCategory,
+    DeductionEntry,
+    DeductionKind,
     EmployeePayItem,
     EmployeeProfile,
     PayrollPayment,
@@ -33,6 +36,9 @@ from .models import (
 )
 from .permissions import PayrollAccess
 from .serializers import (
+    DeductionCategorySerializer,
+    DeductionEntrySerializer,
+    DeductionKindSerializer,
     EmployeePayItemSerializer,
     EmployeeProfileSerializer,
     PayrollEmployeeCreateSerializer,
@@ -96,6 +102,12 @@ def _employee_payload(user):
         ).data,
         "advances": SalaryAdvanceSerializer(
             user.salary_advances.select_related("issued_by"), many=True
+        ).data,
+        "deductions": DeductionEntrySerializer(
+            user.deduction_entries.select_related(
+                "payslip__run", "applied_by", "recorded_by"
+            ),
+            many=True,
         ).data,
     }
 
@@ -433,6 +445,88 @@ class EmployeePaymentListCreateView(generics.ListCreateAPIView):
                     amount=take,
                 )
                 resync_advance_recoveries()
+
+
+class DeductionCategoryListCreateView(generics.ListCreateAPIView):
+    """The selectable deduction categories — seeded defaults plus any
+    managers add from the log form."""
+
+    serializer_class = DeductionCategorySerializer
+    permission_classes = [PayrollAccess]
+    queryset = DeductionCategory.objects.all()
+
+
+class DeductionKindListCreateView(generics.ListCreateAPIView):
+    """The selectable deduction types (breakage, loss, deficit, …)."""
+
+    serializer_class = DeductionKindSerializer
+    permission_classes = [PayrollAccess]
+    queryset = DeductionKind.objects.all()
+
+
+class EmployeeDeductionListCreateView(generics.ListCreateAPIView):
+    """The deduction log for one employee — one-off breakages, losses and
+    deficits with the incident's date, value and the amount to recover."""
+
+    serializer_class = DeductionEntrySerializer
+    permission_classes = [PayrollAccess]
+
+    def get_queryset(self):
+        return DeductionEntry.objects.filter(
+            employee_id=self.kwargs["user_id"]
+        ).select_related("payslip__run", "applied_by", "recorded_by")
+
+    def perform_create(self, serializer):
+        user = get_object_or_404(User, pk=self.kwargs["user_id"])
+        serializer.save(employee=user, recorded_by=self.request.user)
+
+
+class EmployeeDeductionApplyView(APIView):
+    """POST {ids:[...]} — mark pending log entries applied. Applied
+    entries are deducted on the employee's next payslip."""
+
+    permission_classes = [PayrollAccess]
+
+    def post(self, request, user_id):
+        ids = request.data.get("ids") or []
+        updated = DeductionEntry.objects.filter(
+            employee_id=user_id, pk__in=ids, applied_at__isnull=True
+        ).update(applied_at=timezone.now(), applied_by=request.user)
+        return Response({"applied": updated})
+
+
+class EmployeeDeductionDetailView(generics.RetrieveUpdateDestroyAPIView):
+    """Edit/delete a pending log entry; unapply an applied one while it
+    hasn't landed on a payslip yet."""
+
+    serializer_class = DeductionEntrySerializer
+    permission_classes = [PayrollAccess]
+    queryset = DeductionEntry.objects.select_related(
+        "payslip__run", "applied_by", "recorded_by"
+    )
+
+    def update(self, request, *args, **kwargs):
+        entry = self.get_object()
+        if entry.applied_at is None:
+            return super().update(request, *args, **kwargs)
+        if request.data.get("applied") is False and entry.payslip_id is None:
+            entry.applied_at = None
+            entry.applied_by = None
+            entry.save(update_fields=["applied_at", "applied_by"])
+            return Response(self.get_serializer(entry).data)
+        return Response(
+            {"detail": "Applied deductions are locked."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    def destroy(self, request, *args, **kwargs):
+        entry = self.get_object()
+        if entry.applied_at is not None:
+            return Response(
+                {"detail": "Unapply the deduction before deleting it."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return super().destroy(request, *args, **kwargs)
 
 
 class PayslipListView(generics.ListAPIView):

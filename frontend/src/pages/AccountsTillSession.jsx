@@ -183,79 +183,81 @@ export default function AccountsTillSession() {
   return (
     <DashboardLayout nav={nav} title="Till session">
       <div className="mx-auto max-w-6xl">
-        <div className="mb-6 flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
+        <div className="mb-6">
           <TillSessionTitle
             session={session}
             data={data}
             onEdits={() => setEditsOpen(true)}
-          />
-          <div className="flex flex-wrap items-center gap-2">
-            {session &&
-              user?.can_edit_till &&
-              (session.is_open
-                ? session.opened_by === user?.id
-                : true) && (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setEditOpen(true)}
-                >
-                  <Pencil className="h-4 w-4" />
-                  Edit till
-                </Button>
-              )}
-            {session?.is_open && (
-              <Button
-                variant="danger"
-                size="sm"
-                onClick={() => setCloseOpen(true)}
-              >
-                Close till
-              </Button>
-            )}
-            {session && (
+            actions={
               <>
-                <span className="mx-0.5 hidden h-6 w-px bg-slate-200 sm:block dark:bg-white/10" />
-                {/* The four report actions as one joined pill group —
-                    tidier than four separate buttons. */}
-                <div
-                  role="group"
-                  aria-label="Till report actions"
-                  className="inline-flex divide-x divide-slate-200 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm dark:divide-white/10 dark:border-white/10 dark:bg-white/5"
-                >
-                  {[
-                    {
-                      icon: ExternalLink,
-                      label: "Open",
-                      act: "open",
-                      tip: "Open the printable report view",
-                    },
-                    { icon: Share2, label: "Share", act: "share" },
-                    { icon: FileDown, label: "Download", act: "pdf" },
-                    { icon: Printer, label: "Print", act: "print" },
-                  ].map(({ icon: Icon, label, act, tip }) => (
-                    <button
-                      key={label}
-                      type="button"
-                      title={tip ?? label}
-                      onClick={() => setReportAct(act)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-semibold text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 active:bg-slate-100 dark:text-slate-300 dark:hover:bg-white/10 dark:hover:text-white"
+                {session &&
+                  user?.can_edit_till &&
+                  (session.is_open
+                    ? session.opened_by === user?.id
+                    : true) && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => setEditOpen(true)}
                     >
-                      <Icon className="h-4 w-4" />
-                      <span className="hidden sm:inline">{label}</span>
-                    </button>
-                  ))}
-                </div>
-                <span className="mx-0.5 hidden h-6 w-px bg-slate-200 sm:block dark:bg-white/10" />
+                      <Pencil className="h-4 w-4" />
+                      Edit till
+                    </Button>
+                  )}
+                {session?.is_open && (
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    onClick={() => setCloseOpen(true)}
+                  >
+                    Close till
+                  </Button>
+                )}
+                {session && (
+                  <>
+                    <span className="mx-0.5 hidden h-6 w-px bg-slate-200 sm:block dark:bg-white/10" />
+                    {/* The four report actions as one joined pill group —
+                        tidier than four separate buttons. */}
+                    <div
+                      role="group"
+                      aria-label="Till report actions"
+                      className="inline-flex divide-x divide-slate-200 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm dark:divide-white/10 dark:border-white/10 dark:bg-white/5"
+                    >
+                      {[
+                        {
+                          icon: ExternalLink,
+                          label: "Open",
+                          act: "open",
+                          tip: "Open the printable report view",
+                        },
+                        { icon: Share2, label: "Share", act: "share" },
+                        { icon: FileDown, label: "Download", act: "pdf" },
+                        { icon: Printer, label: "Print", act: "print" },
+                      ].map(({ icon: Icon, label, act, tip }) => (
+                        <button
+                          key={label}
+                          type="button"
+                          title={tip ?? label}
+                          onClick={() => setReportAct(act)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-semibold text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 active:bg-slate-100 dark:text-slate-300 dark:hover:bg-white/10 dark:hover:text-white"
+                        >
+                          <Icon className="h-4 w-4" />
+                          <span className="hidden sm:inline">{label}</span>
+                        </button>
+                      ))}
+                    </div>
+                    <span className="mx-0.5 hidden h-6 w-px bg-slate-200 sm:block dark:bg-white/10" />
+                  </>
+                )}
+                <Link to={`${base}/accounts/till`}>
+                  <Button variant="secondary" size="sm">
+                    <ArrowLeft className="h-4 w-4" />
+                    Back to till
+                  </Button>
+                </Link>
               </>
-            )}
-            <Link to={`${base}/accounts/till`}>
-              <Button variant="secondary" size="sm">
-                <ArrowLeft className="h-4 w-4" />
-                Back to till
-              </Button>
-            </Link>
-          </div>
+            }
+          />
         </div>
 
         <DateFilter

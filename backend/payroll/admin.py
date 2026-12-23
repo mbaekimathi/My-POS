@@ -2,6 +2,9 @@ from django.contrib import admin
 
 from .models import (
     AdvanceRecovery,
+    DeductionCategory,
+    DeductionEntry,
+    DeductionKind,
     EmployeePayItem,
     EmployeeProfile,
     PayeBand,
@@ -30,6 +33,27 @@ class PayItemAdmin(admin.ModelAdmin):
 class EmployeePayItemAdmin(admin.ModelAdmin):
     list_display = ("user", "pay_item", "amount", "is_active")
     list_filter = ("is_active",)
+
+
+@admin.register(DeductionCategory)
+class DeductionCategoryAdmin(admin.ModelAdmin):
+    list_display = ("name",)
+
+
+@admin.register(DeductionKind)
+class DeductionKindAdmin(admin.ModelAdmin):
+    list_display = ("name",)
+
+
+@admin.register(DeductionEntry)
+class DeductionEntryAdmin(admin.ModelAdmin):
+    list_display = (
+        "employee", "kind", "category", "incident_on",
+        "activity_amount", "amount", "applied_at", "payslip",
+    )
+    search_fields = (
+        "employee__first_name", "employee__last_name", "kind", "category",
+    )
 
 
 @admin.register(PayeBand)

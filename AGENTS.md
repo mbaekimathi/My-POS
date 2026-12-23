@@ -366,9 +366,11 @@ out per user:
   and fail at sync.
 - `can_void_receipts` — `ReceiptCancelView`
   (`POST /api/receipts/<id>/cancel/`) 403s when
-  `request.user.can_void_receipts` is false, and `BranchSaleCancelView`
+  `request.user.can_void_receipts` is false, `BranchSaleCancelView`
   (POS `sales/<id>/cancel/`) 403s when the authorising 6-digit code
-  belongs to a user without the flag.
+  belongs to a user without the flag, and `ReceiptStatusChangeView`
+  (`POST /api/receipts/<id>/status/`) 403s the code owner for PENDING
+  and CANCELLED targets (see the status-change bullet below).
 - `can_record_payments` — gates POS sale-time payments only:
   `SaleCreateSerializer` rejects `payments[]` unless the signature
   code belongs to a toggled user, and `verify-code` returns
@@ -416,9 +418,30 @@ out per user:
   `SaleKindChange` audit row (`changed_by` + `approved_by`), exposed
   as `kind_changes` on `SaleSerializer` (prefetched by
   `receipt_queryset`). Same seed roles as reprints. Frontend:
-  `ReceiptDetailModal` "Change type" → kind pick + optional client
-  fields → `CodePromptModal` for the authorising code, and a "Type
-  changes" history card when `kind_changes` exist.
+  `ReceiptDetailModal` "Change receipt" card → kind pick + optional
+  client fields → `CodePromptModal` for the authorising code, and a
+  "Type changes" history card when `kind_changes` exist.
+- Status changes ride the same card: `ReceiptStatusChangeView`
+  (`POST /api/receipts/<id>/status/`, body `{status, code}`) moves a
+  receipt between CONFIRMED ↔ PENDING or to CANCELLED on
+  `Sale.receipt_status` (confirmed = `is_confirmed` stamp or money on
+  file; pending = neither). The flag the code needs depends on the
+  target: `can_void_receipts` for PENDING/CANCELLED (collected money
+  may be returned), `can_change_receipt_kind` for a bare CONFIRMED
+  stamp (which also requires the branch till open, like scan-confirm).
+  → PENDING refunds the payments in place — one compensating negative
+  `SalePayment` per channel that still nets positive (`created_by` the
+  approver) — so `amount_paid`/`balance`/`payment_status` and every
+  report that sums `payments__amount` self-correct; the refund shows
+  in the till flow as a negative collection in its own window (money
+  out through the channel it came in). The confirmation stamp is
+  cleared. → CANCELLED runs the normal `_cancel_sale` (stock restored,
+  payments become returns) with `cancelled_by` = the code owner.
+  Quotations and cancelled receipts can't change. Every change writes
+  a `SaleStatusChange` audit row (`changed_by` + `approved_by`),
+  exposed as `status_changes` on `SaleSerializer` (a "Status changes"
+  history card in the modal); refunded payments render as
+  "Refund · <mode>" negative rows on the receipt.
 
 Frontend: `/{role}/hr-management` has a **Permissions** link →
 `hr-management/permissions` lists employees →
@@ -716,7 +739,13 @@ normalizes scanned input — last URL path segment, query/hash stripped
 `POST /api/receipts/scan-confirm/` (`ReceiptScanConfirmView`,
 `SectionAccess("accounts")`) decrypts a scanned `{code}` and stamps
 `Sale.confirmed_at`/`confirmed_by` (`is_confirmed` on the serializer,
-migration `0012`); the "Scan to confirm" button on
+migration `0012`). The stamp also fills automatically when a payment
+settles the receipt in full — `SalePaymentCreateSerializer.create`,
+`SaleCreateSerializer.create` (credits `served_by`, uses `sold_at`
+for backdated syncs) and the client credit-payment spread all stamp
+it — so the receipts list's "Confirmed by" column credits whoever
+recorded the completing money; a later scan just reports
+`already_confirmed`. The "Scan to confirm" button on
 `/{role}/accounts/receipts` opens `components/ScanConfirmModal.jsx` —
 a scanner acts as a keyboard (Enter submits); success opens the receipt
 detail. `payment_methods` scopes every payment-channel picker: the
@@ -2107,7 +2136,12 @@ close, so floating receipts are absorbed), the branch select locks to
 the session's branch (branch-less "general" tills = all branches), the
 freshest session is pre-picked (live till when open, else the most
 recent), and "All sessions" resets to
-all-time. When the `/till/sessions/` fetch settles empty — e.g.
+all-time. Every page using the picker holds its first `load()` until
+`sessionsReady` — the mount-time unfiltered query otherwise races the
+auto-pick's filtered one and the heavier response lands last, leaving
+whole-dataset data on screen; each `load()` also runs through
+`useRequestGate()` (`lib/requestGate.js`) so a stale in-flight
+response can never overwrite the newest filter's data. When the `/till/sessions/` fetch settles empty — e.g.
 BRANCH_EMPLOYEE, whose only section is `analytics` and gets a 403 —
 the shell falls back to the `DateFilter` (`ready` flag on the hook).
 KRA pages pass `filterPersistKey` to `AnalyticsShell` (only
@@ -2361,20 +2395,33 @@ Bump the `VERSION` const in `sw.js` when changing precached assets.
   portion, pending nothing; gifts/quotations can't hold payments so
   they never add. All `SalePayment.Mode` keys are zero-filled and
   `confirmed`/`partial`/`pending` counts ride along, feeding the
-  "Money in" strip at the top of `Receipts.jsx`.
-  `outside_modes`/`outside_total`
-  mark money paid outside the receipt's own till session — issued under
-  one open till but collected under a different covering till (the
-  `_open_till`/`_covering_till` helpers shared with `_session_flow`;
-  floating receipts have no owner till so they never count) — rendered
-  as an amber `/ amount` under each mode's total. `late`/`prior` are
-  the window-crossing figures shown as a note under the Money-in
-  total: `late` = payments on the filtered receipts recorded after the
-  range (issued this period, confirmed another day under a later
-  till), `prior` = payments recorded inside the range on same-scoped
-  receipts issued before it — money collected for earlier days, NOT in
-  `total` (totals key on the receipt's issue date). Both
-  `{total, receipts}`.
+  `MoneyInCard` at the top of `Receipts.jsx` — one strip (per-mode
+  `session` totals = money collected inside the window under the
+  receipt's own till) plus a footer carrying the reference figures
+  (Other sessions breakdown, Expected collection). Payments on the
+  filtered receipts
+  split into disjoint buckets by when they were recorded against the
+  range (`session` + `outside` + `late` = `total`):
+  `session_modes`/`session_total` = collected inside the window under
+  the receipt's own till (the `_open_till`/`_covering_till` helpers
+  shared with `_session_flow`; floating receipts have no owner till so
+  they always count as session);
+  `outside_modes`/`outside_total` = collected inside the window under
+  a different covering till — issued under one open till but collected
+  under another (or none); `late` `{total, receipts, modes}` =
+  payments on these receipts recorded after the range (issued this
+  period, confirmed another day). `prior`
+  `{total, receipts, modes}` = payments recorded inside the range on
+  same-scoped receipts issued before it — money collected for earlier
+  days, NOT in `total` (totals key on the receipt's issue date). The
+  footer's "Other sessions" figure sums outside + prior + late.
+  `expected` mirrors the till report's paper rows for reference:
+  `{total, confirmed, pending, credits, owed_end, owed}` = face value
+  of the window's payable receipts split Confirmed (SALE fully paid AT
+  the window's end — `paid_end`, matching `confirmed_win`), Pending
+  (SALE not fully paid — `pending_win_total`) and Credits (CREDIT face
+  value), plus owed_end (unpaid at window end) and owed (unpaid
+  all-time).
   `?offset=` pages past the 300 cap;
   `?q=` searches receipt details (never join `payments` for it — see
   the `Exists()` note in `ReceiptListView`).
@@ -2520,14 +2567,37 @@ portal page shows a Pay button per approved/paid payslip with a balance
 card and a Salary advances card with an Issue-advance modal.
 The `portal/:userId` sidebar also carries action links for managers:
 **Payslip** (opens the Pay-slip modal), **Issue advance** and
-**Register deduction** — a popup (`DeductionModal` in
-`EmployeePayroll.jsx`) where the deduction name live-suggests existing
-DEDUCTION `PayItem`s as you type (exact match reuses the item; a new
-name POSTs `/payroll/pay-items/` with the chosen category), then the
-amount is assigned via `employees/<uid>/items/` (or PATCHes the
-existing `employee-items/<id>/` when already assigned).
-`EmployeePayItem.after_advances` (migration `0006`, default on in the
-modal) holds a DEDUCTION line off payslips while the employee has any
+**Log deduction** — a popup (`DeductionModal` in `EmployeePayroll.jsx`)
+that logs a one-off incident deduction to the employee's own deduction
+log (`DeductionEntry`, migration `0007`): **category** first, then
+**type**, the **incident date**, the **activity amount** (what the
+incident cost) and the **amount to deduct** (defaults to the activity
+amount), plus an optional detail. Categories and types come from two
+name-only catalogs — `DeductionCategory` / `DeductionKind` (seeded by
+migration `0008` with Stock & items / Cash & till / Equipment & assets /
+Other and Breakage / Loss / Deficit / Other, listed/created via
+`GET|POST /api/payroll/deduction-categories/` and
+`/api/payroll/deduction-kinds/`); each select ends with "+ Add new…"
+which POSTs the option then selects it. Entries store the **name**
+(denormalized — history survives option renames/deletes) and the
+serializer validates it against the catalog case-insensitively.
+The page's **Deductions** card lists that employee's entries with
+date/category/type/detail/activity/to-deduct/status — tick pending rows
+and **Apply selected** (`POST employees/<uid>/deductions/apply/ {ids}`)
+to queue them; applied rows show **Queued** until a payroll run
+consumes them, then **Applied · <period>**. Pending rows can be edited
+or deleted (`payroll/deductions/<id>/`); applied-but-unstamped rows can
+be unapplied (PATCH `{applied:false}`), stamped ones are locked.
+`compute_employee()` picks up entries that are `applied_at != null` and
+either unstamped or stamped to the slip being recomputed — each lands
+as a deduction line (`name` = "<Kind> · <detail>", `category` = the
+incident category label) inside `other_deductions`, and
+`generate_payslips()` stamps `entry.payslip` on the ones it deducted
+(releasing links for entries since unapplied). A deleted run releases
+its entries back to applied-but-unstamped via SET_NULL. The payload of
+`employees/<uid>/` carries them under `deductions`.
+`EmployeePayItem.after_advances` (migration `0006`) holds a DEDUCTION
+line off payslips while the employee has any
 outstanding salary advance (`issued_on <= period_end,
 recovered < amount`) — the engine skips it in `compute_employee()` and
 it resumes automatically the run after the last advance clears.

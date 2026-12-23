@@ -139,6 +139,103 @@ class EmployeePayItem(models.Model):
         return f"{self.user.full_name} · {self.pay_item.name} = {self.amount}"
 
 
+class DeductionCategory(models.Model):
+    """A selectable category for the deduction log — what the incident
+    affected. Seeded with the defaults; managers can add their own.
+    Entries store the NAME (labels denormalize onto the row) so log
+    history survives option renames/deletes."""
+
+    name = models.CharField(max_length=60, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["name"]
+        verbose_name_plural = "deduction categories"
+
+    def __str__(self):
+        return self.name
+
+
+class DeductionKind(models.Model):
+    """A selectable deduction type — breakage, loss, deficit, or any
+    custom type a manager adds. Stored as a name like the category."""
+
+    name = models.CharField(max_length=60, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+
+class DeductionEntry(models.Model):
+    """A one-off incident deduction logged against an employee — a
+    breakage, loss or deficit with the incident's date and value and the
+    amount to recover. Entries stay PENDING until applied from the
+    employee's deduction log; applied entries are picked up by the next
+    payroll run, which stamps `payslip` on them. Deleting a run releases
+    its entries back to applied-but-unstamped so a rebuilt run can pick
+    them up again."""
+
+    employee = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="deduction_entries",
+    )
+    category = models.CharField(
+        max_length=60, help_text="A DeductionCategory name."
+    )
+    kind = models.CharField(
+        max_length=60, help_text="A DeductionKind name — the deduction type."
+    )
+    description = models.CharField(max_length=255, blank=True)
+    incident_on = models.DateField("date of the incident")
+    activity_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        help_text="Value of the incident — what the breakage/loss/deficit cost.",
+    )
+    amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        help_text="Amount actually deducted from the employee's pay.",
+    )
+    applied_at = models.DateTimeField(null=True, blank=True)
+    applied_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="deduction_entries_applied",
+    )
+    payslip = models.ForeignKey(
+        "Payslip",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="deduction_entries",
+    )
+    recorded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name="deduction_entries_recorded",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-incident_on", "-id"]
+
+    @property
+    def applied(self):
+        return self.applied_at is not None
+
+    def __str__(self):
+        return f"{self.kind} · {self.employee.full_name} · {self.amount}"
+
+
 class PayeBand(models.Model):
     """One PAYE tax band. Bands are database-driven and versioned by
     effective_from — the engine always uses the newest set on/before the

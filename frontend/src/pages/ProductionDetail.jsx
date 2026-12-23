@@ -16,6 +16,7 @@ import StockBranchPicker from "../components/StockBranchPicker";
 import { api, roleBase } from "../lib/api";
 import { useStockBranch, withStockBranch } from "../lib/stockBranch";
 import { iso, useDateRange, withRange } from "../lib/dateRange";
+import { useRequestGate } from "../lib/requestGate";
 import { productionNav } from "../lib/storeNav";
 
 const fmtNum = (v) =>
@@ -70,10 +71,13 @@ export default function ProductionDetail({ section = "SHELF" }) {
     sessionId,
     branch,
     pickSession,
+    ready: sessionsReady,
   } = useTillSessionRange(onRange);
 
+  const gate = useRequestGate();
   const load = useCallback(
     async ({ silent = false } = {}) => {
+      const seq = gate.begin();
       if (!silent) setLoading(true);
       try {
         const qs = withRange(range).toString();
@@ -112,6 +116,7 @@ export default function ProductionDetail({ section = "SHELF" }) {
               withStockBranch(`/production-batches/${suffix}`, stockBranch)
             ),
           ]);
+        if (!gate.isCurrent(seq)) return;
         setItems(itemData);
         setLinks(linkData);
         setSoldMap(
@@ -127,18 +132,19 @@ export default function ProductionDetail({ section = "SHELF" }) {
         setLoadError(null);
         setLoaded(true);
       } catch (err) {
+        if (!gate.isCurrent(seq)) return;
         setLoadError(err.message);
         if (!silent) toast.error(err.message);
       } finally {
-        setLoading(false);
+        if (gate.isCurrent(seq)) setLoading(false);
       }
     },
-    [id, range, branch, toast, stockBranch]
+    [id, range, branch, toast, stockBranch, gate]
   );
 
   useEffect(() => {
-    load();
-  }, [load]);
+    if (sessionsReady) load();
+  }, [sessionsReady, load]);
 
   const feed = useStockFeed();
   useEffect(() => {

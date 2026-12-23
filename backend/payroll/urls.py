@@ -2,7 +2,12 @@ from django.urls import path
 
 from .views import (
     AdvanceVoucherPdfView,
+    DeductionCategoryListCreateView,
+    DeductionKindListCreateView,
     EmployeeAdvanceListCreateView,
+    EmployeeDeductionApplyView,
+    EmployeeDeductionDetailView,
+    EmployeeDeductionListCreateView,
     EmployeePayItemDetailView,
     EmployeePayItemListCreateView,
     EmployeePaymentListCreateView,
@@ -40,6 +45,31 @@ urlpatterns = [
         "payroll/employee-items/<int:pk>/",
         EmployeePayItemDetailView.as_view(),
         name="payroll_employee_item",
+    ),
+    path(
+        "payroll/employees/<int:user_id>/deductions/",
+        EmployeeDeductionListCreateView.as_view(),
+        name="payroll_employee_deductions",
+    ),
+    path(
+        "payroll/employees/<int:user_id>/deductions/apply/",
+        EmployeeDeductionApplyView.as_view(),
+        name="payroll_employee_deductions_apply",
+    ),
+    path(
+        "payroll/deduction-categories/",
+        DeductionCategoryListCreateView.as_view(),
+        name="payroll_deduction_categories",
+    ),
+    path(
+        "payroll/deduction-kinds/",
+        DeductionKindListCreateView.as_view(),
+        name="payroll_deduction_kinds",
+    ),
+    path(
+        "payroll/deductions/<int:pk>/",
+        EmployeeDeductionDetailView.as_view(),
+        name="payroll_deduction",
     ),
     path(
         "payroll/employees/<int:user_id>/advances/",
