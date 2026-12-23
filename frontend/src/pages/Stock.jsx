@@ -26,7 +26,10 @@ import { Badge, Card, ErrorState, Spinner } from "../components/ui";
 import StockBranchPicker from "../components/StockBranchPicker";
 import { api, roleBase } from "../lib/api";
 import { useStockBranch, withStockBranch } from "../lib/stockBranch";
-import { stockSettingsOf } from "../lib/stockSettings";
+import {
+  canEditStockSettings,
+  stockSettingsOf,
+} from "../lib/stockSettings";
 import { LAST_STORE_SECTION_KEY } from "../lib/storeNav";
 
 const fmtNum = (v) =>
@@ -1131,7 +1134,7 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
       <StockSettingsModal
         section={section}
         open={settingsOpen}
-        readOnly={!!user?.role?.startsWith("BRANCH_")}
+        readOnly={!canEditStockSettings(user)}
         onClose={() => setSettingsOpen(false)}
       />
       <StockModal

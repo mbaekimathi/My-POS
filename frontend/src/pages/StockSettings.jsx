@@ -5,13 +5,14 @@ import PageHero from "../components/PageHero";
 import StockSettingsCard from "../components/StockSettingsCard";
 import { useAuth } from "../context/AuthContext";
 import { roleBase } from "../lib/api";
+import { canEditStockSettings } from "../lib/stockSettings";
 import { LAST_STORE_SECTION_KEY, storeNav } from "../lib/storeNav";
 
 export default function StockSettings({ section }) {
   const { user } = useAuth();
   const base = roleBase(user);
   const sectionName = section === "SHELF" ? "Shelf" : "Counter";
-  const readOnly = !!user?.role?.startsWith("BRANCH_");
+  const readOnly = !canEditStockSettings(user);
 
   useEffect(() => {
     sessionStorage.setItem(LAST_STORE_SECTION_KEY, section);

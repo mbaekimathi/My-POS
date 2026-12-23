@@ -626,7 +626,8 @@ function BranchTile({
   onOpen,
   onEdit,
   onToggleSuspend,
-  canManage,
+  canEdit,
+  canSuspend,
 }) {
   const t = TILE_TONES[index % TILE_TONES.length];
   const suspended = b.is_suspended;
@@ -694,43 +695,47 @@ function BranchTile({
         </p>
       </div>
       <div className="relative mt-4 flex items-center justify-between gap-2 border-t border-slate-100 pt-3 dark:border-white/5">
-        {canManage ? (
+        {canEdit || canSuspend ? (
           <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onEdit();
-              }}
-              className="rounded-lg p-1.5 text-slate-400 transition hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-indigo-500/15 dark:hover:text-indigo-300"
-              aria-label={`Edit ${b.name}`}
-              title="Edit branch"
-            >
-              <Pencil className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onToggleSuspend();
-              }}
-              className={cx(
-                "rounded-lg p-1.5 transition",
-                suspended
-                  ? "text-slate-400 hover:bg-emerald-50 hover:text-emerald-600 dark:hover:bg-emerald-500/15 dark:hover:text-emerald-300"
-                  : "text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15 dark:hover:text-rose-300"
-              )}
-              aria-label={
-                suspended ? `Unsuspend ${b.name}` : `Suspend ${b.name}`
-              }
-              title={suspended ? "Unsuspend branch" : "Suspend branch"}
-            >
-              {suspended ? (
-                <RotateCcw className="h-3.5 w-3.5" />
-              ) : (
-                <Ban className="h-3.5 w-3.5" />
-              )}
-            </button>
+            {canEdit && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onEdit();
+                }}
+                className="rounded-lg p-1.5 text-slate-400 transition hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-indigo-500/15 dark:hover:text-indigo-300"
+                aria-label={`Edit ${b.name}`}
+                title="Edit branch"
+              >
+                <Pencil className="h-3.5 w-3.5" />
+              </button>
+            )}
+            {canSuspend && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleSuspend();
+                }}
+                className={cx(
+                  "rounded-lg p-1.5 transition",
+                  suspended
+                    ? "text-slate-400 hover:bg-emerald-50 hover:text-emerald-600 dark:hover:bg-emerald-500/15 dark:hover:text-emerald-300"
+                    : "text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15 dark:hover:text-rose-300"
+                )}
+                aria-label={
+                  suspended ? `Unsuspend ${b.name}` : `Suspend ${b.name}`
+                }
+                title={suspended ? "Unsuspend branch" : "Suspend branch"}
+              >
+                {suspended ? (
+                  <RotateCcw className="h-3.5 w-3.5" />
+                ) : (
+                  <Ban className="h-3.5 w-3.5" />
+                )}
+              </button>
+            )}
           </div>
         ) : (
           <span />
@@ -758,6 +763,9 @@ export default function MyBranches() {
   const base = roleBase(user);
   const nav = mainNav(user);
   const canRegister = !BRANCH_ROLES.has(user?.role);
+  // Branch managers may edit their allocated branches' details (the
+  // API scopes them via visible_branches); suspend stays company-only.
+  const canEdit = canRegister || user?.role === "BRANCH_MANAGER";
 
   const [branches, setBranches] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -897,7 +905,8 @@ export default function MyBranches() {
                 key={b.id}
                 branch={b}
                 index={i}
-                canManage={canRegister}
+                canEdit={canEdit}
+                canSuspend={canRegister}
                 onOpen={() => openBranch(b)}
                 onEdit={() => setEditing(b)}
                 onToggleSuspend={() => setSuspending(b)}

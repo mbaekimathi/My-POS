@@ -1349,9 +1349,13 @@ class StockSettingsView(APIView):
         return Response({"settings": stock_settings()})
 
     def patch(self, request):
-        if request.user.is_branch_role:
+        if (
+            request.user.is_branch_role
+            and request.user.role != "BRANCH_MANAGER"
+        ):
             raise PermissionDenied(
-                "Only company staff can edit the stock settings."
+                "Only company staff and branch managers can edit the "
+                "stock settings."
             )
         data = request.data.get("settings")
         if not isinstance(data, dict):

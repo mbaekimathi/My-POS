@@ -495,7 +495,11 @@ hides it from the public picker + the serializer rejects; staff-side
 on its next call (the POS drops to the locked screen, which shows a
 SUSPENDED badge when `branch.is_suspended`). History/reports stay
 readable company-side. `MyBranches` tiles carry edit + suspend
-actions for non-branch roles (`canManage` = the `canRegister` set);
+actions for non-branch roles (`canSuspend` = the `canRegister` set)
+plus the edit action for `BRANCH_MANAGER` (`canEdit` — they may
+PATCH their allocated branches' name/location/email/contact and
+login password; suspend stays company-only, enforced by
+`BranchDetailView.perform_update`);
 the edit modal PATCHes name/location/email/contact (+ optional new
 6-digit password — blank keeps the current one).
 
@@ -1543,18 +1547,22 @@ supplier-account views — trades/returns counts, units and
 `stock_settings(section)` merges stored values over
 `STOCK_SETTINGS_DEFAULTS`. `GET|PATCH /api/stock-settings/`
 (`StockSettingsView`, `SectionAccess("store")`; PATCH merges per-key and
-rejects branch roles). `StockMovementBatchSerializer` +
+rejects branch roles other than `BRANCH_MANAGER`).
+`StockMovementBatchSerializer` +
 `StockMovementUpdateSerializer` enforce the modes per line item's
 section (batch-level fields require when ANY submitted section does).
 
 Frontend: `lib/stockSettings.js` (`STOCK_SETTINGS_DEFAULTS`,
-`STOCK_SETTING_FIELDS`, `stockSettingsOf`). `StockSettingsCard` is the
-Required/Optional/Off segmented control, saved with PATCH (`readOnly`
-prop disables editing). It renders at the bottom of
+`STOCK_SETTING_FIELDS`, `stockSettingsOf`, `canEditStockSettings` —
+true for non-branch roles + `BRANCH_MANAGER`). `StockSettingsCard` is
+the Required/Optional/Off segmented control, saved with PATCH
+(`readOnly` prop disables editing — every entry point passes
+`!canEditStockSettings(user)`). It renders at the bottom of
 `/{role}/store-management/{counter|shelf}-items` (hidden for branch
 roles) and on its own pages —
 `/{role}/store-management/{counter|shelf}-stock-settings`
-(`pages/StockSettings.jsx`, read-only for branch roles), linked as
+(`pages/StockSettings.jsx`, read-only for non-manager branch roles),
+linked as
 `{Section} Stock Settings` at the end of `storeNav()` and the Stock
 pages' sidebar in `Stock.jsx`. `Stock.jsx` fetches `/stock-settings/`
 with the items and gates each field (`show*`/`required`);

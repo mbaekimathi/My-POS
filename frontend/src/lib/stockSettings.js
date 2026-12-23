@@ -43,6 +43,15 @@ export const STOCK_MODE_LABELS = {
   OFF: "Off",
 };
 
+// Who may PATCH /stock-settings/ — company staff and branch managers;
+// every other branch role sees the settings read-only. Mirrors the
+// role check in StockSettingsView.patch.
+export function canEditStockSettings(user) {
+  return (
+    !user?.role?.startsWith("BRANCH_") || user?.role === "BRANCH_MANAGER"
+  );
+}
+
 export function stockSettingsOf(data, section) {
   const saved = data?.[section];
   const out = { ...STOCK_SETTINGS_DEFAULTS };

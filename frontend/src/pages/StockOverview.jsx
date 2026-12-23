@@ -19,6 +19,7 @@ import { useStockFeed } from "../context/StockFeedContext";
 import { useToast } from "../context/ToastContext";
 import { api, roleBase } from "../lib/api";
 import { withStockBranch } from "../lib/stockBranch";
+import { canEditStockSettings } from "../lib/stockSettings";
 import { LAST_STORE_SECTION_KEY } from "../lib/storeNav";
 
 const fmtNum = (v) =>
@@ -296,7 +297,7 @@ export default function StockOverview({ section = "COUNTER" }) {
       <StockSettingsModal
         section={section}
         open={settingsOpen}
-        readOnly={!!user?.role?.startsWith("BRANCH_")}
+        readOnly={!canEditStockSettings(user)}
         onClose={() => setSettingsOpen(false)}
       />
     </DashboardLayout>
