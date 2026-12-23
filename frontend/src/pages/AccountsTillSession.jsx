@@ -8,12 +8,11 @@ import {
   Target,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { Link, useLocation, useParams } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import DashboardLayout from "../components/DashboardLayout";
 import DateFilter from "../components/DateFilter";
 import {
   EMPTY_RANGE,
-  iso,
   useDateRange,
   withRange,
 } from "../lib/dateRange";
@@ -45,18 +44,15 @@ export default function AccountsTillSession() {
   const { user } = useAuth();
   const toast = useToast();
   const { id } = useParams();
-  const location = useLocation();
   const base = roleBase(user);
 
-  // The till list hands over the session's opened day via router state
-  // so the first fetch is already scoped to it; a direct visit learns
-  // it from the loaded session instead.
-  const navDay = location.state?.opened
-    ? iso(new Date(location.state.opened))
-    : null;
-  const { range, onRange } = useDateRange(
-    navDay ? { from: navDay, to: navDay } : EMPTY_RANGE
-  );
+  // No initial range: "all time" IS the till's coverage window —
+  // _session_flow already bounds everything to the previous till's
+  // close → this till's close. A date default can only clamp inward,
+  // and the filter's local calendar days are read as UTC days by the
+  // backend, so it silently drops carried overnight activity and
+  // skews the Difference row away from the till list's live variance.
+  const { range, onRange } = useDateRange();
   const [modal, setModal] = useState(null);
   const [data, setData] = useState(null);
   const [stock, setStock] = useState(null);
@@ -68,6 +64,7 @@ export default function AccountsTillSession() {
   const [targetOpen, setTargetOpen] = useState(false);
   const [flowView, setFlowView] = useState("expected");
   const [reportAct, setReportAct] = useState(null);
+  const [seenId, setSeenId] = useState(id);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -122,25 +119,15 @@ export default function AccountsTillSession() {
   }, [load]);
 
   const session = data?.session;
-  // The default filter spans the till's whole coverage — activity since
-  // the previous till closed is carried into this one, so restricting
-  // to the opened day would hide carried money (e.g. payments recorded
-  // overnight between the two tills).
-  const coverStart = data?.window_start
-    ? iso(new Date(data.window_start))
-    : null;
-  const coverEnd = session
-    ? iso(new Date(session.closed_at ?? Date.now()))
-    : null;
-  const spanDay =
-    coverStart && coverStart === coverEnd ? coverStart : null;
-  const filterKey =
-    coverStart || coverEnd
-      ? `${coverStart ?? "all"}>${coverEnd}`
-      : navDay
-        ? `day>${navDay}`
-        : "all";
   const hasTarget = Number(session?.target) > 0;
+
+  // Moving to another till starts unfiltered again — reset during
+  // render so the refetch below never fires with the previous
+  // session's range still applied.
+  if (seenId !== id) {
+    setSeenId(id);
+    onRange(EMPTY_RANGE);
+  }
 
   // The printable report mirrors this page — same components, same
   // data — so what you see is what prints. It honours the active date
@@ -260,17 +247,7 @@ export default function AccountsTillSession() {
           />
         </div>
 
-        <DateFilter
-          key={filterKey}
-          defaultMode={
-            spanDay ? "day" : coverStart ? "period" : navDay ? "day" : "all"
-          }
-          defaultDay={spanDay ?? navDay}
-          defaultFrom={coverStart}
-          defaultTo={coverEnd}
-          onChange={onRange}
-          className="mb-5"
-        />
+        <DateFilter key={id} onChange={onRange} className="mb-5" />
 
         {loading && !data ? (
           <div className="flex justify-center py-16">

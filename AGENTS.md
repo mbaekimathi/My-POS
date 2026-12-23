@@ -1938,7 +1938,19 @@ chips under it (`variance_modes`) and the frozen `variance` on a
 "Recorded at close" tooltip when they differ; the Net variance stat
 card sums the live figures too; clicking a row goes to `/{role}/accounts/till/<id>`
 (`AccountsTillSession`: session's money flow + counted/variance rows +
-transactions). "Open new till" → `TillOpenModal` (per-channel floats; when a previous
+transactions). The session page's DateFilter defaults to ALL TIME —
+that IS the coverage window (`_session_flow` already bounds
+everything to prev-close → close itself), and a date selection can
+only clamp inward (the filter's local calendar days are read as UTC
+days by `day_start`/`day_end`, so e.g. "day 16 Dec" drops activity
+between local midnight and 03:00 EAT — carried overnight payments
+stop reaching `expected`). When a filter IS active the payload adds
+`coverage_variance` — counted − expected over the full coverage
+window, the same figure the list's `live_variance` computes — and
+the Difference row surfaces it under its total ("whole session ±X"
++ tooltip) so the two pages never silently disagree; a till's
+Difference row matches `live_variance` whenever the filter is "all".
+"Open new till" → `TillOpenModal` (per-channel floats; when a previous
 close exists for the branch it live-shows the starting variance and
 blocks submit behind a confirm step — proceed/go-back + optional
 variance reason saved on the session; it also fetches

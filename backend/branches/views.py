@@ -4551,6 +4551,25 @@ def _till_session_payload(request, pk):
     # holding a recorded amount so stored money stays correctable.
     edit_modes = [m for m in modes if m in enabled | stored]
     prev = _previous_session(session)
+    # The whole-session variance — the count at close is one event over
+    # the till's full coverage window, so when a ?from/?to filter
+    # narrows the matrix's expected the page still surfaces the same
+    # figure the sessions list recomputes (its `live_variance`). None
+    # unfiltered (the Difference row already IS that figure).
+    coverage_variance = None
+    if (start or end) and not session.is_open and session.closing_counts:
+        full = _session_flow(
+            session, end=session.closed_at, rows_only=True
+        )[0]["expected"]
+        counted = sum(
+            (Decimal(str(v)) for v in session.closing_counts.values()),
+            Decimal("0"),
+        )
+        coverage_variance = str(
+            (counted - sum(full.values(), Decimal("0"))).quantize(
+                Decimal("0.01")
+            )
+        )
     return {
         "session": TillSessionSerializer(session).data,
         "opening_variance": (
@@ -4561,6 +4580,7 @@ def _till_session_payload(request, pk):
         "modes": modes,
         "edit_modes": edit_modes,
         "rows": rows,
+        "coverage_variance": coverage_variance,
         "info": info,
         "lists": lists,
         "window_start": window_start,

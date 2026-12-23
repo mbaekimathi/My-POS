@@ -262,9 +262,7 @@ export default function AccountsTill() {
   }, [sessions]);
 
   const openSession = (s) =>
-    navigate(`${base}/accounts/till/${s.id}`, {
-      state: { opened: s.opened_at },
-    });
+    navigate(`${base}/accounts/till/${s.id}`);
 
   return (
     <DashboardLayout nav={nav} title="Till/Reports">

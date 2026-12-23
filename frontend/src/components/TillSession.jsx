@@ -439,6 +439,37 @@ export function TillSessionBody({
     0
   );
   const liveVariance = countedTotal - rowTotal("expected");
+  // When the date filter narrows the window the Difference row shows
+  // the windowed figure — `coverage_variance` still carries the
+  // whole-session number (the counted money can't be split by a
+  // filter), so the page never silently disagrees with the till list.
+  const coverageVariance =
+    data?.coverage_variance != null
+      ? Number(data.coverage_variance)
+      : null;
+  const coverageDiffers =
+    coverageVariance != null &&
+    Math.abs(coverageVariance - liveVariance) > 0.005;
+  const differenceTitle =
+    [
+      session?.variance != null &&
+      Math.abs(Number(session.variance) - liveVariance) > 0.005
+        ? `Recorded at close: ${fmtNum(session.variance)}`
+        : null,
+      coverageDiffers
+        ? `Whole session: ${
+            coverageVariance > 0 ? "+" : ""
+          }${fmtNum(coverageVariance)}`
+        : null,
+    ]
+      .filter(Boolean)
+      .join(" · ") || undefined;
+  const coverageHint = coverageDiffers ? (
+    <span className="text-[10px] font-normal text-slate-400 dark:text-slate-500">
+      whole session {coverageVariance > 0 ? "+" : ""}
+      {fmtNum(coverageVariance)}
+    </span>
+  ) : null;
 
   const groupRow = (label) => (
     <tr key={`group-${label}`}>
@@ -1415,14 +1446,7 @@ export function TillSessionBody({
                           ? "text-rose-600 dark:text-rose-400"
                           : ""
                     }`}
-                    title={
-                      session.variance != null &&
-                      Math.abs(
-                        Number(session.variance) - liveVariance
-                      ) > 0.005
-                        ? `Recorded at close: ${fmtNum(session.variance)}`
-                        : undefined
-                    }
+                    title={differenceTitle}
                   >
                     {liveVariance > 0 ? "+" : ""}
                     {fmtNum(liveVariance)}
@@ -1456,6 +1480,7 @@ export function TillSessionBody({
                       </span>
                     );
                   })}
+                  {coverageHint}
                 </p>
               </li>
             </>
@@ -1712,17 +1737,13 @@ export function TillSessionBody({
                             ? "text-rose-600 dark:text-rose-400"
                             : ""
                       }`}
-                      title={
-                        session.variance != null &&
-                        Math.abs(
-                          Number(session.variance) - liveVariance
-                        ) > 0.005
-                          ? `Recorded at close: ${fmtNum(session.variance)}`
-                          : undefined
-                      }
+                      title={differenceTitle}
                     >
                       {liveVariance > 0 ? "+" : ""}
                       {fmtNum(liveVariance)}
+                      {coverageHint && (
+                        <p className="mt-0.5">{coverageHint}</p>
+                      )}
                     </td>
                   </tr>
                 </>
