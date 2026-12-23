@@ -570,7 +570,9 @@ Branch-token endpoints (all under
   KRA books).
 - `GET target/` — live progress toward today's till target for the POS's
   floating widget: `{has_target, target, issued, pct, expected_pct,
-  prev_same_time_pct, prev_days, mood, employees[]}`. `expected_pct` is
+  prev_same_time_pct, prev_days, mood, employees[]}`. `issued` is the
+day's SALE+CREDIT+GIFT value — the same "Total sold" basis the till
+report measures attainment on. `expected_pct` is
   the elapsed fraction of the trading day (branch's average of its last
   5 closed till durations, 12 h fallback, 4 h floor); `prev_same_time_pct`
   is the average attainment at the same clock time on the last ≤7 days
@@ -1765,8 +1767,8 @@ frontend's opener check),
 (`_session_flow()` helper — opening_float / sales [payments on receipts
 issued inside this till's coverage — own + floating] /
 pending_collected [payments on receipts issued OUTSIDE the window —
-under another open till, or floating before it — the "Earlier
-receipts" row] / credits /
+under another open till, or floating before it — the "Pending
+receipts paid" row] / credits /
 prepayments / returns / expenses / banking, plus the derived bottom
 lines `collected` [= the four money-in rows], `revenue` [= collected −
 returns − expenses — banking is a transfer, not a cost] and `expected`
@@ -1804,8 +1806,8 @@ next till). A payment lands in `pending_collected` / the
 "Collected here for other tills" lists whenever the receipt was issued
 outside the till's coverage window — `sold_till` a DIFFERENT session
 (a pending receipt left in a till that closed unconfirmed, labelled
-"Other till receipt collected") or a floating receipt predating the
-window (`sold_till` None, labelled "Earlier receipt collected"). A
+"Pending receipt paid — other till") or a floating receipt predating
+the window (`sold_till` None, labelled "Pending receipt paid"). A
 floating receipt issued inside the window still counts as the
 collecting till's own `sales`/`credits`. `paid_later` is the mirror:
 payments on THIS window's SALE/CREDIT receipts with
@@ -1859,9 +1861,9 @@ through `POST /till/sessions/<id>/edit/` and ALWAYS needs a second
 employee's `code` who has `can_edit_till` (open or closed — a
 target-only payload is also the one edit a non-opener may make on an
 open till). Audited as `{"field": "target"}` `TillSessionEdit` rows.
-Attainment is measured on `info.sales_issued` (issued SALE+CREDIT
-receipt value — gifts/quotations excluded) and follows the session
-page's date filter; the `AccountsTillSession` "Daily target" card shows
+Attainment is measured on `info.sales_all` (Total sold — issued
+SALE+CREDIT+GIFT receipt value; quotations excluded) and follows the
+session page's date filter; the `AccountsTillSession` "Daily target" card shows
 amount/percent + progress bar and opens `TillTargetModal` (amount +
 authorising code) for `can_edit_till` users. The till list
 (`AccountsTill`) shows the target per session. The daily report sums
@@ -2054,7 +2056,7 @@ Everywhere else uses `accountsNav(base)` — navigation links only.
 
 `GET /api/analytics/` (staff JWT; `?from=`/`?to=YYYY-MM-DD`, `?branch=` —
 `to` defaults to today, omitting `from` means all time; `BRANCH_*` users
-are scoped to their allocated branches) returns five blocks —
+are scoped to their allocated branches) returns six blocks —
 `sales` (receipts/total/avg basket/items qty, by-kind, cancelled —
 windowed on `cancelled_at`, so a receipt issued before the range
 still counts when it was voided inside it —
@@ -2076,8 +2078,8 @@ value — collected + owed = issued cash-sales value —
 the sales page's raw table renders only that day's own sales story
 (Total issued → "Collected that day" = `collected` → "Paid later" =
 `collected_later`; `collected_other` — other days' money collected
-that day — lives on the revenue page's "Earlier receipts"/"Credits
-paid" columns instead) — by-branch), `revenue` (payments
+that day — lives on the revenue page's "Pending receipts
+paid"/"Credits paid" columns instead) — by-branch), `revenue` (payments
 received in range by mode + daily — payments on receipts later
 voided still count as money-in on their payment date; the refund
 leaves under `returns` on the cancellation date (only payments
@@ -2097,12 +2099,23 @@ stale backend) then the follow-the-money order — `sales` as
 "Collected that day", the day's own issued split merged from
 `sales.daily` ("Pending" = pending + part-paid sale value,
 "Credit sales" = all credit-kind issued, "Gifts"), a
-violet/bold "Total collected", "Earlier receipts" (`previous`),
+violet/bold "Total collected", "Pending receipts paid" (`previous`),
 "Credits paid" (`credits`) — issued, outstanding,
 expenses, prepayments, returns, drawings, revenue), `items` (top 15 by amount/qty + by-category),
 `employees` (per-`served_by` receipts/items/value/collected/avg), and
-`time` (weekday + hour buckets + 7×24 heatmap matrix) — plus `branches`
-for the filter dropdown. Each `revenue.daily` row also carries
+`time` (weekday + hour buckets + 7×24 heatmap matrix), `credits`
+(debt tracking — `issued`/`issued_count` credit-sale value in range,
+`owed` + `pending_issued` still-owed at `end_dt` on the range's credit
+and sale receipts, `collected`/`pending_collected` payments in range on
+credit receipts and on earlier days' pending sale receipts,
+`debts_collected` = their sum, and `sessions` — per-till-session rows
+`{id, branch, opened_at, closed_at, by, credits, pending, total}`:
+each in-window debt payment booked to its covering till via
+`_covering_till` — `credits` = payments on CREDIT receipts, `pending`
+= payments on earlier-day SALE receipts, the same buckets as
+`revenue.daily`'s `credits`/`previous` so the rows sum to those totals;
+money no till covers yet collects under an `id: null` "floating" row)
+— plus `branches` for the filter dropdown. Each `revenue.daily` row also carries
 `expenses`/`prepayments`/`returns` (returns dated by the receipt's
 cancellation day) plus a `revenue` bottom line = `total` collected +
 prepayments − returns − expenses — the overview's
@@ -2145,10 +2158,16 @@ selection from `?day=`/`?from=`/`&to=` URL params — they beat any
 persisted selection, so drill-down links land already filtered (and the
 receipts page seeds branch/kind/status the same way). Frontend: `/{role}/analytics` (`Analytics.jsx`)
 is a hub (cards, like `/accounts`); each block is its own page —
-`analytics/sales`, `analytics/revenue`, `analytics/items`,
-`analytics/employees`, `analytics/time` (`Analytics{Sales,Revenue,Items,
-Employees,Time}.jsx`) — sidebar links come from `analyticsNav(base)` in
-`lib/analyticsNav.js`. Every page is wrapped in `AnalyticsShell`
+`analytics/sales`, `analytics/revenue`, `analytics/credits`,
+`analytics/items`, `analytics/employees`, `analytics/time`
+(`Analytics{Sales,Revenue,Credits,Items,Employees,Time}.jsx`) — sidebar
+links come from `analyticsNav(base)` in `lib/analyticsNav.js`. The
+credits page tracks debts: a per-day table (credit sales issued with a
+paid/part-paid/unpaid split, pending issued = unpaid + part-paid-owed
+sale value, credits paid, pending receipts paid — both collected
+columns with eye channel splits — **Total debts paid**, still owed at
+the window's end) plus a per-till-session debts table from the
+`credits.sessions` block (session rows link to `accounts/till/<id>`). Every page is wrapped in `AnalyticsShell`
 (`components/analytics.jsx`): the range control is the **till-session
 picker** (`useTillSessionRange` + `TillSessionSelect` +
 `SessionCoverageNote` from `components/TillSessionFilter.jsx`, same as

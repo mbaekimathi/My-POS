@@ -107,7 +107,7 @@ class BranchTargetTest(TestCase):
         assert round(emps["User 222222"]["share"], 2) == 3333.33
         assert emps["User 222222"]["pct"] == 20.0
 
-    def test_cancelled_and_gift_sales_do_not_count(self):
+    def test_gifts_count_cancelled_sales_do_not(self):
         self.open_till(target=Decimal("10000"))
         self.sell(5000)
         Sale.objects.create(
@@ -124,8 +124,8 @@ class BranchTargetTest(TestCase):
             cancelled_at=timezone.now(),
         )
         data = self.client.get(self.url).json()
-        assert data["issued"] == 5000.0
-        assert data["pct"] == 50.0
+        assert data["issued"] == 14000.0
+        assert data["pct"] == 140.0
 
     def test_previous_days_same_time_average(self):
         today = timezone.localdate()

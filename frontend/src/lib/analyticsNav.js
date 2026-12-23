@@ -1,6 +1,7 @@
 import {
   CalendarDays,
   ChartColumn,
+  CreditCard,
   HandCoins,
   PackageOpen,
   ShoppingCart,
@@ -17,6 +18,7 @@ export function analyticsNav(base) {
     },
     { icon: ShoppingCart, label: "Sales", to: `${base}/analytics/sales` },
     { icon: HandCoins, label: "Revenue", to: `${base}/analytics/revenue` },
+    { icon: CreditCard, label: "Credits", to: `${base}/analytics/credits` },
     { icon: PackageOpen, label: "Items", to: `${base}/analytics/items` },
     {
       icon: UsersRound,

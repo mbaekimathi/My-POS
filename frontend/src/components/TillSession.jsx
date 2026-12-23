@@ -39,7 +39,7 @@ export const fmtFloats = (f) => {
 // Money actually received through the till in the window.
 const MONEY_IN = [
   ["sales", "This till's receipts", 1],
-  ["pending_collected", "Earlier receipts", 1],
+  ["pending_collected", "Pending receipts paid", 1],
   ["credits", "Credit payments", 1],
   ["prepayments", "Prepayments", 1],
 ];
@@ -1159,11 +1159,11 @@ export function TillSessionBody({
       </div>
     );
 
-  // Daily target — attainment is measured on issued money-kind
-  // receipts (SALE + CREDIT), which follow the date filter too.
+  // Daily target — attainment is measured on total sold (issued
+  // SALE + CREDIT + GIFT receipts), which follow the date filter too.
   const target =
     Number(session?.target) > 0 ? Number(session.target) : null;
-  const targetBase = Number(info.sales_issued ?? 0);
+  const targetBase = Number(info.sales_all ?? 0);
   const targetPct = target ? (targetBase / target) * 100 : null;
   // Everything collected to date on sale/credit receipts, plus what is
   // still owed — balanced against everything ever sold on those kinds.
@@ -1206,7 +1206,7 @@ export function TillSessionBody({
           <div className="px-5 py-4">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <p className="text-sm text-slate-500 dark:text-slate-400">
-                Sales issued{" "}
+                Total sold{" "}
                 <b className="font-display text-base text-slate-900 dark:text-slate-100">
                   {fmtNum(targetBase)}
                 </b>{" "}

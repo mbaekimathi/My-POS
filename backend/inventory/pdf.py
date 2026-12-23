@@ -2580,7 +2580,7 @@ def build_daily_report_pdf(report, branch_name=None):
 # compact list format the daily report uses.
 _TILL_MONEY_IN = [
     ("sales", "This till's receipts"),
-    ("pending_collected", "Earlier receipts"),
+    ("pending_collected", "Pending receipts paid"),
     ("credits", "Credit payments"),
     ("prepayments", "Prepayments"),
 ]
@@ -2883,7 +2883,7 @@ def build_till_session_pdf(
     if "target" in show:
         employees = lists.get("employees") or []
         target = _num(session.get("target")) or None
-        issued_base = _num(info.get("sales_issued"))
+        sold_base = _num(info.get("sales_all"))
         story.append(
             _section_heading("Daily target", None, None, theme, compact=True)
         )
@@ -2892,15 +2892,15 @@ def build_till_session_pdf(
                 Paragraph("No daily target set on this till.", _TT_EMPTY)
             )
         else:
-            pct = issued_base / target * 100
+            pct = sold_base / target * 100
             pct_col = EMERALD if pct >= 100 else INDIGO
             story.append(
                 Table(
                     [
                         [
                             Paragraph(
-                                "Sales issued "
-                                f"<b>{_fmt_num(issued_base)}</b> of "
+                                "Total sold "
+                                f"<b>{_fmt_num(sold_base)}</b> of "
                                 f"<b>{_fmt_num(target)}</b>",
                                 _TT_CELL,
                             ),
@@ -2955,9 +2955,9 @@ def build_till_session_pdf(
             story.append(
                 Paragraph(
                     _esc(
-                        f"Target exceeded by {_fmt_num(issued_base - target)}"
+                        f"Target exceeded by {_fmt_num(sold_base - target)}"
                         if pct >= 100
-                        else f"{_fmt_num(target - issued_base)} short of target"
+                        else f"{_fmt_num(target - sold_base)} short of target"
                     ),
                     FOOT,
                 )

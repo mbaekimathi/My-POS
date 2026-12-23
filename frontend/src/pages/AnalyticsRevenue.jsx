@@ -85,7 +85,7 @@ export function DailyTable({ daily, drill }) {
         },
         {
           key: "previous",
-          label: "Earlier receipts paid",
+          label: "Pending receipts paid",
           right: true,
           className: CLS_COLLECTED,
           to: byDay(drill.report),
@@ -280,7 +280,7 @@ function RevenueRaw({ revenue, sales, drill, query }) {
       <Panel
         icon={Table2}
         title="Daily collections"
-        sub="Follow the +'s: Collected that day + Earlier receipts paid + Credits paid = Total collected; + Prepayments − Returns − Expenses = Total revenue. An eye in a header unhides that figure's channel split inside the cell — a * marks M-Pesa bankings estimated from the day's collections when the day's banking left that channel out. Banked / Drawings / Txn costs are till withdrawals — money moved out of the drawer, not a cost against revenue."
+        sub="Follow the +'s: Collected that day + Pending receipts paid + Credits paid = Total collected; + Prepayments − Returns − Expenses = Total revenue. An eye in a header unhides that figure's channel split inside the cell — a * marks M-Pesa bankings estimated from the day's collections when the day's banking left that channel out. Banked / Drawings / Txn costs are till withdrawals — money moved out of the drawer, not a cost against revenue."
         tone="from-indigo-600 to-violet-600"
       >
         <RawTable
@@ -308,7 +308,7 @@ function RevenueRaw({ revenue, sales, drill, query }) {
             },
             {
               key: "previous",
-              label: "Earlier receipts paid",
+              label: "Pending receipts paid",
               right: true,
               className: CLS_COLLECTED,
               to: byDay(drill.report),

@@ -664,7 +664,7 @@ export function MoneyMovementTable({ revenue, query }) {
     },
     {
       _key: "previous",
-      label: "Earlier receipts paid",
+      label: "Pending receipts paid",
       amount: srcSum("previous"),
       cls: CLS_COLLECTED,
     },

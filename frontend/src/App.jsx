@@ -30,6 +30,7 @@ const AccountsTillSessionReport = lazy(
   () => import("./pages/AccountsTillSessionReport")
 );
 const Analytics = lazy(() => import("./pages/Analytics"));
+const AnalyticsCredits = lazy(() => import("./pages/AnalyticsCredits"));
 const AnalyticsEmployees = lazy(() => import("./pages/AnalyticsEmployees"));
 const AnalyticsItems = lazy(() => import("./pages/AnalyticsItems"));
 const AnalyticsRevenue = lazy(() => import("./pages/AnalyticsRevenue"));
@@ -440,6 +441,7 @@ export default function App() {
         <Route path="analytics" element={<Analytics />} />
         <Route path="analytics/sales" element={<AnalyticsSales />} />
         <Route path="analytics/revenue" element={<AnalyticsRevenue />} />
+        <Route path="analytics/credits" element={<AnalyticsCredits />} />
         <Route path="analytics/items" element={<AnalyticsItems />} />
         <Route
           path="analytics/employees"

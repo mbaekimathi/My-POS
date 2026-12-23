@@ -919,7 +919,9 @@ class BranchTargetView(BranchScopedView):
         now = timezone.localtime()
         today = now.date()
         start = day_start(today)
-        money_kinds = [Sale.Kind.SALE, Sale.Kind.CREDIT]
+        # Attainment counts everything sold — SALE + CREDIT + GIFT —
+        # the same basis as the till report's "Total sold" figure.
+        target_kinds = [Sale.Kind.SALE, Sale.Kind.CREDIT, Sale.Kind.GIFT]
 
         sessions = list(
             TillSession.objects.filter(
@@ -936,7 +938,7 @@ class BranchTargetView(BranchScopedView):
         sales = Sale.objects.filter(
             branch=branch,
             cancelled_at__isnull=True,
-            kind__in=money_kinds,
+            kind__in=target_kinds,
             created_at__gte=start,
             created_at__lte=now,
         )
@@ -1030,7 +1032,7 @@ class BranchTargetView(BranchScopedView):
             sold = Sale.objects.filter(
                 branch=branch,
                 cancelled_at__isnull=True,
-                kind__in=money_kinds,
+                kind__in=target_kinds,
                 created_at__date=day,
                 created_at__lt=cutoff,
             ).aggregate(
@@ -2564,8 +2566,9 @@ class ReceiptListView(APIView):
                 )
                 # Paid outside the receipt's own till session: issued
                 # under one open till but collected under a different
-                # covering till (the "Other till receipt collected"
-                # money). Floating receipts — issued while no till was
+                # covering till (the "Pending receipt paid — other
+                # till" money). Floating receipts — issued while no
+                # till was
                 # open — have no owner till, so they're never outside.
                 home = _open_till(
                     tills, p["sale__branch_id"], p["sale__created_at"]
@@ -3301,9 +3304,9 @@ def _session_window_start(session):
 def _till_map(branch_ids=None):
     """Till sessions grouped by branch, ordered by opened_at — the
     lookup table `_open_till`/`_covering_till` scan."""
-    qs = TillSession.objects.select_related("opened_by").order_by(
-        "opened_at"
-    )
+    qs = TillSession.objects.select_related(
+        "opened_by", "branch"
+    ).order_by("opened_at")
     if branch_ids is not None:
         qs = qs.filter(branch_id__in=branch_ids)
     by_branch = {}
@@ -3483,9 +3486,9 @@ def _session_flow(
             start is not None and p.sale.created_at < start
         )
         earlier_label = (
-            "Other till receipt collected"
+            "Pending receipt paid — other till"
             if home is not None and home.id != session.id
-            else "Earlier receipt collected"
+            else "Pending receipt paid"
         )
         if p.sale.kind == Sale.Kind.SALE:
             if not other_till:
@@ -3770,7 +3773,7 @@ def _session_flow(
 
     sellers = {}
     for s in sale_window:
-        if s.kind in (Sale.Kind.SALE, Sale.Kind.CREDIT):
+        if s.kind in (Sale.Kind.SALE, Sale.Kind.CREDIT, Sale.Kind.GIFT):
             e = sellers.setdefault(
                 s.served_by_id,
                 {
@@ -4178,10 +4181,9 @@ def _session_flow(
     }
 
     info = {
+        # Total sold — issued SALE + CREDIT + GIFT receipts. The till's
+        # daily target attainment is measured on this WINDOW figure.
         "sales_all": sales_value + credits_sold + gifts_value,
-        # Issued money-kind receipts (SALE + CREDIT) — the till's daily
-        # target attainment is measured on the WINDOW figure only.
-        "sales_issued": sales_value + credits_sold,
         # All-time sale+credit value — balances the check row against
         # carried owed balances.
         "sold_to_date": cum["sold_to_date"],
@@ -6371,6 +6373,103 @@ class AnalyticsView(APIView):
             "matrix": matrix,
         }
 
+        # ---- Credits / debt collections --------------------------------------
+        # Debt money booked per till session — every in-window payment
+        # settling a debt (a CREDIT receipt, or a SALE receipt issued on
+        # an earlier day than the payment) attributed to the till
+        # covering the payment time: the `_covering_till` convention the
+        # session report uses for `cleared_till` — the first till to
+        # close after the money moved, so floating collections land on
+        # the next till. Same buckets as revenue.daily's
+        # `credits`/`previous`, so the per-session rows sum to those
+        # totals; money no till covers yet (recorded after the branch's
+        # last close, awaiting the next one) sits in a floating row.
+        till_scope = None
+        if branch_id:
+            till_scope = {int(branch_id)}
+        elif user.is_branch_role:
+            till_scope = {b.id for b in branches}
+        till_by_branch = _till_map(till_scope)
+        sess_map = {}
+        for p in (
+            pay_qs.annotate(
+                day=TruncDate("created_at"),
+                sale_day=TruncDate("sale__created_at"),
+            )
+            .values(
+                "created_at",
+                "amount",
+                "sale__branch_id",
+                "sale__kind",
+                "day",
+                "sale_day",
+            )
+            .iterator()
+        ):
+            if p["sale__kind"] == Sale.Kind.CREDIT:
+                bucket = "credits"
+            elif p["day"] != p["sale_day"]:
+                bucket = "pending"
+            else:
+                # Same-day sale money — the receipt wasn't a debt.
+                continue
+            ts = _covering_till(
+                till_by_branch, p["sale__branch_id"], p["created_at"]
+            )
+            s = sess_map.setdefault(
+                ts.id if ts else 0,
+                {
+                    "id": ts.id if ts else None,
+                    "branch": (
+                        ts.branch.name if ts and ts.branch_id else None
+                    ),
+                    "opened_at": ts.opened_at if ts else None,
+                    "closed_at": ts.closed_at if ts else None,
+                    "by": (
+                        ts.opened_by.full_name
+                        if ts and ts.opened_by
+                        else ""
+                    ),
+                    "credits": Decimal("0"),
+                    "pending": Decimal("0"),
+                },
+            )
+            s[bucket] += p["amount"]
+        credit_sessions = sorted(
+            (
+                {**s, "total": s["credits"] + s["pending"]}
+                for s in sess_map.values()
+            ),
+            # Sessions in open order; the floating row (no till) last.
+            key=lambda s: (s["id"] is None, s["opened_at"]),
+        )
+        credit_kind = by_kind.get(Sale.Kind.CREDIT, {})
+        credit_collected = sum(
+            (d["credits"] for d in collected_daily), Decimal("0")
+        )
+        pending_collected = sum(
+            (d["previous"] for d in collected_daily), Decimal("0")
+        )
+        credits_block = {
+            # Credit-sale value issued in range + what's still owed on
+            # it and on the range's sale receipts (at `end_dt`).
+            "issued": credit_kind.get("total", Decimal("0")),
+            "issued_count": credit_kind.get("count", 0),
+            "owed": max(
+                sum((d["credit_due"] for d in daily), Decimal("0")),
+                Decimal("0"),
+            ),
+            "pending_issued": sum(
+                (d["pending"] + d["partial_due"] for d in daily),
+                Decimal("0"),
+            ),
+            # Money collected against debts in range.
+            "collected": credit_collected,
+            "pending_collected": pending_collected,
+            "debts_collected": credit_collected + pending_collected,
+            "sessions": credit_sessions,
+        }
+
         return Response(
             {
                 "range": {"from": start, "to": end},
@@ -6380,6 +6479,7 @@ class AnalyticsView(APIView):
                 ],
                 "sales": sales_block,
                 "revenue": revenue_block,
+                "credits": credits_block,
                 "items": items_block,
                 "employees": employees,
                 "time": time_block,
@@ -6514,7 +6614,7 @@ class AnalyticsMovementsView(APIView):
                 else:
                     label = {
                         "sales": "Same-day sale payment",
-                        "previous": "Earlier receipt settled",
+                        "previous": "Pending receipt paid",
                         "credits": "Credit payment",
                     }[source]
                     detail = f"issued {sale_day}"

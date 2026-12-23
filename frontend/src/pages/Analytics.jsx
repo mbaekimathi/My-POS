@@ -345,7 +345,7 @@ function SalesRevenueVisual({ sales, revenue, drill }) {
 }
 
 // The day's full story as one equation per side: Cash sales + Credit
-// sales + Gifts = Total sales; Collected that day + Earlier receipts
+// sales + Gifts = Total sales; Collected that day + Pending receipts
 // paid + Credits paid = Total collected; + Prepayments − Returns
 // − Expenses = Total revenue. Eyes in the headers unhide splits —
 // the cash-sales paid/part-paid/pending columns and each money
@@ -417,7 +417,7 @@ function SalesRevenueRaw({ sales, revenue, drill, query }) {
       <Panel
         icon={Table2}
         title="Daily sales & collections"
-        sub="Follow the +'s: Cash sales + Credit sales + Gifts = Total sales; Collected that day + Earlier receipts paid + Credits paid = Total collected; + Prepayments − Returns − Expenses = Total revenue. An eye in a header unhides that figure's split — under Cash sales, Paid is the day's collected money (= Collected that day, with the channel split), Part-paid / Pending the still-owed value: collected + owed = issued. A * marks M-Pesa bankings estimated from the day's collections. Banked / Drawings / Txn costs are till withdrawals — money moved out of the drawer, not a cost against revenue."
+        sub="Follow the +'s: Cash sales + Credit sales + Gifts = Total sales; Collected that day + Pending receipts paid + Credits paid = Total collected; + Prepayments − Returns − Expenses = Total revenue. An eye in a header unhides that figure's split — under Cash sales, Paid is the day's collected money (= Collected that day, with the channel split), Part-paid / Pending the still-owed value: collected + owed = issued. A * marks M-Pesa bankings estimated from the day's collections. Banked / Drawings / Txn costs are till withdrawals — money moved out of the drawer, not a cost against revenue."
         tone="from-indigo-600 to-violet-600"
       >
         <RawTable
@@ -519,7 +519,7 @@ function SalesRevenueRaw({ sales, revenue, drill, query }) {
             },
             {
               key: "previous",
-              label: "Earlier receipts paid",
+              label: "Pending receipts paid",
               right: true,
               className: CLS_COLLECTED,
               to: byDay(drill.report),
