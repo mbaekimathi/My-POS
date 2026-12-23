@@ -2581,6 +2581,7 @@ def build_daily_report_pdf(report, branch_name=None):
 _TILL_MONEY_IN = [
     ("sales", "This till's receipts"),
     ("pending_collected", "Pending receipts paid"),
+    ("credits_collected", "Credit receipts paid"),
     ("credits", "Credit payments"),
     ("prepayments", "Prepayments"),
 ]

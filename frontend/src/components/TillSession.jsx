@@ -40,6 +40,7 @@ export const fmtFloats = (f) => {
 const MONEY_IN = [
   ["sales", "This till's receipts", 1],
   ["pending_collected", "Pending receipts paid", 1],
+  ["credits_collected", "Credit receipts paid", 1],
   ["credits", "Credit payments", 1],
   ["prepayments", "Prepayments", 1],
 ];

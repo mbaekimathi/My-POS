@@ -147,6 +147,24 @@ class FloatingReceiptsTest(TestCase):
         self.assertEqual(info["sales_all"], Decimal("100"))
         self.assertEqual(len(tx), 2)
 
+    def test_credit_payment_on_older_receipt_is_credits_collected(self):
+        s1 = self.till(0, 10)
+        # Credit receipt issued under till 1, settled under till 2 —
+        # it splits out of pending_collected into its own money-in row.
+        old = self.sale(5, kind=Sale.Kind.CREDIT)
+        s2 = self.till(20)
+        self.pay(old, 30)
+        rows, tx, info, _, lists = _session_flow(s2)
+        self.assertEqual(rows["credits_collected"]["CASH"], Decimal("100"))
+        self.assertEqual(rows["pending_collected"]["CASH"], Decimal("0"))
+        self.assertEqual(rows["credits"]["CASH"], Decimal("0"))
+        # …and still lands in the credit side of the report lists +
+        # the collected bottom line.
+        [row] = lists["collected_credits"]
+        self.assertEqual(row["sold_till"]["id"], s1.id)
+        self.assertEqual(row["cleared_till"]["id"], s2.id)
+        self.assertEqual(rows["collected"]["CASH"], Decimal("100"))
+
     def test_gap_sale_collected_by_later_till_is_own_sale(self):
         s1 = self.till(0, 10)
         # Issued while NO till was open — floating; till 2's coverage

@@ -1774,9 +1774,10 @@ frontend's opener check),
 `GET /api/till/sessions/<id>/` — session detail: its money-flow `rows`
 (`_session_flow()` helper — opening_float / sales [payments on receipts
 issued inside this till's coverage — own + floating] /
-pending_collected [payments on receipts issued OUTSIDE the window —
-under another open till, or floating before it — the "Pending
-receipts paid" row] / credits /
+pending_collected [payments on SALE receipts issued OUTSIDE the
+window — under another open till, or floating before it — the
+"Pending receipts paid" row] / credits_collected [same but on CREDIT
+receipts — the "Credit receipts paid" row] / credits /
 prepayments / returns / expenses / banking, plus the derived bottom
 lines `collected` [= the four money-in rows], `revenue` [= collected −
 returns − expenses — banking is a transfer, not a cost] and `expected`
@@ -1810,12 +1811,14 @@ full provenance: `ref`, `client`, `sale_created_at`, `sold_by`
 session actually OPEN when the receipt was issued (`_open_till()`);
 `cleared_till` + `collections[].till` use `_covering_till()` (first
 session to close after the event; floating activity belongs to the
-next till). A payment lands in `pending_collected` / the
+next till). A payment lands in `pending_collected` (SALE receipts) /
+`credits_collected` (CREDIT receipts) / the
 "Collected here for other tills" lists whenever the receipt was issued
 outside the till's coverage window — `sold_till` a DIFFERENT session
 (a pending receipt left in a till that closed unconfirmed, labelled
-"Pending receipt paid — other till") or a floating receipt predating
-the window (`sold_till` None, labelled "Pending receipt paid"). A
+"Pending/Credit receipt paid — other till") or a floating receipt
+predating
+the window (`sold_till` None, labelled "Pending/Credit receipt paid"). A
 floating receipt issued inside the window still counts as the
 collecting till's own `sales`/`credits`. `paid_later` is the mirror:
 payments on THIS window's SALE/CREDIT receipts with

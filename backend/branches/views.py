@@ -3387,6 +3387,7 @@ def _session_flow(
             "opening_float",
             "sales",
             "pending_collected",
+            "credits_collected",
             "credits",
             "prepayments",
             "returns",
@@ -3409,6 +3410,7 @@ def _session_flow(
             m: (
                 rows["sales"][m]
                 + rows["pending_collected"][m]
+                + rows["credits_collected"][m]
                 + rows["credits"][m]
                 + rows["prepayments"][m]
             )
@@ -3485,10 +3487,16 @@ def _session_flow(
         other_till = (home is not None and home.id != session.id) or (
             start is not None and p.sale.created_at < start
         )
+        other_home = home is not None and home.id != session.id
         earlier_label = (
             "Pending receipt paid — other till"
-            if home is not None and home.id != session.id
+            if other_home
             else "Pending receipt paid"
+        )
+        credit_earlier_label = (
+            "Credit receipt paid — other till"
+            if other_home
+            else "Credit receipt paid"
         )
         if p.sale.kind == Sale.Kind.SALE:
             if not other_till:
@@ -3504,8 +3512,8 @@ def _session_flow(
                 key, label, ttype = "credits", "Credit payment", "CREDITS"
             else:
                 key, label, ttype = (
-                    "pending_collected",
-                    earlier_label,
+                    "credits_collected",
+                    credit_earlier_label,
                     "PENDING",
                 )
         else:
@@ -5446,6 +5454,7 @@ def _daily_report_payload(request, day):
                     m,
                     flow_rows["sales"][m]
                     + flow_rows["pending_collected"][m]
+                    + flow_rows["credits_collected"][m]
                     + flow_rows["credits"][m]
                     + flow_rows["prepayments"][m],
                 )
