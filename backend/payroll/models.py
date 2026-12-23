@@ -121,6 +121,11 @@ class EmployeePayItem(models.Model):
     )
     amount = models.DecimalField(max_digits=12, decimal_places=2)
     is_active = models.BooleanField(default=True)
+    after_advances = models.BooleanField(
+        default=False,
+        help_text="Deductions flagged this way hold while the employee has "
+        "an outstanding salary advance, then resume once it clears.",
+    )
 
     class Meta:
         ordering = ["pay_item__kind", "pay_item__name"]

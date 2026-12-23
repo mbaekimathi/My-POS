@@ -9,11 +9,9 @@ import {
   Pencil,
   Printer,
   ReceiptText,
-  Settings2,
   ShieldCheck,
   ShoppingBag,
   UsersRound,
-  Wallet,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
@@ -190,16 +188,6 @@ export default function EmployeePermissions() {
       label: "Permissions",
       to: `${base}/hr-management/permissions`,
       active: true,
-    },
-    {
-      icon: Wallet,
-      label: "Payroll",
-      to: `${base}/hr-management/payroll/portal`,
-    },
-    {
-      icon: Settings2,
-      label: "Payroll Settings",
-      to: `${base}/hr-management/payroll`,
     },
   ];
 

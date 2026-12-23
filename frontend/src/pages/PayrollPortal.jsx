@@ -14,7 +14,6 @@ import PayrollEmployeeModal from "../components/PayrollEmployeeModal";
 import {
   Avatar,
   Badge,
-  Button,
   Card,
   ErrorState,
   Spinner,
@@ -51,12 +50,27 @@ export default function PayrollPortal() {
       me?.role
     );
 
+  const [users, setUsers] = useState(null);
+  const [loadError, setLoadError] = useState(null);
+  const [search, setSearch] = useState("");
+  const [registerOpen, setRegisterOpen] = useState(false);
+
   const nav = [
     {
       icon: UsersRound,
       label: "HR Management",
       to: `${base}/hr-management`,
     },
+    ...(canManage
+      ? [
+          {
+            icon: UserRoundPlus,
+            label: "Register employee",
+            active: registerOpen,
+            onClick: () => setRegisterOpen(true),
+          },
+        ]
+      : []),
     { icon: Wallet, label: "Payroll", active: true },
     {
       icon: Settings2,
@@ -64,11 +78,6 @@ export default function PayrollPortal() {
       to: `${base}/hr-management/payroll`,
     },
   ];
-
-  const [users, setUsers] = useState(null);
-  const [loadError, setLoadError] = useState(null);
-  const [search, setSearch] = useState("");
-  const [registerOpen, setRegisterOpen] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -109,24 +118,16 @@ export default function PayrollPortal() {
           title="Payroll"
           sub="Each registered employee's payroll portal — profile, pay items and payslip history."
         >
-          <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
-            <div className="relative w-full sm:w-auto">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-              <input
-                type="search"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search name, email, code…"
-                className={inputCls}
-                aria-label="Search employees"
-              />
-            </div>
-            {canManage && (
-              <Button size="sm" onClick={() => setRegisterOpen(true)}>
-                <UserRoundPlus className="h-4 w-4" />
-                Register employee
-              </Button>
-            )}
+          <div className="relative w-full sm:w-auto">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search name, email, code…"
+              className={inputCls}
+              aria-label="Search employees"
+            />
           </div>
         </PageHero>
 

@@ -83,12 +83,6 @@ export default function PayrollSettings() {
       label: "Permissions",
       to: `${base}/hr-management/permissions`,
     },
-    {
-      icon: Wallet,
-      label: "Payroll",
-      to: `${base}/hr-management/payroll/portal`,
-    },
-    { icon: Settings2, label: "Payroll Settings", active: true },
   ];
 
   const [settings, setSettings] = useState(() => {

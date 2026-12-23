@@ -2,10 +2,8 @@ import {
   Landmark,
   Plus,
   Save,
-  Settings2,
   Trash2,
   UsersRound,
-  Wallet,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import DashboardLayout from "../components/DashboardLayout";
@@ -62,16 +60,6 @@ export default function PayrollTax() {
       icon: UsersRound,
       label: "HR Management",
       to: `${base}/hr-management`,
-    },
-    {
-      icon: Wallet,
-      label: "Payroll",
-      to: `${base}/hr-management/payroll/portal`,
-    },
-    {
-      icon: Settings2,
-      label: "Payroll Settings",
-      to: `${base}/hr-management/payroll`,
     },
     { icon: Landmark, label: "Tax & Statutory", active: true },
   ];

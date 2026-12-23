@@ -115,6 +115,13 @@ def compute_employee(user, period_start, period_end, exclude_advance_ids=()):
         profile, period_start, period_end
     )
 
+    # Salary advances outstanding this period — recovered below, and
+    # also the gate for "after advances" deductions, which hold until
+    # every advance is cleared then resume automatically.
+    advances_open = user.salary_advances.filter(
+        issued_on__lte=period_end, recovered__lt=F("amount")
+    ).exists()
+
     earnings = []
     deductions = []
     for line in (
@@ -122,6 +129,12 @@ def compute_employee(user, period_start, period_end, exclude_advance_ids=()):
         .select_related("pay_item")
     ):
         item = line.pay_item
+        if (
+            item.kind == "DEDUCTION"
+            and line.after_advances
+            and advances_open
+        ):
+            continue
         amount = Decimal(line.amount)
         prorated = (
             item.category in PRORATED_CATEGORIES and factor < 1

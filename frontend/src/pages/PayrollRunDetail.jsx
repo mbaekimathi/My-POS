@@ -5,10 +5,8 @@ import {
   CircleDollarSign,
   FileDown,
   RefreshCw,
-  Settings2,
   Trash2,
   UsersRound,
-  Wallet,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
@@ -66,16 +64,6 @@ export default function PayrollRunDetail() {
       icon: UsersRound,
       label: "HR Management",
       to: `${base}/hr-management`,
-    },
-    {
-      icon: Wallet,
-      label: "Payroll",
-      to: `${base}/hr-management/payroll/portal`,
-    },
-    {
-      icon: Settings2,
-      label: "Payroll Settings",
-      to: `${base}/hr-management/payroll`,
     },
     {
       icon: CircleDollarSign,

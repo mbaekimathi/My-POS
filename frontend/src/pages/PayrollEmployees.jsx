@@ -4,10 +4,8 @@ import {
   Plus,
   Save,
   Search,
-  Settings2,
   Trash2,
   UsersRound,
-  Wallet,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
@@ -88,16 +86,6 @@ export default function PayrollEmployees() {
       icon: UsersRound,
       label: "HR Management",
       to: `${base}/hr-management`,
-    },
-    {
-      icon: Wallet,
-      label: "Payroll",
-      to: `${base}/hr-management/payroll/portal`,
-    },
-    {
-      icon: Settings2,
-      label: "Payroll Settings",
-      to: `${base}/hr-management/payroll`,
     },
     { icon: Banknote, label: "Employee Setup", active: true },
   ];

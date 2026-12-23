@@ -224,7 +224,10 @@ class EmployeePayItemSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = EmployeePayItem
-        fields = ["id", "pay_item", "pay_item_id", "amount", "is_active"]
+        fields = [
+            "id", "pay_item", "pay_item_id", "amount", "is_active",
+            "after_advances",
+        ]
 
 
 class PayeBandSerializer(serializers.ModelSerializer):

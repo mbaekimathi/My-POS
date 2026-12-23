@@ -2,9 +2,7 @@ import {
   ChevronRight,
   CircleDollarSign,
   Play,
-  Settings2,
   UsersRound,
-  Wallet,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
@@ -47,16 +45,6 @@ export default function PayrollRuns() {
       icon: UsersRound,
       label: "HR Management",
       to: `${base}/hr-management`,
-    },
-    {
-      icon: Wallet,
-      label: "Payroll",
-      to: `${base}/hr-management/payroll/portal`,
-    },
-    {
-      icon: Settings2,
-      label: "Payroll Settings",
-      to: `${base}/hr-management/payroll`,
     },
     { icon: CircleDollarSign, label: "Payroll Runs", active: true },
   ];

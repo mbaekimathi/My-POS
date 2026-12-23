@@ -2,11 +2,9 @@ import {
   Banknote,
   Building2,
   Plus,
-  Settings2,
   SlidersHorizontal,
   Trash2,
   UsersRound,
-  Wallet,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import DashboardLayout from "../components/DashboardLayout";
@@ -55,16 +53,6 @@ export default function PayrollPayItems() {
       icon: UsersRound,
       label: "HR Management",
       to: `${base}/hr-management`,
-    },
-    {
-      icon: Wallet,
-      label: "Payroll",
-      to: `${base}/hr-management/payroll/portal`,
-    },
-    {
-      icon: Settings2,
-      label: "Payroll Settings",
-      to: `${base}/hr-management/payroll`,
     },
     { icon: SlidersHorizontal, label: "Pay Items", active: true },
   ];

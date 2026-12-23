@@ -2423,10 +2423,11 @@ Bump the `VERSION` const in `sw.js` when changing precached assets.
 ## Payroll (Dec 2026)
 
 `payroll` Django app — full payroll module under the HR section.
-Sidebar: `/{role}/hr-management` nav gets **Payroll** (→
-`hr-management/payroll/portal`, the per-employee portal list) and
+Sidebar: only `/{role}/hr-management/payroll/portal` carries the
+payroll links — **Register employee** (managers; opens
+`PayrollEmployeeModal.jsx`), **Payroll** (the portal itself) and
 **Payroll Settings** (→ `hr-management/payroll`, the hub,
-`PayrollSettings.jsx`) links. All payroll routes live under
+`PayrollSettings.jsx`). All payroll routes live under
 `hr-management/payroll/…`:
 
 - `portal` + `portal/:userId` → `PayrollPortal.jsx` /
@@ -2517,6 +2518,19 @@ share the payslip access rule (employee self or PayrollAccess). The
 portal page shows a Pay button per approved/paid payslip with a balance
 (records the payment and auto-downloads its receipt), a Payments history
 card and a Salary advances card with an Issue-advance modal.
+The `portal/:userId` sidebar also carries action links for managers:
+**Payslip** (opens the Pay-slip modal), **Issue advance** and
+**Register deduction** — a popup (`DeductionModal` in
+`EmployeePayroll.jsx`) where the deduction name live-suggests existing
+DEDUCTION `PayItem`s as you type (exact match reuses the item; a new
+name POSTs `/payroll/pay-items/` with the chosen category), then the
+amount is assigned via `employees/<uid>/items/` (or PATCHes the
+existing `employee-items/<id>/` when already assigned).
+`EmployeePayItem.after_advances` (migration `0006`, default on in the
+modal) holds a DEDUCTION line off payslips while the employee has any
+outstanding salary advance (`issued_on <= period_end,
+recovered < amount`) — the engine skips it in `compute_employee()` and
+it resumes automatically the run after the last advance clears.
 The dev API runs under **waitress** (`serve.py`) — it does NOT
 auto-reload; restart it after backend changes.
 

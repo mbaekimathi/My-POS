@@ -3,10 +3,8 @@ import {
   ReceiptText,
   RefreshCw,
   Search,
-  Settings2,
   ShieldCheck,
   UsersRound,
-  Wallet,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
@@ -48,16 +46,6 @@ export default function HrPermissions() {
       to: `${base}/hr-management`,
     },
     { icon: ShieldCheck, label: "Permissions", active: true },
-    {
-      icon: Wallet,
-      label: "Payroll",
-      to: `${base}/hr-management/payroll/portal`,
-    },
-    {
-      icon: Settings2,
-      label: "Payroll Settings",
-      to: `${base}/hr-management/payroll`,
-    },
   ];
 
   const load = useCallback(async () => {
