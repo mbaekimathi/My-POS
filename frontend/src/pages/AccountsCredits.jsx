@@ -47,9 +47,23 @@ export default function AccountsCredits() {
     setLoading(true);
     try {
       const qs = withRange(range).toString();
-      setReceipts(
-        await api(`/receipts/?kind=CREDIT${qs ? `&${qs}` : ""}`)
-      );
+      // `summary=1` — slim rows carrying every field this page groups
+      // by; the endpoint caps a page at 300 rows and answers
+      // `has_more`, so page through `offset` for the full set.
+      let all = [];
+      let offset = 0;
+      for (;;) {
+        const data = await api(
+          `/receipts/?kind=CREDIT&summary=1&offset=${offset}${
+            qs ? `&${qs}` : ""
+          }`
+        );
+        const rows = data.rows ?? [];
+        all = all.concat(rows);
+        if (!data.has_more || rows.length === 0) break;
+        offset += rows.length;
+      }
+      setReceipts(all);
       setLoadError(null);
     } catch (err) {
       setLoadError(err.message);

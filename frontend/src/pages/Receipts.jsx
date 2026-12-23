@@ -321,12 +321,23 @@ export default function Receipts({
       if (conflictOnly) params.set("conflict", "1");
       if (qLive) params.set("q", qLive);
       const qs = params.toString();
-      const data = await api(`/receipts/${qs ? `?${qs}` : ""}`);
-      // The mount-time unfiltered fetch can outlast the session
-      // auto-pick's filtered one — drop whichever lost the race.
-      if (!gate.isCurrent(seq)) return;
-      setReceipts(data.rows ?? []);
-      setPayTotals(data.payment_totals ?? null);
+      // The endpoint caps a page at 300 rows and answers `has_more` —
+      // keep paging `offset` so the list holds the whole filtered set.
+      // Rows land progressively: page 1 renders while the rest fetch.
+      let all = [];
+      let offset = 0;
+      for (;;) {
+        const data = await api(`/receipts/?${qs}&offset=${offset}`);
+        // The mount-time unfiltered fetch can outlast the session
+        // auto-pick's filtered one — drop whichever lost the race.
+        if (!gate.isCurrent(seq)) return;
+        const rows = data.rows ?? [];
+        all = all.concat(rows);
+        if (offset === 0) setPayTotals(data.payment_totals ?? null);
+        setReceipts(all);
+        if (!data.has_more || rows.length === 0) break;
+        offset += rows.length;
+      }
       setLoadError(null);
     } catch (err) {
       if (!gate.isCurrent(seq)) return;

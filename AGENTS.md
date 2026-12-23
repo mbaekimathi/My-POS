@@ -2422,7 +2422,10 @@ Bump the `VERSION` const in `sw.js` when changing precached assets.
   (SALE not fully paid — `pending_win_total`) and Credits (CREDIT face
   value), plus owed_end (unpaid at window end) and owed (unpaid
   all-time).
-  `?offset=` pages past the 300 cap;
+  `?offset=` pages past the 300 cap (`has_more` flags another page;
+  `payment_totals` ships on page 1 only — it's filter-scoped).
+  `Receipts.jsx` and `AccountsCredits.jsx` loop `offset` until
+  `has_more` clears so the whole filtered set lists;
   `?q=` searches receipt details (never join `payments` for it — see
   the `Exists()` note in `ReceiptListView`).
   `ReceiptDetailModal` refetches `/receipts/<id>/` on open, so rows

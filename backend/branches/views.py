@@ -2395,12 +2395,14 @@ class ReceiptListView(APIView):
     """All point-of-sale receipts with their payment status.
 
     `?summary=1` (the receipts page) returns ``{"rows": [...],
-    "payment_totals": {...}}`` — slim rows with money status annotated
-    (nested lines/payments skipped; the detail modal loads the full
-    receipt via ``/api/receipts/<id>/`` anyway) plus per-payment-mode
-    money-in totals across the filtered payable receipts for the
-    summary strip the page shows at the top. `?offset=` pages past the
-    300-row cap.
+    "payment_totals": {...}, "has_more": bool}`` — slim rows with
+    money status annotated (nested lines/payments skipped; the detail
+    modal loads the full receipt via ``/api/receipts/<id>/`` anyway)
+    plus per-payment-mode money-in totals across the filtered payable
+    receipts for the summary strip the page shows at the top.
+    `?offset=` pages past the 300-row cap — `has_more` flags another
+    page; `payment_totals` ships on page 1 only (it's filter-scoped,
+    identical on every page).
     """
 
     permission_classes = [SectionAccess("accounts")]
@@ -2476,8 +2478,21 @@ class ReceiptListView(APIView):
             offset = max(0, int(request.query_params.get("offset", "0")))
         except ValueError:
             offset = 0
-        page = qs[offset : offset + self.PAGE_SIZE]
+        # One extra row decides `has_more` without a COUNT query.
+        page = list(qs[offset : offset + self.PAGE_SIZE + 1])
+        has_more = len(page) > self.PAGE_SIZE
+        page = page[: self.PAGE_SIZE]
         if serializer_class is SaleSummarySerializer:
+            if offset:
+                # The totals are filter-scoped (whole filtered set, not
+                # the page) — page 1 already carried them; later pages
+                # skip the recompute.
+                return Response(
+                    {
+                        "rows": serializer_class(page, many=True).data,
+                        "has_more": has_more,
+                    }
+                )
             # Money-in per payment mode across the filtered payable
             # receipts — every recorded payment counts (confirmed =
             # fully paid, partial = a portion, pending = none); gifts
@@ -2623,6 +2638,7 @@ class ReceiptListView(APIView):
             return Response(
                 {
                     "rows": serializer_class(page, many=True).data,
+                    "has_more": has_more,
                     "payment_totals": {
                         "receipts": (
                             statuses["confirmed"]
