@@ -390,7 +390,7 @@ export default function PayslipReport() {
         <PageHero
           icon={ReceiptText}
           title="Payslip report"
-          sub="Per-employee totals across payroll runs — each deduction column summed, with the payslips behind every figure a click away."
+          sub="Per-employee totals across payroll runs — expand a row for the per-deduction columns, click a payslip for its full breakdown."
         >
           <div className="relative w-full sm:w-auto">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -520,18 +520,14 @@ export default function PayslipReport() {
               ))}
             </ul>
 
-            {/* Tablet / desktop: per-employee table */}
+            {/* Tablet / desktop: per-employee table — deduction
+                columns stay collapsed until a row is clicked open. */}
             <div className="hidden overflow-x-auto scroll-slim sm:block">
-              <table className="w-full min-w-[62rem] text-sm">
+              <table className="w-full min-w-[42rem] text-sm">
                 <thead>
                   <tr className="border-b border-slate-200/80 bg-slate-50/60 text-left text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
                     <th className="px-5 py-3">Employee</th>
                     <th className="px-4 py-3 text-right">Gross</th>
-                    <th className="px-4 py-3 text-right">PAYE</th>
-                    <th className="px-4 py-3 text-right">NSSF</th>
-                    <th className="px-4 py-3 text-right">SHA</th>
-                    <th className="px-4 py-3 text-right">AHL</th>
-                    <th className="px-4 py-3 text-right">Other</th>
                     <th className="px-4 py-3 text-right">
                       Total deductions
                     </th>
@@ -564,21 +560,6 @@ export default function PayslipReport() {
                         <td className="px-4 py-3 text-right tabular-nums">
                           {fmt(e.gross)}
                         </td>
-                        <td className="px-4 py-3 text-right tabular-nums text-rose-500">
-                          {fmt(e.paye)}
-                        </td>
-                        <td className="px-4 py-3 text-right tabular-nums text-rose-500">
-                          {fmt(e.nssf)}
-                        </td>
-                        <td className="px-4 py-3 text-right tabular-nums text-rose-500">
-                          {fmt(e.sha)}
-                        </td>
-                        <td className="px-4 py-3 text-right tabular-nums text-rose-500">
-                          {fmt(e.ahl)}
-                        </td>
-                        <td className="px-4 py-3 text-right tabular-nums text-rose-500">
-                          {fmt(e.other)}
-                        </td>
                         <td className="px-4 py-3 text-right font-semibold tabular-nums text-rose-600">
                           {fmt(e.deductions)}
                         </td>
@@ -586,70 +567,117 @@ export default function PayslipReport() {
                           {fmt(e.net)}
                         </td>
                       </tr>
-                      {expanded === e.key &&
-                        e.slips.map((s) => (
-                          <tr
-                            key={s.id}
-                            onClick={() =>
-                              s.paymentId ? downloadSlip(s) : setDetail(s)
-                            }
-                            className="cursor-pointer bg-slate-50/60 text-xs transition-colors hover:bg-indigo-50/60 dark:bg-white/[0.02] dark:hover:bg-indigo-500/5"
-                          >
-                            <td className="px-5 py-2.5 pl-9">
-                              <span className="font-mono font-semibold">
-                                {s.payslip_number}
-                              </span>
-                              <span className="ml-2 text-slate-400">
-                                {periodName(s.period, true)}
-                              </span>
-                              <Badge
-                                tone={RUN_TONES[s.run_status] ?? "slate"}
-                                className="ml-2"
-                              >
-                                {s.run_status}
-                              </Badge>
-                            </td>
-                            <td className="px-4 py-2.5 text-right tabular-nums">
-                              {fmt(s.gross)}
-                            </td>
-                            <td className="px-4 py-2.5 text-right tabular-nums text-rose-500">
-                              {fmt(s.paye)}
-                            </td>
-                            <td className="px-4 py-2.5 text-right tabular-nums text-rose-500">
-                              {fmt(s.nssf)}
-                            </td>
-                            <td className="px-4 py-2.5 text-right tabular-nums text-rose-500">
-                              {fmt(s.sha)}
-                            </td>
-                            <td className="px-4 py-2.5 text-right tabular-nums text-rose-500">
-                              {fmt(s.ahl)}
-                            </td>
-                            <td className="px-4 py-2.5 text-right tabular-nums text-rose-500">
-                              {fmt(s.other_deductions)}
-                            </td>
-                            <td className="px-4 py-2.5 text-right font-semibold tabular-nums text-rose-600">
-                              {fmt(s.total_deductions)}
-                            </td>
-                            <td className="px-5 py-2.5 text-right">
-                              <div className="flex items-center justify-end gap-2">
-                                <span className="font-semibold tabular-nums">
-                                  {fmt(s.net)}
-                                </span>
-                                <button
-                                  onClick={(ev) => {
-                                    ev.stopPropagation();
-                                    downloadSlip(s);
-                                  }}
-                                  disabled={pdfBusy === s.id}
-                                  className="rounded-lg p-1 text-slate-400 transition-colors hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-indigo-500/10"
-                                  aria-label={`Download ${s.payslip_number}`}
-                                >
-                                  <FileDown className="h-3.5 w-3.5" />
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        ))}
+                      {expanded === e.key && (
+                        <tr className="bg-slate-50/60 dark:bg-white/[0.02]">
+                          <td colSpan={4} className="px-5 pb-4 pt-1.5">
+                            <table className="w-full text-xs">
+                              <thead>
+                                <tr className="border-b border-slate-200/80 text-left text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:border-white/5">
+                                  <th className="py-1.5 pl-4">Payslip</th>
+                                  <th className="px-3 py-1.5 text-right">
+                                    Gross
+                                  </th>
+                                  <th className="px-3 py-1.5 text-right">
+                                    PAYE
+                                  </th>
+                                  <th className="px-3 py-1.5 text-right">
+                                    NSSF
+                                  </th>
+                                  <th className="px-3 py-1.5 text-right">
+                                    SHA
+                                  </th>
+                                  <th className="px-3 py-1.5 text-right">
+                                    AHL
+                                  </th>
+                                  <th className="px-3 py-1.5 text-right">
+                                    Other
+                                  </th>
+                                  <th className="px-3 py-1.5 text-right">
+                                    Deductions
+                                  </th>
+                                  <th className="py-1.5 pr-1 text-right">
+                                    Net
+                                  </th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+                                {e.slips.map((s) => (
+                                  <tr
+                                    key={s.id}
+                                    onClick={() =>
+                                      s.paymentId
+                                        ? downloadSlip(s)
+                                        : setDetail(s)
+                                    }
+                                    title={
+                                      s.paymentId
+                                        ? "Click to download the receipt"
+                                        : "Click for the deduction breakdown"
+                                    }
+                                    className="cursor-pointer transition-colors hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
+                                  >
+                                    <td className="py-2.5 pl-4">
+                                      <span className="font-mono font-semibold">
+                                        {s.payslip_number}
+                                      </span>
+                                      <span className="ml-2 text-slate-400">
+                                        {periodName(s.period, true)}
+                                      </span>
+                                      <Badge
+                                        tone={
+                                          RUN_TONES[s.run_status] ?? "slate"
+                                        }
+                                        className="ml-2"
+                                      >
+                                        {s.run_status}
+                                      </Badge>
+                                    </td>
+                                    <td className="px-3 py-2.5 text-right tabular-nums">
+                                      {fmt(s.gross)}
+                                    </td>
+                                    <td className="px-3 py-2.5 text-right tabular-nums text-rose-500">
+                                      {fmt(s.paye)}
+                                    </td>
+                                    <td className="px-3 py-2.5 text-right tabular-nums text-rose-500">
+                                      {fmt(s.nssf)}
+                                    </td>
+                                    <td className="px-3 py-2.5 text-right tabular-nums text-rose-500">
+                                      {fmt(s.sha)}
+                                    </td>
+                                    <td className="px-3 py-2.5 text-right tabular-nums text-rose-500">
+                                      {fmt(s.ahl)}
+                                    </td>
+                                    <td className="px-3 py-2.5 text-right tabular-nums text-rose-500">
+                                      {fmt(s.other_deductions)}
+                                    </td>
+                                    <td className="px-3 py-2.5 text-right font-semibold tabular-nums text-rose-600">
+                                      {fmt(s.total_deductions)}
+                                    </td>
+                                    <td className="py-2.5 pr-1 text-right">
+                                      <div className="flex items-center justify-end gap-2">
+                                        <span className="font-semibold tabular-nums">
+                                          {fmt(s.net)}
+                                        </span>
+                                        <button
+                                          onClick={(ev) => {
+                                            ev.stopPropagation();
+                                            downloadSlip(s);
+                                          }}
+                                          disabled={pdfBusy === s.id}
+                                          className="rounded-lg p-1 text-slate-400 transition-colors hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-indigo-500/10"
+                                          aria-label={`Download ${s.payslip_number}`}
+                                        >
+                                          <FileDown className="h-3.5 w-3.5" />
+                                        </button>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </td>
+                        </tr>
+                      )}
                     </Fragment>
                   ))}
                 </tbody>
@@ -662,21 +690,6 @@ export default function PayslipReport() {
                     </td>
                     <td className="px-4 py-3 text-right tabular-nums">
                       {fmt(totals.gross)}
-                    </td>
-                    <td className="px-4 py-3 text-right tabular-nums text-rose-600">
-                      {fmt(totals.paye)}
-                    </td>
-                    <td className="px-4 py-3 text-right tabular-nums text-rose-600">
-                      {fmt(totals.nssf)}
-                    </td>
-                    <td className="px-4 py-3 text-right tabular-nums text-rose-600">
-                      {fmt(totals.sha)}
-                    </td>
-                    <td className="px-4 py-3 text-right tabular-nums text-rose-600">
-                      {fmt(totals.ahl)}
-                    </td>
-                    <td className="px-4 py-3 text-right tabular-nums text-rose-600">
-                      {fmt(totals.other)}
                     </td>
                     <td className="px-4 py-3 text-right tabular-nums text-rose-600">
                       {fmt(totals.deductions)}
