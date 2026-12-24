@@ -33,6 +33,7 @@ const EMPTY = {
   contract_status: "PERMANENT",
   contract_start: "",
   contract_end: "",
+  basic_salary: "",
   bank_name: "",
   bank_branch: "",
   bank_code: "",
@@ -96,6 +97,7 @@ export default function PayrollEmployeeModal({ open, onClose, onSaved }) {
           ...form,
           contract_start: form.contract_start || null,
           contract_end: form.contract_end || null,
+          basic_salary: form.basic_salary === "" ? "0" : form.basic_salary,
         },
       });
       setForm(EMPTY);
@@ -227,23 +229,34 @@ export default function PayrollEmployeeModal({ open, onClose, onSaved }) {
         )}
 
         <Section>Payment</Section>
-        <Field label="Payment method">
-          <select
-            className={fieldCls}
-            value={form.payment_method}
-            onChange={set("payment_method")}
-            required
-          >
-            <option value="" disabled hidden>
-              Select payment method
-            </option>
-            {PAYMENT_METHODS.map(([v, l]) => (
-              <option key={v} value={v}>
-                {l}
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Gross pay" optional>
+            <input
+              className={fieldCls}
+              value={form.basic_salary}
+              onChange={set("basic_salary")}
+              placeholder="Amount before deductions"
+              inputMode="decimal"
+            />
+          </Field>
+          <Field label="Payment method">
+            <select
+              className={fieldCls}
+              value={form.payment_method}
+              onChange={set("payment_method")}
+              required
+            >
+              <option value="" disabled hidden>
+                Select payment method
               </option>
-            ))}
-          </select>
-        </Field>
+              {PAYMENT_METHODS.map(([v, l]) => (
+                <option key={v} value={v}>
+                  {l}
+                </option>
+              ))}
+            </select>
+          </Field>
+        </div>
 
         {form.payment_method === "BANK" && (
           <div className="grid gap-4 sm:grid-cols-3">

@@ -84,7 +84,10 @@ class PayrollEmployeeCreateSerializer(serializers.Serializer):
     their payroll profile, created atomically. `login_code` doubles as
     the employee code printed on payslips; blank auto-generates one.
     A blank email is replaced by a unique placeholder (User.email is
-    unique) — payslip employees are not expected to receive mail."""
+    unique) — payslip employees are not expected to receive mail. An
+    email already owned by another user is kept, tagged with the
+    employee code (`local+code@domain`), so registration is never
+    blocked by the uniqueness constraint."""
 
     first_name = serializers.CharField(max_length=150)
     last_name = serializers.CharField(max_length=150)
@@ -113,6 +116,9 @@ class PayrollEmployeeCreateSerializer(serializers.Serializer):
     )
     contract_start = serializers.DateField(required=False, allow_null=True)
     contract_end = serializers.DateField(required=False, allow_null=True)
+    basic_salary = serializers.DecimalField(
+        max_digits=12, decimal_places=2, required=False, default=0
+    )
     bank_name = serializers.CharField(
         max_length=120, required=False, allow_blank=True
     )
@@ -146,13 +152,6 @@ class PayrollEmployeeCreateSerializer(serializers.Serializer):
             raise serializers.ValidationError("That code is already taken.")
         return value
 
-    def validate_email(self, value):
-        if value and User.objects.filter(email=value).exists():
-            raise serializers.ValidationError(
-                "A user with this email already exists."
-            )
-        return value
-
     def validate(self, attrs):
         start = attrs.get("contract_start")
         end = attrs.get("contract_end")
@@ -175,7 +174,12 @@ class PayrollEmployeeCreateSerializer(serializers.Serializer):
             k: validated_data.pop(k) for k in profile_keys if k in validated_data
         }
         login_code = validated_data.pop("login_code", "") or _free_login_code()
-        email = validated_data.pop("email", "") or f"{login_code}@payroll.local"
+        email = validated_data.pop("email", "")
+        if email and User.objects.filter(email=email).exists():
+            local, _, domain = email.partition("@")
+            email = f"{local}+{login_code}@{domain}"
+        if not email or User.objects.filter(email=email).exists():
+            email = f"{login_code}@payroll.local"
         user = User(
             login_code=login_code,
             email=email,
