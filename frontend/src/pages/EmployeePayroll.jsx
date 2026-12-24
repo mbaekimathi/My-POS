@@ -102,6 +102,36 @@ function fieldError(err, field) {
   return Array.isArray(v) ? v[0] : String(v);
 }
 
+// A field-level API error stays quiet only while every key lands on an
+// input that renders it — anything else (`detail`, `non_field_errors`,
+// or a 400 on a field the form doesn't show) must surface as a message
+// or the form looks dead on submit.
+function unshownError(err, rendered) {
+  if (!err?.message) return null;
+  const data = err.data;
+  if (!data || typeof data !== "object") return err.message;
+  const key = Object.keys(data).find((k) => !rendered.includes(k));
+  if (!key) return null;
+  const v = Array.isArray(data[key]) ? data[key][0] : data[key];
+  return key === "detail" || key === "non_field_errors"
+    ? String(v)
+    : `${key.replaceAll("_", " ")}: ${v}`;
+}
+
+function FormError({ error, fields }) {
+  const msg = unshownError(error, fields);
+  return msg ? <p className="text-sm text-rose-500">{msg}</p> : null;
+}
+
+const PAY_FIELDS = ["payslip", "amount", "paid_on", "reference", "notes"];
+const ADVANCE_FIELDS = [
+  "amount", "monthly_recovery", "issued_on", "reference", "reason",
+];
+const DEDUCTION_FIELDS = [
+  "category", "kind", "incident_on", "activity_amount", "amount",
+  "description",
+];
+
 
 function PayModal({
   slips = [],
@@ -490,9 +520,7 @@ function PayModal({
           placeholder="Optional"
           error={fieldError(formError, "notes")}
         />
-        {formError?.message && !formError?.data && (
-          <p className="text-sm text-rose-500">{formError.message}</p>
-        )}
+        <FormError error={formError} fields={PAY_FIELDS} />
         <Button type="submit" loading={submitting} className="w-full">
           <Banknote className="h-4 w-4" />
           Pay {fmt(form.amount)}
@@ -618,9 +646,7 @@ function AdvanceModal({ employee, onClose, onSaved }) {
           placeholder="e.g. Emergency, school fees"
           error={fieldError(formError, "reason")}
         />
-        {formError?.message && !formError?.data && (
-          <p className="text-sm text-rose-500">{formError.message}</p>
-        )}
+        <FormError error={formError} fields={ADVANCE_FIELDS} />
         <Button type="submit" loading={submitting} className="w-full">
           <HandCoins className="h-4 w-4" />
           Issue advance
@@ -871,9 +897,7 @@ function DeductionModal({ employee, onClose, onSaved }) {
           error={fieldError(formError, "description")}
         />
 
-        {formError?.message && !formError?.data && (
-          <p className="text-sm text-rose-500">{formError.message}</p>
-        )}
+        <FormError error={formError} fields={DEDUCTION_FIELDS} />
         <Button type="submit" loading={submitting} className="w-full">
           <PiggyBank className="h-4 w-4" />
           Log deduction

@@ -487,7 +487,9 @@ class PayrollPaymentSerializer(serializers.ModelSerializer):
             "paid_by_name", "advance_recovery", "deduction_recovery",
             "created_at",
         ]
-        read_only_fields = ["receipt_number"]
+        # `employee` stays in list output but comes from the URL —
+        # the create endpoint stamps it in perform_create.
+        read_only_fields = ["receipt_number", "employee"]
 
     def get_advance_recovery(self, obj):
         r = obj.advance_recoveries.select_related("advance").first()
