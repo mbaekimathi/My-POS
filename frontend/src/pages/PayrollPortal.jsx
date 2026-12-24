@@ -1,5 +1,6 @@
 import {
   ChevronRight,
+  ReceiptText,
   Search,
   Settings2,
   UserRoundPlus,
@@ -10,6 +11,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import DashboardLayout from "../components/DashboardLayout";
 import PageHero from "../components/PageHero";
+import PayrollCodeGate from "../components/PayrollCodeGate";
 import PayrollEmployeeModal from "../components/PayrollEmployeeModal";
 import {
   Avatar,
@@ -21,6 +23,7 @@ import {
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { api, roleBase, ROLE_LABELS } from "../lib/api";
+import { isPayrollUnlocked } from "../lib/payrollUnlock";
 
 const inputCls =
   "w-full rounded-xl border border-slate-200 bg-white py-2 pl-9 pr-3.5 text-sm text-slate-900 shadow-sm transition-all placeholder:text-slate-400 hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-4 focus:ring-indigo-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:placeholder:text-slate-500 dark:hover:border-white/20 dark:focus:border-indigo-400";
@@ -54,14 +57,16 @@ export default function PayrollPortal() {
   const [loadError, setLoadError] = useState(null);
   const [search, setSearch] = useState("");
   const [registerOpen, setRegisterOpen] = useState(false);
+  const [unlocked, setUnlocked] = useState(isPayrollUnlocked);
 
   const nav = [
     {
       icon: UsersRound,
       label: "HR Management",
       to: `${base}/hr-management`,
+      end: true,
     },
-    ...(canManage
+    ...(canManage && unlocked
       ? [
           {
             icon: UserRoundPlus,
@@ -73,9 +78,16 @@ export default function PayrollPortal() {
       : []),
     { icon: Wallet, label: "Payroll", active: true },
     {
+      icon: ReceiptText,
+      label: "Payslip Report",
+      to: `${base}/hr-management/payroll/payslip-report`,
+      end: true,
+    },
+    {
       icon: Settings2,
       label: "Payroll Settings",
       to: `${base}/hr-management/payroll`,
+      end: true,
     },
   ];
 
@@ -90,8 +102,8 @@ export default function PayrollPortal() {
   }, [toast]);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    if (unlocked) load();
+  }, [load, unlocked]);
 
   const onRegistered = (employee) => {
     toast.success(`${employee.full_name} registered for payroll.`);
@@ -112,6 +124,12 @@ export default function PayrollPortal() {
 
   return (
     <DashboardLayout nav={nav} title="Payroll">
+      {!unlocked ? (
+        <PayrollCodeGate
+          back={`${base}/hr-management`}
+          onUnlock={() => setUnlocked(true)}
+        />
+      ) : (
       <div className="mx-auto max-w-3xl">
         <PageHero
           icon={Wallet}
@@ -194,12 +212,15 @@ export default function PayrollPortal() {
           </Card>
         )}
       </div>
+      )}
 
-      <PayrollEmployeeModal
-        open={registerOpen}
-        onClose={() => setRegisterOpen(false)}
-        onSaved={onRegistered}
-      />
+      {unlocked && (
+        <PayrollEmployeeModal
+          open={registerOpen}
+          onClose={() => setRegisterOpen(false)}
+          onSaved={onRegistered}
+        />
+      )}
     </DashboardLayout>
   );
 }

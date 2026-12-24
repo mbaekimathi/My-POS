@@ -60,6 +60,7 @@ export default function PayrollTax() {
       icon: UsersRound,
       label: "HR Management",
       to: `${base}/hr-management`,
+      end: true,
     },
     { icon: Landmark, label: "Tax & Statutory", active: true },
   ];

@@ -44,6 +44,7 @@ export default function HrPermissions() {
       icon: UsersRound,
       label: "HR Management",
       to: `${base}/hr-management`,
+      end: true,
     },
     { icon: ShieldCheck, label: "Permissions", active: true },
   ];

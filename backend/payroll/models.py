@@ -40,6 +40,16 @@ class EmployeeProfile(models.Model):
     contract_end = models.DateField(
         null=True, blank=True, help_text="Exit date — prorates the last payslip."
     )
+    basic_salary = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=0,
+        help_text="Monthly gross pay before deductions — taxed, and "
+        "prorated for mid-month hires/exits.",
+    )
+    pay_date = models.DateField(
+        null=True, blank=True, help_text="Date the employee is to be paid."
+    )
     bank_name = models.CharField(max_length=120, blank=True)
     bank_branch = models.CharField(max_length=120, blank=True)
     bank_code = models.CharField(
@@ -216,6 +226,17 @@ class DeductionEntry(models.Model):
         null=True,
         blank=True,
         related_name="deduction_entries",
+    )
+    payment = models.ForeignKey(
+        "PayrollPayment",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="deduction_recoveries",
+        help_text=(
+            "Set when the entry was clawed back inside a manual payment "
+            "— recovered entries are never re-picked by a payroll run."
+        ),
     )
     recorded_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,

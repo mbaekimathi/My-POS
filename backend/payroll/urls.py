@@ -18,14 +18,21 @@ from .views import (
     PayrollRunDetailView,
     PayrollRunExportView,
     PayrollEmployeeListCreateView,
+    PayrollPortalVerifyCodeView,
     PayrollRunListCreateView,
     PayrollRunTransitionView,
+    PaymentListView,
     PayslipListView,
     PayslipPdfView,
     TaxConfigView,
 )
 
 urlpatterns = [
+    path(
+        "payroll/verify-code/",
+        PayrollPortalVerifyCodeView.as_view(),
+        name="payroll_verify_code",
+    ),
     path(
         "payroll/employees/",
         PayrollEmployeeListCreateView.as_view(),
@@ -125,6 +132,11 @@ urlpatterns = [
         "payroll/payslips/<int:pk>/pdf/",
         PayslipPdfView.as_view(),
         name="payroll_payslip_pdf",
+    ),
+    path(
+        "payroll/payments/",
+        PaymentListView.as_view(),
+        name="payroll_payments",
     ),
     path(
         "payroll/payments/<int:pk>/pdf/",

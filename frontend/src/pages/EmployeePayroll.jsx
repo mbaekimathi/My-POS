@@ -9,7 +9,6 @@ import {
   IdCard,
   Pencil,
   PiggyBank,
-  Plus,
   Printer,
   ReceiptText,
   Trash2,
@@ -18,11 +17,13 @@ import {
   Wallet,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import DashboardLayout from "../components/DashboardLayout";
 import ModalShell from "../components/ModalShell";
 import PageHero from "../components/PageHero";
+import PdfPreviewModal from "../components/PdfPreviewModal";
+import PayrollCodeGate from "../components/PayrollCodeGate";
 import {
   Badge,
   Button,
@@ -30,10 +31,12 @@ import {
   ErrorState,
   Input,
   Spinner,
+  StatCard,
 } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { api, roleBase, ROLE_LABELS } from "../lib/api";
+import { isPayrollUnlocked } from "../lib/payrollUnlock";
 import { downloadPdf, printPdf } from "../lib/pdf";
 
 const fmt = (v) =>
@@ -41,6 +44,10 @@ const fmt = (v) =>
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
+
+// Stat cards show whole-shilling amounts — the tables keep the cents.
+const fmtStat = (v) =>
+  Number(v ?? 0).toLocaleString(undefined, { maximumFractionDigits: 0 });
 
 const fmtD = (v) =>
   v
@@ -96,9 +103,18 @@ function fieldError(err, field) {
 }
 
 
-function PayModal({ slips = [], advances = [], employee, onClose, onSaved }) {
+function PayModal({
+  slips = [],
+  advances = [],
+  deductions = [],
+  basicSalary = 0,
+  initialId = null,
+  employee,
+  onClose,
+  onSaved,
+}) {
   const toast = useToast();
-  const [slipId, setSlipId] = useState(slips[0]?.id ?? null);
+  const [slipId, setSlipId] = useState(initialId ?? slips[0]?.id ?? null);
   const slip = slips.find((s) => s.id === slipId) ?? null;
   const openAdvances = advances.filter(
     (a) => Number(a.outstanding) > 0.004
@@ -113,7 +129,11 @@ function PayModal({ slips = [], advances = [], employee, onClose, onSaved }) {
     : 0;
   const slipBalance = slip ? Number(slip.balance ?? slip.net) : 0;
   const slipPaid = slip ? Number(slip.paid || 0) : 0;
-  const baseAmount = slip ? slipBalance : advanceDue;
+  const baseAmount = slip
+    ? slipBalance
+    : basicSalary > 0
+      ? basicSalary
+      : advanceDue;
   const recoverableAdvance =
     !slip || slipAdvance <= 0.004
       ? (openAdvances.at(-1) ?? null)
@@ -127,6 +147,13 @@ function PayModal({ slips = [], advances = [], employee, onClose, onSaved }) {
       )
     : 0;
   const [recoverAdvance, setRecoverAdvance] = useState(false);
+  const [recoverIds, setRecoverIds] = useState(() => new Set());
+  const recoverableDeductions = deductions.filter(
+    (d) => !d.payslip_number && !d.receipt_number
+  );
+  const deductionsTotal = recoverableDeductions
+    .filter((d) => recoverIds.has(d.id))
+    .reduce((s, d) => s + Number(d.amount || 0), 0);
   const [form, setForm] = useState({
     amount: baseAmount > 0 ? String(baseAmount) : "",
     paid_on: today(),
@@ -145,13 +172,16 @@ function PayModal({ slips = [], advances = [], employee, onClose, onSaved }) {
       slips.find((s) => s.id === Number(e.target.value)) ?? null;
     setSlipId(next?.id ?? null);
     setRecoverAdvance(false);
+    setRecoverIds(new Set());
     setForm((f) => ({
       ...f,
       amount: next
         ? String(next.balance ?? next.net)
-        : advanceDue > 0
-          ? String(advanceDue)
-          : "",
+        : basicSalary > 0
+          ? String(basicSalary)
+          : advanceDue > 0
+            ? String(advanceDue)
+            : "",
     }));
   };
 
@@ -161,7 +191,29 @@ function PayModal({ slips = [], advances = [], employee, onClose, onSaved }) {
     setForm((f) => ({
       ...f,
       amount: String(
-        Math.max(0, next ? baseAmount - recoverInstallment : baseAmount)
+        Math.max(
+          0,
+          baseAmount - (next ? recoverInstallment : 0) - deductionsTotal
+        )
+      ),
+    }));
+  };
+
+  const toggleDeduction = (id) => {
+    const next = new Set(recoverIds);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    setRecoverIds(next);
+    const total = recoverableDeductions
+      .filter((d) => next.has(d.id))
+      .reduce((s, d) => s + Number(d.amount || 0), 0);
+    setForm((f) => ({
+      ...f,
+      amount: String(
+        Math.max(
+          0,
+          baseAmount - (recoverAdvance ? recoverInstallment : 0) - total
+        )
       ),
     }));
   };
@@ -179,6 +231,7 @@ function PayModal({ slips = [], advances = [], employee, onClose, onSaved }) {
             ...form,
             payslip: slip?.id ?? null,
             recover_advance: recoverAdvance,
+            recover_deductions: [...recoverIds],
           },
         }
       );
@@ -312,8 +365,17 @@ function PayModal({ slips = [], advances = [], employee, onClose, onSaved }) {
           value={form.amount}
           onChange={set("amount")}
           hint={
-            recoverAdvance
-              ? `Advance recovery of ${fmt(recoverInstallment)} is already deducted from this amount`
+            recoverAdvance || deductionsTotal > 0
+              ? `${[
+                  recoverAdvance
+                    ? `advance recovery of ${fmt(recoverInstallment)}`
+                    : null,
+                  deductionsTotal > 0
+                    ? `logged deductions of ${fmt(deductionsTotal)}`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(" and ")} already deducted from this amount`
               : slip
                 ? `Outstanding balance: ${fmt(slip.balance ?? slip.net)}`
                 : "Ad-hoc payment — not tied to a payslip"
@@ -340,6 +402,46 @@ function PayModal({ slips = [], advances = [], employee, onClose, onSaved }) {
               </span>
             </span>
           </label>
+        )}
+        {recoverableDeductions.length > 0 && (
+          <div className="rounded-xl border border-rose-200/80 bg-rose-50/50 px-3.5 py-3 dark:border-rose-500/20 dark:bg-rose-500/[0.06]">
+            <p className="text-xs font-semibold text-rose-800 dark:text-rose-300">
+              Recover logged deductions
+            </p>
+            <div className="mt-2 space-y-0.5">
+              {recoverableDeductions.map((d) => (
+                <label
+                  key={d.id}
+                  className="flex cursor-pointer items-center gap-2.5 rounded-lg px-1.5 py-1.5 text-xs transition-colors hover:bg-rose-100/60 dark:hover:bg-rose-500/10"
+                >
+                  <input
+                    type="checkbox"
+                    checked={recoverIds.has(d.id)}
+                    onChange={() => toggleDeduction(d.id)}
+                    className="h-4 w-4 shrink-0 rounded border-slate-300 text-rose-500 focus:ring-rose-500/30 dark:border-white/20 dark:bg-white/10"
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span className="font-medium text-slate-700 dark:text-slate-200">
+                      {d.kind}
+                    </span>
+                    <span className="text-slate-400">
+                      {" "}
+                      · {d.category}
+                      {d.description ? ` · ${d.description}` : ""}
+                    </span>
+                  </span>
+                  <span className="shrink-0 font-semibold tabular-nums text-rose-500 dark:text-rose-400">
+                    −{fmt(d.amount)}
+                  </span>
+                </label>
+              ))}
+            </div>
+            <p className="mt-2 text-[11px] leading-relaxed text-rose-700/70 dark:text-rose-400/60">
+              Ticked deductions come off this payment and are marked
+              recovered — they won't be deducted again on a future
+              payslip.
+            </p>
+          </div>
         )}
         <div className="grid grid-cols-2 gap-3">
           <Input
@@ -861,6 +963,13 @@ function ReceiptModal({ doc, emp, payslips, onClose }) {
     ? (payslips ?? []).find((s) => s.id === o.payslip)
     : null;
   const balance = slip ? Number(slip.balance ?? slip.net) : null;
+  const slipAdv = slip ? Number(slip.advance_recovery || 0) : 0;
+  const slipOtherDed = slip
+    ? Math.max(0, Number(slip.total_deductions || 0) - slipAdv)
+    : 0;
+  const recoveredTotal =
+    Number(o.advance_recovery?.amount || 0) +
+    Number(o.deduction_recovery?.amount || 0);
 
   const tile = isPay
     ? "bg-gradient-to-br from-violet-500 to-indigo-600"
@@ -977,7 +1086,11 @@ function ReceiptModal({ doc, emp, payslips, onClose }) {
             {isPay ? (
               <>
                 <DocRow label="Received by" value={o.paid_by_name} />
-                <DocRow label="Payslip" value={o.payslip_number} mono />
+                <DocRow
+                  label="Payslip"
+                  value={o.payslip_number || "Ad-hoc"}
+                  mono
+                />
                 <DocRow
                   label="Period"
                   value={o.period ? periodName(o.period) : null}
@@ -1024,10 +1137,30 @@ function ReceiptModal({ doc, emp, payslips, onClose }) {
           <div className="mt-2 space-y-1.5 border-t-4 border-double border-slate-800 pt-3">
             {isPay ? (
               <>
-                <DocRow
-                  label="Net pay"
-                  value={slip ? fmt(slip.net) : "—"}
-                />
+                {slip && (
+                  <>
+                    <DocRow label="Gross pay" value={fmt(slip.gross)} />
+                    {slipOtherDed > 0.004 && (
+                      <DocRow
+                        label="Deductions"
+                        value={`−${fmt(slipOtherDed)}`}
+                        warn
+                      />
+                    )}
+                    {slipAdv > 0.004 && (
+                      <DocRow
+                        label="Advance recovery"
+                        value={`−${fmt(slipAdv)}`}
+                        warn
+                      />
+                    )}
+                    <DocRow label="Net pay" value={fmt(slip.net)} strong />
+                    <DocRow
+                      label="Paid to date"
+                      value={`−${fmt(slip.paid)}`}
+                    />
+                  </>
+                )}
                 <DocRow
                   label="This payment"
                   value={`KES ${fmt(o.amount)}`}
@@ -1036,15 +1169,34 @@ function ReceiptModal({ doc, emp, payslips, onClose }) {
                 {o.advance_recovery && (
                   <DocRow
                     label={`Advance · ${o.advance_recovery.advance_number}`}
-                    value={fmt(o.advance_recovery.amount)}
+                    value={`−${fmt(o.advance_recovery.amount)}`}
                     warn
                   />
                 )}
-                <DocRow
-                  label="Balance"
-                  value={balance != null ? fmt(Math.max(0, balance)) : "—"}
-                  warn={balance != null && balance > 0.004}
-                />
+                {(o.deduction_recovery?.entries ?? []).map((e, i) => (
+                  <DocRow
+                    key={i}
+                    label={`${e.kind}${
+                      e.description ? ` · ${e.description}` : ""
+                    }`}
+                    value={`−${fmt(e.amount)}`}
+                    warn
+                  />
+                ))}
+                {recoveredTotal > 0.004 && (
+                  <DocRow
+                    label="Total settled"
+                    value={`KES ${fmt(Number(o.amount) + recoveredTotal)}`}
+                    strong
+                  />
+                )}
+                {slip && (
+                  <DocRow
+                    label="Balance"
+                    value={fmt(Math.max(0, balance))}
+                    warn={balance != null && balance > 0.004}
+                  />
+                )}
               </>
             ) : (
               <>
@@ -1120,17 +1272,20 @@ export default function EmployeePayroll() {
       me?.role
     );
 
+  const [unlocked, setUnlocked] = useState(isPayrollUnlocked);
+
   const nav = [
     {
       icon: UsersRound,
       label: "HR Management",
       to: `${base}/hr-management`,
+      end: true,
     },
-    ...(canManage
+    ...(canManage && unlocked
       ? [
           {
             icon: ReceiptText,
-            label: "Payslip",
+            label: "Pay slip",
             onClick: () => setPayOpen(true),
           },
           {
@@ -1150,6 +1305,9 @@ export default function EmployeePayroll() {
   const [data, setData] = useState(null); // {employee, profile, items, payslips, payments, advances, deductions}
   const [loadError, setLoadError] = useState(null);
   const [payOpen, setPayOpen] = useState(false);
+  const [paySlipId, setPaySlipId] = useState(null);
+  const [pdfDoc, setPdfDoc] = useState(null);
+  const [slipOpen, setSlipOpen] = useState(() => new Set());
   const [advanceOpen, setAdvanceOpen] = useState(false);
   const [deductionOpen, setDeductionOpen] = useState(false);
   const [selected, setSelected] = useState(() => new Set());
@@ -1169,8 +1327,8 @@ export default function EmployeePayroll() {
   }, [userId, toast]);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    if (unlocked) load();
+  }, [load, unlocked]);
 
   const openReceipt = (payment) =>
     setReceipt({
@@ -1269,6 +1427,23 @@ export default function EmployeePayroll() {
     .filter((d) => selected.has(d.id))
     .reduce((s, d) => s + Number(d.amount || 0), 0);
 
+  const adhocPayments = payments.filter((p) => !p.payslip);
+  const advancesOpen = advances.filter((a) => Number(a.outstanding) > 0.004);
+  const advanceOutstanding = advancesOpen.reduce(
+    (s, a) => s + Number(a.outstanding || 0),
+    0
+  );
+  const paidTotal = payments.reduce((s, p) => s + Number(p.amount || 0), 0);
+  const grossTotal = payslips.reduce((s, p) => s + Number(p.gross || 0), 0);
+  const grossPay = Number(profile?.basic_salary || 0) || grossTotal;
+  const toggleSlip = (id) =>
+    setSlipOpen((s) => {
+      const next = new Set(s);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+
   const payableSlips = payslips.filter(
     (s) => Number(s.balance ?? s.net) > 0.004
   );
@@ -1288,7 +1463,12 @@ export default function EmployeePayroll() {
       title={emp ? `Payroll — ${emp.full_name}` : "Payroll"}
     >
       <div className="mx-auto max-w-5xl space-y-5">
-        {!data ? (
+        {!unlocked ? (
+          <PayrollCodeGate
+            back={`${base}/hr-management/payroll/portal`}
+            onUnlock={() => setUnlocked(true)}
+          />
+        ) : !data ? (
           <Card>
             {loadError ? (
               <ErrorState message={loadError} onRetry={load} />
@@ -1320,6 +1500,69 @@ export default function EmployeePayroll() {
                 </Link>
               )}
             </PageHero>
+
+            {/* Money position at a glance */}
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+              <StatCard
+                icon={ReceiptText}
+                tone="violet"
+                label="Gross pay"
+                value={fmtStat(grossPay)}
+                sub={
+                  Number(profile?.basic_salary || 0) > 0
+                    ? "monthly · before deductions"
+                    : `before deductions · ${payslips.length} slip${payslips.length === 1 ? "" : "s"}`
+                }
+              />
+              <StatCard
+                icon={Wallet}
+                tone="amber"
+                label={dueCount > 0 ? "Net pay due" : "Next pay"}
+                value={fmtStat(
+                  dueCount > 0
+                    ? dueTotal
+                    : Number(profile?.basic_salary || 0)
+                )}
+                sub={
+                  dueCount > 0
+                    ? `${dueCount} slip${dueCount === 1 ? "" : "s"} unpaid`
+                    : Number(profile?.basic_salary || 0) > 0
+                      ? profile?.pay_date
+                        ? `expected ${fmtD(profile.pay_date)}`
+                        : "next payslip"
+                      : "Nothing owing"
+                }
+              />
+              <StatCard
+                icon={HandCoins}
+                tone="indigo"
+                label="Advances out"
+                value={fmtStat(advanceOutstanding)}
+                sub={
+                  advancesOpen.length > 0
+                    ? `${advancesOpen.length} advance${advancesOpen.length === 1 ? "" : "s"} recovering`
+                    : "None outstanding"
+                }
+              />
+              <StatCard
+                icon={PiggyBank}
+                tone="rose"
+                label="Deductions pending"
+                value={fmtStat(pendingTotal)}
+                sub={
+                  pendingDeductions.length > 0
+                    ? `${pendingDeductions.length} entr${pendingDeductions.length === 1 ? "y" : "ies"} to apply`
+                    : "Nothing pending"
+                }
+              />
+              <StatCard
+                icon={Banknote}
+                tone="emerald"
+                label="Paid to date"
+                value={fmtStat(paidTotal)}
+                sub={`${payments.length} receipt${payments.length === 1 ? "" : "s"}`}
+              />
+            </div>
 
             {/* Profile + pay items — two halves, each opens its own popup */}
             <Card className="overflow-hidden p-0">
@@ -1372,33 +1615,20 @@ export default function EmployeePayroll() {
                 <div>
                   <h3 className="font-display font-semibold">Deductions</h3>
                   <p className="mt-0.5 text-xs text-slate-400">
-                    Tick entries, then Apply — deducted on the next payroll
-                    run.
+                    Tick pending entries, then Apply — they land on the
+                    next payroll run.
                   </p>
                 </div>
-                <div className="flex items-center gap-2">
-                  <Badge tone="rose">{deductions.length}</Badge>
-                  {canManage && (
-                    <Button
-                      size="sm"
-                      onClick={() => setDeductionOpen(true)}
-                    >
-                      <Plus className="h-4 w-4" />
-                      Log deduction
-                    </Button>
-                  )}
-                </div>
+                <Badge tone="rose">{deductions.length}</Badge>
               </div>
               <div className="overflow-x-auto scroll-slim">
-                <table className="w-full min-w-[52rem] text-sm">
+                <table className="w-full min-w-[44rem] text-sm">
                   <thead>
                     <tr className="border-b border-slate-200/80 bg-slate-50/60 text-left text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
                       {canManage && <th className="w-10 px-4 py-3" />}
                       <th className="px-4 py-3">Date</th>
-                      <th className="px-4 py-3">Category</th>
-                      <th className="px-4 py-3">Type</th>
-                      <th className="px-4 py-3">Detail</th>
-                      <th className="px-4 py-3 text-right">Activity</th>
+                      <th className="px-4 py-3">Deduction</th>
+                      <th className="px-4 py-3 text-right">Incident</th>
                       <th className="px-4 py-3 text-right">To deduct</th>
                       <th className="px-4 py-3">Status</th>
                       {canManage && (
@@ -1426,12 +1656,12 @@ export default function EmployeePayroll() {
                           </td>
                         )}
                         <td className="px-4 py-3">{fmtD(d.incident_on)}</td>
-                        <td className="px-4 py-3 text-slate-500 dark:text-slate-400">
-                          {d.category}
-                        </td>
-                        <td className="px-4 py-3 font-medium">{d.kind}</td>
-                        <td className="max-w-44 truncate px-4 py-3 text-slate-500 dark:text-slate-400">
-                          {d.description || "—"}
+                        <td className="px-4 py-3">
+                          <span className="font-medium">{d.kind}</span>
+                          <span className="block max-w-52 truncate text-xs text-slate-400">
+                            {d.category}
+                            {d.description ? ` · ${d.description}` : ""}
+                          </span>
                         </td>
                         <td className="px-4 py-3 text-right tabular-nums text-slate-500 dark:text-slate-400">
                           {fmt(d.activity_amount)}
@@ -1440,12 +1670,16 @@ export default function EmployeePayroll() {
                           −{fmt(d.amount)}
                         </td>
                         <td className="px-4 py-3">
-                          {!d.applied ? (
-                            <Badge tone="amber">Pending</Badge>
-                          ) : d.payslip_number ? (
+                          {d.payslip_number ? (
                             <Badge tone="emerald">
                               Applied · {d.period ?? d.payslip_number}
                             </Badge>
+                          ) : d.receipt_number ? (
+                            <Badge tone="emerald">
+                              Recovered · {d.receipt_number}
+                            </Badge>
+                          ) : !d.applied ? (
+                            <Badge tone="amber">Pending</Badge>
                           ) : (
                             <Badge tone="indigo">Queued</Badge>
                           )}
@@ -1462,7 +1696,8 @@ export default function EmployeePayroll() {
                                 <Trash2 className="h-4 w-4" />
                               </button>
                             ) : (
-                              !d.payslip_number && (
+                              !d.payslip_number &&
+                              !d.receipt_number && (
                                 <button
                                   onClick={() => unapplyDeduction(d)}
                                   disabled={entryBusy === d.id}
@@ -1481,7 +1716,7 @@ export default function EmployeePayroll() {
                     {deductions.length === 0 && (
                       <tr>
                         <td
-                          colSpan={canManage ? 9 : 7}
+                          colSpan={canManage ? 7 : 5}
                           className="px-5 py-12 text-center text-sm text-slate-400"
                         >
                           <PiggyBank className="mx-auto mb-2 h-8 w-8 text-slate-300 dark:text-slate-600" />
@@ -1496,7 +1731,7 @@ export default function EmployeePayroll() {
                       <tr className="border-t border-slate-200/80 bg-slate-50/60 text-sm dark:border-white/5 dark:bg-white/[0.02]">
                         {canManage && <td className="px-4 py-3" />}
                         <td
-                          colSpan={5}
+                          colSpan={3}
                           className="px-4 py-3 text-xs font-semibold text-slate-500 dark:text-slate-400"
                         >
                           {pendingDeductions.length} pending ·{" "}
@@ -1516,8 +1751,8 @@ export default function EmployeePayroll() {
               {canManage && pendingDeductions.length > 0 && (
                 <div className="flex items-center justify-between gap-3 border-t border-slate-200/80 bg-rose-50/50 px-5 py-3 dark:border-white/5 dark:bg-rose-500/[0.05]">
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Applied deductions are queued for the next payroll run —
-                    they can't be edited, only unapplied before the run.
+                    Applied deductions land on the next payroll run — until
+                    then they can only be unapplied.
                   </p>
                   <Button
                     size="sm"
@@ -1533,141 +1768,13 @@ export default function EmployeePayroll() {
               )}
             </Card>
 
-            {/* Payments */}
-            <Card className="overflow-hidden p-0">
-              <div className="flex items-center justify-between gap-3 border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
-                <h3 className="font-display font-semibold">Payments</h3>
-                <div className="flex items-center gap-3">
-                  {canManage && (
-                    <button
-                      type="button"
-                      onClick={() => setPayOpen(true)}
-                      className="relative inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 px-3.5 py-2 text-xs font-bold text-white shadow-md shadow-emerald-500/25 transition-all hover:scale-[1.03] hover:shadow-lg hover:shadow-emerald-500/30 active:scale-95"
-                    >
-                      <Banknote className="h-4 w-4" />
-                      Pay slip
-                      {dueCount > 0 && (
-                        <span className="absolute -right-1.5 -top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-400 px-1 text-[10px] font-black text-amber-950 shadow ring-2 ring-white dark:ring-slate-900">
-                          {dueCount}
-                        </span>
-                      )}
-                    </button>
-                  )}
-                  <Badge tone="emerald">{payments.length}</Badge>
-                </div>
-              </div>
-              {canManage && dueCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setPayOpen(true)}
-                  className="flex w-full items-center gap-3 border-b border-amber-200/60 bg-amber-50/70 px-5 py-2.5 text-left transition-colors hover:bg-amber-100/70 dark:border-amber-500/10 dark:bg-amber-500/[0.06] dark:hover:bg-amber-500/10"
-                >
-                  <span className="relative flex h-2.5 w-2.5 shrink-0">
-                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-400 opacity-75" />
-                    <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-amber-500" />
-                  </span>
-                  <p className="flex-1 text-xs font-semibold text-amber-800 dark:text-amber-300">
-                    {dueCount} payslip{dueCount === 1 ? "" : "s"} awaiting
-                    payment · KES {fmt(dueTotal)} due
-                  </p>
-                  <span className="text-xs font-bold text-amber-700 underline dark:text-amber-300">
-                    Pay now
-                  </span>
-                </button>
-              )}
-              <div className="overflow-x-auto scroll-slim">
-                <table className="w-full min-w-[44rem] text-sm">
-                  <thead>
-                    <tr className="border-b border-slate-200/80 bg-slate-50/60 text-left text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
-                      <th className="px-5 py-3">Receipt</th>
-                      <th className="px-4 py-3">Date</th>
-                      <th className="px-4 py-3">For</th>
-                      <th className="px-4 py-3">Method</th>
-                      <th className="px-4 py-3">By</th>
-                      <th className="px-4 py-3 text-right">Amount</th>
-                      <th className="w-14 px-4 py-3 text-right">PDF</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-white/5">
-                    {payments.map((p) => (
-                      <tr
-                        key={p.id}
-                        className="transition-colors hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
-                      >
-                        <td className="px-5 py-3 font-mono text-xs font-semibold">
-                          {p.receipt_number}
-                        </td>
-                        <td className="px-4 py-3">{fmtD(p.paid_on)}</td>
-                        <td className="px-4 py-3">
-                          {p.payslip_number ? (
-                            <>
-                              <span className="block text-xs font-medium">
-                                {periodName(p.period)} salary
-                              </span>
-                              <span className="font-mono text-xs text-slate-400">
-                                {p.payslip_number}
-                              </span>
-                            </>
-                          ) : (
-                            <span className="text-slate-400">Ad-hoc</span>
-                          )}
-                        </td>
-                        <td className="px-4 py-3">
-                          {METHOD_LABELS[p.method] ?? p.method}
-                          {p.reference && (
-                            <span className="block text-xs text-slate-400">
-                              {p.reference}
-                            </span>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 text-xs text-slate-500 dark:text-slate-400">
-                          {p.paid_by_name || "—"}
-                        </td>
-                        <td className="px-4 py-3 text-right font-semibold tabular-nums">
-                          {fmt(p.amount)}
-                        </td>
-                        <td className="px-4 py-3 text-right">
-                          <button
-                            onClick={() => openReceipt(p)}
-                            className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-indigo-500/10"
-                            aria-label={`View receipt ${p.receipt_number}`}
-                          >
-                            <FileText className="h-4 w-4" />
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                    {payments.length === 0 && (
-                      <tr>
-                        <td
-                          colSpan={7}
-                          className="px-5 py-12 text-center text-sm text-slate-400"
-                        >
-                          <ReceiptText className="mx-auto mb-2 h-8 w-8 text-slate-300 dark:text-slate-600" />
-                          No payments recorded yet — use Pay slip above.
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </Card>
-
             {/* Salary advances */}
             <Card className="overflow-hidden p-0">
               <div className="flex items-center justify-between gap-3 border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
                 <h3 className="font-display font-semibold">
                   Salary advances
                 </h3>
-                <div className="flex items-center gap-2">
-                  <Badge tone="amber">{advances.length}</Badge>
-                  {canManage && (
-                    <Button size="sm" onClick={() => setAdvanceOpen(true)}>
-                      <Plus className="h-4 w-4" />
-                      Issue advance
-                    </Button>
-                  )}
-                </div>
+                <Badge tone="amber">{advances.length}</Badge>
               </div>
               <div className="overflow-x-auto scroll-slim">
                 <table className="w-full min-w-[48rem] text-sm">
@@ -1675,7 +1782,6 @@ export default function EmployeePayroll() {
                     <tr className="border-b border-slate-200/80 bg-slate-50/60 text-left text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
                       <th className="px-5 py-3">Advance</th>
                       <th className="px-4 py-3">Issued</th>
-                      <th className="px-4 py-3">Reason</th>
                       <th className="px-4 py-3 text-right">Amount</th>
                       <th className="px-4 py-3 text-right">Recovered</th>
                       <th className="px-4 py-3 text-right">Outstanding</th>
@@ -1691,6 +1797,11 @@ export default function EmployeePayroll() {
                       >
                         <td className="px-5 py-3 font-mono text-xs font-semibold">
                           {adv.advance_number}
+                          {adv.reason && (
+                            <span className="block max-w-44 truncate font-sans text-[11px] font-normal text-slate-400">
+                              {adv.reason}
+                            </span>
+                          )}
                         </td>
                         <td className="px-4 py-3">
                           {fmtD(adv.issued_on)}
@@ -1699,9 +1810,6 @@ export default function EmployeePayroll() {
                             {Number(adv.monthly_recovery) > 0 &&
                               ` · ${fmt(adv.monthly_recovery)}/mo`}
                           </span>
-                        </td>
-                        <td className="max-w-40 truncate px-4 py-3 text-slate-500 dark:text-slate-400">
-                          {adv.reason || "—"}
                         </td>
                         <td className="px-4 py-3 text-right tabular-nums">
                           {fmt(adv.amount)}
@@ -1731,12 +1839,263 @@ export default function EmployeePayroll() {
                     {advances.length === 0 && (
                       <tr>
                         <td
-                          colSpan={8}
+                          colSpan={7}
                           className="px-5 py-12 text-center text-sm text-slate-400"
                         >
                           <HandCoins className="mx-auto mb-2 h-8 w-8 text-slate-300 dark:text-slate-600" />
                           No advances — issue one and it's recovered
                           automatically on the next payroll run.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </Card>
+
+            {/* Payslips & payments — expand a slip for its receipts */}
+            <Card className="overflow-hidden p-0">
+              <div className="flex items-center justify-between gap-3 border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
+                <div>
+                  <h3 className="font-display font-semibold">
+                    Payslips &amp; payments
+                  </h3>
+                  <p className="mt-0.5 text-xs text-slate-400">
+                    Expand a slip for its payment receipts — pay an
+                    outstanding balance or open the PDF.
+                  </p>
+                </div>
+                <Badge tone="indigo">{payslips.length}</Badge>
+              </div>
+              {canManage && dueCount > 0 && (
+                <div className="flex w-full items-center gap-3 border-b border-amber-200/60 bg-amber-50/70 px-5 py-2.5 dark:border-amber-500/10 dark:bg-amber-500/[0.06]">
+                  <span className="relative flex h-2.5 w-2.5 shrink-0">
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-400 opacity-75" />
+                    <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-amber-500" />
+                  </span>
+                  <p className="flex-1 text-xs font-semibold text-amber-800 dark:text-amber-300">
+                    {dueCount} payslip{dueCount === 1 ? "" : "s"} awaiting
+                    payment · KES {fmt(dueTotal)} due
+                  </p>
+                </div>
+              )}
+              <div className="overflow-x-auto scroll-slim">
+                <table className="w-full min-w-[56rem] text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-200/80 bg-slate-50/60 text-left text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
+                      <th className="px-5 py-3">Payslip</th>
+                      <th className="px-4 py-3">Period</th>
+                      <th className="px-4 py-3 text-right">Gross</th>
+                      <th className="px-4 py-3 text-right">Deductions</th>
+                      <th className="px-4 py-3 text-right">Net</th>
+                      <th className="px-4 py-3 text-right">Paid</th>
+                      <th className="px-4 py-3 text-right">Balance</th>
+                      <th className="px-4 py-3">Status</th>
+                      <th className="w-14 px-4 py-3 text-right">PDF</th>
+                      {canManage && <th className="w-16 px-4 py-3" />}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+                    {payslips.map((s) => {
+                      const bal = Math.max(0, Number(s.balance ?? s.net));
+                      const open = slipOpen.has(s.id);
+                      const slipPayments = payments.filter(
+                        (p) => p.payslip === s.id
+                      );
+                      const [statusLabel, statusTone] =
+                        bal <= 0.004
+                          ? ["PAID", "emerald"]
+                          : Number(s.paid) > 0.004
+                            ? ["PART PAID", "amber"]
+                            : s.run_status === "DRAFT"
+                              ? ["DRAFT", "slate"]
+                              : ["DUE", "amber"];
+                      return (
+                        <Fragment key={s.id}>
+                          <tr
+                            onClick={() => toggleSlip(s.id)}
+                            className="cursor-pointer transition-colors hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
+                          >
+                            <td className="px-5 py-3 font-mono text-xs font-semibold">
+                              <span className="inline-flex items-center gap-1.5">
+                                <ChevronRight
+                                  className={`h-3.5 w-3.5 text-slate-400 transition-transform ${
+                                    open ? "rotate-90" : ""
+                                  }`}
+                                />
+                                {s.payslip_number}
+                              </span>
+                            </td>
+                            <td className="px-4 py-3">
+                              {periodName(s.period)}
+                            </td>
+                            <td className="px-4 py-3 text-right tabular-nums">
+                              {fmt(s.gross)}
+                            </td>
+                            <td className="px-4 py-3 text-right tabular-nums text-rose-500 dark:text-rose-400">
+                              −{fmt(s.total_deductions)}
+                            </td>
+                            <td className="px-4 py-3 text-right font-semibold tabular-nums">
+                              {fmt(s.net)}
+                            </td>
+                            <td className="px-4 py-3 text-right tabular-nums">
+                              {fmt(s.paid)}
+                            </td>
+                            <td
+                              className={`px-4 py-3 text-right font-semibold tabular-nums ${
+                                bal > 0.004
+                                  ? "text-amber-600 dark:text-amber-400"
+                                  : "text-slate-400"
+                              }`}
+                            >
+                              {fmt(bal)}
+                            </td>
+                            <td className="px-4 py-3">
+                              <Badge tone={statusTone}>{statusLabel}</Badge>
+                            </td>
+                            <td className="px-4 py-3 text-right">
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setPdfDoc({
+                                    path: `/payroll/payslips/${s.id}/pdf/`,
+                                    filename: `${s.payslip_number}.pdf`,
+                                    title: `Payslip ${s.payslip_number}`,
+                                  });
+                                }}
+                                className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-indigo-500/10"
+                                aria-label={`View payslip ${s.payslip_number}`}
+                              >
+                                <FileText className="h-4 w-4" />
+                              </button>
+                            </td>
+                            {canManage && (
+                              <td className="px-4 py-3 text-right">
+                                {bal > 0.004 && (
+                                  <button
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setPaySlipId(s.id);
+                                      setPayOpen(true);
+                                    }}
+                                    className="rounded-lg px-2.5 py-1 text-xs font-bold text-emerald-600 transition-colors hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-500/10"
+                                  >
+                                    Pay
+                                  </button>
+                                )}
+                              </td>
+                            )}
+                          </tr>
+                          {open && (
+                            <tr className="bg-slate-50/50 dark:bg-white/[0.02]">
+                              <td
+                                colSpan={canManage ? 10 : 9}
+                                className="px-5 py-3"
+                              >
+                                {slipPayments.length === 0 ? (
+                                  <p className="py-1 text-xs text-slate-400">
+                                    No payments recorded on this slip
+                                    yet.
+                                  </p>
+                                ) : (
+                                  <table className="w-full text-xs">
+                                    <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+                                      {slipPayments.map((p) => (
+                                        <tr key={p.id}>
+                                          <td className="py-2 pr-3 font-mono font-semibold">
+                                            {p.receipt_number}
+                                          </td>
+                                          <td className="px-3 py-2">
+                                            {fmtD(p.paid_on)}
+                                          </td>
+                                          <td className="px-3 py-2 text-slate-500 dark:text-slate-400">
+                                            {METHOD_LABELS[p.method] ??
+                                              p.method}
+                                            {p.reference &&
+                                              ` · ${p.reference}`}
+                                          </td>
+                                          <td className="px-3 py-2 text-slate-500 dark:text-slate-400">
+                                            {p.paid_by_name || "—"}
+                                          </td>
+                                          <td className="px-3 py-2 text-right font-semibold tabular-nums">
+                                            {fmt(p.amount)}
+                                          </td>
+                                          <td className="w-10 py-2 text-right">
+                                            <button
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                openReceipt(p);
+                                              }}
+                                              className="rounded-lg p-1 text-slate-400 transition-colors hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-indigo-500/10"
+                                              aria-label={`View receipt ${p.receipt_number}`}
+                                            >
+                                              <FileText className="h-3.5 w-3.5" />
+                                            </button>
+                                          </td>
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                )}
+                              </td>
+                            </tr>
+                          )}
+                        </Fragment>
+                      );
+                    })}
+                    {adhocPayments.map((p) => (
+                      <tr
+                        key={`pay-${p.id}`}
+                        className="transition-colors hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
+                      >
+                        <td className="px-5 py-3 font-mono text-xs font-semibold">
+                          {p.receipt_number}
+                          <span className="block font-sans text-[11px] font-normal text-slate-400">
+                            {METHOD_LABELS[p.method] ?? p.method}
+                            {p.reference ? ` · ${p.reference}` : ""} ·{" "}
+                            {p.paid_by_name || "—"}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3">{fmtD(p.paid_on)}</td>
+                        <td className="px-4 py-3 text-right tabular-nums text-slate-400">
+                          —
+                        </td>
+                        <td className="px-4 py-3 text-right tabular-nums text-slate-400">
+                          —
+                        </td>
+                        <td className="px-4 py-3 text-right tabular-nums text-slate-400">
+                          —
+                        </td>
+                        <td className="px-4 py-3 text-right font-semibold tabular-nums">
+                          {fmt(p.amount)}
+                        </td>
+                        <td className="px-4 py-3 text-right tabular-nums text-slate-400">
+                          —
+                        </td>
+                        <td className="px-4 py-3">
+                          <Badge tone="slate">AD-HOC</Badge>
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <button
+                            onClick={() => openReceipt(p)}
+                            className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-indigo-500/10"
+                            aria-label={`View receipt ${p.receipt_number}`}
+                          >
+                            <FileText className="h-4 w-4" />
+                          </button>
+                        </td>
+                        {canManage && <td className="px-4 py-3" />}
+                      </tr>
+                    ))}
+                    {payslips.length === 0 && adhocPayments.length === 0 && (
+                      <tr>
+                        <td
+                          colSpan={canManage ? 10 : 9}
+                          className="px-5 py-12 text-center text-sm text-slate-400"
+                        >
+                          <ReceiptText className="mx-auto mb-2 h-8 w-8 text-slate-300 dark:text-slate-600" />
+                          No payslips or payments yet — payslips appear
+                          here after a payroll run.
                         </td>
                       </tr>
                     )}
@@ -1752,10 +2111,17 @@ export default function EmployeePayroll() {
         <PayModal
           slips={payableSlips}
           advances={advances}
+          deductions={deductions}
+          basicSalary={Number(profile?.basic_salary || 0)}
+          initialId={paySlipId}
           employee={emp}
-          onClose={() => setPayOpen(false)}
+          onClose={() => {
+            setPayOpen(false);
+            setPaySlipId(null);
+          }}
           onSaved={(payment) => {
             setPayOpen(false);
+            setPaySlipId(null);
             load();
             if (payment) openReceipt(payment);
           }}
@@ -1805,6 +2171,7 @@ export default function EmployeePayroll() {
                 <KV label="SHA no" value={profile.sha_number} />
               </ModalSection>
               <ModalSection label="Contract">
+                <KV label="Gross pay" value={fmt(profile.basic_salary)} />
                 <KV
                   label="Status"
                   value={CONTRACT_LABELS[profile.contract_status]}
@@ -1817,6 +2184,7 @@ export default function EmployeePayroll() {
                   label="Method"
                   value={METHOD_LABELS[profile.payment_method]}
                 />
+                <KV label="Pay date" value={fmtD(profile.pay_date)} />
                 <KV
                   label="Bank"
                   value={
@@ -1935,6 +2303,7 @@ export default function EmployeePayroll() {
         payslips={payslips}
         onClose={() => setReceipt(null)}
       />
+      <PdfPreviewModal doc={pdfDoc} onClose={() => setPdfDoc(null)} />
     </DashboardLayout>
   );
 }

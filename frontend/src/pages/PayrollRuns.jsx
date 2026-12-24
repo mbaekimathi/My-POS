@@ -45,6 +45,7 @@ export default function PayrollRuns() {
       icon: UsersRound,
       label: "HR Management",
       to: `${base}/hr-management`,
+      end: true,
     },
     { icon: CircleDollarSign, label: "Payroll Runs", active: true },
   ];

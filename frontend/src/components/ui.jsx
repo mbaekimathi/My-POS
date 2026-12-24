@@ -240,6 +240,13 @@ const STAT_TONES = {
 
 export function StatCard({ icon: Icon, label, value, sub, tone = "indigo" }) {
   const t = STAT_TONES[tone] ?? STAT_TONES.indigo;
+  const len = String(value ?? "").length;
+  const sizeCls =
+    len > 9
+      ? "text-lg sm:text-xl"
+      : len > 7
+        ? "text-xl sm:text-2xl"
+        : "text-2xl sm:text-[1.7rem]";
   return (
     <Card className="group relative overflow-hidden p-4 transition-all duration-300 hover:-translate-y-1 hover:shadow-xl hover:shadow-slate-900/[0.07] sm:p-5 dark:hover:bg-white/[0.06]">
       <div
@@ -248,30 +255,34 @@ export function StatCard({ icon: Icon, label, value, sub, tone = "indigo" }) {
           t.grad
         )}
       />
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-            {label}
-          </p>
-          <p className="mt-1.5 font-display text-2xl font-bold leading-none tracking-tight sm:text-[1.7rem]">
-            {value}
-          </p>
-          {sub && (
-            <p className="mt-2 text-xs text-slate-400 dark:text-slate-500">
-              {sub}
-            </p>
+      {Icon && (
+        <div
+          className={cx(
+            "absolute right-4 top-4 rounded-xl bg-gradient-to-br p-2 text-white shadow-lg transition-transform duration-300 group-hover:scale-110 group-hover:-rotate-3",
+            t.grad,
+            t.shadow
           )}
+        >
+          <Icon className="h-4.5 w-4.5" />
         </div>
-        {Icon && (
-          <div
-            className={cx(
-              "shrink-0 rounded-xl bg-gradient-to-br p-2.5 text-white shadow-lg transition-transform duration-300 group-hover:scale-110 group-hover:-rotate-3",
-              t.grad,
-              t.shadow
-            )}
-          >
-            <Icon className="h-5 w-5" />
-          </div>
+      )}
+      <div>
+        <p className="pr-11 text-xs font-semibold uppercase leading-tight tracking-wider text-slate-500 dark:text-slate-400">
+          {label}
+        </p>
+        <p
+          title={String(value ?? "")}
+          className={cx(
+            "mt-1.5 truncate font-display font-bold leading-none tracking-tight tabular-nums",
+            sizeCls
+          )}
+        >
+          {value}
+        </p>
+        {sub && (
+          <p className="mt-2 text-xs text-slate-400 dark:text-slate-500">
+            {sub}
+          </p>
         )}
       </div>
     </Card>

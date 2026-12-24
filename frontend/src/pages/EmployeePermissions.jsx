@@ -182,6 +182,7 @@ export default function EmployeePermissions() {
       icon: UsersRound,
       label: "HR Management",
       to: `${base}/hr-management`,
+      end: true,
     },
     {
       icon: ShieldCheck,

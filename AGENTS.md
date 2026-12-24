@@ -2113,7 +2113,17 @@ stale backend) then the follow-the-money order — `sales` as
 violet/bold "Total collected", "Pending receipts paid" (`previous`),
 "Credits paid" (`credits`) — issued, outstanding,
 expenses, prepayments, returns, drawings, revenue), `items` (top 15 by amount/qty + by-category),
-`employees` (per-`served_by` receipts/items/value/collected/avg), and
+`employees` (per-`served_by` receipts/items/value/collected/avg —
+each row also splits its receipts by kind: `sales`/`credits`/`gifts`
+value + `*_count`, `pending_count`/`pending_value` = unpaid
+money-kind receipts and what they owe (state positioned at `end_dt`,
+`owed` = still-owed on part-paid receipts), `items` = the per-item
+drilldown, and `target_share`/`target_pct` — the range's till-session
+targets (sessions OPENED in the window) split per session across the
+employees who sold under it, like the daily report's per-day split
+but per session so the dropdown rows sum to the share; sellers count
+across the unfiltered scope so a branch employee's self view doesn't
+absorb colleagues' shares), and
 `time` (weekday + hour buckets + 7×24 heatmap matrix), `credits`
 (debt tracking — `issued`/`issued_count` credit-sale value in range,
 `owed` + `pending_issued` still-owed at `end_dt` on the range's credit
@@ -2178,7 +2188,22 @@ paid/part-paid/unpaid split, pending issued = unpaid + part-paid-owed
 sale value, credits paid, pending receipts paid — both collected
 columns with eye channel splits — **Total debts paid**, still owed at
 the window's end) plus a per-till-session debts table from the
-`credits.sessions` block (session rows link to `accounts/till/<id>`). Every page is wrapped in `AnalyticsShell`
+`credits.sessions` block (session rows link to `accounts/till/<id>`).
+The employees page (`AnalyticsEmployees.jsx`) renders a custom
+expandable table (not `RawTable`): columns # / Employee / Receipts /
+Sales done / Credits done / Pending (count + owed) / Gifts done /
+Collected / Target met — each kind cell shows value + receipt count,
+the % is colour-banded (≥100 emerald, ≥50 amber, else rose, "—" when
+the range has no targeted tills). Tapping an employee row opens a
+dropdown with a **Till sessions** sub-table — lazily fetched from
+`GET /api/analytics/employee-sessions/?employee=<id|none>` (same
+`?from=&to=&branch=&status=` params; `SectionAccess("analytics")`,
+branch employees are pinned to themselves) which groups the
+employee's receipts by the till they were SOLD under (`_open_till`)
+with the same metric columns + the session's target share
+(`target ÷ its sellers`) — receipts sold while no till was open land
+in a "No till session" row — followed by an **Items sold** table from
+the row's `items` list. Every page is wrapped in `AnalyticsShell`
 (`components/analytics.jsx`): the range control is the **till-session
 picker** (`useTillSessionRange` + `TillSessionSelect` +
 `SessionCoverageNote` from `components/TillSessionFilter.jsx`, same as
@@ -2535,7 +2560,8 @@ Bump the `VERSION` const in `sw.js` when changing precached assets.
 `payroll` Django app — full payroll module under the HR section.
 Sidebar: only `/{role}/hr-management/payroll/portal` carries the
 payroll links — **Register employee** (managers; opens
-`PayrollEmployeeModal.jsx`), **Payroll** (the portal itself) and
+`PayrollEmployeeModal.jsx`), **Payroll** (the portal itself),
+**Payslip Report** (→ `hr-management/payroll/payslip-report`) and
 **Payroll Settings** (→ `hr-management/payroll`, the hub,
 `PayrollSettings.jsx`). All payroll routes live under
 `hr-management/payroll/…`:
@@ -2544,6 +2570,15 @@ payroll links — **Register employee** (managers; opens
   `EmployeePayroll.jsx` — per-employee payroll portal: read-only
   profile snapshot, pay items and payslip history with PDF downloads
   (`EmployeePayroll` links back to Employee setup for managers).
+  **Both pages sit behind a code gate** (`PayrollCodeGate.jsx`): the
+  visitor must enter the 6-digit `login_code` of an approved ADMIN /
+  COMPANY_ACCOUNTANT / IT_SUPPORT user (staff also pass) — verified by
+  `POST /api/payroll/verify-code/` (`PayrollPortalVerifyCodeView`,
+  `verify_code` throttle); any other role's code is rejected. A
+  successful unlock is kept in `sessionStorage` (`payrollUnlock.js`
+  `ma_payroll_unlocked`) so the whole portal area stays open for the
+  tab session; until unlocked the pages don't call the payroll API and
+  manager sidebar actions are hidden.
   The portal lists **registered payslip employees** (users with an
   `EmployeeProfile`) from `GET /api/payroll/employees/`, and managers
   get a "Register employee" popup (`PayrollEmployeeModal.jsx`) →
@@ -2566,12 +2601,17 @@ payroll links — **Register employee** (managers; opens
   (`/api/admin/users/`) filters `is_active=True`, so payslip-only
   records never appear in account admin / permission pages; rows
   with `is_active=false` get a "Payslip only" badge in payroll lists.
-- `employees` → `PayrollEmployees.jsx` — two-pane per-employee setup
-  (profile: ID number / KRA PIN / NSSF / SHA / contract status +
-  start/end dates / `payment_method` dropdown that switches the
-  visible fields — bank for EFT, M-Pesa for B2C, nothing for
-  cash/cheque; blank falls back to whichever details are filled; plus
-  assigned pay items with amounts).
+- `employees` → `PayrollEmployees.jsx` — two-pane per-employee setup.
+  The picker lists **registered employees only** (users with a
+  payroll profile); unregistered accounts sit in a collapsed
+  "Register an employee" section — selecting one and saving the
+  profile registers them. The profile form: **Gross pay**
+  (`basic_salary` — the amount before deductions) and **Pay date**
+  (`pay_date` — the date the employee is to be paid), ID number /
+  KRA PIN / NSSF / SHA (optional) / contract status + start/end
+  dates / `payment_method` dropdown that switches the visible
+  fields — bank for EFT, M-Pesa for B2C, nothing for cash/cheque;
+  blank falls back to whichever details are filled.
 - `pay-items` → `PayrollPayItems.jsx` — reusable pay-item catalogue
   (kind EARNING/DEDUCTION × category BASIC/ALLOWANCE/OVERTIME/LOAN/SACCO/
   OTHER, `taxable` flag on earnings).
@@ -2583,9 +2623,24 @@ payroll links — **Register employee** (managers; opens
   Draft → Approved → Paid workflow; payslips table with per-slip PDF,
   recalculate/delete while DRAFT, and 4 CSV exports (EFT bulk, M-Pesa
   B2C, KRA P10, P9).
+- `payslip-report` → `PayslipReport.jsx` — **one row per employee**
+  with gross, per-type deduction columns (PAYE / NSSF / SHA / AHL /
+  other), total deductions and net paid, summed across their slips in
+  the filter (`GET /api/payroll/payslips/?status=` — Paid default,
+  Approved/Draft/All tabs); expanding a row lists that employee's
+  payslips (per-slip PDF + deductions modal), and the footer totals
+  every column. **Ad-hoc payments join the rollup** — `GET
+  /api/payroll/payments/` (`PaymentListView`) folds slip-less receipts
+  in as `AD-HOC` rows keyed by `employee`: gross = amount +
+  advance/deduction recoveries so gross − deductions = net stays
+  true; clicking one downloads its receipt PDF instead of opening the
+  deductions modal. DateFilter keeps slips whose payroll month overlaps
+  the range, name/PIN/number search; code-gated like the portal.
 
 Backend (`backend/payroll/`): `EmployeeProfile` (1:1 User — the opt-in to
-payroll; only profiled employees get payslips), `PayItem` +
+payroll; only profiled employees get payslips; `basic_salary` is the
+monthly gross — `compute_employee` injects it as a taxable BASIC
+earning so it prorates for mid-month hires/exits), `PayItem` +
 `EmployeePayItem` (per-employee amount), `PayeBand` + `StatutoryRate`
 (versioned by `effective_from` — rates are DB-driven, never hardcoded;
 `0002` seeds PAYE bands Jul-2023, personal relief 2,400, NSSF y3
@@ -2659,6 +2714,27 @@ incident category label) inside `other_deductions`, and
 (releasing links for entries since unapplied). A deleted run releases
 its entries back to applied-but-unstamped via SET_NULL. The payload of
 `employees/<uid>/` carries them under `deductions`.
+**Pay-time deduction recovery** (migration `0009`,
+`DeductionEntry.payment` FK → `PayrollPayment`): the Pay-slip modal on
+`portal/:userId` lists every unrecovered log entry (pending AND queued)
+as a "Recover logged deductions" checklist — ticked amounts come off the
+payment amount and `recover_deductions: [ids]` in the payments POST
+stamps each entry `payslip=slip` + `payment=payment` (applying it first
+if still pending). The engine's `log_entries` query excludes
+`payment__isnull=False`, so a draft-run recalculate never double-deducts
+a pay-time recovery (it releases the `payslip` stamp; the `payment`
+link keeps it settled — badge shows "Recovered · PAY-NNNNN" via
+`receipt_number`). Recovered entries can't be unapplied or deleted.
+`PayrollPaymentSerializer.deduction_recovery` reports
+`{count, amount}` for the receipt. The portal's bottom **Payslips &
+payments** card merges what used to be separate Payments and Payslips
+cards: every slip row (gross/deductions/net/paid/balance/status —
+PAID · PART PAID · DRAFT · DUE) expands in place to show that slip's
+payment receipts, with a `PdfPreviewModal` PDF button and a per-row Pay
+action pre-selecting the slip; an informational due banner sits under
+its header and ad-hoc (non-slip) payments list under the table. The
+page itself has no action buttons — Pay slip / Issue advance /
+Log deduction live only in the sidebar nav.
 `EmployeePayItem.after_advances` (migration `0006`) holds a DEDUCTION
 line off payslips while the employee has any
 outstanding salary advance (`issued_on <= period_end,

@@ -77,6 +77,7 @@ export default function PayrollSettings() {
       icon: UsersRound,
       label: "HR Management",
       to: `${base}/hr-management`,
+      end: true,
     },
     {
       icon: ShieldCheck,

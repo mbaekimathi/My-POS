@@ -570,11 +570,27 @@ def _receipt_doc(buf, doc_title, mark, accent, heading, doc_no, stamp,
 
 
 def build_payment_receipt_pdf(payment):
-    """Receipt for a PayrollPayment — salary disbursement to an employee."""
+    """Receipt for a PayrollPayment — salary disbursement to an employee.
+    Details what was owed (payslip breakdown when the payment is tied to
+    a slip), the deductions clawed back inside this payment, and what was
+    actually handed over."""
+    from decimal import Decimal
+
+    from django.db.models import Sum
+
+    from .models import DeductionEntry
+
     emp = payment.employee
     slip = payment.payslip
     indigo = colors.HexColor("#4f46e5")
     emerald = colors.HexColor("#059669")
+
+    adv_recovery = payment.advance_recoveries.select_related(
+        "advance"
+    ).first()
+    ded_entries = list(payment.deduction_recoveries.all())
+    recovered = (adv_recovery.amount if adv_recovery else Decimal("0"))
+    recovered += sum((e.amount for e in ded_entries), Decimal("0"))
 
     body = [
         _rrow("Paid on", _fmt_dtm(payment.paid_on)),
@@ -605,56 +621,85 @@ def build_payment_receipt_pdf(payment):
             (
                 f"Salary payment — {slip.run.period_label}"
                 if slip
-                else "Salary payment",
+                else "Ad-hoc payment",
                 payment.reference or "",
                 _fmt_num(payment.amount),
             ),
         ),
         *_rdouble(),
-        _rrow("Net pay", _fmt_num(slip.net) if slip else "—"),
-        _rrow(
-            "This payment", f"KES {_fmt_num(payment.amount)}", strong=True
-        ),
-        *(
-            [
-                _rrow(
-                    f"Advance recovery · {payment.advance_recoveries.first().advance.advance_number}",
-                    _fmt_num(payment.advance_recoveries.first().amount),
-                )
-            ]
-            if payment.advance_recoveries.exists()
-            else []
-        ),
-        _rrow(
-            "Balance",
-            _fmt_num(
-                (
-                    slip.net
-                    - sum(p.amount for p in slip.payments.all())
-                    - sum(
-                        r.amount
-                        for r in slip.advance_recoveries.filter(
-                            payment__isnull=False
-                        )
-                    )
-                )
-                if slip
-                else payment.amount
-            ),
-            warn=bool(
-                slip
-                and slip.net
-                - sum(p.amount for p in slip.payments.all())
-                - sum(
-                    r.amount
-                    for r in slip.advance_recoveries.filter(
-                        payment__isnull=False
-                    )
-                )
-                > 0.004
-            ),
-        ),
     ]
+
+    # What the slip owes — gross less its computed deductions, and how
+    # much of that has been settled so far (this payment included).
+    balance = None
+    if slip:
+        slip_adv = sum(
+            (r.amount for r in slip.advance_recoveries.all()), Decimal("0")
+        )
+        other_ded = slip.total_deductions - slip_adv
+        paid_total = sum(
+            (p.amount for p in slip.payments.all()), Decimal("0")
+        )
+        manual_rec = sum(
+            (
+                r.amount
+                for r in slip.advance_recoveries.filter(
+                    payment__isnull=False
+                )
+            ),
+            Decimal("0"),
+        ) + (
+            DeductionEntry.objects.filter(payment__payslip=slip).aggregate(
+                s=Sum("amount")
+            )["s"]
+            or Decimal("0")
+        )
+        balance = slip.net - paid_total - manual_rec
+        body.append(_rrow("Gross pay", _fmt_num(slip.gross)))
+        if other_ded > 0:
+            body.append(
+                _rrow("Deductions", f"-{_fmt_num(other_ded)}", warn=True)
+            )
+        if slip_adv > 0:
+            body.append(
+                _rrow(
+                    "Advance recovery", f"-{_fmt_num(slip_adv)}", warn=True
+                )
+            )
+        body += [
+            _rrow("Net pay", _fmt_num(slip.net), strong=True),
+            _rrow("Paid to date", f"-{_fmt_num(paid_total)}"),
+        ]
+
+    # What this payment did — the amount handed over plus whatever was
+    # clawed back inside it (advance installments, logged deductions).
+    body.append(
+        _rrow("This payment", f"KES {_fmt_num(payment.amount)}", strong=True)
+    )
+    if adv_recovery:
+        body.append(
+            _rrow(
+                f"Advance · {adv_recovery.advance.advance_number}",
+                f"-{_fmt_num(adv_recovery.amount)}",
+                warn=True,
+            )
+        )
+    for e in ded_entries:
+        label = f"{e.kind} · {e.description}" if e.description else e.kind
+        body.append(_rrow(label, f"-{_fmt_num(e.amount)}", warn=True))
+    if recovered > 0:
+        body.append(
+            _rrow(
+                "Total settled",
+                f"KES {_fmt_num(payment.amount + recovered)}",
+                strong=True,
+            )
+        )
+    if slip:
+        body.append(
+            _rrow("Balance", _fmt_num(balance), warn=balance > 0)
+        )
+
     if payment.notes:
         body += [Spacer(1, 2 * mm), Paragraph(_esc(payment.notes), _R_NOTE)]
 

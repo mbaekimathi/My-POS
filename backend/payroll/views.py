@@ -11,9 +11,11 @@ from django.utils import timezone
 from rest_framework import generics, serializers, status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from accounts.models import User
+from inventory.serializers import user_from_code
 
 from .engine import (
     generate_payslips,
@@ -105,11 +107,38 @@ def _employee_payload(user):
         ).data,
         "deductions": DeductionEntrySerializer(
             user.deduction_entries.select_related(
-                "payslip__run", "applied_by", "recorded_by"
+                "payslip__run", "applied_by", "recorded_by", "payment"
             ),
             many=True,
         ).data,
     }
+
+
+class PayrollPortalVerifyCodeView(APIView):
+    """POST {code} — unlock the payroll portal. Only codes belonging to
+    an approved admin, company accountant or IT support user open it;
+    any other approved user's code is rejected."""
+
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "verify_code"
+    ALLOWED_ROLES = {"ADMIN", "COMPANY_ACCOUNTANT", "IT_SUPPORT"}
+
+    def post(self, request):
+        user = user_from_code(request.data.get("code"))
+        if not (
+            user.is_staff
+            or user.is_superuser
+            or user.role in self.ALLOWED_ROLES
+        ):
+            raise serializers.ValidationError(
+                {
+                    "code": "That code can't open payroll — enter the "
+                    "6-digit code of an admin, company accountant or "
+                    "IT support user."
+                }
+            )
+        return Response({"name": user.full_name})
 
 
 class PayrollEmployeeListCreateView(APIView):
@@ -408,6 +437,12 @@ class EmployeePaymentListCreateView(generics.ListCreateAPIView):
                 ).aggregate(s=Sum("amount"))["s"]
                 or 0
             )
+            manual += (
+                DeductionEntry.objects.filter(
+                    payment__payslip=slip
+                ).aggregate(s=Sum("amount"))["s"]
+                or 0
+            )
             balance = slip.net - already - manual
             if serializer.validated_data["amount"] > balance:
                 raise serializers.ValidationError(
@@ -446,6 +481,27 @@ class EmployeePaymentListCreateView(generics.ListCreateAPIView):
                 )
                 resync_advance_recoveries()
 
+        # Pay-time deduction recovery — ticked log entries are clawed
+        # back inside this payment and stamped to the payslip (when one
+        # was paid); the payment link keeps a draft-run recalculate from
+        # ever deducting them a second time.
+        ids = self.request.data.get("recover_deductions") or []
+        if isinstance(ids, list) and ids:
+            now = timezone.now()
+            for entry in user.deduction_entries.filter(
+                pk__in=ids, payslip__isnull=True, payment__isnull=True
+            ):
+                entry.payslip = slip
+                entry.payment = payment
+                if entry.applied_at is None:
+                    entry.applied_at = now
+                    entry.applied_by = self.request.user
+                entry.save(
+                    update_fields=[
+                        "payslip", "payment", "applied_at", "applied_by",
+                    ]
+                )
+
 
 class DeductionCategoryListCreateView(generics.ListCreateAPIView):
     """The selectable deduction categories — seeded defaults plus any
@@ -474,7 +530,9 @@ class EmployeeDeductionListCreateView(generics.ListCreateAPIView):
     def get_queryset(self):
         return DeductionEntry.objects.filter(
             employee_id=self.kwargs["user_id"]
-        ).select_related("payslip__run", "applied_by", "recorded_by")
+        ).select_related(
+            "payslip__run", "applied_by", "recorded_by", "payment"
+        )
 
     def perform_create(self, serializer):
         user = get_object_or_404(User, pk=self.kwargs["user_id"])
@@ -502,14 +560,18 @@ class EmployeeDeductionDetailView(generics.RetrieveUpdateDestroyAPIView):
     serializer_class = DeductionEntrySerializer
     permission_classes = [PayrollAccess]
     queryset = DeductionEntry.objects.select_related(
-        "payslip__run", "applied_by", "recorded_by"
+        "payslip__run", "applied_by", "recorded_by", "payment"
     )
 
     def update(self, request, *args, **kwargs):
         entry = self.get_object()
         if entry.applied_at is None:
             return super().update(request, *args, **kwargs)
-        if request.data.get("applied") is False and entry.payslip_id is None:
+        if (
+            request.data.get("applied") is False
+            and entry.payslip_id is None
+            and entry.payment_id is None
+        ):
             entry.applied_at = None
             entry.applied_by = None
             entry.save(update_fields=["applied_at", "applied_by"])
@@ -544,6 +606,21 @@ class PayslipListView(generics.ListAPIView):
         if wanted != "ALL":
             qs = qs.filter(run__status=wanted)
         return qs
+
+
+class PaymentListView(generics.ListAPIView):
+    """Every salary payment, newest first — the payslip report folds
+    the ad-hoc ones (no payslip) into its per-employee totals."""
+
+    serializer_class = PayrollPaymentSerializer
+    permission_classes = [PayrollAccess]
+
+    def get_queryset(self):
+        return PayrollPayment.objects.select_related(
+            "employee", "payslip__run", "paid_by"
+        ).prefetch_related(
+            "advance_recoveries__advance", "deduction_recoveries"
+        )
 
 
 class PaymentReceiptPdfView(_EmployeeMoneyView, APIView):

@@ -1,6 +1,7 @@
 import secrets
 
 from django.db import transaction
+from django.db.models import Sum
 from rest_framework import serializers
 
 from accounts.models import User
@@ -28,6 +29,7 @@ class EmployeeProfileSerializer(serializers.ModelSerializer):
         fields = [
             "id_number", "kra_pin", "nssf_number", "sha_number",
             "contract_status", "contract_start", "contract_end",
+            "basic_salary", "pay_date",
             "bank_name", "bank_branch", "bank_code", "bank_account",
             "account_name", "mpesa_phone", "payment_method", "updated_at",
         ]
@@ -165,6 +167,7 @@ class PayrollEmployeeCreateSerializer(serializers.Serializer):
         profile_keys = {
             "id_number", "kra_pin", "nssf_number", "sha_number",
             "contract_status", "contract_start", "contract_end",
+            "basic_salary", "pay_date",
             "bank_name", "bank_branch", "bank_code", "bank_account",
             "account_name", "mpesa_phone", "payment_method",
         }
@@ -293,6 +296,9 @@ class DeductionEntrySerializer(serializers.ModelSerializer):
     period = serializers.CharField(
         source="payslip.run.period_label", read_only=True, default=None
     )
+    receipt_number = serializers.CharField(
+        source="payment.receipt_number", read_only=True, default=None
+    )
 
     class Meta:
         model = DeductionEntry
@@ -300,9 +306,10 @@ class DeductionEntrySerializer(serializers.ModelSerializer):
             "id", "category", "kind", "description", "incident_on",
             "activity_amount", "amount", "applied", "applied_at",
             "applied_by_name", "payslip_number", "period",
+            "payment", "receipt_number",
             "recorded_by_name", "created_at",
         ]
-        read_only_fields = ["applied_at"]
+        read_only_fields = ["applied_at", "payment"]
 
     def validate_category(self, value):
         return _deduction_option(DeductionCategory, value, "category")
@@ -409,6 +416,15 @@ class PayslipSummarySerializer(serializers.ModelSerializer):
             r.amount
             for r in obj.advance_recoveries.filter(payment__isnull=False)
         )
+        # Deduction entries recovered inside payments against this slip —
+        # keyed via the payment so a draft-run recalculate (which clears
+        # the entry's payslip stamp) can't lose the settlement.
+        manual += (
+            DeductionEntry.objects.filter(payment__payslip=obj).aggregate(
+                s=Sum("amount")
+            )["s"]
+            or 0
+        )
         return obj.net - (getattr(obj, "paid", None) or 0) - manual
 
     def get_advance_recovery(self, obj):
@@ -452,14 +468,20 @@ class PayrollPaymentSerializer(serializers.ModelSerializer):
     paid_by_name = serializers.CharField(
         source="paid_by.full_name", read_only=True, default=None
     )
+    employee_name = serializers.CharField(
+        source="employee.full_name", read_only=True
+    )
     advance_recovery = serializers.SerializerMethodField()
+    deduction_recovery = serializers.SerializerMethodField()
 
     class Meta:
         model = PayrollPayment
         fields = [
             "id", "receipt_number", "payslip", "payslip_number", "period",
+            "employee", "employee_name",
             "amount", "paid_on", "method", "reference", "notes",
-            "paid_by_name", "advance_recovery", "created_at",
+            "paid_by_name", "advance_recovery", "deduction_recovery",
+            "created_at",
         ]
         read_only_fields = ["receipt_number"]
 
@@ -468,6 +490,23 @@ class PayrollPaymentSerializer(serializers.ModelSerializer):
         if r is None:
             return None
         return {"advance_number": r.advance.advance_number, "amount": r.amount}
+
+    def get_deduction_recovery(self, obj):
+        entries = list(obj.deduction_recoveries.all())
+        if not entries:
+            return None
+        return {
+            "count": len(entries),
+            "amount": sum(e.amount for e in entries),
+            "entries": [
+                {
+                    "kind": e.kind,
+                    "description": e.description,
+                    "amount": e.amount,
+                }
+                for e in entries
+            ],
+        }
 
     def validate_amount(self, value):
         if value <= 0:

@@ -53,6 +53,7 @@ export default function PayrollPayItems() {
       icon: UsersRound,
       label: "HR Management",
       to: `${base}/hr-management`,
+      end: true,
     },
     { icon: SlidersHorizontal, label: "Pay Items", active: true },
   ];

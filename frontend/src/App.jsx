@@ -62,6 +62,7 @@ const PayrollTax = lazy(() => import("./pages/PayrollTax"));
 const PayrollRuns = lazy(() => import("./pages/PayrollRuns"));
 const PayrollRunDetail = lazy(() => import("./pages/PayrollRunDetail"));
 const PayrollPortal = lazy(() => import("./pages/PayrollPortal"));
+const PayslipReport = lazy(() => import("./pages/PayslipReport"));
 const EmployeePayroll = lazy(() => import("./pages/EmployeePayroll"));
 const ReceiptDetail = lazy(() => import("./pages/ReceiptDetail"));
 const Receipts = lazy(() => import("./pages/Receipts"));
@@ -189,6 +190,10 @@ export default function App() {
         <Route
           path="hr-management/payroll/portal"
           element={<PayrollPortal />}
+        />
+        <Route
+          path="hr-management/payroll/payslip-report"
+          element={<PayslipReport />}
         />
         <Route
           path="hr-management/payroll/portal/:userId"

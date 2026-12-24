@@ -6314,25 +6314,51 @@ class AnalyticsView(APIView):
         }
 
         # ---- Employee performance --------------------------------------------
-        emp_rows = activity.values(
-            "served_by",
-            "served_by__first_name",
-            "served_by__last_name",
-        ).annotate(receipts=Count("id"), total=Sum("total"))
-        qty_by_user = {
-            r["sale__served_by"]: r["qty"]
-            for r in lines.values("sale__served_by").annotate(
-                qty=Sum("qty")
+        # Receipts issued per employee split by kind and payment state
+        # (positioned at `end_dt` — the same PAID/PARTIAL/UNPAID rule as
+        # the sales daily rows), so the table can break the work down
+        # into sales / credits / pending / gifts done.
+        emp_rows = (
+            activity.annotate(
+                paid=Coalesce(
+                    Subquery(paid_sq, output_field=DecimalField()),
+                    Decimal("0"),
+                    output_field=DecimalField(),
+                )
             )
-        }
-        paid_by_user = {
-            r["sale__served_by"]: r["total"]
-            for r in pay_qs.values("sale__served_by").annotate(
-                total=Sum("amount")
+            .annotate(
+                state=Case(
+                    When(
+                        total__gt=0,
+                        paid__gte=F("total"),
+                        then=Value("PAID"),
+                    ),
+                    When(paid__gt=0, then=Value("PARTIAL")),
+                    default=Value("UNPAID"),
+                    output_field=CharField(),
+                )
             )
-        }
-        employees = sorted(
-            (
+            .values(
+                "served_by",
+                "served_by__first_name",
+                "served_by__last_name",
+                "kind",
+                "state",
+            )
+            .annotate(
+                receipts=Count("id"),
+                total=Sum("total"),
+                paid_amt=Coalesce(
+                    Sum("paid"),
+                    Decimal("0"),
+                    output_field=DecimalField(),
+                ),
+            )
+        )
+        emp_map = {}
+        for r in emp_rows:
+            e = emp_map.setdefault(
+                r["served_by"],
                 {
                     "id": r["served_by"],
                     "name": (
@@ -6340,19 +6366,174 @@ class AnalyticsView(APIView):
                         f"{r['served_by__last_name'] or ''}"
                     ).strip()
                     or "Unassigned",
-                    "receipts": r["receipts"],
-                    "items_qty": qty_by_user.get(r["served_by"])
+                    "receipts": 0,
+                    "total": Decimal("0"),
+                    "sales": Decimal("0"),
+                    "sales_count": 0,
+                    "credits": Decimal("0"),
+                    "credits_count": 0,
+                    "gifts": Decimal("0"),
+                    "gifts_count": 0,
+                    "pending_count": 0,
+                    "pending_value": Decimal("0"),
+                    "owed": Decimal("0"),
+                },
+            )
+            e["receipts"] += r["receipts"]
+            e["total"] += r["total"] or Decimal("0")
+            if r["kind"] == Sale.Kind.GIFT:
+                e["gifts"] += r["total"] or Decimal("0")
+                e["gifts_count"] += r["receipts"]
+            elif r["kind"] == Sale.Kind.CREDIT:
+                e["credits"] += r["total"] or Decimal("0")
+                e["credits_count"] += r["receipts"]
+            else:
+                e["sales"] += r["total"] or Decimal("0")
+                e["sales_count"] += r["receipts"]
+            if r["kind"] in money_kinds:
+                due = max(
+                    (r["total"] or Decimal("0")) - r["paid_amt"],
+                    Decimal("0"),
+                )
+                if r["state"] == "UNPAID":
+                    e["pending_count"] += r["receipts"]
+                    e["pending_value"] += due
+                elif r["state"] == "PARTIAL":
+                    e["owed"] += due
+        qty_by_user = {
+            r["sale__served_by"]: r["qty"]
+            for r in lines.values("sale__served_by").annotate(
+                qty=Sum("qty")
+            )
+        }
+        # Per-employee item breakdown — the expand-on-click drilldown
+        # behind each employee row on the analytics page. Money-kind
+        # lines (the same base as `items_qty`, so the expanded
+        # quantities sum to the row's Items column); combo lines stay
+        # on the combination item — it's what the employee rang up.
+        items_by_user = {}
+        for r in (
+            lines.values(
+                "sale__served_by",
+                "item",
+                "item_name",
+                "unit_of_measure",
+                category=F("item__category__name"),
+            )
+            .annotate(
+                sold_qty=Sum("qty"),
+                amount=Sum(
+                    F("qty") * F("unit_price"),
+                    output_field=DecimalField(),
+                ),
+                receipts=Count("sale", distinct=True),
+            )
+            .order_by("item_name")
+        ):
+            items_by_user.setdefault(r.pop("sale__served_by"), []).append(r)
+        paid_by_user = {
+            r["sale__served_by"]: r["total"]
+            for r in pay_qs.values("sale__served_by").annotate(
+                total=Sum("amount")
+            )
+        }
+
+        # Till sessions in scope — the `_open_till`/`_covering_till`
+        # lookup shared by the employee target split below and the
+        # credits-by-session block further down.
+        till_scope = None
+        if branch_id:
+            till_scope = {int(branch_id)}
+        elif user.is_branch_role:
+            till_scope = {b.id for b in branches}
+        till_by_branch = _till_map(till_scope)
+
+        # Range target — every till session OPENED inside the window
+        # carries a daily target; an employee's share is their slice of
+        # each session they sold under (the session's target ÷ the
+        # employees who sold under it), summed across sessions. The
+        # table's per-employee dropdown (/analytics/employee-sessions/)
+        # shows the session rows these shares add up to.
+        emp_target_share = {}
+        sess_qs = filter_date_range(
+            TillSession.objects.filter(target__isnull=False),
+            start,
+            end,
+            "opened_at",
+        )
+        if till_scope is not None:
+            sess_qs = sess_qs.filter(branch_id__in=till_scope)
+        sess_targets = {s.id: s.target for s in sess_qs}
+        if sess_targets:
+            # Sellers count across the whole scoped activity — a branch
+            # employee's self-filtered view must not hand them their
+            # colleagues' share of the target.
+            seller_scope = activity
+            if self_only:
+                seller_scope = window(Sale.objects.all())
+                if user.is_branch_role:
+                    seller_scope = seller_scope.filter(branch__in=branches)
+                if branch_id:
+                    seller_scope = seller_scope.filter(branch_id=branch_id)
+                if matching is not None:
+                    seller_scope = seller_scope.filter(
+                        pk__in=matching.values("pk")
+                    )
+                seller_scope = seller_scope.filter(live_at_end).exclude(
+                    kind=Sale.Kind.QUOTATION
+                )
+            sellers = {}
+            emp_sessions = {}
+            for row in seller_scope.values(
+                "served_by", "branch_id", "created_at"
+            ).iterator():
+                ts = _open_till(
+                    till_by_branch, row["branch_id"], row["created_at"]
+                )
+                if ts is None or ts.id not in sess_targets:
+                    continue
+                sellers.setdefault(ts.id, set()).add(row["served_by"])
+                emp_sessions.setdefault(row["served_by"], set()).add(
+                    ts.id
+                )
+            for uid, sids in emp_sessions.items():
+                share = Decimal("0")
+                for sid in sids:
+                    n = len(sellers.get(sid) or ())
+                    if n:
+                        share += sess_targets[sid] / n
+                emp_target_share[uid] = share
+
+        employees = sorted(
+            (
+                {
+                    **e,
+                    "items_qty": qty_by_user.get(e["id"])
                     or Decimal("0"),
-                    "total": r["total"] or Decimal("0"),
-                    "collected": paid_by_user.get(r["served_by"])
+                    "items": items_by_user.get(e["id"]) or [],
+                    "collected": paid_by_user.get(e["id"])
                     or Decimal("0"),
                     "avg_basket": (
-                        (r["total"] or Decimal("0")) / r["receipts"]
-                        if r["receipts"]
+                        e["total"] / e["receipts"]
+                        if e["receipts"]
                         else Decimal("0")
                     ),
+                    "target_share": emp_target_share.get(e["id"])
+                    or None,
+                    "target_pct": (
+                        round(
+                            float(
+                                e["total"]
+                                / emp_target_share[e["id"]]
+                                * 100
+                            ),
+                            1,
+                        )
+                        if emp_target_share.get(e["id"])
+                        else None
+                    ),
                 }
-                for r in emp_rows
+                for e in emp_map.values()
             ),
             key=lambda e: e["total"],
             reverse=True,
@@ -6393,12 +6574,6 @@ class AnalyticsView(APIView):
         # `credits`/`previous`, so the per-session rows sum to those
         # totals; money no till covers yet (recorded after the branch's
         # last close, awaiting the next one) sits in a floating row.
-        till_scope = None
-        if branch_id:
-            till_scope = {int(branch_id)}
-        elif user.is_branch_role:
-            till_scope = {b.id for b in branches}
-        till_by_branch = _till_map(till_scope)
         sess_map = {}
         for p in (
             pay_qs.annotate(
@@ -6716,6 +6891,219 @@ class AnalyticsMovementsView(APIView):
                     }
                 )
         return Response({"count": count, "rows": rows})
+
+
+class AnalyticsEmployeeSessionsView(APIView):
+    """One employee's activity split by the till session each receipt
+    was SOLD under (`_open_till`) — the lazy detail behind the
+    expander on the /analytics employees table.
+
+    ?employee=<user id|none> plus the same ?from=&to=&branch=&status=
+    params as /analytics/. Receipts rung up while no till was open
+    land in a "No till session" row (id null). When the till was
+    opened inside the window and carried a target, the row reports
+    this employee's share of it (target ÷ the session's sellers) —
+    those shares sum to the employee table's target column. Figures
+    are positioned at `end_dt` like the main endpoint: `pending` is
+    the money-kind receipts with nothing paid yet, `collected` the
+    payments on the session's receipts recorded by window end.
+    """
+
+    permission_classes = [SectionAccess("analytics")]
+
+    def get(self, request):
+        params = request.query_params
+        start, end = date_range(request)
+        if end is None:
+            end = timezone.localdate()
+        end_dt = (
+            end if isinstance(end, datetime.datetime) else day_end(end)
+        )
+        live_at_end = Q(cancelled_at__isnull=True) | Q(
+            cancelled_at__gt=end_dt
+        )
+        paid_sq = SalePayment.objects.filter(
+            sale=OuterRef("pk"), created_at__lte=end_dt
+        )
+        paid_sq = paid_sq.values("sale").annotate(t=Sum("amount")).values(
+            "t"
+        )
+
+        user = request.user
+        branches = visible_branches(user)
+        branch_id = params.get("branch") or None
+        self_only = user.role == "BRANCH_EMPLOYEE"
+        money_kinds = [Sale.Kind.SALE, Sale.Kind.CREDIT]
+
+        raw_emp = params.get("employee")
+        if self_only:
+            employee_id = user.id
+        elif raw_emp in (None, "", "none"):
+            employee_id = None
+        else:
+            try:
+                employee_id = int(raw_emp)
+            except (TypeError, ValueError):
+                return Response(
+                    {"detail": "Invalid employee."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+        # Not filtered by served_by — the loop tallies only this
+        # employee's rows, but every seller counts toward a session's
+        # target split.
+        sales = filter_date_range(Sale.objects.all(), start, end)
+        if user.is_branch_role:
+            sales = sales.filter(branch__in=branches)
+        if branch_id:
+            sales = sales.filter(branch_id=branch_id)
+
+        # Same payment-status filter the analytics page applies —
+        # live receipts only, state positioned at `end_dt`.
+        pay_status = params.get("status") or ""
+        if pay_status in Sale.PaymentStatus.values:
+            matching = Sale.objects.filter(live_at_end).annotate(
+                paid=Coalesce(
+                    Subquery(paid_sq, output_field=DecimalField()),
+                    Decimal("0"),
+                    output_field=DecimalField(),
+                )
+            )
+            if pay_status == Sale.PaymentStatus.CONFIRMED:
+                matching = matching.filter(
+                    total__gt=0, paid__gte=F("total")
+                )
+            elif pay_status == Sale.PaymentStatus.PARTIAL:
+                matching = matching.filter(
+                    paid__gt=0, paid__lt=F("total")
+                )
+            else:  # PENDING — nothing paid yet.
+                matching = matching.filter(paid__lte=0)
+            sales = sales.filter(pk__in=matching.values("pk"))
+
+        activity = sales.filter(live_at_end).exclude(
+            kind=Sale.Kind.QUOTATION
+        )
+
+        till_scope = None
+        if branch_id:
+            till_scope = {int(branch_id)}
+        elif user.is_branch_role:
+            till_scope = {b.id for b in branches}
+        till_by_branch = _till_map(till_scope)
+        sessions_by_id = {
+            ts.id: ts
+            for sessions in till_by_branch.values()
+            for ts in sessions
+        }
+        sess_qs = filter_date_range(
+            TillSession.objects.filter(target__isnull=False),
+            start,
+            end,
+            "opened_at",
+        )
+        if till_scope is not None:
+            sess_qs = sess_qs.filter(branch_id__in=till_scope)
+        sess_targets = {s.id: s.target for s in sess_qs}
+
+        def _bucket():
+            return {
+                "receipts": 0,
+                "total": Decimal("0"),
+                "sales": Decimal("0"),
+                "sales_count": 0,
+                "credits": Decimal("0"),
+                "credits_count": 0,
+                "gifts": Decimal("0"),
+                "gifts_count": 0,
+                "pending_count": 0,
+                "pending_value": Decimal("0"),
+                "collected": Decimal("0"),
+            }
+
+        sess_map = {}
+        sellers = {}
+        for r in (
+            activity.annotate(
+                paid=Coalesce(
+                    Subquery(paid_sq, output_field=DecimalField()),
+                    Decimal("0"),
+                    output_field=DecimalField(),
+                )
+            )
+            .values(
+                "served_by",
+                "branch_id",
+                "created_at",
+                "kind",
+                "total",
+                "paid",
+            )
+            .iterator()
+        ):
+            ts = _open_till(
+                till_by_branch, r["branch_id"], r["created_at"]
+            )
+            key = ts.id if ts else 0
+            sellers.setdefault(key, set()).add(r["served_by"])
+            if r["served_by"] != employee_id:
+                continue
+            s = sess_map.setdefault(key, _bucket())
+            total = r["total"] or Decimal("0")
+            paid = r["paid"] or Decimal("0")
+            s["receipts"] += 1
+            s["total"] += total
+            s["collected"] += paid
+            if r["kind"] == Sale.Kind.GIFT:
+                s["gifts"] += total
+                s["gifts_count"] += 1
+            elif r["kind"] == Sale.Kind.CREDIT:
+                s["credits"] += total
+                s["credits_count"] += 1
+            else:
+                s["sales"] += total
+                s["sales_count"] += 1
+            if r["kind"] in money_kinds and paid <= 0:
+                s["pending_count"] += 1
+                s["pending_value"] += total
+
+        sessions = []
+        for key, s in sess_map.items():
+            ts = sessions_by_id.get(key)
+            target = sess_targets.get(key)
+            n = len(sellers.get(key) or ())
+            share = target / n if target and n else None
+            sessions.append(
+                {
+                    **s,
+                    "id": ts.id if ts else None,
+                    "branch": ts.branch.name if ts and ts.branch else (
+                        "General" if ts else None
+                    ),
+                    "by": (
+                        ts.opened_by.full_name
+                        if ts and ts.opened_by
+                        else ""
+                    ),
+                    "opened_at": ts.opened_at if ts else None,
+                    "closed_at": ts.closed_at if ts else None,
+                    "is_open": bool(ts and ts.is_open),
+                    "target": target,
+                    "target_share": share,
+                    "target_pct": (
+                        round(float(s["total"] / share * 100), 1)
+                        if share
+                        else None
+                    ),
+                }
+            )
+        sessions.sort(
+            key=lambda s: (
+                s["opened_at"] is None,
+                -(s["opened_at"].timestamp() if s["opened_at"] else 0),
+            )
+        )
+        return Response({"sessions": sessions})
 
 
 class CompanyTrendsView(APIView):

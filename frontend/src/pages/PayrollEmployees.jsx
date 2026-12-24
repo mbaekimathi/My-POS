@@ -1,10 +1,8 @@
 import {
   Banknote,
-  Building2,
   Plus,
   Save,
   Search,
-  Trash2,
   UsersRound,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -40,9 +38,6 @@ const PAYMENT_METHODS = [
 const fieldCls =
   "w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 shadow-sm transition-all placeholder:text-slate-400 hover:border-slate-300 focus:outline-none focus:ring-4 focus:border-indigo-500 focus:ring-indigo-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:placeholder:text-slate-500 dark:hover:border-white/20 dark:focus:border-indigo-400";
 
-const amountCls =
-  "w-28 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm text-right tabular-nums text-slate-900 shadow-sm transition-all focus:outline-none focus:ring-2 focus:border-indigo-500 focus:ring-indigo-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:focus:border-indigo-400";
-
 const EMPTY_PROFILE = {
   id_number: "",
   kra_pin: "",
@@ -51,6 +46,8 @@ const EMPTY_PROFILE = {
   contract_status: "PERMANENT",
   contract_start: "",
   contract_end: "",
+  basic_salary: "",
+  pay_date: "",
   bank_name: "",
   bank_branch: "",
   bank_code: "",
@@ -86,12 +83,12 @@ export default function PayrollEmployees() {
       icon: UsersRound,
       label: "HR Management",
       to: `${base}/hr-management`,
+      end: true,
     },
     { icon: Banknote, label: "Employee Setup", active: true },
   ];
 
   const [users, setUsers] = useState([]);
-  const [payItems, setPayItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
   const [search, setSearch] = useState("");
@@ -102,20 +99,13 @@ export default function PayrollEmployees() {
   const [form, setForm] = useState(EMPTY_PROFILE);
   const [saving, setSaving] = useState(false);
 
-  const [newItemId, setNewItemId] = useState("");
-  const [newAmount, setNewAmount] = useState("");
-  const [itemDrafts, setItemDrafts] = useState({});
-  const [itemBusy, setItemBusy] = useState(null);
+  const [showUnregistered, setShowUnregistered] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [userList, itemList] = await Promise.all([
-        api("/payroll/employees/?all=1"),
-        api("/payroll/pay-items/"),
-      ]);
+      const userList = await api("/payroll/employees/?all=1");
       setUsers(userList);
-      setPayItems(itemList);
       setLoadError(null);
     } catch (err) {
       setLoadError(err.message);
@@ -147,9 +137,6 @@ export default function PayrollEmployees() {
 
   const select = (userId) => {
     setSelectedId(userId);
-    setNewItemId("");
-    setNewAmount("");
-    setItemDrafts({});
     loadDetail(userId);
   };
 
@@ -162,22 +149,13 @@ export default function PayrollEmployees() {
   );
 
   const query = search.trim().toLowerCase();
-  const visible = sorted.filter(
-    (u) =>
-      !query ||
-      u.full_name.toLowerCase().includes(query) ||
-      u.email.toLowerCase().includes(query) ||
-      (u.login_code ?? "").includes(query)
-  );
-
-  const assignedIds = useMemo(
-    () => new Set((detail?.items ?? []).map((i) => i.pay_item.id)),
-    [detail]
-  );
-
-  const availableItems = payItems.filter(
-    (p) => p.is_active && !assignedIds.has(p.id)
-  );
+  const matches = (u) =>
+    !query ||
+    u.full_name.toLowerCase().includes(query) ||
+    u.email.toLowerCase().includes(query) ||
+    (u.login_code ?? "").includes(query);
+  const visible = sorted.filter((u) => u.registered && matches(u));
+  const unregistered = sorted.filter((u) => !u.registered && matches(u));
 
   const set = (key) => (e) =>
     setForm((f) => ({ ...f, [key]: e.target.value }));
@@ -191,88 +169,28 @@ export default function PayrollEmployees() {
           ...form,
           contract_start: form.contract_start || null,
           contract_end: form.contract_end || null,
+          basic_salary: form.basic_salary === "" ? "0" : form.basic_salary,
+          pay_date: form.pay_date || null,
         },
       });
       setDetail(data);
       setForm({ ...EMPTY_PROFILE, ...(data.profile ?? {}) });
+      setUsers((us) =>
+        us.map((u) =>
+          u.id === selectedId
+            ? {
+                ...u,
+                registered: true,
+                contract_status: data.profile?.contract_status,
+              }
+            : u
+        )
+      );
       toast.success("Payroll profile saved.");
     } catch (err) {
       toast.error(err.message);
     } finally {
       setSaving(false);
-    }
-  };
-
-  const addItem = async () => {
-    if (!newItemId) {
-      toast.error("Pick a pay item to assign.");
-      return;
-    }
-    if (!(Number(newAmount) >= 0)) {
-      toast.error("Enter the amount.");
-      return;
-    }
-    setItemBusy("new");
-    try {
-      const created = await api(
-        `/payroll/employees/${selectedId}/items/`,
-        {
-          method: "POST",
-          body: { pay_item_id: Number(newItemId), amount: newAmount },
-        }
-      );
-      setDetail((d) => ({ ...d, items: [...d.items, created] }));
-      setNewItemId("");
-      setNewAmount("");
-      toast.success("Pay item assigned.");
-    } catch (err) {
-      toast.error(err.message);
-    } finally {
-      setItemBusy(null);
-    }
-  };
-
-  const saveItemAmount = async (item) => {
-    const raw = itemDrafts[item.id];
-    if (raw === undefined || Number(raw) === Number(item.amount)) return;
-    setItemBusy(item.id);
-    try {
-      const updated = await api(`/payroll/employee-items/${item.id}/`, {
-        method: "PATCH",
-        body: { amount: raw },
-      });
-      setDetail((d) => ({
-        ...d,
-        items: d.items.map((i) => (i.id === item.id ? updated : i)),
-      }));
-      setItemDrafts((d) => {
-        const next = { ...d };
-        delete next[item.id];
-        return next;
-      });
-      toast.success("Amount updated.");
-    } catch (err) {
-      toast.error(err.message);
-    } finally {
-      setItemBusy(null);
-    }
-  };
-
-  const removeItem = async (item) => {
-    setItemBusy(item.id);
-    try {
-      await api(`/payroll/employee-items/${item.id}/`, {
-        method: "DELETE",
-      });
-      setDetail((d) => ({
-        ...d,
-        items: d.items.filter((i) => i.id !== item.id),
-      }));
-      toast.success("Pay item removed.");
-    } catch (err) {
-      toast.error(err.message);
-    } finally {
-      setItemBusy(null);
     }
   };
 
@@ -282,7 +200,7 @@ export default function PayrollEmployees() {
         <PageHero
           icon={Banknote}
           title="Employee payroll setup"
-          sub="Statutory numbers, contract and payment details, plus each employee's pay items."
+          sub="Each employee's gross pay, contract and payment details — statutory numbers optional."
         />
 
         {loading ? (
@@ -314,7 +232,9 @@ export default function PayrollEmployees() {
               <ul className="max-h-[30rem] divide-y divide-slate-100 overflow-y-auto scroll-slim dark:divide-white/5">
                 {visible.length === 0 && (
                   <li className="px-4 py-10 text-center text-sm text-slate-400">
-                    No employees found.
+                    {query
+                      ? "No registered employees match."
+                      : "No employees registered yet."}
                   </li>
                 )}
                 {visible.map((u) => {
@@ -355,6 +275,54 @@ export default function PayrollEmployees() {
                   );
                 })}
               </ul>
+              {canManage && unregistered.length > 0 && (
+                <div className="border-t border-slate-200/80 dark:border-white/5">
+                  <button
+                    type="button"
+                    onClick={() => setShowUnregistered((s) => !s)}
+                    className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left text-xs font-semibold text-slate-500 transition-colors hover:bg-slate-50 hover:text-indigo-600 dark:text-slate-400 dark:hover:bg-white/[0.03] dark:hover:text-indigo-400"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <Plus className="h-3.5 w-3.5" />
+                      Register an employee
+                    </span>
+                    <Badge tone="indigo">{unregistered.length}</Badge>
+                  </button>
+                  {showUnregistered && (
+                    <ul className="max-h-56 divide-y divide-slate-100 overflow-y-auto scroll-slim border-t border-slate-100 dark:divide-white/5 dark:border-white/5">
+                      {unregistered.map((u) => (
+                        <li key={u.id}>
+                          <button
+                            onClick={() => select(u.id)}
+                            className={`flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors ${
+                              u.id === selectedId
+                                ? "bg-indigo-50 dark:bg-indigo-500/10"
+                                : "hover:bg-slate-50 dark:hover:bg-white/[0.03]"
+                            }`}
+                          >
+                            <Avatar user={u} size="sm" />
+                            <div className="min-w-0 flex-1">
+                              <p
+                                className={`truncate text-sm font-semibold ${
+                                  u.id === selectedId
+                                    ? "text-indigo-700 dark:text-indigo-400"
+                                    : ""
+                                }`}
+                              >
+                                {u.full_name}
+                              </p>
+                              <p className="truncate text-xs text-slate-400">
+                                {ROLE_LABELS[u.role] ?? u.role} · not on
+                                payroll
+                              </p>
+                            </div>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
             </Card>
 
             {/* Selected employee setup */}
@@ -406,6 +374,23 @@ export default function PayrollEmployees() {
                     disabled={!canManage}
                     className="grid gap-4 p-4 sm:grid-cols-2 sm:p-5 lg:grid-cols-3"
                   >
+                    <Field label="Gross pay">
+                      <input
+                        className={fieldCls}
+                        value={form.basic_salary}
+                        onChange={set("basic_salary")}
+                        placeholder="Amount before deductions"
+                        inputMode="decimal"
+                      />
+                    </Field>
+                    <Field label="Pay date">
+                      <input
+                        type="date"
+                        className={fieldCls}
+                        value={form.pay_date ?? ""}
+                        onChange={set("pay_date")}
+                      />
+                    </Field>
                     <Field label="ID number">
                       <input
                         className={fieldCls}
@@ -413,7 +398,7 @@ export default function PayrollEmployees() {
                         onChange={set("id_number")}
                       />
                     </Field>
-                    <Field label="KRA PIN">
+                    <Field label="KRA PIN (optional)">
                       <input
                         className={fieldCls}
                         value={form.kra_pin}
@@ -421,14 +406,14 @@ export default function PayrollEmployees() {
                         placeholder="A000000000X"
                       />
                     </Field>
-                    <Field label="NSSF number">
+                    <Field label="NSSF number (optional)">
                       <input
                         className={fieldCls}
                         value={form.nssf_number}
                         onChange={set("nssf_number")}
                       />
                     </Field>
-                    <Field label="SHA number">
+                    <Field label="SHA number (optional)">
                       <input
                         className={fieldCls}
                         value={form.sha_number}
@@ -533,124 +518,6 @@ export default function PayrollEmployees() {
                       </Field>
                     )}
                   </fieldset>
-                </Card>
-
-                {/* Pay items */}
-                <Card className="overflow-hidden">
-                  <div className="flex items-center justify-between gap-3 border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
-                    <h3 className="font-display font-semibold">
-                      Earnings &amp; deductions
-                    </h3>
-                    <Badge tone="indigo">{detail.items.length}</Badge>
-                  </div>
-
-                  <ul className="divide-y divide-slate-100 dark:divide-white/5">
-                    {detail.items.length === 0 && (
-                      <li className="px-5 py-8 text-center text-sm text-slate-400">
-                        No pay items assigned yet.
-                      </li>
-                    )}
-                    {detail.items.map((item) => (
-                      <li
-                        key={item.id}
-                        className="flex flex-wrap items-center gap-2.5 px-5 py-3"
-                      >
-                        <span
-                          className={`flex h-8 w-8 items-center justify-center rounded-lg ${
-                            item.pay_item.kind === "EARNING"
-                              ? "bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400"
-                              : "bg-rose-50 text-rose-500 dark:bg-rose-500/10 dark:text-rose-400"
-                          }`}
-                        >
-                          {item.pay_item.kind === "EARNING" ? (
-                            <Banknote className="h-4 w-4" />
-                          ) : (
-                            <Building2 className="h-4 w-4" />
-                          )}
-                        </span>
-                        <div className="min-w-0 flex-1">
-                          <p className="truncate text-sm font-semibold">
-                            {item.pay_item.name}
-                          </p>
-                          <p className="text-xs text-slate-400">
-                            {item.pay_item.category}
-                            {item.pay_item.kind === "EARNING" &&
-                              (item.pay_item.taxable
-                                ? " · taxable"
-                                : " · non-taxable")}
-                          </p>
-                        </div>
-                        <input
-                          className={amountCls}
-                          value={itemDrafts[item.id] ?? item.amount}
-                          onChange={(e) =>
-                            setItemDrafts((d) => ({
-                              ...d,
-                              [item.id]: e.target.value,
-                            }))
-                          }
-                          disabled={!canManage}
-                          inputMode="decimal"
-                          aria-label={`${item.pay_item.name} amount`}
-                        />
-                        {canManage && itemDrafts[item.id] !== undefined && (
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            loading={itemBusy === item.id}
-                            onClick={() => saveItemAmount(item)}
-                          >
-                            <Save className="h-3.5 w-3.5" />
-                          </Button>
-                        )}
-                        {canManage && (
-                          <button
-                            onClick={() => removeItem(item)}
-                            disabled={itemBusy === item.id}
-                            className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-rose-50 hover:text-rose-500 dark:hover:bg-rose-500/10"
-                            aria-label={`Remove ${item.pay_item.name}`}
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-
-                  {canManage && (
-                    <div className="flex flex-wrap items-center gap-2.5 border-t border-slate-200/80 bg-slate-50/60 px-5 py-3.5 dark:border-white/5 dark:bg-white/[0.02]">
-                      <select
-                        className={`${fieldCls} max-w-xs py-2`}
-                        value={newItemId}
-                        onChange={(e) => setNewItemId(e.target.value)}
-                        aria-label="Pay item to assign"
-                      >
-                        <option value="">Assign a pay item…</option>
-                        {availableItems.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.name} ({p.kind === "EARNING" ? "+" : "−"})
-                          </option>
-                        ))}
-                      </select>
-                      <input
-                        className={amountCls}
-                        value={newAmount}
-                        onChange={(e) => setNewAmount(e.target.value)}
-                        placeholder="Amount"
-                        inputMode="decimal"
-                        aria-label="Amount"
-                      />
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        loading={itemBusy === "new"}
-                        onClick={addItem}
-                      >
-                        <Plus className="h-4 w-4" />
-                        Assign
-                      </Button>
-                    </div>
-                  )}
                 </Card>
               </div>
             )}

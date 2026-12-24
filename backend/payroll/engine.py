@@ -130,6 +130,22 @@ def compute_employee(
 
     earnings = []
     deductions = []
+
+    # Basic salary from the profile — a taxable BASIC earning, so it
+    # prorates for mid-month hires/exits like assigned BASIC items.
+    basic = Decimal(getattr(profile, "basic_salary", 0) or 0)
+    if basic > 0:
+        prorated = factor < 1
+        earnings.append(
+            {
+                "name": "Basic salary",
+                "category": "BASIC",
+                "amount": str(_q(basic * factor)) if prorated else str(_q(basic)),
+                "base_amount": str(basic) if prorated else None,
+                "taxable": True,
+            }
+        )
+
     for line in (
         user.pay_items.filter(is_active=True, pay_item__is_active=True)
         .select_related("pay_item")
@@ -164,6 +180,7 @@ def compute_employee(
     log_entries = list(
         user.deduction_entries.filter(
             Q(applied_at__isnull=False)
+            & Q(payment__isnull=True)
             & (Q(payslip__isnull=True) | Q(payslip=payslip))
         ).order_by("incident_on", "id")
     )
