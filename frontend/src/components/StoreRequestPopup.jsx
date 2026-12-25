@@ -5,6 +5,10 @@ import { useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { reqNo, rtnNo } from "../context/StoreRequestsContext";
 import { roleBase } from "../lib/api";
+import {
+  preferredStoreSection,
+  useFeatureSections,
+} from "../lib/sections";
 import { LAST_STORE_SECTION_KEY } from "../lib/storeNav";
 import { Badge, Button } from "./ui";
 
@@ -27,6 +31,7 @@ export default function StoreRequestPopup({
   onClose,
 }) {
   const { user } = useAuth();
+  const feats = useFeatureSections();
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -150,12 +155,10 @@ export default function StoreRequestPopup({
               size="sm"
               onClick={() =>
                 review(
-                  `${
-                    sessionStorage.getItem(LAST_STORE_SECTION_KEY) ===
-                    "SHELF"
-                      ? "shelf"
-                      : "counter"
-                  }-transfer`
+                  `${preferredStoreSection(
+                    feats,
+                    sessionStorage.getItem(LAST_STORE_SECTION_KEY)
+                  ).toLowerCase()}-transfer`
                 )
               }
             >

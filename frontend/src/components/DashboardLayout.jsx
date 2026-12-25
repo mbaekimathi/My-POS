@@ -28,6 +28,11 @@ import {
   onInstallStateChange,
   requestInstallBanner,
 } from "../lib/pwa";
+import {
+  featureEnabled,
+  featureKeyForPath,
+  useFeatureSections,
+} from "../lib/sections";
 import Logo from "./Logo";
 import ProfileMenu from "./ProfileMenu";
 import StoreRequestBell from "./StoreRequestBell";
@@ -146,10 +151,17 @@ function MenuHint() {
 
 export default function DashboardLayout({ nav, footerNav, title, header, headerActions, homeActive, onHome, children }) {
   const { user, logout } = useAuth();
+  const feats = useFeatureSections();
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const [installed, setInstalled] = useState(isInstalled);
   const showMenuHint = children === undefined || children === null;
+
+  // Sublink switches — drop nav entries pointing at a disabled page.
+  const allowed = ({ to }) =>
+    !to || featureEnabled(feats, featureKeyForPath(to));
+  const pageNav = (nav ?? []).filter(allowed);
+  const footNav = (footerNav ?? []).filter(allowed);
 
   useEffect(
     () => onInstallStateChange(() => setInstalled(isInstalled())),
@@ -183,7 +195,8 @@ export default function DashboardLayout({ nav, footerNav, title, header, headerA
     // unlock a branch POS; a signed-in branch device gets a shortcut to the
     // employee login.
     ...(user
-      ? canAccessSection(user, "my-branches")
+      ? canAccessSection(user, "my-branches") &&
+        featureEnabled(feats, "my_branches")
         ? [
             {
               icon: Store,
@@ -209,7 +222,10 @@ export default function DashboardLayout({ nav, footerNav, title, header, headerA
           <X className="h-5 w-5" />
         </button>
       </div>
-      <NavItems nav={[...sharedTop, ...nav]} onNavigate={() => setOpen(false)} />
+      <NavItems
+        nav={[...sharedTop, ...pageNav]}
+        onNavigate={() => setOpen(false)}
+      />
       <div className="relative border-t border-slate-200/80 px-3 py-3 dark:border-white/5">
         {user && (
           <div className="flex items-center gap-2">
@@ -229,8 +245,8 @@ export default function DashboardLayout({ nav, footerNav, title, header, headerA
           </div>
         )}
         <div className={`${user ? "mt-2" : ""} space-y-1`}>
-          {footerNav?.length > 0 && (
-            <NavEntries nav={footerNav} onNavigate={() => setOpen(false)} />
+          {footNav.length > 0 && (
+            <NavEntries nav={footNav} onNavigate={() => setOpen(false)} />
           )}
           <NavEntries nav={sharedBottom} onNavigate={() => setOpen(false)} />
         </div>

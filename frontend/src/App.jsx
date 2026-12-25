@@ -5,6 +5,10 @@ import { GuestOnly, RequireAuth, RoleSection } from "./components/guards";
 import { FullPageLoader } from "./components/ui";
 import { useAuth } from "./context/AuthContext";
 import { roleBase } from "./lib/api";
+import {
+  preferredStoreSection,
+  useFeatureSections,
+} from "./lib/sections";
 import { LAST_STORE_SECTION_KEY } from "./lib/storeNav";
 import DashboardRedirect from "./pages/dashboard";
 import RoleDashboard from "./pages/dashboard/RoleDashboard";
@@ -101,12 +105,14 @@ function DashboardByRole() {
 
 function StockRedirect() {
   const { user } = useAuth();
+  const feats = useFeatureSections();
   const last = sessionStorage.getItem(LAST_STORE_SECTION_KEY);
   return (
     <Navigate
-      to={`${roleBase(user)}/store-management/${
-        last === "SHELF" ? "shelf" : "counter"
-      }-stock`}
+      to={`${roleBase(user)}/store-management/${preferredStoreSection(
+        feats,
+        last
+      ).toLowerCase()}-stock`}
       replace
     />
   );
@@ -114,12 +120,14 @@ function StockRedirect() {
 
 function StockReportRedirect() {
   const { user } = useAuth();
+  const feats = useFeatureSections();
   const last = sessionStorage.getItem(LAST_STORE_SECTION_KEY);
   return (
     <Navigate
-      to={`${roleBase(user)}/store-management/${
-        last === "SHELF" ? "shelf" : "counter"
-      }-stock-report`}
+      to={`${roleBase(user)}/store-management/${preferredStoreSection(
+        feats,
+        last
+      ).toLowerCase()}-stock-report`}
       replace
     />
   );

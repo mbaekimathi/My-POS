@@ -70,7 +70,11 @@ label "eTIMS API") and `kra/data-settings` (label "KRA Data Setting").
 day/period/month/year inputs) in `localStorage` — all KRA pages pass
 `KRA_FILTER_KEY` (`lib/dateRange.js`), so a range picked on `/kra`
 follows to sales/revenue/receipts/expenses/employees with the same mode
-and inputs. Shared pages (`Receipts`, `AnalyticsShell`) take it as
+and inputs. The fresh-visit default is **Day → today**
+(`defaultMode="day"` + `useDateRange(todayRange())` so the first fetch
+is already today-scoped; the key was bumped to `ma_kra_filter_v2` when
+this default landed, so picks stored before it don't stick). Shared
+pages (`Receipts`, `AnalyticsShell`) take it as
 `filterPersistKey` — the accounts/analytics routes don't pass it and
 keep per-page filters. `kra/employees` has no date column — it keeps
 payslips whose payroll month overlaps the range and **prorates each
@@ -197,8 +201,40 @@ come from the `kra/data-settings` page (`sample.target`,
 `kra/settings` ("eTIMS API" in the sidebar) holds only the eTIMS
 credentials card; `kra/data-settings` ("KRA Data Setting") holds tax
 calculation, the generated-data amounts and filings automation. The
-automation card persists `automation.enabled`/`frequency`/`filings` in
-POS defaults (stored configuration only — no scheduler executes it yet).
+automation card persists `automation.*` in POS defaults —
+`enabled`/`frequency`/`filings` plus the hourly receipt generator's
+`start_time`/`end_time` (daily stamping window, HH:MM; an end before
+the start rolls overnight), `receipts_per_day` (the day's quota,
+1–500), `cron_key` and `last_run`.
+**Hourly receipt generation** (`backend/branches/automation.py`) —
+while `automation.enabled` is on, `POST /api/kra/automation/run/`
+(`KraAutomationRunView`, `AllowAny`: the `?key=` cron key —
+`secrets`-compared — or a staff JWT with accounts section) fills the
+day's *due* slots: `receipts_per_day` `GeneratedReceipt` rows stamped
+at seeded-random times inside the window, slot due once its stamped
+time passes. Per-day amounts are a seeded split of the sales-category
+target (`sample.targets.sales` → `sample.target` → 10000), so the day
+tallies to the configured target; branches get slots round-robin;
+kinds weigh 78% SALE/15% CREDIT/7% GIFT, lines are real counter items
+scaled to the slot amount, payments get a till-realistic mode + M-Pesa
+code. `?day=YYYY-MM-DD` backfills a past day (whole window due).
+Idempotent via the `(gen_date, slot)` unique constraint; there is no
+job queue — schedule the cron URL (shown on the card once enabled;
+the key is minted lazily by `PosDefaultsView.get`) hourly, and
+`KraSampleView.get` lazily calls `run_automation()` too so a missed
+run still fills the day. "Run now" on the card POSTs the same
+endpoint with the staff JWT. `GeneratedReceipt` (branches migration
+0031) is KRA-pages-only — rows never touch the real `Sale` books;
+when the filtered window holds generated rows the sample view's
+sales/gifts categories ARE the generated set (all of it, not a
+`_pick` subset), each row's `receipt`/`detail` payload shaped like
+`SaleSummarySerializer`/`SaleSerializer` plus `generated: true`.
+`GET /api/kra/generated/<id>/` (`KraGeneratedReceiptView`,
+`SectionAccess("accounts")`, branch-scoped) returns that payload —
+`Receipts.jsx` passes it through `ReceiptDetailModal`'s `detailUrl`
+prop, and `generated` hides every mutation control (confirm payment,
+kind/status change, cancel, eTIMS invoice) plus shows a "Generated
+sample" badge on the receipt paper.
 The eTIMS card stores `etims.*` in POS defaults —
 `environment` (sandbox/production), `base_url`, `consumer_key`,
 `consumer_secret`, `tin`, `bhf_id`, `dvc_srl_no`, `cmc_key` — the
@@ -339,6 +375,52 @@ queries filter `item__branch_id__in=branch_scope_ids` — branch roles
 only (company roles unfiltered → all scopes incl. main store);
 `?branch=` on those endpoints remains the sales-branch filter and
 also narrows the item side.
+
+### Company feature switches (lib/sections.js)
+
+The POS-defaults `sections` group holds company-wide on/off flags for
+the parts of the app a company doesn't use (`SECTION_TREE`, all on) —
+top-level nodes for My Branches, Deliveries, HR Management, Store
+Management, Production Management, Accounts (+KRA) and Analytics, each
+expanding into **sublink toggles** on the **"App sections"** tab of
+the defaults `PosSettingsModal` (Layout group — defaults mode only;
+the branch modal strips `sections` from its cfg so a branch save
+can't pin a stale copy, and `sections` is deliberately NOT in backend
+`_POS_SETTING_GROUPS`). The tree goes three deep where needed:
+Store Management → Counter/Shelf → items/stock/suppliers/report, and
+Accounts → KRA → sales/revenue/receipts/expenses/employees/eTIMS/data
+settings; `DEFAULT_SECTIONS` and the `PARENT_OF` map are walked off
+the tree, so a node is off when itself **or any ancestor** is false.
+
+`useFeatureSections()` (`useSyncExternalStore` over a module cache)
+fetches `/branches/pos-defaults/` once — fetch failure (e.g. a
+branch-token till) resolves to all-on — and `applyFeatureSections()`
+re-applies from a save response; payloads without a `sections` group
+are ignored so branch saves can't wipe the flags (payloads saved
+before the `store_management` umbrella existed still resolve it off
+when both store halves are off). `featureEnabled()` treats only
+`=== false` as off. Enforcement: `mainNav(user, feats)` drops the
+section links; `DashboardLayout` filters **every nav/footer link** by
+mapping `to` through `featureKeyForPath` (each route maps to its
+leaf key — `counter-stock-*`/`counter-trade`/`counter-transfer`/
+`counter-stock-take`/`counter-stock-settings` → `counter_stock`,
+`accounts/till`+`accounts/reports` → `accounts_till`, the three
+store `*-report` routes → `store_reports`, production `shelf/:id`/
+`counter/:id` detail pages → `production_report`); `RoleSection`
+bounces disabled `/{role}/...` URLs via `featureRedirect()` to the
+nearest enabled ancestor's landing page (a dead sublink → its
+section home, a dead section → `/dashboard`). `storeNav(base,
+section, feats)` still falls back to the enabled store half's links
+and `productionStoreActions(base, feats)` filters the StockActionSelect
+menu. Redirects/pickers that remembered a store section go through
+`preferredStoreSection()` (stock redirect, stock-report redirect,
+requisitions, store-request bell/popup transfer target, the Store
+Management tab bar). The Stock trade form hides the "Production"
+reason when production is off, the shelf stock report hides its
+production-detail link, and the branch register modal only offers
+clone checkboxes for enabled store sections. In-page links that
+aren't sidebar nav (payroll cards, production-detail eyes) aren't
+filtered — the guard bounce covers them.
 
 ### Per-user permissions (sales / credit / gifts / void / payments / till edits / reprints / kind changes)
 

@@ -30,6 +30,7 @@ import {
   fmtDuration,
 } from "../lib/gmaps";
 import { mainNav } from "../lib/mainNav";
+import { useFeatureSections } from "../lib/sections";
 import { PAYMENT_METHOD_MODES } from "../lib/posSettings";
 
 const fmtMoney = (v) =>
@@ -360,6 +361,7 @@ function CompleteModal({ delivery, onClose, onDone }) {
 
 export default function RiderPortal() {
   const { user } = useAuth();
+  const feats = useFeatureSections();
   const toast = useToast();
   const [data, setData] = useState(null);
   const [busy, setBusy] = useState(null);
@@ -465,7 +467,7 @@ export default function RiderPortal() {
   );
 
   return (
-    <DashboardLayout nav={mainNav(user)} title="Rider Portal">
+    <DashboardLayout nav={mainNav(user, feats)} title="Rider Portal">
       {/* Live deliveries only — completed runs live on /delivered.
           Lists scroll inside their panel so the page fits the screen. */}
       <div className="mx-auto max-w-4xl space-y-5">

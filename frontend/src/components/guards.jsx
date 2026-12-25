@@ -6,6 +6,7 @@ import {
   ROLE_SLUGS,
   ROLE_SLUG_SET,
 } from "../lib/api";
+import { featureRedirect, useFeatureSections } from "../lib/sections";
 import { FullPageLoader } from "./ui";
 
 export function RequireAuth({ children }) {
@@ -20,6 +21,7 @@ export function RoleSection() {
   const { user, loading } = useAuth();
   const { role } = useParams();
   const location = useLocation();
+  const feats = useFeatureSections();
   if (loading) return <FullPageLoader />;
   if (!user) return <Navigate to="/login" state={{ from: location }} replace />;
   const slug = ROLE_SLUGS[user.role];
@@ -39,6 +41,10 @@ export function RoleSection() {
   if (section && !canAccessSection(user, section)) {
     return <Navigate to={`/${slug}/dashboard`} replace />;
   }
+  // Company-level switches — a disabled section or sublink bounces to
+  // the nearest enabled parent page (or the dashboard).
+  const to = featureRedirect(location.pathname, feats, `/${slug}`);
+  if (to) return <Navigate to={to} replace />;
   return <Outlet />;
 }
 

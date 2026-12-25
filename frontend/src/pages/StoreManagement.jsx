@@ -15,6 +15,11 @@ import { useStockFeed } from "../context/StockFeedContext";
 import { useToast } from "../context/ToastContext";
 import StockBranchPicker from "../components/StockBranchPicker";
 import { api, roleBase } from "../lib/api";
+import {
+  featureEnabled,
+  preferredStoreSection,
+  useFeatureSections,
+} from "../lib/sections";
 import { useStockBranch, withStockBranch } from "../lib/stockBranch";
 import { LAST_STORE_SECTION_KEY } from "../lib/storeNav";
 
@@ -36,29 +41,42 @@ export default function StoreManagement() {
   const { user } = useAuth();
   const toast = useToast();
   const base = roleBase(user);
+  const feats = useFeatureSections();
   const [stockBranch, setStockBranch] = useStockBranch(user);
 
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
-  const [section, setSection] = useState(() =>
+  const [picked, setPicked] = useState(() =>
     sessionStorage.getItem(LAST_STORE_SECTION_KEY) === "SHELF"
       ? "SHELF"
       : "COUNTER"
   );
+  // A switched-off half can't stay selected — fall back to the enabled
+  // one (the guard bounces the page entirely when both are off).
+  const section = preferredStoreSection(feats, picked);
+  const setSection = (s) => setPicked(s);
   const [search, setSearch] = useState("");
 
   const nav = [
-    {
-      icon: ShoppingBasket,
-      label: "Counter Item Management",
-      to: `${base}/store-management/counter-items`,
-    },
-    {
-      icon: Boxes,
-      label: "Shelf Item Management",
-      to: `${base}/store-management/shelf-items`,
-    },
+    ...(featureEnabled(feats, "store_counter")
+      ? [
+          {
+            icon: ShoppingBasket,
+            label: "Counter Item Management",
+            to: `${base}/store-management/counter-items`,
+          },
+        ]
+      : []),
+    ...(featureEnabled(feats, "store_shelf")
+      ? [
+          {
+            icon: Boxes,
+            label: "Shelf Item Management",
+            to: `${base}/store-management/shelf-items`,
+          },
+        ]
+      : []),
   ];
 
   const load = useCallback(
@@ -118,7 +136,12 @@ export default function StoreManagement() {
         <Card className="overflow-hidden">
           <div className="flex flex-wrap items-center gap-3 border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
             <div className="flex gap-1 rounded-xl border border-slate-200 p-1 dark:border-white/10">
-              {TABS.map((t) => {
+              {TABS.filter((t) =>
+                featureEnabled(
+                  feats,
+                  t.key === "SHELF" ? "store_shelf" : "store_counter"
+                )
+              ).map((t) => {
                 const Icon = t.icon;
                 const active = section === t.key;
                 return (

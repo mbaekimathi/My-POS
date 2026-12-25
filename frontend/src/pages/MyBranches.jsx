@@ -31,6 +31,10 @@ import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { api, BRANCH_ROLES, roleBase } from "../lib/api";
 import { mainNav } from "../lib/mainNav";
+import {
+  featureEnabled,
+  useFeatureSections,
+} from "../lib/sections";
 
 const cx = (...cls) => cls.filter(Boolean).join(" ");
 
@@ -161,6 +165,12 @@ const STOCK_SECTIONS = [
 
 function BranchRegisterModal({ onClose, onDone }) {
   const toast = useToast();
+  const feats = useFeatureSections();
+  // A switched-off store half isn't offered for cloning at all.
+  const stockOn = {
+    COUNTER: featureEnabled(feats, "store_counter"),
+    SHELF: featureEnabled(feats, "store_shelf"),
+  };
   const [form, setForm] = useState(EMPTY_FORM);
   const [sameStock, setSameStock] = useState({
     COUNTER: true,
@@ -188,7 +198,13 @@ function BranchRegisterModal({ onClose, onDone }) {
     try {
       const branch = await api("/branches/", {
         method: "POST",
-        body: { ...form, same_stock: sameStock },
+        body: {
+          ...form,
+          same_stock: {
+            COUNTER: stockOn.COUNTER && sameStock.COUNTER,
+            SHELF: stockOn.SHELF && sameStock.SHELF,
+          },
+        },
       });
       onDone(branch);
     } catch (err) {
@@ -287,7 +303,8 @@ function BranchRegisterModal({ onClose, onDone }) {
               <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                 Stock for this branch
               </p>
-              {STOCK_SECTIONS.map(({ key, label, hint }) => (
+              {STOCK_SECTIONS.filter(({ key }) => stockOn[key]).map(
+                ({ key, label, hint }) => (
                 <div
                   key={key}
                   className="flex items-center justify-between gap-3 rounded-xl border border-slate-200/80 px-3.5 py-3 dark:border-white/10"
@@ -758,10 +775,11 @@ function BranchTile({
 
 export default function MyBranches() {
   const { user } = useAuth();
+  const feats = useFeatureSections();
   const toast = useToast();
   const navigate = useNavigate();
   const base = roleBase(user);
-  const nav = mainNav(user);
+  const nav = mainNav(user, feats);
   const canRegister = !BRANCH_ROLES.has(user?.role);
   // Branch managers may edit their allocated branches' details (the
   // API scopes them via visible_branches); suspend stays company-only.

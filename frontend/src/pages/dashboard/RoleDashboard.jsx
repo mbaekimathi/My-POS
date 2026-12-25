@@ -15,10 +15,16 @@ import {
   ROLE_LABELS,
 } from "../../lib/api";
 import { mainNav } from "../../lib/mainNav";
+import {
+  applyFeatureSections,
+  featureEnabled,
+  useFeatureSections,
+} from "../../lib/sections";
 
 export default function RoleDashboard({ role }) {
   const { user } = useAuth();
   const toast = useToast();
+  const feats = useFeatureSections();
   const [defaults, setDefaults] = useState(null);
 
   const openSettings = async () => {
@@ -41,7 +47,7 @@ export default function RoleDashboard({ role }) {
   return (
     <>
       <DashboardLayout
-        nav={mainNav(user)}
+        nav={mainNav(user, feats)}
         footerNav={footerNav}
         title={`${ROLE_LABELS[role] ?? role} Dashboard`}
       >
@@ -50,7 +56,8 @@ export default function RoleDashboard({ role }) {
             <CompanyTrends />
           </div>
         )}
-        {canAccessSection(user, "deliveries") && (
+        {canAccessSection(user, "deliveries") &&
+          featureEnabled(feats, "deliveries") && (
           <div className="mx-auto grid max-w-4xl gap-4 pt-4 sm:grid-cols-2">
             <Link to={`${roleBase(user)}/deliveries`}>
               <Card className="group flex items-center gap-4 p-5 transition-all hover:-translate-y-0.5 hover:shadow-lg">
@@ -73,7 +80,8 @@ export default function RoleDashboard({ role }) {
         <PosSettingsModal
           defaults={defaults}
           onClose={() => setDefaults(null)}
-          onSaved={() => {
+          onSaved={(updated) => {
+            applyFeatureSections(updated?.settings);
             setDefaults(null);
             toast.success("Default POS settings saved.");
           }}

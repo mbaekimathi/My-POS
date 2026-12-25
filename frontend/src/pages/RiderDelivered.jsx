@@ -8,6 +8,7 @@ import { useToast } from "../context/ToastContext";
 import { api } from "../lib/api";
 import { fmtDuration } from "../lib/gmaps";
 import { mainNav } from "../lib/mainNav";
+import { useFeatureSections } from "../lib/sections";
 import { PAYMENT_METHOD_MODES } from "../lib/posSettings";
 
 const MODE_LABEL = Object.fromEntries(PAYMENT_METHOD_MODES);
@@ -24,6 +25,7 @@ const fmtTime = (iso) =>
 
 export default function RiderDelivered() {
   const { user } = useAuth();
+  const feats = useFeatureSections();
   const toast = useToast();
   const [data, setData] = useState(null);
 
@@ -62,7 +64,7 @@ export default function RiderDelivered() {
   );
 
   return (
-    <DashboardLayout nav={mainNav(user)} title="Delivered">
+    <DashboardLayout nav={mainNav(user, feats)} title="Delivered">
       <div className="mx-auto max-w-4xl">
         <Panel
           icon={CheckCircle2}

@@ -25,6 +25,10 @@ import { useStockFeed } from "../context/StockFeedContext";
 import { useToast } from "../context/ToastContext";
 import StockBranchPicker from "../components/StockBranchPicker";
 import { api, roleBase } from "../lib/api";
+import {
+  featureEnabled,
+  useFeatureSections,
+} from "../lib/sections";
 import { useStockBranch, withStockBranch } from "../lib/stockBranch";
 import { LAST_STORE_SECTION_KEY, reportNav } from "../lib/storeNav";
 
@@ -286,6 +290,7 @@ export default function StockReport({ section = "COUNTER" }) {
 function MovementTable({ items, columns, section }) {
   const { user } = useAuth();
   const base = roleBase(user);
+  const feats = useFeatureSections();
   const navigate = useNavigate();
   const totals = columns.reduce((acc, col) => {
     acc[col.key] = items.reduce((s, i) => s + colValue(col, i), 0);
@@ -388,19 +393,24 @@ function MovementTable({ items, columns, section }) {
                           {section === "SHELF" && (
                             <td className="px-3 py-3 text-right">
                               <div className="flex items-center justify-end gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    navigate(
-                                      `${base}/production-management/shelf/${item.id}`
-                                    )
-                                  }
-                                  title="View production detail"
-                                  aria-label={`View production detail for ${item.name}`}
-                                  className="rounded-md p-1 text-slate-400 transition-colors hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-indigo-500/10 dark:hover:text-indigo-400"
-                                >
-                                  <Eye className="h-4 w-4" />
-                                </button>
+                                {featureEnabled(
+                                  feats,
+                                  "production_management"
+                                ) && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      navigate(
+                                        `${base}/production-management/shelf/${item.id}`
+                                      )
+                                    }
+                                    title="View production detail"
+                                    aria-label={`View production detail for ${item.name}`}
+                                    className="rounded-md p-1 text-slate-400 transition-colors hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-indigo-500/10 dark:hover:text-indigo-400"
+                                  >
+                                    <Eye className="h-4 w-4" />
+                                  </button>
+                                )}
                                 <div>
                                   <span className="font-display font-bold tabular-nums">
                                     {fmtMoney(item.production_cost ?? 0)}

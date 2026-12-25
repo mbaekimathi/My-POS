@@ -14,6 +14,7 @@ import { useStockFeed } from "../context/StockFeedContext";
 import { useToast } from "../context/ToastContext";
 import { api, roleBase } from "../lib/api";
 import { withStockBranch } from "../lib/stockBranch";
+import { useFeatureSections } from "../lib/sections";
 import { productionNav, productionStoreActions } from "../lib/storeNav";
 
 const fmtNum = (v) =>
@@ -49,7 +50,11 @@ export default function ProductionStore() {
   const [section, setSection] = useState("SHELF");
   const [search, setSearch] = useState("");
 
-  const actions = useMemo(() => productionStoreActions(base), [base]);
+  const feats = useFeatureSections();
+  const actions = useMemo(
+    () => productionStoreActions(base, feats),
+    [base, feats]
+  );
 
   const load = useCallback(
     async ({ silent = false } = {}) => {

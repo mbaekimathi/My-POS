@@ -22,6 +22,10 @@ import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { api } from "../lib/api";
 import { downloadPdf, printPdf, sharePdf } from "../lib/pdf";
+import {
+  preferredStoreSection,
+  useFeatureSections,
+} from "../lib/sections";
 import { useStockBranch, withStockBranch } from "../lib/stockBranch";
 import { LAST_STORE_SECTION_KEY } from "../lib/storeNav";
 
@@ -111,6 +115,7 @@ function SigBlock({ label, name, at, tone, tilt, className = "flex-1" }) {
 export default function Requisitions({ production = false }) {
   const { user } = useAuth();
   const toast = useToast();
+  const feats = useFeatureSections();
   const [stockBranch, setStockBranch] = useStockBranch(user);
   const [requisitions, setRequisitions] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -127,7 +132,10 @@ export default function Requisitions({ production = false }) {
   // page follows the last-used store section.
   const section = production
     ? "SHELF"
-    : sessionStorage.getItem(LAST_STORE_SECTION_KEY) ?? "COUNTER";
+    : preferredStoreSection(
+        feats,
+        sessionStorage.getItem(LAST_STORE_SECTION_KEY)
+      );
   // A requisition renders as its own kind: production-page rows are always
   // production docs; on the store page each row follows its flag, so a
   // submitted production requisition still shows as one (qty-only, no money).

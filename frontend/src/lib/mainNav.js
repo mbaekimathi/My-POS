@@ -9,19 +9,36 @@ import {
   Warehouse,
 } from "lucide-react";
 import { canAccessSection, roleBase } from "./api";
+import { featureEnabled } from "./sections";
 
 const SECTION_LINKS = [
-  { section: "my-branches", icon: Store, label: "My Branches" },
-  { section: "deliveries", icon: Bike, label: "Deliveries" },
-  { section: "hr-management", icon: UsersRound, label: "HR Management" },
-  { section: "store-management", icon: Warehouse, label: "Store Management" },
+  { section: "my-branches", icon: Store, label: "My Branches", feat: "my_branches" },
+  { section: "deliveries", icon: Bike, label: "Deliveries", feat: "deliveries" },
+  {
+    section: "hr-management",
+    icon: UsersRound,
+    label: "HR Management",
+    feat: "hr_management",
+  },
+  {
+    section: "store-management",
+    icon: Warehouse,
+    label: "Store Management",
+    feat: "store_management",
+  },
   {
     section: "production-management",
     icon: Factory,
     label: "Production Management",
+    feat: "production_management",
   },
-  { section: "accounts", icon: Landmark, label: "Accounts" },
-  { section: "analytics", icon: ChartColumn, label: "Analytics" },
+  { section: "accounts", icon: Landmark, label: "Accounts", feat: "accounts" },
+  {
+    section: "analytics",
+    icon: ChartColumn,
+    label: "Analytics",
+    feat: "analytics",
+  },
   // `roles` pins a link to specific roles — non-branch roles would
   // otherwise see it too (canAccessSection is unrestricted for them).
   {
@@ -32,13 +49,15 @@ const SECTION_LINKS = [
   },
 ];
 
-/** Top-level section links the user's role may open. */
-export function mainNav(user) {
+/** Top-level section links the user's role may open — `feats` is the
+ * company sections map from useFeatureSections() (all-on when omitted). */
+export function mainNav(user, feats) {
   const base = roleBase(user);
   return SECTION_LINKS.filter(
-    ({ section, roles }) =>
+    ({ section, roles, feat }) =>
       (!roles || roles.includes(user?.role)) &&
-      canAccessSection(user, section)
+      canAccessSection(user, section) &&
+      featureEnabled(feats, feat)
   ).map(({ section, icon, label }) => ({
     icon,
     label,

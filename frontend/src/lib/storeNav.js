@@ -14,6 +14,7 @@ import {
   ShoppingBasket,
   Warehouse,
 } from "lucide-react";
+import { featureEnabled } from "./sections";
 
 export const LAST_STORE_SECTION_KEY = "ma_store_last_section";
 
@@ -55,8 +56,9 @@ export function productionNav(base) {
 
 // The "what to do" menu shared by the production store pages
 // (ProductionStore / ProductionRequests / ProductionReturns) via
-// StockActionSelect's `actions` prop.
-export function productionStoreActions(base) {
+// StockActionSelect's `actions` prop. `feats` filters out entries the
+// company has switched off.
+export function productionStoreActions(base, feats) {
   return [
     {
       slug: "requests",
@@ -72,12 +74,22 @@ export function productionStoreActions(base) {
       tone: "rose",
       to: `${base}/production-management/returns`,
     },
-  ];
+  ].filter((a) =>
+    featureEnabled(feats, a.slug === "requests" ? "production_requests" : "production_returns")
+  );
 }
 
-export function storeNav(base, section = "COUNTER") {
+export function storeNav(base, section = "COUNTER", feats) {
+  // Company feature switches may disable one store half — fall back to
+  // the enabled section's links, or drop them when the whole store is
+  // off (leaving just the shared pages).
+  const on = (s) =>
+    featureEnabled(feats, s === "SHELF" ? "store_shelf" : "store_counter");
+  const eff = on(section) ? section : on("SHELF") ? "SHELF" : "COUNTER";
+  const storeOn = on("COUNTER") || on("SHELF");
+
   const itemLink =
-    section === "SHELF"
+    eff === "SHELF"
       ? {
           icon: Boxes,
           label: "Shelf Item Management",
@@ -90,19 +102,23 @@ export function storeNav(base, section = "COUNTER") {
         };
 
   return [
-    itemLink,
+    ...(storeOn ? [itemLink] : []),
     {
       icon: ClipboardList,
       label: "Requisitions",
       to: `${base}/store-management/requisitions`,
     },
-    {
-      icon: Package,
-      label: "Stock",
-      to: `${base}/store-management/${
-        section === "SHELF" ? "shelf" : "counter"
-      }-stock`,
-    },
+    ...(storeOn
+      ? [
+          {
+            icon: Package,
+            label: "Stock",
+            to: `${base}/store-management/${
+              eff === "SHELF" ? "shelf" : "counter"
+            }-stock`,
+          },
+        ]
+      : []),
   ];
 }
 

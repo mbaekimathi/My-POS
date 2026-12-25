@@ -19,6 +19,7 @@ import StockActionSelect from "../components/StockActionSelect";
 import StockBranchPicker from "../components/StockBranchPicker";
 import { api, roleBase } from "../lib/api";
 import { useStockBranch, withStockBranch } from "../lib/stockBranch";
+import { useFeatureSections } from "../lib/sections";
 import { productionNav, productionStoreActions } from "../lib/storeNav";
 
 const fmtNum = (v) =>
@@ -76,6 +77,7 @@ export default function ProductionRequests() {
   const [stockBranch, setStockBranch] = useStockBranch(user);
   const toast = useToast();
   const base = roleBase(user);
+  const feats = useFeatureSections();
   const nav = useMemo(() => productionNav(base), [base]);
 
   const [items, setItems] = useState([]);
@@ -202,7 +204,7 @@ export default function ProductionRequests() {
             <div className="flex flex-wrap items-center gap-3 border-b border-slate-200/80 px-4 py-3.5 sm:px-5 dark:border-white/5">
               <StockActionSelect
                 value="requests"
-                actions={productionStoreActions(base)}
+                actions={productionStoreActions(base, feats)}
               />
               <div className="flex gap-1 rounded-xl border border-slate-200 p-1 dark:border-white/10">
                 {SECTIONS.map((t) => (

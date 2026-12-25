@@ -30,6 +30,7 @@ import { useToast } from "../context/ToastContext";
 import { api, roleBase } from "../lib/api";
 import { downloadPdf, openPdf, printPdf, sharePdf } from "../lib/pdf";
 import { useStockBranch, withStockBranch } from "../lib/stockBranch";
+import { useFeatureSections } from "../lib/sections";
 import { storeNav } from "../lib/storeNav";
 
 const fmtNum = (v) =>
@@ -253,6 +254,7 @@ export default function Suppliers({
   const { user } = useAuth();
   const toast = useToast();
   const base = roleBase(user);
+  const feats = useFeatureSections();
   const [stockBranch, setStockBranch] = useStockBranch(user);
   const sectionQ = section === "ALL" ? "" : `&section=${section}`;
 
@@ -1474,7 +1476,7 @@ export default function Suppliers({
 
   return (
     <DashboardLayout
-      nav={storeNav(base, section)}
+      nav={storeNav(base, section, feats)}
       title={title}
     >
       {account ? (

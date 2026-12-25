@@ -23,6 +23,7 @@ import { useBranchPick } from "../lib/branchPick";
 import { useDateRange, withRange } from "../lib/dateRange";
 import { fmtDuration } from "../lib/gmaps";
 import { mainNav } from "../lib/mainNav";
+import { useFeatureSections } from "../lib/sections";
 
 const fmtMoney = (v) =>
   Number(v).toLocaleString(undefined, {
@@ -95,6 +96,7 @@ function Journey({ d }) {
 
 export default function Deliveries() {
   const { user } = useAuth();
+  const feats = useFeatureSections();
   const toast = useToast();
   const base = roleBase(user);
   const [branch, setBranch] = useBranchPick(user);
@@ -200,7 +202,7 @@ export default function Deliveries() {
   };
 
   return (
-    <DashboardLayout nav={mainNav(user)} title="Deliveries">
+    <DashboardLayout nav={mainNav(user, feats)} title="Deliveries">
       <PageHero
         icon={Bike}
         tone="from-sky-500 to-indigo-600 shadow-sky-600/25"

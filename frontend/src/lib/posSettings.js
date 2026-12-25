@@ -1,6 +1,7 @@
 // Per-branch point-of-sale settings, stored on the branch's `settings`
 // JSON field (Branch.pos_settings in the backend). Read/written through
 // GET|PATCH /api/branches/<id>/settings/ with the branch token.
+import { DEFAULT_SECTIONS } from "./sections";
 
 // Transaction kinds the point of sale can offer — `cart.kinds` narrows
 // which of them a branch shows at checkout.
@@ -78,6 +79,11 @@ export const DEFAULT_POS_SETTINGS = {
     auto_connect: true,
     paper: "80",
   },
+  // Company-level feature switches — which app sections show their
+  // links (see lib/sections.js). Global: edited only from the defaults
+  // modal; the branch modal strips it before saving so a branch can't
+  // pin a stale copy.
+  sections: { ...DEFAULT_SECTIONS },
 };
 
 const GROUP_KEYS = [
@@ -89,6 +95,7 @@ const GROUP_KEYS = [
   "printer",
   "tax",
   "maps",
+  "sections",
 ];
 
 export const PRINTER_CONNECTIONS = ["usb", "wifi", "bluetooth"];

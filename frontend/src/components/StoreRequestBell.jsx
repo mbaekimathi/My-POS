@@ -3,26 +3,37 @@ import { useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { useStoreRequests } from "../context/StoreRequestsContext";
 import { canAccessSection, roleBase } from "../lib/api";
+import {
+  featureEnabled,
+  preferredStoreSection,
+  useFeatureSections,
+} from "../lib/sections";
 import { LAST_STORE_SECTION_KEY } from "../lib/storeNav";
 
 export default function StoreRequestBell() {
   const { user } = useAuth();
   const ctx = useStoreRequests();
+  const feats = useFeatureSections();
   const navigate = useNavigate();
 
   // Hide for roles that can't open the store section — the bell would
   // navigate to a guard redirect and could never show a count.
-  if (!user || !ctx || !canAccessSection(user, "store-management")) {
+  if (
+    !user ||
+    !ctx ||
+    !canAccessSection(user, "store-management") ||
+    !featureEnabled(feats, "store_management")
+  ) {
     return null;
   }
 
   const { count, ringing, pending, pendingReturns, transfers } = ctx;
   const transferTotal =
     (transfers?.incoming ?? 0) + (transfers?.outcomes ?? 0);
-  const section =
-    sessionStorage.getItem(LAST_STORE_SECTION_KEY) === "SHELF"
-      ? "shelf"
-      : "counter";
+  const section = preferredStoreSection(
+    feats,
+    sessionStorage.getItem(LAST_STORE_SECTION_KEY)
+  ).toLowerCase();
   const target =
     pending.length > 0
       ? "requests"

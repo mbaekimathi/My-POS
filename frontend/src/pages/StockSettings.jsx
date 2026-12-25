@@ -6,10 +6,12 @@ import StockSettingsCard from "../components/StockSettingsCard";
 import { useAuth } from "../context/AuthContext";
 import { roleBase } from "../lib/api";
 import { canEditStockSettings } from "../lib/stockSettings";
+import { useFeatureSections } from "../lib/sections";
 import { LAST_STORE_SECTION_KEY, storeNav } from "../lib/storeNav";
 
 export default function StockSettings({ section }) {
   const { user } = useAuth();
+  const feats = useFeatureSections();
   const base = roleBase(user);
   const sectionName = section === "SHELF" ? "Shelf" : "Counter";
   const readOnly = !canEditStockSettings(user);
@@ -20,7 +22,7 @@ export default function StockSettings({ section }) {
 
   return (
     <DashboardLayout
-      nav={storeNav(base, section)}
+      nav={storeNav(base, section, feats)}
       title={`${sectionName} Stock Settings`}
     >
       <div className="mx-auto max-w-4xl">

@@ -25,6 +25,10 @@ import { useToast } from "../context/ToastContext";
 import { Badge, Card, ErrorState, Spinner } from "../components/ui";
 import StockBranchPicker from "../components/StockBranchPicker";
 import { api, roleBase } from "../lib/api";
+import {
+  featureEnabled,
+  useFeatureSections,
+} from "../lib/sections";
 import { useStockBranch, withStockBranch } from "../lib/stockBranch";
 import {
   canEditStockSettings,
@@ -153,6 +157,7 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
   const { user } = useAuth();
   const toast = useToast();
   const base = roleBase(user);
+  const feats = useFeatureSections();
   const [stockBranch, setStockBranch] = useStockBranch(user);
   const [items, setItems] = useState([]);
   const [settings, setSettings] = useState(null);
@@ -179,6 +184,15 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
 
   const [tradeReason, setTradeReason] = useState("PRODUCTION");
   const [party, setParty] = useState({ id: null, name: "", contact: "" });
+
+  // "Production" is a trade reason only while the company uses the
+  // production section — fall back to Other when it's switched off.
+  const productionOn = featureEnabled(feats, "production_management");
+  useEffect(() => {
+    if (!productionOn && tradeReason === "PRODUCTION") {
+      setTradeReason("OTHER");
+    }
+  }, [productionOn, tradeReason]);
 
   const theme = THEMES[tab];
   const ThemeIcon = theme.icon;
@@ -398,7 +412,7 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
         setReturned("");
         setReturnedAmount("");
       } else {
-        setTradeReason("PRODUCTION");
+        setTradeReason(productionOn ? "PRODUCTION" : "OTHER");
         setParty({ id: null, name: "", contact: "" });
       }
       await load();
@@ -951,7 +965,9 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
                         className={fieldCls(theme)}
                       >
                         <option value="">Select…</option>
-                        <option value="PRODUCTION">Production</option>
+                        {productionOn && (
+                          <option value="PRODUCTION">Production</option>
+                        )}
                         <option value="OTHER">Other</option>
                       </select>
                       {tradeReason === "PRODUCTION" && (

@@ -28,6 +28,7 @@ import StockBranchPicker from "../components/StockBranchPicker";
 import { api, roleBase } from "../lib/api";
 import { downloadPdf, printPdf, sharePdf } from "../lib/pdf";
 import { useStockBranch, withStockBranch } from "../lib/stockBranch";
+import { useFeatureSections } from "../lib/sections";
 import { LAST_STORE_SECTION_KEY, storeNav } from "../lib/storeNav";
 
 const fmtNum = (v) =>
@@ -55,6 +56,7 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
   const { user } = useAuth();
   const toast = useToast();
   const base = roleBase(user);
+  const feats = useFeatureSections();
   const [stockBranch, setStockBranch] = useStockBranch(user);
   const itemLabel = section === "COUNTER" ? "Counter Item" : "Shelf Item";
 
@@ -288,9 +290,9 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
     </div>
   );
 
-  const [itemLink, ...restNav] = storeNav(base, section);
+  const [itemLink, ...restNav] = storeNav(base, section, feats);
   const nav = [
-    itemLink,
+    ...(itemLink ? [itemLink] : []),
     {
       icon: PackagePlus,
       label: `Register ${itemLabel}`,

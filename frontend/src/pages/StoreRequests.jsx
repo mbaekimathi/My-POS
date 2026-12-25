@@ -18,6 +18,10 @@ import { useToast } from "../context/ToastContext";
 import StockBranchPicker from "../components/StockBranchPicker";
 import { api, roleBase } from "../lib/api";
 import { useStockBranch, withStockBranch } from "../lib/stockBranch";
+import {
+  preferredStoreSection,
+  useFeatureSections,
+} from "../lib/sections";
 import { LAST_STORE_SECTION_KEY, storeNav } from "../lib/storeNav";
 
 const fmtNum = (v) =>
@@ -51,9 +55,15 @@ export default function StoreRequests() {
   const { user } = useAuth();
   const toast = useToast();
   const base = roleBase(user);
-  const section =
-    sessionStorage.getItem(LAST_STORE_SECTION_KEY) ?? "COUNTER";
-  const nav = useMemo(() => storeNav(base, section), [base, section]);
+  const feats = useFeatureSections();
+  const section = preferredStoreSection(
+    feats,
+    sessionStorage.getItem(LAST_STORE_SECTION_KEY)
+  );
+  const nav = useMemo(
+    () => storeNav(base, section, feats),
+    [base, section, feats]
+  );
 
   const { range, onRange } = useDateRange();
   const [stockBranch, setStockBranch] = useStockBranch(user);

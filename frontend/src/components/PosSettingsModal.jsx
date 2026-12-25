@@ -3,8 +3,10 @@ import {
   Bike,
   Bluetooth,
   Building2,
+  ChevronRight,
   Clock,
   CreditCard,
+  LayoutGrid,
   Palette,
   Percent,
   PanelLeft,
@@ -22,6 +24,7 @@ import {
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../lib/api";
+import { SECTION_TREE } from "../lib/sections";
 import {
   PAYMENT_DETAIL_FIELDS,
   POS_THEMES,
@@ -143,6 +146,14 @@ const SECTIONS = [
     group: "Layout",
     description: "Sidebar links and cart behaviour on the point of sale.",
   },
+  {
+    id: "sections",
+    label: "App sections",
+    icon: LayoutGrid,
+    group: "Layout",
+    description:
+      "Company-wide switches — hide the parts of the app the company doesn't use.",
+  },
 ];
 
 const SECTION_GROUPS = ["Branch", "Checkout", "Layout"];
@@ -171,17 +182,66 @@ function ToggleRow({ label, hint, checked, onChange }) {
   );
 }
 
+// One node of the feature tree — the switch itself plus, when it has
+// children, a chevron that drops its sublink switches open.
+function FeatureTreeRow({ node, cfg, setGroup }) {
+  const [open, setOpen] = useState(false);
+  const kids = node.children ?? [];
+  const checked = cfg.sections?.[node.key] !== false;
+  return (
+    <div>
+      <div className="flex items-start gap-1.5">
+        {kids.length ? (
+          <button
+            type="button"
+            onClick={() => setOpen((o) => !o)}
+            aria-label={`${open ? "Hide" : "Show"} ${node.label} sublinks`}
+            aria-expanded={open}
+            className="mt-3 flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-white/10 dark:hover:text-slate-300"
+          >
+            <ChevronRight
+              className={`h-4 w-4 transition-transform ${open ? "rotate-90" : ""}`}
+            />
+          </button>
+        ) : (
+          <span className="mt-3 h-6 w-6 shrink-0" aria-hidden />
+        )}
+        <div className="min-w-0 flex-1">
+          <ToggleRow
+            label={node.label}
+            hint={node.hint}
+            checked={checked}
+            onChange={() => setGroup("sections", node.key, !checked)}
+          />
+        </div>
+      </div>
+      {open && kids.length > 0 && (
+        <div className="ml-3 mt-2 space-y-2 border-l-2 border-slate-100 pl-3 dark:border-white/10">
+          {kids.map((k) => (
+            <FeatureTreeRow
+              key={k.key}
+              node={k}
+              cfg={cfg}
+              setGroup={setGroup}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function PosSettingsModal({ branch, token, onClose, onSaved, defaults }) {
   // `defaults` = the global POS defaults object → the modal edits the
   // dashboard-level defaults every branch inherits until it saves
   // custom settings (no branch identity tab, staff JWT).
   const isDefaults = defaults != null;
-  // `details` is per-branch (hidden in defaults mode); `company` is the
-  // global letterhead (hidden in branch mode so a branch save can't pin
-  // a stale copy over the shared one).
+  // `details` is per-branch (hidden in defaults mode); `company` and
+  // `sections` are company-global (hidden in branch mode so a branch
+  // save can't pin a stale copy over the shared ones).
   const sections = isDefaults
     ? SECTIONS.filter((s) => s.id !== "details")
-    : SECTIONS.filter((s) => s.id !== "company");
+    : SECTIONS.filter((s) => s.id !== "company" && s.id !== "sections");
   const [tab, setTab] = useState(isDefaults ? "theme" : "details");
   const [details, setDetails] = useState({
     name: branch?.name ?? "",
@@ -191,7 +251,10 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved, defa
   });
   const [cfg, setCfg] = useState(() => {
     const c = posSettingsOf(isDefaults ? { settings: defaults } : branch);
-    if (!isDefaults) delete c.company;
+    if (!isDefaults) {
+      delete c.company;
+      delete c.sections;
+    }
     return c;
   });
   const [saving, setSaving] = useState(false);
@@ -1197,6 +1260,31 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved, defa
                       );
                     })}
                   </div>
+                </>
+              )}
+
+              {tab === "sections" && (
+                <>
+                  <p className="text-xs font-bold uppercase tracking-wide text-slate-400">
+                    Company features
+                  </p>
+                  <div className="space-y-2.5">
+                    {SECTION_TREE.map((node) => (
+                      <FeatureTreeRow
+                        key={node.key}
+                        node={node}
+                        cfg={cfg}
+                        setGroup={setGroup}
+                      />
+                    ))}
+                  </div>
+                  <p className="text-xs leading-relaxed text-slate-400">
+                    A switched-off feature disappears from every role's
+                    menu and its pages bounce to the nearest enabled
+                    section — expand a row to switch its sublinks off
+                    individually. The data is kept and everything comes
+                    back when it is switched on again.
+                  </p>
                 </>
               )}
               </div>
