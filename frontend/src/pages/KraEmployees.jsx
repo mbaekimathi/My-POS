@@ -14,7 +14,12 @@ import {
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { api } from "../lib/api";
-import { KRA_FILTER_KEY, iso, useDateRange } from "../lib/dateRange";
+import {
+  KRA_FILTER_KEY,
+  iso,
+  todayRange,
+  useDateRange,
+} from "../lib/dateRange";
 import { kraNav } from "../lib/kraNav";
 import { useKraSample, useKraView } from "../lib/kraView";
 
@@ -172,7 +177,7 @@ export default function KraEmployees() {
 
   const [slips, setSlips] = useState([]);
   const [q, setQ] = useState("");
-  const { range, onRange } = useDateRange();
+  const { range, onRange } = useDateRange(todayRange());
   const { view, selectView } = useKraView();
   const {
     data: sample,
@@ -317,7 +322,11 @@ export default function KraEmployees() {
         </PageHero>
 
         <div className="mb-6 flex flex-wrap items-center gap-3">
-          <DateFilter onChange={onRange} persistKey={KRA_FILTER_KEY} />
+          <DateFilter
+            onChange={onRange}
+            defaultMode="day"
+            persistKey={KRA_FILTER_KEY}
+          />
           <div className="ml-auto">
             <KraViewToggle
               view={view}

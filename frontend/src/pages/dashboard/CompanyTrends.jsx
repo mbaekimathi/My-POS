@@ -79,25 +79,59 @@ function CardTotal({ value, delta, badWhenUp = false }) {
   );
 }
 
-function Legend({ series }) {
+function Legend({ series, hidden, onToggle }) {
   return (
     <div className="flex flex-wrap gap-x-4 gap-y-1.5 border-t border-slate-100 px-5 py-3 dark:border-white/5">
-      {series.map((s) => (
-        <span
-          key={s.key}
-          className="flex min-w-0 items-center gap-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400"
-        >
-          <span
-            className="h-2.5 w-2.5 shrink-0 rounded-full"
-            style={{ backgroundColor: s.color }}
-          />
-          <span className="truncate">{s.label}</span>
-          <span className="shrink-0 tabular-nums text-slate-400 dark:text-slate-500">
-            {fmtNum(s.values.reduce((a, v) => a + Number(v), 0))}
-          </span>
-        </span>
-      ))}
+      {series.map((s) => {
+        const off = hidden?.has(s.key);
+        return (
+          <button
+            key={s.key}
+            type="button"
+            onClick={() => onToggle?.(s.key)}
+            title={off ? `Show ${s.label}` : `Hide ${s.label}`}
+            className={`flex min-w-0 items-center gap-1.5 text-[11px] font-semibold transition ${
+              off
+                ? "text-slate-300 opacity-70 dark:text-slate-600"
+                : "text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
+            }`}
+          >
+            <span
+              className="h-2.5 w-2.5 shrink-0 rounded-full"
+              style={{ backgroundColor: s.color }}
+            />
+            <span className={`truncate ${off ? "line-through" : ""}`}>
+              {s.label}
+            </span>
+            <span className="shrink-0 tabular-nums text-slate-400 dark:text-slate-500">
+              {fmtNum(s.values.reduce((a, v) => a + Number(v), 0))}
+            </span>
+          </button>
+        );
+      })}
     </div>
+  );
+}
+
+/** Chart + interactive legend — tapping a branch toggles its line so
+ *  crowded cards stay readable at a glance. */
+function MetricChart({ labels, series }) {
+  const [hidden, setHidden] = useState(() => new Set());
+  const toggle = (key) =>
+    setHidden((s) => {
+      const next = new Set(s);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  return (
+    <>
+      <TrendChart
+        labels={labels}
+        series={series.filter((s) => !hidden.has(s.key))}
+      />
+      <Legend series={series} hidden={hidden} onToggle={toggle} />
+    </>
   );
 }
 
@@ -111,7 +145,7 @@ export default function CompanyTrends() {
     from.setDate(from.getDate() - 29);
     return { from: iso(from), to: iso(to) };
   });
-  const { range, onRange } = useDateRange();
+  const { range, onRange } = useDateRange(defaultPeriod);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
@@ -224,8 +258,7 @@ export default function CompanyTrends() {
                 />
               }
             >
-              <TrendChart labels={dayLabels} series={salesS} />
-              <Legend series={salesS} />
+              <MetricChart labels={dayLabels} series={salesS} />
             </Panel>
 
             <Panel
@@ -240,8 +273,7 @@ export default function CompanyTrends() {
                 />
               }
             >
-              <TrendChart labels={dayLabels} series={revenueS} />
-              <Legend series={revenueS} />
+              <MetricChart labels={dayLabels} series={revenueS} />
             </Panel>
 
             <Panel
@@ -257,8 +289,7 @@ export default function CompanyTrends() {
                 />
               }
             >
-              <TrendChart labels={dayLabels} series={expenseS} />
-              <Legend series={expenseS} />
+              <MetricChart labels={dayLabels} series={expenseS} />
             </Panel>
 
             <Panel
@@ -276,8 +307,7 @@ export default function CompanyTrends() {
                 />
               }
             >
-              <TrendChart labels={dayLabels} series={creditS} />
-              <Legend series={creditS} />
+              <MetricChart labels={dayLabels} series={creditS} />
             </Panel>
 
             <Panel
@@ -312,11 +342,7 @@ export default function CompanyTrends() {
                   ))}
                 </div>
               </div>
-              <TrendChart
-                labels={dayLabels}
-                series={stockS}
-              />
-              <Legend series={stockS} />
+              <MetricChart labels={dayLabels} series={stockS} />
             </Panel>
 
             <Panel
@@ -325,8 +351,7 @@ export default function CompanyTrends() {
               sub="Sales value by hour of day"
               tone="from-violet-600 to-fuchsia-600"
             >
-              <TrendChart labels={hourLabels} series={hourSeries} />
-              <Legend series={hourSeries} />
+              <MetricChart labels={hourLabels} series={hourSeries} />
             </Panel>
           </div>
 

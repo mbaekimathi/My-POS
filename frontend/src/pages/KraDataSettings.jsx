@@ -2,9 +2,11 @@ import {
   Banknote,
   CalendarClock,
   Check,
+  Clock,
   FileCheck2,
   Landmark,
   Percent,
+  ReceiptText,
   SlidersHorizontal,
   Target,
   Wand2,
@@ -12,10 +14,10 @@ import {
 import { useEffect, useState } from "react";
 import DashboardLayout from "../components/DashboardLayout";
 import PageHero from "../components/PageHero";
-import { Badge, Card, Spinner } from "../components/ui";
+import { Badge, Button, Card, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
-import { api, BRANCH_ROLES } from "../lib/api";
+import { api, API_BASE, BRANCH_ROLES } from "../lib/api";
 import { kraNav } from "../lib/kraNav";
 
 const FILINGS = ["VAT 3 return", "PAYE return", "Income tax instalment"];
@@ -131,11 +133,17 @@ export default function KraDataSettings() {
   const [savingSample, setSavingSample] = useState(false);
 
   // Filings automation — `automation` group in the POS defaults
-  // (`enabled`, `frequency`, `filings`).
+  // (`enabled`, `frequency`, `filings`, `start_time`, `end_time`,
+  // `receipts_per_day`, `cron_key`, `last_run`).
   const [autoGen, setAutoGen] = useState(false);
   const [frequency, setFrequency] = useState(FREQUENCIES[0]);
   const [filings, setFilings] = useState(() => new Set(FILINGS));
   const [savingAuto, setSavingAuto] = useState(false);
+  const [genStart, setGenStart] = useState("08:00");
+  const [genEnd, setGenEnd] = useState("18:00");
+  const [genCount, setGenCount] = useState("20");
+  const [lastRun, setLastRun] = useState(null);
+  const [running, setRunning] = useState(false);
 
   useEffect(() => {
     api("/branches/pos-defaults/")
@@ -186,6 +194,10 @@ export default function KraDataSettings() {
             new Set(auto.filings.filter((f) => FILINGS.includes(f)))
           );
         }
+        setGenStart(auto.start_time ?? "08:00");
+        setGenEnd(auto.end_time ?? "18:00");
+        setGenCount(String(auto.receipts_per_day ?? 20));
+        setLastRun(auto.last_run ?? null);
       })
       .catch((err) => toast.error(err.message));
   }, [toast]);
@@ -385,6 +397,64 @@ export default function KraDataSettings() {
   };
 
   const isPct = sampleMode === "percent";
+
+  // Receipt generation window — the automation run endpoint stamps the
+  // day's `receipts_per_day` receipts at random times inside the window
+  // and splits the default daily target across them.
+  const commitGenTime = (key, value, setter, fallback) => {
+    if (!canEdit || savingAuto) return;
+    const stored = String(defaults?.automation?.[key] ?? fallback);
+    const v = (value ?? "").trim();
+    if (!/^\d{2}:\d{2}$/.test(v) || v === stored) {
+      setter(stored);
+      return;
+    }
+    saveAuto({ [key]: v }, () => setter(stored));
+  };
+
+  const commitGenCount = () => {
+    const stored = String(defaults?.automation?.receipts_per_day ?? 20);
+    const v = parseInt(genCount, 10);
+    if (!Number.isFinite(v) || v < 1 || v > 500) {
+      setGenCount(stored);
+      return;
+    }
+    setGenCount(String(v));
+    if (String(v) === stored) return;
+    saveAuto({ receipts_per_day: v }, () => setGenCount(stored));
+  };
+
+  // "Run now" exercises the same endpoint the hourly cron hits — the
+  // staff JWT stands in for the cron key.
+  const runNow = async () => {
+    if (!canEdit || running) return;
+    setRunning(true);
+    try {
+      const res = await api("/kra/automation/run/", { method: "POST" });
+      toast.success(
+        res.created > 0
+          ? `Generated ${res.created} receipt${res.created === 1 ? "" : "s"}.`
+          : "Nothing new to generate — today's due slots are filled."
+      );
+      if (res.enabled === false) setAutoGen(false);
+      setLastRun(new Date().toISOString());
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  const dailyTarget = Number(
+    targets.sales?.trim() ? targets.sales : sampleTarget || 0
+  );
+  const perReceipt =
+    Number(genCount) > 0 ? dailyTarget / Number(genCount) : 0;
+
+  // The cron key is minted server-side the first time the defaults are
+  // read with automation enabled — read it off `defaults` so the URL
+  // appears as soon as the toggle's save lands, without a reload.
+  const cronKey = defaults?.automation?.cron_key ?? "";
 
   const toggleFiling = (name) => {
     if (!canEdit || savingAuto) return;
@@ -791,7 +861,8 @@ export default function KraDataSettings() {
               <div className="min-w-0 flex-1">
                 <p className="text-sm font-semibold">Auto generation</p>
                 <p className="mt-0.5 text-sm leading-relaxed text-slate-500 dark:text-slate-400">
-                  Automatically generate KRA returns and filings from recorded
+                  Automatically generate hourly receipts for the generated-data
+                  views, plus KRA returns and filings from recorded
                   transactions.
                 </p>
               </div>
@@ -820,6 +891,119 @@ export default function KraDataSettings() {
                       </option>
                     ))}
                   </select>
+                </div>
+
+                <div>
+                  <p className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    <ReceiptText className="h-4 w-4" /> Receipt generation
+                  </p>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                    Every hour the generator fills the day's due receipts —
+                    stamped at random times inside the window, spread across
+                    all active branches, and split to tally the day's default
+                    target (≈ KES{" "}
+                    {perReceipt.toLocaleString(undefined, {
+                      maximumFractionDigits: 0,
+                    })}{" "}
+                    per receipt). They appear in generated-data mode only.
+                  </p>
+                  <div className="mt-2.5 flex flex-wrap items-end gap-3">
+                    <label className="block">
+                      <span className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                        From
+                      </span>
+                      <input
+                        type="time"
+                        value={genStart}
+                        disabled={!canEdit || savingAuto}
+                        onChange={(e) => setGenStart(e.target.value)}
+                        onBlur={() =>
+                          commitGenTime(
+                            "start_time",
+                            genStart,
+                            setGenStart,
+                            "08:00"
+                          )
+                        }
+                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium disabled:opacity-60 dark:border-white/10 dark:bg-white/5"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                        To
+                      </span>
+                      <input
+                        type="time"
+                        value={genEnd}
+                        disabled={!canEdit || savingAuto}
+                        onChange={(e) => setGenEnd(e.target.value)}
+                        onBlur={() =>
+                          commitGenTime(
+                            "end_time",
+                            genEnd,
+                            setGenEnd,
+                            "18:00"
+                          )
+                        }
+                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium disabled:opacity-60 dark:border-white/10 dark:bg-white/5"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                        Receipts / day
+                      </span>
+                      <input
+                        type="number"
+                        min="1"
+                        max="500"
+                        step="1"
+                        value={genCount}
+                        disabled={!canEdit || savingAuto}
+                        onChange={(e) => setGenCount(e.target.value)}
+                        onBlur={commitGenCount}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") e.currentTarget.blur();
+                        }}
+                        className="w-24 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-right text-xs font-semibold tabular-nums disabled:opacity-60 dark:border-white/10 dark:bg-white/5"
+                      />
+                    </label>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={runNow}
+                      loading={running}
+                      disabled={!canEdit}
+                    >
+                      <Wand2 className="h-3.5 w-3.5" /> Run now
+                    </Button>
+                    {lastRun && (
+                      <span className="flex items-center gap-1.5 pb-1 text-xs text-slate-400">
+                        <Clock className="h-3.5 w-3.5" />
+                        Last run{" "}
+                        {new Date(lastRun).toLocaleString("en-GB", {
+                          day: "numeric",
+                          month: "short",
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })}
+                      </span>
+                    )}
+                  </div>
+                  {cronKey && (
+                    <div className="mt-3">
+                      <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                        Hourly cron endpoint
+                      </p>
+                      <p className="mt-1 break-all rounded-lg bg-white/70 px-3 py-2 font-mono text-[11px] text-slate-600 ring-1 ring-indigo-200/60 dark:bg-white/5 dark:text-slate-300 dark:ring-white/10">
+                        POST {API_BASE}/kra/automation/run/?key={cronKey}
+                      </p>
+                      <p className="mt-1 text-xs text-slate-400">
+                        Schedule this URL to run every hour — each call fills
+                        the receipts due since the last run, and a missed call
+                        backfills on the next one.
+                      </p>
+                    </div>
+                  )}
                 </div>
 
                 <div>

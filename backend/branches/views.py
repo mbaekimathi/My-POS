@@ -3,6 +3,7 @@ import calendar
 import datetime
 import json
 import random
+import secrets
 import time
 import urllib.error
 import urllib.request
@@ -31,7 +32,11 @@ from django.http import Http404
 from django.utils import timezone
 from rest_framework import generics, status
 from rest_framework.exceptions import PermissionDenied, ValidationError
-from rest_framework.permissions import BasePermission, IsAuthenticated
+from rest_framework.permissions import (
+    AllowAny,
+    BasePermission,
+    IsAuthenticated,
+)
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
@@ -74,6 +79,13 @@ from inventory.serializers import (
     user_from_code,
 )
 
+from .automation import (
+    automation_cfg,
+    ensure_cron_key,
+    generated_detail_payload,
+    generated_summary_row,
+    run_automation,
+)
 from .models import (
     Branch,
     Client,
@@ -81,6 +93,7 @@ from .models import (
     Delivery,
     Expense,
     FixedExpense,
+    GeneratedReceipt,
     PosDefaultSettings,
     Sale,
     SaleKindChange,
@@ -310,6 +323,16 @@ class PosDefaultsView(APIView):
 
     def get(self, request):
         data = dict(PosDefaultSettings.get().data or {})
+        # The automation cron key is minted lazily the first time the
+        # settings page loads with auto generation switched on.
+        auto = data.get("automation")
+        if (
+            isinstance(auto, dict)
+            and auto.get("enabled")
+            and not auto.get("cron_key")
+        ):
+            ensure_cron_key()
+            data = dict(PosDefaultSettings.get().data or {})
         etims = data.get("etims")
         if isinstance(etims, dict):
             etims = dict(etims)
@@ -8988,6 +9011,13 @@ class KraSampleView(APIView):
         )
 
     def get(self, request):
+        # Lazy catch-up — a missed cron run still fills today's due
+        # slots whenever a generated view is opened.
+        try:
+            run_automation()
+        except Exception:
+            pass
+
         start, end = date_range(request)
         end = end or timezone.localdate()
 
@@ -9074,6 +9104,44 @@ class KraSampleView(APIView):
         seed = request.query_params.get("seed")
         rng = random.Random(seed) if seed is not None else random.Random()
 
+        # Automation-generated receipts — when the filtered window
+        # already holds generated records they ARE the sales/gifts
+        # data (the whole generated set, not a _pick subset), so
+        # generated views show the scheduler's output.
+        gen_qs = GeneratedReceipt.objects.select_related("branch")
+        if user.is_branch_role:
+            gen_qs = gen_qs.filter(branch__in=branches)
+        if branch_id:
+            gen_qs = gen_qs.filter(branch_id=branch_id)
+        gen_qs = (
+            gen_qs.none()
+            if self_only
+            else filter_date_range(gen_qs, start, end)
+        )
+        gen_rows = [
+            (
+                {
+                    "id": g.pk,
+                    "at": timezone.localtime(g.created_at).isoformat(),
+                    "ref": g.receipt_no,
+                    "party": g.client_name or "Walk-in",
+                    "branch": g.branch.name,
+                    "kind": g.kind,
+                    "detail": g.get_kind_display(),
+                    "amount": g.total,
+                    "receipt": generated_summary_row(g),
+                },
+                g.total,
+            )
+            for g in gen_qs
+        ]
+        gen_sale_rows = [
+            r for r in gen_rows if r[0]["kind"] != GeneratedReceipt.Kind.GIFT
+        ]
+        gen_gift_rows = [
+            r for r in gen_rows if r[0]["kind"] == GeneratedReceipt.Kind.GIFT
+        ]
+
         # Tax settings — same source as the compliance view, so the
         # generated table mirrors the configured rate/deductions.
         tax_cfg = pos_defaults().get("tax") or {}
@@ -9116,33 +9184,43 @@ class KraSampleView(APIView):
             )
             for s in sale_qs
         ]
-        sales_picked, sales_total = self._pick(
-            sale_rows, resolved_target("sales", sale_rows), tol, rng
-        )
-        sales_picked.sort(key=lambda r: r["at"])
-        # Full receipt summaries for each pick — lets generated views
-        # render the exact receipts-list UI (badges, employee, status).
-        picked_ids = [r["id"] for r in sales_picked]
-        receipt_rows = {
-            r["id"]: r
-            for r in SaleSummarySerializer(
-                Sale.objects.filter(pk__in=picked_ids)
-                .select_related(
-                    "branch", "client", "served_by",
-                    "cancelled_by", "confirmed_by",
-                )
-                .annotate(
-                    paid=Coalesce(
-                        Sum("payments__amount"),
-                        Decimal("0"),
-                        output_field=DecimalField(),
+        if gen_sale_rows:
+            # The scheduler's records are the generated dataset — show
+            # the whole set rather than sampling live sales.
+            sales_picked = [p for p, _ in gen_sale_rows]
+            sales_total = sum(
+                (a for _, a in gen_sale_rows), Decimal("0")
+            ).quantize(Decimal("0.01"))
+            sale_pool = gen_sale_rows
+        else:
+            sales_picked, sales_total = self._pick(
+                sale_rows, resolved_target("sales", sale_rows), tol, rng
+            )
+            sales_picked.sort(key=lambda r: r["at"])
+            # Full receipt summaries for each pick — lets generated views
+            # render the exact receipts-list UI (badges, employee, status).
+            picked_ids = [r["id"] for r in sales_picked]
+            receipt_rows = {
+                r["id"]: r
+                for r in SaleSummarySerializer(
+                    Sale.objects.filter(pk__in=picked_ids)
+                    .select_related(
+                        "branch", "client", "served_by",
+                        "cancelled_by", "confirmed_by",
                     )
-                ),
-                many=True,
-            ).data
-        }
-        for row in sales_picked:
-            row["receipt"] = receipt_rows.get(row["id"])
+                    .annotate(
+                        paid=Coalesce(
+                            Sum("payments__amount"),
+                            Decimal("0"),
+                            output_field=DecimalField(),
+                        )
+                    ),
+                    many=True,
+                ).data
+            }
+            for row in sales_picked:
+                row["receipt"] = receipt_rows.get(row["id"])
+            sale_pool = sale_rows
 
         # ---- Gifts — issued receipts carry a value but move no money;
         # a separate category so they never inflate the sales tally.
@@ -9175,32 +9253,40 @@ class KraSampleView(APIView):
             )
             for s in gift_qs
         ]
-        gift_picked, gift_total = self._pick(
-            gift_rows, resolved_target("gifts", gift_rows), tol, rng
-        )
-        gift_picked.sort(key=lambda r: r["at"])
-        gift_receipt_rows = {
-            r["id"]: r
-            for r in SaleSummarySerializer(
-                Sale.objects.filter(
-                    pk__in=[r["id"] for r in gift_picked]
-                )
-                .select_related(
-                    "branch", "client", "served_by",
-                    "cancelled_by", "confirmed_by",
-                )
-                .annotate(
-                    paid=Coalesce(
-                        Sum("payments__amount"),
-                        Decimal("0"),
-                        output_field=DecimalField(),
+        if gen_gift_rows:
+            gift_picked = [p for p, _ in gen_gift_rows]
+            gift_total = sum(
+                (a for _, a in gen_gift_rows), Decimal("0")
+            ).quantize(Decimal("0.01"))
+            gift_pool = gen_gift_rows
+        else:
+            gift_picked, gift_total = self._pick(
+                gift_rows, resolved_target("gifts", gift_rows), tol, rng
+            )
+            gift_picked.sort(key=lambda r: r["at"])
+            gift_receipt_rows = {
+                r["id"]: r
+                for r in SaleSummarySerializer(
+                    Sale.objects.filter(
+                        pk__in=[r["id"] for r in gift_picked]
                     )
-                ),
-                many=True,
-            ).data
-        }
-        for row in gift_picked:
-            row["receipt"] = gift_receipt_rows.get(row["id"])
+                    .select_related(
+                        "branch", "client", "served_by",
+                        "cancelled_by", "confirmed_by",
+                    )
+                    .annotate(
+                        paid=Coalesce(
+                            Sum("payments__amount"),
+                            Decimal("0"),
+                            output_field=DecimalField(),
+                        )
+                    ),
+                    many=True,
+                ).data
+            }
+            for row in gift_picked:
+                row["receipt"] = gift_receipt_rows.get(row["id"])
+            gift_pool = gift_rows
 
         # ---- Expenses -------------------------------------------------
         exp_qs = filter_date_range(
@@ -9421,8 +9507,8 @@ class KraSampleView(APIView):
                     },
                 },
                 "categories": [
-                    cat("sales", "Receipts (sales)", sales_picked, sales_total, sale_rows),
-                    cat("gifts", "Gifts", gift_picked, gift_total, gift_rows),
+                    cat("sales", "Receipts (sales)", sales_picked, sales_total, sale_pool),
+                    cat("gifts", "Gifts", gift_picked, gift_total, gift_pool),
                     cat("expenses", "Expenses", exp_picked, exp_total, exp_rows),
                     cat("stock", "Stock purchases", stk_picked, stk_total, stk_rows),
                     cat("payroll", "Payroll", slip_picked, slip_total, slip_rows),
@@ -9430,3 +9516,71 @@ class KraSampleView(APIView):
                 ],
             }
         )
+
+
+class KraAutomationRunView(APIView):
+    """POST — run the hourly receipt generation.
+
+    Two callers: an external scheduler (cPanel cron / Task Scheduler)
+    hitting it with the `?key=` cron key stored in the `automation`
+    defaults group (shown on the KRA Data Setting page), or staff via
+    the "Run now" button (their JWT + accounts section). `?day=YYYY-
+    MM-DD` backfills a specific past day — today by default."""
+
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        key = request.query_params.get("key") or request.headers.get(
+            "X-Cron-Key", ""
+        )
+        cfg = automation_cfg()
+        if not (
+            cfg["cron_key"]
+            and secrets.compare_digest(str(key), cfg["cron_key"])
+        ):
+            user = request.user
+            if not (
+                user
+                and user.is_authenticated
+                and section_allowed(user, "accounts")
+            ):
+                raise PermissionDenied(
+                    "Only staff or the automation cron key can run "
+                    "generation."
+                )
+        day = None
+        raw = request.query_params.get("day")
+        if raw:
+            try:
+                day = datetime.date.fromisoformat(raw)
+            except ValueError:
+                raise ValidationError(
+                    {"detail": "Invalid day. Use YYYY-MM-DD."}
+                )
+        return Response(run_automation(day=day))
+
+
+class KraGeneratedReceiptView(APIView):
+    """One automation-generated receipt — a SaleSerializer-shaped
+    payload (with `generated: true`) so the receipts detail modal
+    renders it read-only."""
+
+    permission_classes = [SectionAccess("accounts")]
+
+    def get(self, request, pk):
+        gr = (
+            GeneratedReceipt.objects.select_related("branch")
+            .filter(pk=pk)
+            .first()
+        )
+        if gr is None:
+            raise Http404
+        user = request.user
+        if user.is_branch_role and not user.branches.filter(
+            pk=gr.branch_id
+        ).exists():
+            raise PermissionDenied(
+                "This receipt belongs to a branch you are not "
+                "allocated to."
+            )
+        return Response(generated_detail_payload(gr))

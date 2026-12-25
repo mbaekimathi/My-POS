@@ -876,3 +876,78 @@ class SaleLine(models.Model):
 
     def __str__(self):
         return f"{self.item_name} x {self.qty}"
+
+
+class GeneratedReceipt(models.Model):
+    """Automation-generated receipt for the KRA "Generated data" views.
+
+    Never a real Sale — it lives on its own table so the actual books,
+    stock, till sessions and analytics never see it. The automation
+    runner (`kra/automation/run/` or the lazy catch-up in
+    `KraSampleView`) fills `slot`s for each `gen_date`, spread across
+    the configured daily window so a day's quota accumulates through
+    the day's hours.
+    """
+
+    class Kind(models.TextChoices):
+        SALE = "SALE", "Sale"
+        CREDIT = "CREDIT", "Credit"
+        GIFT = "GIFT", "Gift"
+
+    branch = models.ForeignKey(
+        Branch, on_delete=models.CASCADE, related_name="generated_receipts"
+    )
+    # The business day the receipt belongs to + its quota slot
+    # (0..receipts_per_day-1) — the pair is unique so a repeated run is
+    # idempotent.
+    gen_date = models.DateField()
+    slot = models.PositiveIntegerField()
+    kind = models.CharField(
+        max_length=10, choices=Kind.choices, default=Kind.SALE
+    )
+    client_name = models.CharField(max_length=150, blank=True, default="")
+    served_by_name = models.CharField(max_length=150, blank=True, default="")
+    total = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    # SaleLine/SalePayment-shaped rows kept as JSON — the detail payload
+    # is built from them so the receipts modal renders unchanged.
+    lines = models.JSONField(default=list, blank=True)
+    payments = models.JSONField(default=list, blank=True)
+    tax_applied = models.BooleanField(default=False)
+    tax_rate = models.DecimalField(
+        max_digits=5, decimal_places=2, null=True, blank=True
+    )
+    # The stamped time inside the generation window — writable on
+    # purpose (a slot generated at 3pm can carry a 10am timestamp).
+    created_at = models.DateTimeField()
+    generated_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["gen_date", "slot"], name="unique_generated_slot"
+            )
+        ]
+        indexes = [
+            models.Index(fields=["gen_date"]),
+            models.Index(fields=["-created_at"]),
+            models.Index(fields=["branch", "-created_at"]),
+        ]
+
+    @property
+    def receipt_no(self):
+        return f"GEN-{self.pk:05d}"
+
+    @property
+    def amount_paid(self):
+        return sum(
+            (Decimal(str(p.get("amount", 0))) for p in self.payments),
+            Decimal("0"),
+        )
+
+    @property
+    def balance(self):
+        return max(self.total - self.amount_paid, Decimal("0"))
+
+    def __str__(self):
+        return f"{self.receipt_no} · {self.branch.name} (generated)"

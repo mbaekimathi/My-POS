@@ -7,9 +7,17 @@ export const iso = (d) =>
 
 export const EMPTY_RANGE = { from: "", to: "" };
 
+/** Today's range — the shared KRA filter's fresh-visit default. */
+export function todayRange() {
+  const t = iso(new Date());
+  return { from: t, to: t };
+}
+
 /** localStorage key the KRA pages' DateFilters share — picking a range
- *  on /kra carries the same selection to every kra/* page. */
-export const KRA_FILTER_KEY = "ma_kra_filter";
+ *  on /kra carries the same selection to every kra/* page. (_v2 — the
+ *  key was bumped when the fresh-visit default became "today", so
+ *  picks stored before that change don't stick.) */
+export const KRA_FILTER_KEY = "ma_kra_filter_v2";
 
 /** localStorage key the analytics pages' till-session pick shares —
  *  a session picked on one analytics page stays picked on the others;

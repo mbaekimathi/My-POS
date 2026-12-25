@@ -7,7 +7,14 @@ import {
   HandCoins,
   Table2,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
@@ -28,6 +35,7 @@ import {
   EMPTY_RANGE,
   iso,
   SESSION_FILTER_KEY,
+  todayRange,
   useDateRange,
 } from "../lib/dateRange";
 import { useKraSample, useKraView } from "../lib/kraView";
@@ -167,119 +175,299 @@ export function ColChart({
   );
 }
 
+const AXIS_FMT = new Intl.NumberFormat("en", {
+  notation: "compact",
+  maximumFractionDigits: 1,
+});
+
+/** Round a raw maximum up to a 1/2/2.5/5/10 step so the y-axis ticks
+ *  land on clean, readable numbers. */
+function niceCeil(v) {
+  if (!(v > 0)) return 1;
+  const exp = Math.floor(Math.log10(v));
+  const f = v / 10 ** exp;
+  const nf = f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10;
+  return nf * 10 ** exp;
+}
+
+/** Catmull-Rom → cubic bézier: a smooth curve through every point. */
+function smoothPath(pts) {
+  if (!pts.length) return "";
+  if (pts.length < 3)
+    return pts
+      .map(([px, py], i) => `${i ? "L" : "M"}${px.toFixed(1)} ${py.toFixed(1)}`)
+      .join(" ");
+  let d = `M${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[Math.max(i - 1, 0)];
+    const p1 = pts[i];
+    const p2 = pts[i + 1];
+    const p3 = pts[Math.min(i + 2, pts.length - 1)];
+    const c1x = p1[0] + (p2[0] - p0[0]) / 6;
+    const c1y = p1[1] + (p2[1] - p0[1]) / 6;
+    const c2x = p2[0] - (p3[0] - p1[0]) / 6;
+    const c2y = p2[1] - (p3[1] - p1[1]) / 6;
+    d += ` C${c1x.toFixed(1)} ${c1y.toFixed(1)} ${c2x.toFixed(1)} ${c2y.toFixed(1)} ${p2[0].toFixed(1)} ${p2[1].toFixed(1)}`;
+  }
+  return d;
+}
+
 /** Multi-series line chart over a shared label axis — each series is
  *  `{key, label, color, values[]}` where `values` aligns to `labels`.
- *  Pure SVG, no axis chrome: light gridlines, one polyline per series
- *  (non-scaling stroke keeps width constant when the viewBox stretches),
- *  hover dots on every point for ranges up to 62 buckets, and a
- *  first/middle/last label row beneath. */
+ *  Measured pure SVG (a ResizeObserver gives real pixels, so text and
+ *  dots stay crisp at any width): smoothed strokes over per-series
+ *  gradient fills, a compact-value y-axis on a nice-rounded scale, a
+ *  hover crosshair with a sorted per-series tooltip, and x labels
+ *  pinned under their actual data points. */
 export function TrendChart({
   labels,
   series,
   format = fmtNum,
   height = "h-44",
 }) {
-  const W = 640;
-  const H = 176;
-  const pad = { l: 8, r: 8, t: 12, b: 10 };
+  const gid = useId().replace(/:/g, "");
+  const wrapRef = useRef(null);
+  const [{ w, h }, setSize] = useState({ w: 0, h: 0 });
+  const [hover, setHover] = useState(null);
+
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return undefined;
+    const ro = new ResizeObserver(([entry]) =>
+      setSize({
+        w: entry.contentRect.width,
+        h: entry.contentRect.height,
+      })
+    );
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const pad = { l: 42, r: 10, t: 12, b: 8 };
   const n = Math.max(labels.length, 1);
-  const max = Math.max(
-    0,
-    ...series.flatMap((s) => s.values.map((v) => Number(v) || 0))
+  const innerW = Math.max(w - pad.l - pad.r, 1);
+  const innerH = Math.max(h - pad.t - pad.b, 1);
+  const max = niceCeil(
+    Math.max(
+      0,
+      ...series.flatMap((s) => s.values.map((v) => Number(v) || 0))
+    )
   );
   const x = (i) =>
-    n <= 1
-      ? pad.l + (W - pad.l - pad.r) / 2
-      : pad.l + (i / (n - 1)) * (W - pad.l - pad.r);
+    n <= 1 ? pad.l + innerW / 2 : pad.l + (i / (n - 1)) * innerW;
   const y = (v) =>
     pad.t +
-    (1 - (max > 0 ? Math.min(Math.max(Number(v) || 0, 0), max) / max : 0)) *
-      (H - pad.t - pad.b);
-  const ticks = [...new Set([0, Math.round((n - 1) / 2), n - 1])].filter(
-    (i) => i < n
-  );
-  const showDots = n <= 62;
+    (1 - Math.min(Math.max(Number(v) || 0, 0), max) / max) * innerH;
+  const yTicks = [0, 1, 2, 3, 4].map((i) => (max * i) / 4);
+  const step = Math.max(1, Math.ceil(n / 7));
+  const xTicks = [];
+  for (let i = 0; i < n - 1; i += step) xTicks.push(i);
+  if (n > 1) xTicks.push(n - 1);
+  if (!xTicks.length) xTicks.push(0);
+
+  const onMove = (e) => {
+    const rect = wrapRef.current?.getBoundingClientRect();
+    if (!rect?.width) return;
+    const px = e.clientX - rect.left - pad.l;
+    setHover(
+      n <= 1
+        ? 0
+        : Math.min(
+            Math.max(Math.round((px / innerW) * (n - 1)), 0),
+            n - 1
+          )
+    );
+  };
+
+  const tipX =
+    hover == null ? 0 : Math.min(Math.max(x(hover), 84), w - 84);
+  const hoverRows =
+    hover == null
+      ? []
+      : series
+          .map((s) => ({ s, v: Number(s.values[hover]) || 0 }))
+          .sort((a, b) => b.v - a.v);
+  const hoverTotal = hoverRows.reduce((t, r) => t + r.v, 0);
+
   return (
     <div className="px-3 pb-2 pt-2">
-      <svg
-        viewBox={`0 0 ${W} ${H}`}
-        preserveAspectRatio="none"
-        className={`${height} w-full`}
-        role="img"
+      <div
+        ref={wrapRef}
+        className={`relative ${height}`}
+        onPointerMove={onMove}
+        onPointerLeave={() => setHover(null)}
       >
-        {[0.25, 0.5, 0.75].map((f) => (
-          <line
-            key={f}
-            x1={pad.l}
-            x2={W - pad.r}
-            y1={pad.t + f * (H - pad.t - pad.b)}
-            y2={pad.t + f * (H - pad.t - pad.b)}
-            className="stroke-slate-200/70 dark:stroke-white/5"
-            strokeWidth="1"
-            strokeDasharray="4 4"
-            vectorEffect="non-scaling-stroke"
-          />
-        ))}
-        <line
-          x1={pad.l}
-          x2={W - pad.r}
-          y1={H - pad.b}
-          y2={H - pad.b}
-          className="stroke-slate-300 dark:stroke-white/10"
-          strokeWidth="1"
-          vectorEffect="non-scaling-stroke"
-        />
-        {series.map((s) => {
-          const pts = s.values.map((v, i) => [x(i), y(v)]);
-          if (!pts.length) return null;
-          const path = pts
-            .map(
-              ([px, py], i) => `${i === 0 ? "M" : "L"}${px.toFixed(1)} ${py.toFixed(1)}`
-            )
-            .join(" ");
-          return (
-            <g key={s.key}>
-              <path
-                d={`${path} L ${x(n - 1).toFixed(1)} ${y(0)} L ${x(0).toFixed(1)} ${y(0)} Z`}
-                fill={s.color}
-                opacity="0.07"
-              />
-              <path
-                d={path}
-                fill="none"
-                stroke={s.color}
-                strokeWidth="2"
-                strokeLinejoin="round"
-                strokeLinecap="round"
-                vectorEffect="non-scaling-stroke"
-              />
-              {showDots &&
-                pts.map(([px, py], i) => (
-                  <circle key={i} cx={px} cy={py} r="5" fill="transparent">
-                    <title>{`${s.label} · ${labels[i]}: ${format(
-                      s.values[i]
-                    )}`}</title>
-                  </circle>
-                ))}
-              {showDots &&
-                pts.map(([px, py], i) => (
+        {w > 0 && h > 0 && (
+          <svg
+            width={w}
+            height={h}
+            viewBox={`0 0 ${w} ${h}`}
+            role="img"
+            className="block"
+          >
+            {yTicks.map((v) => (
+              <g key={v}>
+                <line
+                  x1={pad.l}
+                  x2={w - pad.r}
+                  y1={y(v)}
+                  y2={y(v)}
+                  className={
+                    v === 0
+                      ? "stroke-slate-300 dark:stroke-white/10"
+                      : "stroke-slate-200/70 dark:stroke-white/5"
+                  }
+                  strokeWidth="1"
+                  strokeDasharray={v === 0 ? undefined : "4 4"}
+                />
+                <text
+                  x={pad.l - 6}
+                  y={y(v)}
+                  textAnchor="end"
+                  dominantBaseline="middle"
+                  fontSize="9"
+                  fontWeight="600"
+                  className="fill-slate-400 dark:fill-slate-500"
+                >
+                  {AXIS_FMT.format(v)}
+                </text>
+              </g>
+            ))}
+            {series.map((s, si) => {
+              const pts = s.values.map((v, i) => [x(i), y(v)]);
+              if (!pts.length) return null;
+              const line = smoothPath(pts);
+              const g = `${gid}${si}`;
+              return (
+                <g key={s.key}>
+                  <defs>
+                    <linearGradient
+                      id={g}
+                      x1="0"
+                      y1="0"
+                      x2="0"
+                      y2="1"
+                    >
+                      <stop
+                        offset="0%"
+                        stopColor={s.color}
+                        stopOpacity="0.28"
+                      />
+                      <stop
+                        offset="100%"
+                        stopColor={s.color}
+                        stopOpacity="0.02"
+                      />
+                    </linearGradient>
+                  </defs>
+                  {pts.length > 1 && (
+                    <path
+                      d={`${line} L ${x(n - 1).toFixed(1)} ${y(0).toFixed(
+                        1
+                      )} L ${x(0).toFixed(1)} ${y(0).toFixed(1)} Z`}
+                      fill={`url(#${g})`}
+                    />
+                  )}
+                  <path
+                    d={line}
+                    fill="none"
+                    stroke={s.color}
+                    strokeWidth="2.25"
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
+                  />
+                  {pts.length === 1 && (
+                    <circle
+                      cx={pts[0][0]}
+                      cy={pts[0][1]}
+                      r="3.5"
+                      fill={s.color}
+                    />
+                  )}
+                </g>
+              );
+            })}
+            {hover != null && (
+              <g className="pointer-events-none">
+                <line
+                  x1={x(hover)}
+                  x2={x(hover)}
+                  y1={pad.t}
+                  y2={h - pad.b}
+                  className="stroke-slate-300 dark:stroke-white/15"
+                  strokeWidth="1"
+                  strokeDasharray="3 3"
+                />
+                {series.map((s) => (
                   <circle
-                    key={`d${i}`}
-                    cx={px}
-                    cy={py}
-                    r="2"
+                    key={s.key}
+                    cx={x(hover)}
+                    cy={y(s.values[hover])}
+                    r="4"
                     fill={s.color}
-                    className="pointer-events-none"
+                    strokeWidth="1.5"
+                    className="stroke-white dark:stroke-[#0a0f1e]"
                   />
                 ))}
-            </g>
-          );
-        })}
-      </svg>
-      <div className="flex justify-between px-2 text-[9px] font-semibold text-slate-400 dark:text-slate-500">
-        {ticks.map((i) => (
-          <span key={i}>{labels[i]}</span>
-        ))}
+              </g>
+            )}
+          </svg>
+        )}
+        {hover != null && w > 0 && (
+          <div
+            className="pointer-events-none absolute top-1 z-10 min-w-[9rem] -translate-x-1/2 rounded-xl border border-slate-200/80 bg-white/95 px-3 py-2 shadow-lg shadow-slate-900/5 backdrop-blur-sm dark:border-white/10 dark:bg-[#0a0f1e]/95"
+            style={{ left: tipX }}
+          >
+            <p className="mb-1 text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:text-slate-500">
+              {labels[hover]}
+            </p>
+            {hoverRows.map(({ s, v }) => (
+              <div
+                key={s.key}
+                className="flex items-center gap-1.5 py-0.5 text-[11px]"
+              >
+                <span
+                  className="h-2 w-2 shrink-0 rounded-full"
+                  style={{ backgroundColor: s.color }}
+                />
+                <span className="min-w-0 flex-1 truncate font-medium text-slate-500 dark:text-slate-400">
+                  {s.label}
+                </span>
+                <span className="font-bold tabular-nums">{format(v)}</span>
+              </div>
+            ))}
+            {series.length > 1 && (
+              <div className="mt-1 flex items-center justify-between gap-3 border-t border-slate-100 pt-1 text-[11px] dark:border-white/5">
+                <span className="font-semibold text-slate-400 dark:text-slate-500">
+                  Total
+                </span>
+                <span className="font-bold tabular-nums">
+                  {format(hoverTotal)}
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+      <div className="relative mt-1 h-3.5 text-[9px] font-semibold text-slate-400 dark:text-slate-500">
+        {w > 0 &&
+          xTicks.map((i) => (
+            <span
+              key={i}
+              className="absolute top-0 whitespace-nowrap"
+              style={{
+                left: `${(x(i) / w) * 100}%`,
+                transform:
+                  i === 0
+                    ? "none"
+                    : i === n - 1
+                      ? "translateX(-100%)"
+                      : "translateX(-50%)",
+              }}
+            >
+              {labels[i]}
+            </span>
+          ))}
       </div>
     </div>
   );
@@ -879,7 +1067,8 @@ export function MoneyMovementTable({ revenue, query }) {
  *  builds the day-column links (see useDayDrill). Raw data is
  *  the default tab (the switch persists `?tab=visual`); `defaultRangeDays`
  *  seeds the DateFilter with a trailing-N-day period when nothing is
- *  persisted (defaults to the last 30 days; stays fully adjustable).
+ *  persisted (defaults to the last 30 days; stays fully adjustable) —
+ *  KRA pages (`filterPersistKey`) default to today instead.
  *  The range control is the till-session picker — a pick scopes the
  *  range to the session's coverage window (previous same-branch till's
  *  close → this till's close) and locks the branch filter to the
@@ -922,13 +1111,16 @@ export function AnalyticsShell({
     );
 
   const [defaultPeriod] = useState(() => {
-    if (!defaultRangeDays) return null;
+    // KRA pages (filterPersistKey) default to today, not a seed period.
+    if (filterPersistKey || !defaultRangeDays) return null;
     const to = new Date();
     const from = new Date();
     from.setDate(from.getDate() - (defaultRangeDays - 1));
     return { from: iso(from), to: iso(to) };
   });
-  const { range, onRange } = useDateRange(defaultPeriod ?? EMPTY_RANGE);
+  const { range, onRange } = useDateRange(
+    filterPersistKey ? todayRange() : (defaultPeriod ?? EMPTY_RANGE)
+  );
   const { view, selectView } = useKraView();
   const [branch, setBranch] = useBranchPick(user);
   // Analytics pages filter by till session; KRA pages pass
@@ -1034,7 +1226,13 @@ export function AnalyticsShell({
               <DateFilter
                 onChange={onRange}
                 persistKey={filterPersistKey || ANALYTICS_FILTER_KEY}
-                defaultMode={defaultPeriod ? "period" : "all"}
+                defaultMode={
+                  filterPersistKey
+                    ? "day"
+                    : defaultPeriod
+                      ? "period"
+                      : "all"
+                }
                 defaultFrom={defaultPeriod?.from}
                 defaultTo={defaultPeriod?.to}
               />

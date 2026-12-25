@@ -57,6 +57,18 @@ const RUN_TONES = {
   "AD-HOC": "violet",
 };
 
+// The deduction category columns — hidden until the "Total deductions"
+// header is clicked open. `other` reads `other_deductions` on slips.
+const DEDUCTION_COLS = [
+  ["paye", "PAYE"],
+  ["nssf", "NSSF"],
+  ["sha", "SHA"],
+  ["ahl", "AHL"],
+  ["other", "Other"],
+];
+const colVal = (row, key) =>
+  fmt(row[key === "other" && row.other === undefined ? "other_deductions" : key]);
+
 const inputCls =
   "w-full rounded-xl border border-slate-200 bg-white py-2 pl-9 pr-3.5 text-sm text-slate-900 shadow-sm transition-all placeholder:text-slate-400 hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-4 focus:ring-indigo-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:placeholder:text-slate-500 dark:hover:border-white/20 dark:focus:border-indigo-400";
 
@@ -214,6 +226,7 @@ export default function PayslipReport() {
   const [detail, setDetail] = useState(null);
   const [pdfBusy, setPdfBusy] = useState(null);
   const [expanded, setExpanded] = useState(null);
+  const [showDedCols, setShowDedCols] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -390,7 +403,7 @@ export default function PayslipReport() {
         <PageHero
           icon={ReceiptText}
           title="Payslip report"
-          sub="Per-employee totals across payroll runs — expand a row for the per-deduction columns, click a payslip for its full breakdown."
+          sub="Per-employee totals across payroll runs — click Total deductions to unhide the category columns, expand a row for its payslips."
         >
           <div className="relative w-full sm:w-auto">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -520,16 +533,43 @@ export default function PayslipReport() {
               ))}
             </ul>
 
-            {/* Tablet / desktop: per-employee table — deduction
-                columns stay collapsed until a row is clicked open. */}
+            {/* Tablet / desktop: per-employee table — the deduction
+                category columns stay hidden until "Total deductions"
+                is clicked open. */}
             <div className="hidden overflow-x-auto scroll-slim sm:block">
-              <table className="w-full min-w-[42rem] text-sm">
+              <table
+                className={`w-full text-sm ${
+                  showDedCols ? "min-w-[62rem]" : "min-w-[42rem]"
+                }`}
+              >
                 <thead>
                   <tr className="border-b border-slate-200/80 bg-slate-50/60 text-left text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
                     <th className="px-5 py-3">Employee</th>
                     <th className="px-4 py-3 text-right">Gross</th>
+                    {showDedCols &&
+                      DEDUCTION_COLS.map(([k, l]) => (
+                        <th key={k} className="px-4 py-3 text-right">
+                          {l}
+                        </th>
+                      ))}
                     <th className="px-4 py-3 text-right">
-                      Total deductions
+                      <button
+                        type="button"
+                        onClick={() => setShowDedCols((v) => !v)}
+                        title={
+                          showDedCols
+                            ? "Hide the deduction columns"
+                            : "Show the deduction columns"
+                        }
+                        className="inline-flex items-center gap-1 uppercase tracking-wide transition-colors hover:text-indigo-500 dark:hover:text-indigo-400"
+                      >
+                        Total deductions
+                        <ChevronDown
+                          className={`h-3 w-3 transition-transform ${
+                            showDedCols ? "" : "-rotate-90"
+                          }`}
+                        />
+                      </button>
                     </th>
                     <th className="px-5 py-3 text-right">Net paid</th>
                   </tr>
@@ -560,6 +600,15 @@ export default function PayslipReport() {
                         <td className="px-4 py-3 text-right tabular-nums">
                           {fmt(e.gross)}
                         </td>
+                        {showDedCols &&
+                          DEDUCTION_COLS.map(([k]) => (
+                            <td
+                              key={k}
+                              className="px-4 py-3 text-right tabular-nums text-rose-500"
+                            >
+                              {fmt(e[k])}
+                            </td>
+                          ))}
                         <td className="px-4 py-3 text-right font-semibold tabular-nums text-rose-600">
                           {fmt(e.deductions)}
                         </td>
@@ -569,7 +618,10 @@ export default function PayslipReport() {
                       </tr>
                       {expanded === e.key && (
                         <tr className="bg-slate-50/60 dark:bg-white/[0.02]">
-                          <td colSpan={4} className="px-5 pb-4 pt-1.5">
+                          <td
+                            colSpan={showDedCols ? 9 : 4}
+                            className="px-5 pb-4 pt-1.5"
+                          >
                             <table className="w-full text-xs">
                               <thead>
                                 <tr className="border-b border-slate-200/80 text-left text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:border-white/5">
@@ -577,21 +629,15 @@ export default function PayslipReport() {
                                   <th className="px-3 py-1.5 text-right">
                                     Gross
                                   </th>
-                                  <th className="px-3 py-1.5 text-right">
-                                    PAYE
-                                  </th>
-                                  <th className="px-3 py-1.5 text-right">
-                                    NSSF
-                                  </th>
-                                  <th className="px-3 py-1.5 text-right">
-                                    SHA
-                                  </th>
-                                  <th className="px-3 py-1.5 text-right">
-                                    AHL
-                                  </th>
-                                  <th className="px-3 py-1.5 text-right">
-                                    Other
-                                  </th>
+                                  {showDedCols &&
+                                    DEDUCTION_COLS.map(([k, l]) => (
+                                      <th
+                                        key={k}
+                                        className="px-3 py-1.5 text-right"
+                                      >
+                                        {l}
+                                      </th>
+                                    ))}
                                   <th className="px-3 py-1.5 text-right">
                                     Deductions
                                   </th>
@@ -635,21 +681,15 @@ export default function PayslipReport() {
                                     <td className="px-3 py-2.5 text-right tabular-nums">
                                       {fmt(s.gross)}
                                     </td>
-                                    <td className="px-3 py-2.5 text-right tabular-nums text-rose-500">
-                                      {fmt(s.paye)}
-                                    </td>
-                                    <td className="px-3 py-2.5 text-right tabular-nums text-rose-500">
-                                      {fmt(s.nssf)}
-                                    </td>
-                                    <td className="px-3 py-2.5 text-right tabular-nums text-rose-500">
-                                      {fmt(s.sha)}
-                                    </td>
-                                    <td className="px-3 py-2.5 text-right tabular-nums text-rose-500">
-                                      {fmt(s.ahl)}
-                                    </td>
-                                    <td className="px-3 py-2.5 text-right tabular-nums text-rose-500">
-                                      {fmt(s.other_deductions)}
-                                    </td>
+                                    {showDedCols &&
+                                      DEDUCTION_COLS.map(([k]) => (
+                                        <td
+                                          key={k}
+                                          className="px-3 py-2.5 text-right tabular-nums text-rose-500"
+                                        >
+                                          {colVal(s, k)}
+                                        </td>
+                                      ))}
                                     <td className="px-3 py-2.5 text-right font-semibold tabular-nums text-rose-600">
                                       {fmt(s.total_deductions)}
                                     </td>
@@ -691,6 +731,15 @@ export default function PayslipReport() {
                     <td className="px-4 py-3 text-right tabular-nums">
                       {fmt(totals.gross)}
                     </td>
+                    {showDedCols &&
+                      DEDUCTION_COLS.map(([k]) => (
+                        <td
+                          key={k}
+                          className="px-4 py-3 text-right tabular-nums text-rose-600"
+                        >
+                          {fmt(totals[k])}
+                        </td>
+                      ))}
                     <td className="px-4 py-3 text-right tabular-nums text-rose-600">
                       {fmt(totals.deductions)}
                     </td>

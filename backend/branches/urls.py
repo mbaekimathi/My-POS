@@ -39,7 +39,9 @@ from .views import (
     EtimsTestView,
     FixedExpenseDetailView,
     FixedExpenseListCreateView,
+    KraAutomationRunView,
     KraComplianceView,
+    KraGeneratedReceiptView,
     KraSampleView,
     PosDefaultsView,
     PosDefaultsVerifyCodeView,
@@ -184,6 +186,16 @@ urlpatterns = [
         "kra/sample/",
         KraSampleView.as_view(),
         name="kra_sample",
+    ),
+    path(
+        "kra/automation/run/",
+        KraAutomationRunView.as_view(),
+        name="kra_automation_run",
+    ),
+    path(
+        "kra/generated/<int:pk>/",
+        KraGeneratedReceiptView.as_view(),
+        name="kra_generated_receipt",
     ),
     path("expenses/", ExpenseListCreateView.as_view(), name="expenses"),
     path(

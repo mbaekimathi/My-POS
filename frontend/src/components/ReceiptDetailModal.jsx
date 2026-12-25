@@ -139,6 +139,10 @@ export default function ReceiptDetailModal({
   onClose,
   onChanged,
   etimsInvoice = false,
+  // KRA generated receipts fetch from /kra/generated/<id>/ instead of
+  // /receipts/<id>/ — the payload then carries `generated: true` and
+  // every mutation control below is hidden.
+  detailUrl = null,
 }) {
   const { user: me } = useAuth();
   const toast = useToast();
@@ -188,7 +192,7 @@ export default function ReceiptDetailModal({
     if (!saleId) return;
     setLoading(true);
     try {
-      applySale(await api(`/receipts/${saleId}/`));
+      applySale(await api(detailUrl || `/receipts/${saleId}/`));
       setLoadError(null);
     } catch (err) {
       setLoadError(err.message);
@@ -196,7 +200,7 @@ export default function ReceiptDetailModal({
     } finally {
       setLoading(false);
     }
-  }, [saleId, applySale, toast]);
+  }, [saleId, detailUrl, applySale, toast]);
 
   useEffect(() => {
     setSale(null);
@@ -222,7 +226,10 @@ export default function ReceiptDetailModal({
   const balance = sale ? Number(sale.balance) : 0;
   const paid = sale ? Number(sale.amount_paid) : 0;
   const changeable =
-    sale && !sale.is_cancelled && sale.kind !== "QUOTATION";
+    sale &&
+    !sale.generated &&
+    !sale.is_cancelled &&
+    sale.kind !== "QUOTATION";
   const needsClient =
     targetKind && targetKind !== "SALE" && sale && !sale.client;
   const kindReady =
@@ -417,7 +424,8 @@ export default function ReceiptDetailModal({
           ) : sale ? (
             <>
               {/* ---------- confirm payment ---------- */}
-              {!sale.is_cancelled &&
+              {!sale.generated &&
+                !sale.is_cancelled &&
                 payable &&
                 balance > 0 && (
                 <Card className="mb-3 shrink-0 p-4">
@@ -663,6 +671,11 @@ export default function ReceiptDetailModal({
                 <p className="mt-2 bg-slate-900 py-1 text-center text-[12px] font-extrabold uppercase tracking-[0.25em] text-white">
                   {KIND_TITLES[sale.kind] ?? "RECEIPT"}
                 </p>
+                {sale.generated && (
+                  <p className="mt-1.5 text-center">
+                    <Badge tone="violet">Generated sample</Badge>
+                  </p>
+                )}
                 <div className="mt-2 space-y-px text-[11px]">
                   {!sale.verification_code && (
                     <>
@@ -960,6 +973,7 @@ export default function ReceiptDetailModal({
                 </div>
 
                 {etimsInvoice &&
+                  !sale.generated &&
                   !sale.is_cancelled &&
                   sale.kind !== "QUOTATION" &&
                   (sale.etims_invoice ? (
@@ -1251,7 +1265,8 @@ export default function ReceiptDetailModal({
                     </button>
                   ))}
 
-                {!sale.is_cancelled &&
+                {!sale.generated &&
+                  !sale.is_cancelled &&
                   me?.can_void_receipts &&
                   (confirmCancel ? (
                     <Card className="border-rose-200 p-4 dark:border-rose-500/20">

@@ -13,6 +13,7 @@ import { api } from "../lib/api";
 import { useBranchPick } from "../lib/branchPick";
 import {
   KRA_FILTER_KEY,
+  todayRange,
   useDateRange,
   withRange,
 } from "../lib/dateRange";
@@ -26,7 +27,7 @@ export default function Kra() {
   const { user } = useAuth();
   const toast = useToast();
   const [branch, setBranch] = useBranchPick(user);
-  const { range, onRange } = useDateRange();
+  const { range, onRange } = useDateRange(todayRange());
 
   const { view, selectView } = useKraView();
   const [compliance, setCompliance] = useState(null);
@@ -275,7 +276,11 @@ export default function Kra() {
         </PageHero>
 
         <div className="mb-6 flex flex-wrap items-center gap-3">
-          <DateFilter onChange={onRange} persistKey={KRA_FILTER_KEY} />
+          <DateFilter
+            onChange={onRange}
+            defaultMode="day"
+            persistKey={KRA_FILTER_KEY}
+          />
           <div className="ml-auto">
             <KraViewToggle view={view} onChange={selectView} />
           </div>

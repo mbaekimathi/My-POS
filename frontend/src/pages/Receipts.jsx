@@ -25,6 +25,7 @@ import {
 } from "../components/TillSessionFilter";
 import {
   EMPTY_RANGE,
+  todayRange,
   useDateRange,
   withRange,
 } from "../lib/dateRange";
@@ -263,7 +264,13 @@ export default function Receipts({
     const to = searchParams.get("to") || "";
     return from || to ? { from, to } : EMPTY_RANGE;
   });
-  const { range, onRange } = useDateRange(urlRange);
+  // KRA pages (filterPersistKey) start on today; the accounts variant
+  // starts unfiltered and lets the session auto-pick set the window.
+  const { range, onRange } = useDateRange(
+    urlRange.from || urlRange.to || !filterPersistKey
+      ? urlRange
+      : todayRange()
+  );
   // Accounts receipts filter by till session; KRA pages pass
   // filterPersistKey and keep the shared calendar (the sessions fetch
   // is skipped for them entirely).
@@ -463,6 +470,7 @@ export default function Receipts({
             <DateFilter
               onChange={onRange}
               persistKey={filterPersistKey}
+              defaultMode={filterPersistKey ? "day" : "all"}
             />
           )}
           {sampleView && (
@@ -531,7 +539,12 @@ export default function Receipts({
               {visible.map((r) => (
                 <li
                   key={r.id}
-                  onClick={() => setSelected(r.id)}
+                  onClick={() =>
+                    setSelected({
+                      id: r.id,
+                      url: r.generated ? `/kra/generated/${r.id}/` : null,
+                    })
+                  }
                   className="cursor-pointer px-4 py-3.5 transition-colors hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
                 >
                   <div className="flex items-center gap-2">
@@ -613,7 +626,12 @@ export default function Receipts({
                   {visible.map((r) => (
                     <tr
                       key={r.id}
-                      onClick={() => setSelected(r.id)}
+                      onClick={() =>
+                        setSelected({
+                          id: r.id,
+                          url: r.generated ? `/kra/generated/${r.id}/` : null,
+                        })
+                      }
                       className="cursor-pointer transition-colors hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
                     >
                       <td className="px-5 py-3.5">
@@ -716,14 +734,15 @@ export default function Receipts({
                   }.`
                 : `${r.sale.receipt_no} confirmed.`
             );
-            setSelected(r.sale.id);
+            setSelected({ id: r.sale.id });
             load();
           }}
         />
       )}
 
       <ReceiptDetailModal
-        saleId={selected}
+        saleId={selected?.id ?? null}
+        detailUrl={selected?.url ?? null}
         onClose={() => setSelected(null)}
         onChanged={sampleMode ? loadSample : load}
         etimsInvoice={etimsInvoice}

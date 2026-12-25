@@ -1,0 +1,486 @@
+"""KRA receipt automation — hourly generation for the "Generated data"
+views.
+
+Configuration lives in the POS defaults `automation` group (the
+Automation card on the KRA Data Setting page):
+
+  enabled            — master switch
+  start_time/end_time — "HH:MM" daily window receipts are stamped in
+  receipts_per_day   — the day's quota, spread across the window
+  cron_key           — secret letting an external scheduler call
+                       /api/kra/automation/run/ without a user JWT
+  last_run           — ISO timestamp of the last generation pass
+
+Each run fills the day's *due* slots — quota receipts whose stamped
+time has already passed — so receipts accumulate through the day's
+hours whether the runner is cron, the "Run now" button, or the lazy
+catch-up in `KraSampleView`. Rows land on `GeneratedReceipt` — real
+`Sale` rows are never written, so the actual books stay clean.
+"""
+
+import datetime
+import random
+import secrets
+import string
+from decimal import Decimal, InvalidOperation
+
+from django.db import IntegrityError
+from django.utils import timezone
+
+from accounts.models import User
+from inventory.models import Section, StoreItem
+
+from .models import (
+    Branch,
+    Client,
+    GeneratedReceipt,
+    PosDefaultSettings,
+    SalePayment,
+    merged_pos_settings,
+    pos_defaults,
+)
+
+DEFAULTS = {
+    "start_time": "08:00",
+    "end_time": "18:00",
+    "receipts_per_day": 20,
+}
+
+DEFAULT_TARGET = Decimal("10000")
+
+# Kind mix — mostly till sales, some credit, the odd gift.
+KIND_WEIGHTS = (
+    (GeneratedReceipt.Kind.SALE, 78),
+    (GeneratedReceipt.Kind.CREDIT, 15),
+    (GeneratedReceipt.Kind.GIFT, 7),
+)
+
+# Payment-mode mix for paid sales — roughly a Kenyan till's spread.
+MODE_WEIGHTS = (
+    ("CASH", 52),
+    ("MPESA", 26),
+    ("MPESA_TILL", 12),
+    ("MPESA_PAYBILL", 5),
+    ("VISA", 5),
+)
+
+
+def automation_cfg():
+    """The `automation` defaults group with the generation fields
+    normalised to usable values."""
+    cfg = pos_defaults().get("automation") or {}
+    out = dict(DEFAULTS)
+    for k in DEFAULTS:
+        if cfg.get(k) not in (None, ""):
+            out[k] = cfg[k]
+    out["enabled"] = cfg.get("enabled") is True
+    out["frequency"] = cfg.get("frequency")
+    out["filings"] = cfg.get("filings") or []
+    out["cron_key"] = cfg.get("cron_key") or ""
+    out["last_run"] = cfg.get("last_run")
+    try:
+        out["receipts_per_day"] = max(
+            1, min(500, int(out["receipts_per_day"]))
+        )
+    except (TypeError, ValueError):
+        out["receipts_per_day"] = DEFAULTS["receipts_per_day"]
+    return out
+
+
+def ensure_cron_key():
+    """The key that lets an external scheduler hit the run endpoint —
+    minted once and stored on the `automation` defaults group."""
+    obj = PosDefaultSettings.get()
+    data = dict(obj.data or {})
+    auto = dict(data.get("automation") or {})
+    if auto.get("cron_key"):
+        return auto["cron_key"]
+    key = secrets.token_urlsafe(24)
+    auto["cron_key"] = key
+    data["automation"] = auto
+    obj.data = data
+    obj.save(update_fields=["data"])
+    return key
+
+
+def _touch_last_run(now):
+    obj = PosDefaultSettings.get()
+    data = dict(obj.data or {})
+    auto = dict(data.get("automation") or {})
+    auto["last_run"] = now.isoformat()
+    data["automation"] = auto
+    obj.data = data
+    obj.save(update_fields=["data"])
+
+
+def _parse_hhmm(value, fallback):
+    try:
+        h, m = str(value).split(":")
+        return datetime.time(int(h), int(m))
+    except (ValueError, TypeError):
+        h, m = fallback.split(":")
+        return datetime.time(int(h), int(m))
+
+
+def _weighted(rng, weighted):
+    total = sum(w for _, w in weighted)
+    roll = rng.random() * total
+    acc = 0
+    for value, w in weighted:
+        acc += w
+        if roll <= acc:
+            return value
+    return weighted[-1][0]
+
+
+def _daily_target():
+    """The amount the day's generated receipts tally to — the sales
+    category's generated-data target (`sample.targets.sales`), falling
+    back to the shared `sample.target`."""
+    cfg = pos_defaults().get("sample") or {}
+    for raw in ((cfg.get("targets") or {}).get("sales"), cfg.get("target")):
+        try:
+            v = Decimal(str(raw))
+            if v > 0:
+                return v
+        except (InvalidOperation, ValueError, TypeError):
+            pass
+    return DEFAULT_TARGET
+
+
+def _split_amount(target, n, seed):
+    """Split `target` across `n` slots with deterministic seeded
+    weights — the same day always yields the same per-slot amounts."""
+    rng = random.Random(seed)
+    weights = [Decimal("0.5") + Decimal(str(rng.random())) for _ in range(n)]
+    wsum = sum(weights)
+    amounts, acc = [], Decimal("0")
+    for i, w in enumerate(weights):
+        if i < n - 1:
+            amt = (target * w / wsum).quantize(Decimal("0.01"))
+        else:
+            amt = target - acc
+        if amt <= 0:
+            amt = Decimal("0.01")
+        amounts.append(amt)
+        acc += amt
+    return amounts
+
+
+def _slot_times(n, window_start, window_end, day):
+    """Deterministic stamped time per slot — a random instant inside
+    the window, seeded by (day, slot) so repeated runs agree."""
+    span = max((window_end - window_start).total_seconds(), 0)
+    return [
+        window_start
+        + datetime.timedelta(
+            seconds=random.Random(f"{day}:{i}").random() * span
+        )
+        for i in range(n)
+    ]
+
+
+def _branch_items(branch):
+    return list(
+        StoreItem.objects.filter(
+            branch=branch,
+            section=Section.COUNTER,
+            for_sale=True,
+            is_suspended=False,
+            min_selling_price__gt=0,
+        ).values_list("name", "unit_of_measure", "min_selling_price")
+    )
+
+
+def _branch_users(branch):
+    return [
+        (" ".join(part for part in name if part).strip() or "System")
+        for name in User.objects.filter(
+            status=User.Status.APPROVED, branches=branch
+        ).values_list("first_name", "last_name")
+    ]
+
+
+def _client_names():
+    return list(
+        Client.objects.order_by("-id").values_list("name", flat=True)[:200]
+    )
+
+
+def _mpesa_code(rng):
+    return "Q" + "".join(
+        rng.choices(string.ascii_uppercase + string.digits, k=9)
+    )
+
+
+def _gen_lines(items, amount, rng):
+    """SaleLine-shaped rows summing exactly to `amount` — real counter
+    items at their selling price, scaled to hit the slot's share."""
+    if not items:
+        return [
+            {
+                "item_name": "Sale",
+                "unit_of_measure": "pc",
+                "qty": "1",
+                "unit_price": str(amount),
+                "serials": [],
+                "line_total": str(amount),
+            }
+        ]
+    picks = rng.sample(items, min(len(items), rng.randint(1, 3)))
+    raw = [
+        (name, uom, Decimal(rng.randint(1, 4)), price or Decimal("10"))
+        for name, uom, price in picks
+    ]
+    raw_total = sum((q * p for _, _, q, p in raw), Decimal("0"))
+    if raw_total <= 0:
+        raw_total = Decimal("1")
+    factor = amount / raw_total
+    lines, acc = [], Decimal("0")
+    last = len(raw) - 1
+    for i, (name, uom, qty, price) in enumerate(raw):
+        lt = amount - acc if i == last else (qty * price * factor).quantize(
+            Decimal("0.01")
+        )
+        if lt <= 0:
+            lt = Decimal("0.01")
+        acc += lt
+        lines.append(
+            {
+                "item_name": name,
+                "unit_of_measure": uom,
+                "qty": str(qty),
+                "unit_price": str((lt / qty).quantize(Decimal("0.01"))),
+                "serials": [],
+                "line_total": str(lt),
+            }
+        )
+    return lines
+
+
+def run_automation(now=None, day=None):
+    """Fill the day's due receipt slots — the hourly runner.
+
+    `now`/`day` are injectable for tests and manual backfills
+    (`?day=`); by default the run covers today up to the current time.
+    Idempotent via the (gen_date, slot) unique constraint, so cron
+    overlaps, "Run now" clicks and the lazy catch-up can never
+    double-book a slot.
+    """
+    cfg = automation_cfg()
+    if not cfg["enabled"]:
+        return {
+            "enabled": False,
+            "created": 0,
+            "detail": "Auto generation is off.",
+        }
+
+    now = now or timezone.now()
+    today = timezone.localdate(now)
+    day = day or today
+
+    tz = timezone.get_current_timezone()
+    start_t = _parse_hhmm(cfg["start_time"], DEFAULTS["start_time"])
+    end_t = _parse_hhmm(cfg["end_time"], DEFAULTS["end_time"])
+    window_start = datetime.datetime.combine(day, start_t, tzinfo=tz)
+    window_end = datetime.datetime.combine(day, end_t, tzinfo=tz)
+    if window_end <= window_start:
+        # Overnight window (e.g. 18:00 → 02:00) rolls into the next day.
+        window_end += datetime.timedelta(days=1)
+
+    # A slot is due once its stamped time has passed: a past-day run
+    # fills the whole window, a future day fills nothing yet.
+    if day < today:
+        horizon = window_end
+    elif day > today:
+        horizon = window_start
+    else:
+        horizon = min(now, window_end)
+
+    branches = list(
+        Branch.objects.filter(suspended_at__isnull=True).order_by("pk")
+    )
+    if not branches:
+        return {
+            "enabled": True,
+            "created": 0,
+            "detail": "No active branches to generate under.",
+        }
+
+    n = cfg["receipts_per_day"]
+    times = _slot_times(n, window_start, window_end, day)
+    due = [i for i in range(n) if times[i] <= horizon]
+    if due:
+        existing = set(
+            GeneratedReceipt.objects.filter(gen_date=day).values_list(
+                "slot", flat=True
+            )
+        )
+        due = [i for i in due if i not in existing]
+    if not due:
+        _touch_last_run(now)
+        return {"enabled": True, "created": 0, "day": str(day), "due": 0}
+
+    totals = _split_amount(_daily_target(), n, f"{day}:amt")
+    item_cache, user_cache = {}, {}
+    client_names = _client_names()
+    created = 0
+    for i in due:
+        rng = random.Random(f"{day}:{i}")
+        branch = branches[i % len(branches)]
+        kind = _weighted(rng, KIND_WEIGHTS)
+        items = item_cache.setdefault(branch.pk, _branch_items(branch))
+        total = totals[i]
+        if kind == GeneratedReceipt.Kind.SALE:
+            mode = _weighted(rng, MODE_WEIGHTS)
+            payments = [
+                {
+                    "mode": mode,
+                    "amount": str(total),
+                    "mpesa_code": (
+                        _mpesa_code(rng)
+                        if mode in SalePayment.MOBILE_MODES
+                        else ""
+                    ),
+                }
+            ]
+        else:
+            payments = []
+        users = user_cache.setdefault(branch.pk, _branch_users(branch))
+        if kind == GeneratedReceipt.Kind.SALE and rng.random() < 0.55:
+            client_name = "Walk-in"
+        else:
+            client_name = rng.choice(client_names) if client_names else "Walk-in"
+        tax_cfg = merged_pos_settings(branch).get("tax") or {}
+        tax_applied = bool(tax_cfg.get("enabled"))
+        try:
+            tax_rate = Decimal(str(tax_cfg.get("rate", 16)))
+        except (InvalidOperation, ValueError, TypeError):
+            tax_rate = Decimal("16")
+        try:
+            GeneratedReceipt.objects.create(
+                branch=branch,
+                gen_date=day,
+                slot=i,
+                kind=kind,
+                client_name=client_name,
+                served_by_name=rng.choice(users) if users else "System",
+                total=total,
+                lines=_gen_lines(items, total, rng),
+                payments=payments,
+                tax_applied=tax_applied,
+                tax_rate=tax_rate if tax_applied else None,
+                created_at=times[i],
+            )
+            created += 1
+        except IntegrityError:
+            # A concurrent run already filled the slot — idempotent.
+            pass
+    _touch_last_run(now)
+    return {
+        "enabled": True,
+        "created": created,
+        "day": str(day),
+        "due": len(due),
+        "window": [
+            window_start.isoformat(),
+            window_end.isoformat(),
+        ],
+        "receipts_per_day": n,
+    }
+
+
+def _payment_status(gr):
+    paid = gr.amount_paid
+    if paid >= gr.total and gr.total > 0:
+        return "CONFIRMED"
+    return "PARTIAL" if paid > 0 else "PENDING"
+
+
+def generated_summary_row(gr):
+    """A SaleSummarySerializer-shaped row — the generated views render
+    the exact receipts-list UI from it. `generated: true` flags it so
+    the frontend opens the read-only generated detail."""
+    pay_status = _payment_status(gr)
+    confirmed = pay_status == "CONFIRMED" or gr.kind == (
+        GeneratedReceipt.Kind.GIFT
+    )
+    at = timezone.localtime(gr.created_at).isoformat()
+    return {
+        "id": gr.pk,
+        "generated": True,
+        "receipt_no": gr.receipt_no,
+        "branch": gr.branch_id,
+        "branch_name": gr.branch.name,
+        "kind": gr.kind,
+        "client": None,
+        "client_name": gr.client_name or None,
+        "client_phone": None,
+        "served_by": None,
+        "served_by_name": gr.served_by_name or None,
+        "total": str(gr.total),
+        "amount_paid": str(gr.amount_paid),
+        "balance": str(gr.balance),
+        "payment_status": pay_status,
+        "is_cancelled": False,
+        "cancelled_at": None,
+        "cancelled_by_name": None,
+        "is_confirmed": confirmed,
+        "confirmed_at": at if confirmed else None,
+        "confirmed_by_name": (gr.served_by_name or None) if confirmed else None,
+        "line_count": len(gr.lines or []),
+        "client_ref": None,
+        "stock_conflict": False,
+        "etims_rcpt_sign": None,
+        "tax_applied": gr.tax_applied,
+        "tax_rate": str(gr.tax_rate) if gr.tax_rate is not None else None,
+        "created_at": at,
+    }
+
+
+def generated_detail_payload(gr):
+    """A SaleSerializer-shaped payload — the receipts detail modal
+    renders it unchanged; `generated: true` switches it read-only."""
+    summary = generated_summary_row(gr)
+    at = summary["created_at"]
+    tax_amount = None
+    if gr.tax_applied and gr.tax_rate:
+        rate = gr.tax_rate / Decimal("100")
+        taxable = (gr.total / (Decimal("1") + rate)).quantize(
+            Decimal("0.01")
+        )
+        tax_amount = str(gr.total - taxable)
+    return {
+        **summary,
+        "verification_code": None,
+        "kind_changes": [],
+        "status_changes": [],
+        "lines": [
+            {
+                "id": i + 1,
+                "item": None,
+                "item_name": l.get("item_name"),
+                "unit_of_measure": l.get("unit_of_measure") or "",
+                "qty": l.get("qty"),
+                "unit_price": l.get("unit_price"),
+                "serials": l.get("serials") or [],
+                "line_total": l.get("line_total"),
+            }
+            for i, l in enumerate(gr.lines or [])
+        ],
+        "payments": [
+            {
+                "id": i + 1,
+                "mode": p.get("mode"),
+                "amount": p.get("amount"),
+                "mpesa_code": p.get("mpesa_code") or "",
+                "created_by_name": gr.served_by_name or None,
+                "created_at": at,
+            }
+            for i, p in enumerate(gr.payments or [])
+        ],
+        "synced_at": None,
+        "etims_invoice": None,
+        "tax_amount": tax_amount,
+        "delivery": None,
+    }

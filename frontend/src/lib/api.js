@@ -19,6 +19,10 @@ const BASE =
     ? `http://${pageHost || "127.0.0.1"}:8000/api`
     : `${window.location.origin}/api`);
 
+// The resolved API origin — the data-settings page shows it in the
+// automation cron URL.
+export const API_BASE = BASE;
+
 // A hung connection can take minutes for fetch() to reject on its own —
 // a timeout turns it into a fast network error so cache/queue
 // fallbacks kick in instead of the UI freezing.
