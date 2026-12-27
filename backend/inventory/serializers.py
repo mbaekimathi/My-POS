@@ -31,7 +31,11 @@ from .models import (
 )
 from .services import find_or_create_counterpart
 from .signals import drop_item_caches
-from .utils import optimize_item_image
+from .utils import (
+    looks_like_phone,
+    normalize_phone,
+    optimize_item_image,
+)
 from branches.models import Branch
 
 
@@ -750,7 +754,15 @@ class _PartySerializer(serializers.ModelSerializer):
         return value
 
     def validate_contact(self, value):
-        return value.strip().upper()
+        value = value.strip()
+        if not value or not looks_like_phone(value):
+            return value.upper()
+        phone = normalize_phone(value)
+        if not phone:
+            raise serializers.ValidationError(
+                "Enter a valid phone number, e.g. +254712345678."
+            )
+        return phone
 
 
 class SupplierSerializer(_PartySerializer):
@@ -871,6 +883,17 @@ class PartyInputSerializer(serializers.Serializer):
         required=False, allow_blank=True, max_length=100
     )
 
+    def validate_contact(self, value):
+        value = value.strip()
+        if not value or not looks_like_phone(value):
+            return value
+        phone = normalize_phone(value)
+        if not phone:
+            raise serializers.ValidationError(
+                "Enter a valid phone number, e.g. +254712345678."
+            )
+        return phone
+
     def validate(self, attrs):
         if not attrs.get("id") and not (attrs.get("name") or "").strip():
             raise serializers.ValidationError(
@@ -883,6 +906,10 @@ def _resolve_party(model, data):
     if not data:
         return None
     contact = (data.get("contact") or "").strip().upper()
+    if looks_like_phone(contact):
+        # Validated input already carries the +254 form — this keeps
+        # direct callers consistent with it.
+        contact = normalize_phone(contact) or contact
     if data.get("id"):
         party = model.objects.filter(pk=data["id"]).first()
         if party is None:

@@ -76,6 +76,7 @@ from accounts.permissions import (
 )
 from accounts.utils import date_range, day_end, day_start, filter_date_range
 from inventory.views import _pdf_response
+from inventory.utils import phone_search_q
 from inventory.serializers import (
     StockMovementSerializer,
     StoreItemSerializer,
@@ -886,7 +887,7 @@ class BranchClientsView(BranchScopedView):
         qs = Client.objects.all()
         if q:
             qs = qs.filter(
-                Q(name__icontains=q) | Q(phone__icontains=q)
+                Q(name__icontains=q) | phone_search_q("phone", q)
             )
         return Response(ClientSerializer(qs[:8], many=True).data)
 
@@ -1162,7 +1163,7 @@ class BranchSalesView(BranchScopedView):
         if q:
             cond = (
                 Q(client__name__icontains=q)
-                | Q(client__phone__icontains=q)
+                | phone_search_q("client__phone", q)
                 # The OFF-… number printed while offline stays the
                 # sale's receipt number — it must be findable here.
                 | Q(offline_receipt_no__icontains=q)
@@ -1698,7 +1699,7 @@ class ClientListView(APIView):
             qs = Client.objects.all()
             if q:
                 qs = qs.filter(
-                    Q(name__icontains=q) | Q(phone__icontains=q)
+                    Q(name__icontains=q) | phone_search_q("phone", q)
                 )
             return Response(ClientSerializer(qs[:8], many=True).data)
 
@@ -2484,7 +2485,7 @@ class ReceiptListView(APIView):
         if q:
             cond = (
                 Q(client__name__icontains=q)
-                | Q(client__phone__icontains=q)
+                | phone_search_q("client__phone", q)
                 | Q(branch__name__icontains=q)
                 | Q(served_by__first_name__icontains=q)
                 | Q(served_by__last_name__icontains=q)

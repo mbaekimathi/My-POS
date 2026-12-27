@@ -3,6 +3,11 @@ import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../lib/api";
 import { qtyInput } from "../lib/num";
+import {
+  normalizePhone,
+  phoneDraft,
+  PHONE_PLACEHOLDER,
+} from "../lib/phone";
 import { stockSettingsOf } from "../lib/stockSettings";
 import { stockBranchToken, withStockBranch } from "../lib/stockBranch";
 import { useAuth } from "../context/AuthContext";
@@ -78,7 +83,7 @@ export default function MovementEditModal({
     setSupplier({
       id: movement.supplier ?? null,
       name: movement.supplier_name ?? "",
-      contact: movement.supplier_contact ?? "",
+      contact: phoneDraft(movement.supplier_contact ?? ""),
     });
     setPaid(
       movement.paid == null ? "" : movement.paid ? "YES" : "NO"
@@ -96,7 +101,7 @@ export default function MovementEditModal({
     setParty({
       id: movement.trade_party ?? null,
       name: movement.trade_party_name ?? "",
-      contact: movement.trade_party_contact ?? "",
+      contact: phoneDraft(movement.trade_party_contact ?? ""),
     });
     setCode("");
     setFormError(null);
@@ -164,6 +169,16 @@ export default function MovementEditModal({
         return;
       }
       if (showSupplier && supplier.name.trim()) {
+        if (
+          supplier.contact.trim() &&
+          !normalizePhone(supplier.contact)
+        ) {
+          fail(
+            "supplier",
+            "Enter a valid supplier phone, e.g. +254712345678."
+          );
+          return;
+        }
         body.supplier = supplier.id
           ? { id: supplier.id, contact: supplier.contact }
           : { name: supplier.name, contact: supplier.contact };
@@ -207,9 +222,24 @@ export default function MovementEditModal({
       if (
         tradeReason === "OTHER" &&
         showParty &&
-        !party.contact.trim()
+        !normalizePhone(party.contact)
       ) {
-        fail("trade_party", "Enter the trader's phone number.");
+        fail(
+          "trade_party",
+          "Enter a valid trader's phone number, e.g. +254712345678."
+        );
+        return;
+      }
+      if (
+        tradeReason === "PRODUCTION" &&
+        showParty &&
+        party.contact.trim() &&
+        !normalizePhone(party.contact)
+      ) {
+        fail(
+          "trade_party",
+          "Enter a valid phone number, e.g. +254712345678."
+        );
         return;
       }
       body.trade_reason = tradeReason;
@@ -331,7 +361,7 @@ export default function MovementEditModal({
                         setSupplier({
                           id: s.id,
                           name: s.name,
-                          contact: s.contact ?? "",
+                          contact: phoneDraft(s.contact ?? ""),
                         })
                       }
                       endpoint="/suppliers/"
@@ -357,12 +387,14 @@ export default function MovementEditModal({
                         setSupplier({
                           id: s.id,
                           name: s.name,
-                          contact: s.contact ?? "",
+                          contact: phoneDraft(s.contact ?? ""),
                         })
                       }
                       endpoint="/suppliers/"
-                      placeholder="PHONE / EMAIL"
+                      pickValue={(s) => s.contact}
+                      placeholder={PHONE_PLACEHOLDER}
                       inputCls={`${inputCls} uppercase`}
+                      phone
                       hint={
                         supplier.id
                           ? "Existing supplier account selected — edits update its contact."
@@ -486,7 +518,7 @@ export default function MovementEditModal({
                         setParty({
                           id: s.id,
                           name: s.name,
-                          contact: s.contact ?? "",
+                          contact: phoneDraft(s.contact ?? ""),
                         })
                       }
                       endpoint="/trade-parties/"
@@ -504,14 +536,16 @@ export default function MovementEditModal({
                     <div className="space-y-1.5">
                       <FieldLabel>Person's contact</FieldLabel>
                       <input
+                        type="tel"
+                        inputMode="tel"
                         value={party.contact}
                         onChange={(e) =>
                           setParty((p) => ({
                             ...p,
-                            contact: e.target.value.toUpperCase(),
+                            contact: phoneDraft(e.target.value),
                           }))
                         }
-                        placeholder="PHONE / OTHER CONTACT"
+                        placeholder={PHONE_PLACEHOLDER}
                         autoComplete="off"
                         className={`${inputCls} uppercase`}
                       />
@@ -532,7 +566,7 @@ export default function MovementEditModal({
                         setParty({
                           id: s.id,
                           name: s.name,
-                          contact: s.contact ?? "",
+                          contact: phoneDraft(s.contact ?? ""),
                         })
                       }
                       endpoint="/trade-parties/"
@@ -559,12 +593,13 @@ export default function MovementEditModal({
                         setParty({
                           id: s.id,
                           name: s.name,
-                          contact: s.contact ?? "",
+                          contact: phoneDraft(s.contact ?? ""),
                         })
                       }
                       endpoint="/trade-parties/"
                       pickValue={(s) => s.contact}
-                      placeholder="PHONE NUMBER"
+                      placeholder={PHONE_PLACEHOLDER}
+                      phone
                       inputCls={`${inputCls} uppercase`}
                       hint={
                         party.id

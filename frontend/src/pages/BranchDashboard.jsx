@@ -81,6 +81,11 @@ import {
   printSaleTicket,
 } from "../lib/printer";
 import { mapsKey } from "../lib/gmaps";
+import {
+  normalizePhone,
+  phoneDraft,
+  PHONE_PLACEHOLDER,
+} from "../lib/phone";
 import { warmReceiptPdfLibs } from "../lib/receiptPdf";
 
 const fmtMoney = (v) =>
@@ -829,8 +834,14 @@ export default function BranchDashboard() {
   /* ---------- checkout ---------- */
 
   const needsClient = kind !== "SALE";
+  // An unfinished number blocks checkout — it must complete to the
+  // 9 local digits (or be cleared) before the sale can go through.
+  const phoneOk =
+    client.phone.trim() === "" || normalizePhone(client.phone) !== "";
   const clientReady =
-    !needsClient || (client.name.trim() !== "" && client.phone.trim() !== "");
+    phoneOk &&
+    (!needsClient ||
+      (client.name.trim() !== "" && client.phone.trim() !== ""));
   const cartValid =
     cart.length > 0 &&
     cart.every((l) =>
@@ -959,7 +970,8 @@ export default function BranchDashboard() {
     const clientRef =
       crypto.randomUUID?.() ??
       `off-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    const hasClient = client.name.trim() && client.phone.trim();
+    const hasClient =
+      client.name.trim() && normalizePhone(client.phone);
     const body = {
       kind,
       code,
@@ -1996,12 +2008,17 @@ export default function BranchDashboard() {
                       }))
                     }
                     onPick={(s) => {
-                      pickedPhone.current = s.phone;
-                      setClient({ id: s.id, name: s.name, phone: s.phone });
+                      pickedPhone.current = phoneDraft(s.phone);
+                      setClient({
+                        id: s.id,
+                        name: s.name,
+                        phone: phoneDraft(s.phone),
+                      });
                     }}
                     pickValue={(s) => s.phone}
-                    placeholder="PHONE NUMBER"
+                    placeholder={PHONE_PLACEHOLDER}
                     inputCls={`${inputCls} uppercase`}
+                    phone
                   />
                   <LiveSuggestInput
                     endpoint={`/branches/${branchId}/clients/`}
@@ -2013,8 +2030,12 @@ export default function BranchDashboard() {
                       setClient((c) => ({ ...c, name: v }))
                     }
                     onPick={(s) => {
-                      pickedPhone.current = s.phone;
-                      setClient({ id: s.id, name: s.name, phone: s.phone });
+                      pickedPhone.current = phoneDraft(s.phone);
+                      setClient({
+                        id: s.id,
+                        name: s.name,
+                        phone: phoneDraft(s.phone),
+                      });
                     }}
                     pickValue={(s) => s.name}
                     placeholder="CLIENT NAME"

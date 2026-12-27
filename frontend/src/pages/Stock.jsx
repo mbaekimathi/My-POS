@@ -32,6 +32,11 @@ import { Badge, Card, ErrorState, Spinner } from "../components/ui";
 import StockBranchPicker from "../components/StockBranchPicker";
 import { api, roleBase } from "../lib/api";
 import {
+  normalizePhone,
+  phoneDraft,
+  PHONE_PLACEHOLDER,
+} from "../lib/phone";
+import {
   featureEnabled,
   useFeatureSections,
 } from "../lib/sections";
@@ -370,6 +375,15 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
         })),
       };
       if (showSupplier && supplier.name.trim()) {
+        if (
+          supplier.contact.trim() &&
+          !normalizePhone(supplier.contact)
+        ) {
+          setFormError(
+            "Enter a valid supplier phone, e.g. +254712345678."
+          );
+          return;
+        }
         body.supplier = supplier.id
           ? { id: supplier.id, contact: supplier.contact }
           : { name: supplier.name, contact: supplier.contact };
@@ -415,9 +429,22 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
       if (
         tradeReason === "OTHER" &&
         showParty &&
-        !party.contact.trim()
+        !normalizePhone(party.contact)
       ) {
-        setFormError("Enter the trader's phone number.");
+        setFormError(
+          "Enter a valid trader's phone number, e.g. +254712345678."
+        );
+        return;
+      }
+      if (
+        tradeReason === "PRODUCTION" &&
+        showParty &&
+        party.contact.trim() &&
+        !normalizePhone(party.contact)
+      ) {
+        setFormError(
+          "Enter a valid phone number, e.g. +254712345678."
+        );
         return;
       }
       body = {
@@ -918,7 +945,7 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
                             setSupplier({
                               id: s.id,
                               name: s.name,
-                              contact: s.contact ?? "",
+                              contact: phoneDraft(s.contact ?? ""),
                             })
                           }
                           endpoint="/suppliers/"
@@ -943,12 +970,14 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
                             setSupplier({
                               id: s.id,
                               name: s.name,
-                              contact: s.contact ?? "",
+                              contact: phoneDraft(s.contact ?? ""),
                             })
                           }
                           endpoint="/suppliers/"
-                          placeholder="PHONE / EMAIL"
+                          pickValue={(s) => s.contact}
+                          placeholder={PHONE_PLACEHOLDER}
                           inputCls={`${fieldCls(theme)} uppercase`}
+                          phone
                           hint={
                             supplier.id
                               ? "Existing supplier account selected."
@@ -1077,7 +1106,7 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
                             setParty({
                               id: s.id,
                               name: s.name,
-                              contact: s.contact ?? "",
+                              contact: phoneDraft(s.contact ?? ""),
                             })
                           }
                           endpoint="/trade-parties/"
@@ -1096,14 +1125,16 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
                         <div className="space-y-1.5">
                           <FieldLabel>Person's contact</FieldLabel>
                           <input
+                            type="tel"
+                            inputMode="tel"
                             value={party.contact}
                             onChange={(e) =>
                               setParty((p) => ({
                                 ...p,
-                                contact: e.target.value.toUpperCase(),
+                                contact: phoneDraft(e.target.value),
                               }))
                             }
-                            placeholder="PHONE / OTHER CONTACT"
+                            placeholder={PHONE_PLACEHOLDER}
                             autoComplete="off"
                             className={`${fieldCls(theme)} uppercase`}
                           />
@@ -1124,7 +1155,7 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
                             setParty({
                               id: s.id,
                               name: s.name,
-                              contact: s.contact ?? "",
+                              contact: phoneDraft(s.contact ?? ""),
                             })
                           }
                           endpoint="/trade-parties/"
@@ -1150,12 +1181,13 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
                             setParty({
                               id: s.id,
                               name: s.name,
-                              contact: s.contact ?? "",
+                              contact: phoneDraft(s.contact ?? ""),
                             })
                           }
                           endpoint="/trade-parties/"
                           pickValue={(s) => s.contact}
-                          placeholder="PHONE NUMBER"
+                          placeholder={PHONE_PLACEHOLDER}
+                          phone
                           inputCls={`${fieldCls(theme)} uppercase`}
                           hint={
                             party.id

@@ -1,5 +1,6 @@
 import { Loader2, RefreshCw, XCircle } from "lucide-react";
 import { forwardRef, useEffect, useRef, useState } from "react";
+import { phoneDraft, PHONE_PLACEHOLDER } from "../lib/phone";
 
 const cx = (...cls) => cls.filter(Boolean).join(" ");
 
@@ -112,6 +113,29 @@ export const Input = forwardRef(function Input(
         <p className="text-xs text-slate-400 dark:text-slate-500">{hint}</p>
       ) : null}
     </div>
+  );
+});
+
+// A phone field — the value always carries the +254 country code and
+// caps at the 9 local digits (07… / 254… / +254… typing all snap to
+// the "+254…" form). Same onChange(event) contract as Input.
+export const PhoneInput = forwardRef(function PhoneInput(
+  { onChange, placeholder, autoComplete, ...props },
+  ref
+) {
+  return (
+    <Input
+      ref={ref}
+      autoComplete={autoComplete ?? "off"}
+      {...props}
+      type="tel"
+      inputMode="tel"
+      placeholder={placeholder ?? PHONE_PLACEHOLDER}
+      onChange={(e) => {
+        e.target.value = phoneDraft(e.target.value);
+        onChange?.(e);
+      }}
+    />
   );
 });
 

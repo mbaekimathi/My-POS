@@ -6,7 +6,8 @@ import { api, BRANCH_ROLES } from "../lib/api";
 import { initialBranchPick, useBranchPick } from "../lib/branchPick";
 import { modalBranch, ModeSelect, usePaymentMethods } from "./DrawingModal";
 import LiveSuggestInput from "./LiveSuggestInput";
-import { Button, Card, Input } from "./ui";
+import { normalizePhone, phoneDraft } from "../lib/phone";
+import { Button, Card, Input, PhoneInput } from "./ui";
 
 const inputCls =
   "w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 shadow-sm transition-all hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-4 focus:ring-indigo-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:hover:border-white/20 dark:focus:border-indigo-400";
@@ -70,6 +71,14 @@ export default function PrepaymentModal({
   const submit = async (e) => {
     e.preventDefault();
     setFormError(null);
+    if (!normalizePhone(phone)) {
+      setFormError({
+        data: {
+          phone: ["Enter a valid phone number, e.g. +254712345678."],
+        },
+      });
+      return;
+    }
     setSubmitting(true);
     try {
       const saved = await api("/prepayments/", {
@@ -135,19 +144,18 @@ export default function PrepaymentModal({
               onPick={(s) => {
                 setClient(s);
                 setClientName(s.name);
-                setPhone(s.phone || "");
+                setPhone(phoneDraft(s.phone || ""));
               }}
               endpoint="/clients/"
               placeholder="CLIENT NAME"
               inputCls={`${inputCls} uppercase`}
               error={fieldError(formError, "client")}
             />
-            <Input
+            <PhoneInput
               label="Client phone"
               name="phone"
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
-              placeholder="PHONE NUMBER"
               error={fieldError(formError, "phone")}
               required
             />

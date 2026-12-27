@@ -701,7 +701,23 @@ items list).
 Branch-token endpoints (all under
 `/api/branches/<id>/`, same `IsBranchToken` auth as items):
 
-- `GET clients/?q=` — live client suggestions (name/phone icontains).
+- `GET clients/?q=` — live client suggestions (name icontains +
+  phone matched on the local digits).
+
+**Phone numbers are stored with the country code** — `Client.phone`
+and `Supplier`/`TradeParty.contact` always read "+254" + the 9 local
+digits (`inventory/utils.py`: `looks_like_phone`, `phone_digits`,
+`normalize_phone`, `phone_search_q`). `ClientInputSerializer`,
+`PartyInputSerializer`, `_PartySerializer` and `_resolve_client`/
+`_resolve_party` normalise every incoming form (0712… / 254… / +254…),
+reject wrong digit counts, and pass non-phone contacts (emails)
+through unchanged; migrations branches/0032 + inventory/0031 rewrote
+existing rows. Every `?q=` phone search goes through `phone_search_q`
+so typed digits hit any stored form. On the frontend,
+`src/lib/phone.js` mirrors the rules — `phoneDraft` keeps the field
+in "+254…" form capped at 9 digits; `LiveSuggestInput`'s `phone` prop
+and the `PhoneInput` component apply it (suggestions query by the
+local digits).
 - `POST verify-code/` — `{code}` → `{name, accountant,
   can_record_payments, can_make_sales, can_give_credit,
   can_give_gifts}` for the live signature check.

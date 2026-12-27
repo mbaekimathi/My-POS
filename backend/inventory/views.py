@@ -40,6 +40,7 @@ from .signals import (
 from .utils import (
     assert_stock_scope,
     optimize_item_image,
+    phone_search_q,
     request_stock_branch,
     scope_branch_token,
 )
@@ -1847,7 +1848,7 @@ class _PartyListCreateView(generics.ListCreateAPIView):
         if not q:
             return qs
         return qs.filter(
-            Q(name__icontains=q) | Q(contact__icontains=q)
+            Q(name__icontains=q) | phone_search_q("contact", q)
         )[:10]
 
 

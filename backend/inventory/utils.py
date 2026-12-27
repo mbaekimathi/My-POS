@@ -1,10 +1,56 @@
+import re
 from io import BytesIO
 
 from django.core.files.base import ContentFile
+from django.db.models import Q
 from PIL import Image, ImageOps
 
 MAX_DIMENSION = 800
 JPEG_QUALITY = 80
+
+# Phone numbers (client phones, supplier/trader contacts) are stored in
+# the international "+254XXXXXXXXX" form — 9 local digits after the
+# Kenyan country code.
+PHONE_PREFIX = "+254"
+PHONE_DIGITS = 9
+
+_PHONE_CHARS = re.compile(r"^\+?[\d\s\-()]+$")
+
+
+def looks_like_phone(value):
+    """True when a contact value is meant to be a phone number —
+    digits with the usual +, spaces or dashes, not an email or a
+    free-text note."""
+    return bool(_PHONE_CHARS.match((value or "").strip()))
+
+
+def _local_digits(value):
+    """The digits after the country code — '0712…', '254712…' and
+    '+254 712 …' all resolve to the same local digits."""
+    d = re.sub(r"\D", "", value or "").lstrip("0")
+    if d.startswith("254"):
+        d = d[3:].lstrip("0")
+    return d
+
+
+def phone_digits(value):
+    """The local digits capped at 9 — for typing and lookups."""
+    return _local_digits(value)[:PHONE_DIGITS]
+
+
+def normalize_phone(value):
+    """'+254XXXXXXXXX' for a complete Kenyan number, else ''."""
+    d = _local_digits(value)
+    return f"{PHONE_PREFIX}{d}" if len(d) == PHONE_DIGITS else ""
+
+
+def phone_search_q(field, raw):
+    """icontains Q on a phone/contact column matched by the local
+    digits, so '0712…', '712…' and '+254712…' all hit the stored
+    '+254…' form (and any legacy '07…' rows)."""
+    digits = re.sub(r"\D", "", raw or "")
+    term = phone_digits(raw) if digits else (raw or "")
+    return Q(**{f"{field}__icontains": term})
 
 
 def optimize_item_image(uploaded):

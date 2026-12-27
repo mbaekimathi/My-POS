@@ -19,6 +19,7 @@ from inventory.serializers import (
     user_from_code,
 )
 from inventory.services import clone_catalog_to_branch
+from inventory.utils import normalize_phone
 
 from .models import (
     Branch,
@@ -223,7 +224,15 @@ class ClientInputSerializer(serializers.Serializer):
         return value.strip().upper()
 
     def validate_phone(self, value):
-        return value.strip()
+        value = value.strip()
+        if not value:
+            return value
+        phone = normalize_phone(value)
+        if not phone:
+            raise serializers.ValidationError(
+                "Enter a valid phone number, e.g. +254712345678."
+            )
+        return phone
 
     def validate(self, attrs):
         if not attrs.get("id") and not (
@@ -1327,6 +1336,14 @@ class SaleCreateSerializer(serializers.Serializer):
     def _resolve_client(data):
         if not data:
             return None
+        data = dict(data)
+        if data.get("phone"):
+            # Validated input already carries the +254 form — this
+            # keeps direct callers (kind changes, offline replays)
+            # consistent with it.
+            data["phone"] = (
+                normalize_phone(data["phone"]) or data["phone"]
+            )
         if data.get("id"):
             client = Client.objects.filter(pk=data["id"]).first()
             if client is None:

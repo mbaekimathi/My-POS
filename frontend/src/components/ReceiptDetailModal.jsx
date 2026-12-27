@@ -22,6 +22,11 @@ import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { api, hasPerm, roleBase } from "../lib/api";
 import {
+  normalizePhone,
+  phoneDraft,
+  PHONE_PLACEHOLDER,
+} from "../lib/phone";
+import {
   paymentDetailText,
   payThroughLines,
   posSettingsOf,
@@ -236,7 +241,7 @@ export default function ReceiptDetailModal({
     targetKind &&
     (!needsClient ||
       kindClient.id ||
-      (kindClient.name.trim() && kindClient.phone.trim()));
+      (kindClient.name.trim() && normalizePhone(kindClient.phone)));
   const changeReady = kindReady || !!targetStatus;
   // Status axis (the backend's `receipt_status`): confirmed once
   // stamped or while it carries money — reverting to pending refunds
@@ -1200,12 +1205,13 @@ export default function ReceiptDetailModal({
                               setKindClient({
                                 id: s.id,
                                 name: s.name,
-                                phone: s.phone,
+                                phone: phoneDraft(s.phone),
                               })
                             }
                             pickValue={(s) => s.phone}
-                            placeholder="PHONE NUMBER"
+                            placeholder={PHONE_PLACEHOLDER}
                             inputCls={`${inputCls} uppercase`}
+                            phone
                           />
                           <LiveSuggestInput
                             endpoint="/clients/"
@@ -1217,7 +1223,7 @@ export default function ReceiptDetailModal({
                               setKindClient({
                                 id: s.id,
                                 name: s.name,
-                                phone: s.phone,
+                                phone: phoneDraft(s.phone),
                               })
                             }
                             pickValue={(s) => s.name}

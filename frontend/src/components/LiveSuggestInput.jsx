@@ -1,6 +1,7 @@
 import { Loader2, Plus } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
+import { phoneDigits, phoneDraft } from "../lib/phone";
 
 export default function LiveSuggestInput({
   id,
@@ -19,6 +20,7 @@ export default function LiveSuggestInput({
   pickValue,
   onResults,
   fallback,
+  phone,
 }) {
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -27,9 +29,19 @@ export default function LiveSuggestInput({
   const pickedName = useRef(null);
   const typed = useRef("");
 
+  // The suggestion query — phone fields match on the local digits so
+  // 0712… and +254712… find the same accounts.
+  const termOf = (v) => (phone ? phoneDigits(v) : v.trim());
+
   useEffect(() => {
     const q = value.trim();
-    if (!q || disabled || q === pickedName.current || q !== typed.current.trim()) {
+    const term = termOf(value);
+    if (
+      !term ||
+      disabled ||
+      term === pickedName.current ||
+      q !== typed.current.trim()
+    ) {
       setResults([]);
       setOpen(false);
       setLoading(false);
@@ -39,9 +51,12 @@ export default function LiveSuggestInput({
     setLoading(true);
     const t = setTimeout(async () => {
       try {
-        const data = await api(`${endpoint}?q=${encodeURIComponent(q)}`, {
-          token,
-        });
+        const data = await api(
+          `${endpoint}?q=${encodeURIComponent(term)}`,
+          {
+            token,
+          }
+        );
         onResults?.(data);
         if (!cancelled) {
           setResults(data.slice(0, 8));
@@ -49,7 +64,7 @@ export default function LiveSuggestInput({
         }
       } catch {
         // Offline — fall back to the caller's cached suggestions.
-        const fb = await fallback?.(q).catch(() => null);
+        const fb = await fallback?.(term).catch(() => null);
         if (!cancelled) {
           if (fb?.length) {
             setResults(fb.slice(0, 8));
@@ -66,7 +81,8 @@ export default function LiveSuggestInput({
       cancelled = true;
       clearTimeout(t);
     };
-  }, [value, endpoint, disabled]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value, endpoint, disabled, phone]);
 
   useEffect(() => {
     const onDoc = (e) => {
@@ -77,13 +93,13 @@ export default function LiveSuggestInput({
   }, []);
 
   const pick = (s) => {
-    pickedName.current = pickValue ? pickValue(s) : s.name;
+    pickedName.current = termOf(pickValue ? pickValue(s) : s.name);
     onPick(s);
     setOpen(false);
   };
 
   const acceptTyped = () => {
-    pickedName.current = value.trim();
+    pickedName.current = termOf(value);
     setOpen(false);
   };
 
@@ -101,11 +117,16 @@ export default function LiveSuggestInput({
       <div ref={wrapRef} className="relative">
         <input
           id={id}
+          type={phone ? "tel" : undefined}
+          inputMode={phone ? "tel" : undefined}
           value={value}
           onChange={(e) => {
             pickedName.current = null;
-            typed.current = e.target.value.toUpperCase();
-            onChange(e.target.value.toUpperCase());
+            const v = phone
+              ? phoneDraft(e.target.value)
+              : e.target.value.toUpperCase();
+            typed.current = v;
+            onChange(v);
           }}
           onFocus={() => results.length > 0 && setOpen(true)}
           onKeyDown={(e) => e.key === "Escape" && setOpen(false)}

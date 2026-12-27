@@ -5,7 +5,8 @@ import { useAuth } from "../context/AuthContext";
 import { api, BRANCH_ROLES } from "../lib/api";
 import { initialBranchPick, useBranchPick } from "../lib/branchPick";
 import LiveSuggestInput from "./LiveSuggestInput";
-import { Button, Card, Input } from "./ui";
+import { normalizePhone, phoneDraft } from "../lib/phone";
+import { Button, Card, Input, PhoneInput } from "./ui";
 
 const inputCls =
   "w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 shadow-sm transition-all hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-4 focus:ring-indigo-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:hover:border-white/20 dark:focus:border-indigo-400";
@@ -61,7 +62,7 @@ export default function FixedExpenseModal({
     setName(initial?.name ?? "");
     setSupplier(initial?.supplier ? { id: initial.supplier } : null);
     setSupplierName(initial?.supplier_name ?? "");
-    setContact(initial?.supplier_contact ?? "");
+    setContact(phoneDraft(initial?.supplier_contact ?? ""));
     setAmount(initial?.amount ?? "");
     setDueDay(String(initial?.due_day ?? "1"));
     setNote(initial?.note ?? "");
@@ -81,6 +82,16 @@ export default function FixedExpenseModal({
   const submit = async (e) => {
     e.preventDefault();
     setFormError(null);
+    if (contact && !normalizePhone(contact)) {
+      setFormError({
+        data: {
+          contact: [
+            "Enter a valid phone number, e.g. +254712345678.",
+          ],
+        },
+      });
+      return;
+    }
     setSubmitting(true);
     try {
       const body = {
@@ -164,19 +175,18 @@ export default function FixedExpenseModal({
               onPick={(s) => {
                 setSupplier(s);
                 setSupplierName(s.name);
-                setContact(s.contact || "");
+                setContact(phoneDraft(s.contact || ""));
               }}
               endpoint="/suppliers/"
               placeholder="WHO GETS PAID — OPTIONAL"
               inputCls={`${inputCls} uppercase`}
               error={fieldError(formError, "supplier")}
             />
-            <Input
+            <PhoneInput
               label="Payee contact"
               name="contact"
               value={contact}
               onChange={(e) => setContact(e.target.value)}
-              placeholder="PHONE / EMAIL"
               error={fieldError(formError, "contact")}
             />
             <div className="grid grid-cols-2 gap-3">
