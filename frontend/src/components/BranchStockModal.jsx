@@ -13,7 +13,7 @@ import {
   Truck,
   X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../lib/api";
 import { normalizePhone, phoneDraft } from "../lib/phone";
@@ -284,6 +284,8 @@ export default function BranchStockModal({
   const [searchFocused, setSearchFocused] = useState(false);
   const [results, setResults] = useState(null);
   const [searching, setSearching] = useState(false);
+  const searchBoxRef = useRef(null);
+  const [searchRect, setSearchRect] = useState(null);
   const [lines, setLines] = useState([]);
 
   const [supplier, setSupplier] = useState({
@@ -377,6 +379,24 @@ export default function BranchStockModal({
     };
   }, [itemSearch, action, open, branch?.id, token]);
 
+  // Track the search box's viewport position — the suggestion list is
+  // portalled to <body> so it floats past the modal's scroll container
+  // instead of being clipped by it.
+  useEffect(() => {
+    if (!searchFocused || !itemSearch.trim()) return;
+    const update = () => {
+      const el = searchBoxRef.current;
+      if (el) setSearchRect(el.getBoundingClientRect());
+    };
+    update();
+    window.addEventListener("scroll", update, true);
+    window.addEventListener("resize", update);
+    return () => {
+      window.removeEventListener("scroll", update, true);
+      window.removeEventListener("resize", update);
+    };
+  }, [searchFocused, itemSearch]);
+
   const cfg = ctx?.config ?? DEFAULT_CONFIG;
   const a = action ? ACTIONS[action] : null;
   const isIn = action === "STOCK_IN";
@@ -446,6 +466,11 @@ export default function BranchStockModal({
     l.item.track_serials
       ? { item: l.item.id, serials: l.serials }
       : { item: l.item.id, qty: Number(l.qty) };
+
+  const addedIds = new Set(lines.map((l) => l.item.id));
+  const suggestions = (results ?? []).filter(
+    (it) => !addedIds.has(it.id)
+  );
 
   const submit = async (e) => {
     e.preventDefault();
@@ -623,8 +648,66 @@ export default function BranchStockModal({
 
   if (!open || !branch?.id) return null;
 
-  return createPortal(
-    <div className="fixed inset-x-0 top-0 z-50 flex h-dvh items-center justify-center p-4">
+  const suggestionsEl =
+    searchFocused && itemSearch.trim() !== "" && searchRect
+      ? createPortal(
+          <ul
+            className="scroll-slim fixed z-[60] divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-xl shadow-slate-900/10 dark:divide-white/5 dark:border-white/10 dark:bg-slate-900 dark:shadow-black/40"
+            style={{
+              top: searchRect.bottom + 6,
+              left: searchRect.left,
+              width: searchRect.width,
+              maxHeight: Math.min(
+                384,
+                window.innerHeight - searchRect.bottom - 12
+              ),
+            }}
+          >
+            {results === null ? (
+              <li className="px-4 py-4 text-center text-xs text-slate-400">
+                Searching…
+              </li>
+            ) : suggestions.length === 0 ? (
+              <li className="px-4 py-4 text-center text-xs text-slate-400">
+                {results.length > 0
+                  ? "All matches are already added."
+                  : "No items match."}
+              </li>
+            ) : (
+              suggestions.map((it) => (
+                <li key={it.id}>
+                  <button
+                    type="button"
+                    onClick={() => pickItem(it)}
+                    className="flex w-full items-center gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-slate-50 dark:hover:bg-white/5"
+                  >
+                    <Plus className="h-4 w-4 shrink-0 text-slate-300" />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-semibold">
+                        {it.name}
+                      </p>
+                      <p className="truncate text-[11px] text-slate-400">
+                        {it.category?.name ?? "Other"} ·{" "}
+                        {it.unit_of_measure}
+                        {it.track_serials && " · SERIAL"}
+                      </p>
+                    </div>
+                    <span className="shrink-0 text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                      {stockLabel(it)}
+                    </span>
+                  </button>
+                </li>
+              ))
+            )}
+          </ul>,
+          document.body
+        )
+      : null;
+
+  return (
+    <>
+      {createPortal(
+        <div className="fixed inset-x-0 top-0 z-50 flex h-dvh items-center justify-center p-4">
       <div
         className="absolute inset-0 bg-slate-950/50 backdrop-blur-sm"
         onClick={onClose}
@@ -710,7 +793,7 @@ export default function BranchStockModal({
                 >
                   Add items <span className="text-rose-500">*</span>
                 </label>
-                <div className="relative">
+                <div className="relative" ref={searchBoxRef}>
                   <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                   <input
                     id="stock-item-search"
@@ -729,58 +812,6 @@ export default function BranchStockModal({
                   />
                   {searching && (
                     <Loader2 className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-slate-400" />
-                  )}
-                  {searchFocused && itemSearch.trim() !== "" && (
-                    <ul className="scroll-slim absolute inset-x-0 top-full z-20 mt-1.5 max-h-64 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-xl shadow-slate-900/10 dark:divide-white/5 dark:border-white/10 dark:bg-slate-900 dark:shadow-black/40">
-                      {(() => {
-                        const added = new Set(
-                          lines.map((l) => l.item.id)
-                        );
-                        const list = (results ?? []).filter(
-                          (it) => !added.has(it.id)
-                        );
-                        if (results === null) {
-                          return (
-                            <li className="px-4 py-4 text-center text-xs text-slate-400">
-                              Searching…
-                            </li>
-                          );
-                        }
-                        if (list.length === 0) {
-                          return (
-                            <li className="px-4 py-4 text-center text-xs text-slate-400">
-                              {results.length > 0
-                                ? "All matches are already added."
-                                : "No items match."}
-                            </li>
-                          );
-                        }
-                        return list.map((it) => (
-                          <li key={it.id}>
-                            <button
-                              type="button"
-                              onClick={() => pickItem(it)}
-                              className="flex w-full items-center gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-slate-50 dark:hover:bg-white/5"
-                            >
-                              <Plus className="h-4 w-4 shrink-0 text-slate-300" />
-                              <div className="min-w-0 flex-1">
-                                <p className="truncate text-sm font-semibold">
-                                  {it.name}
-                                </p>
-                                <p className="truncate text-[11px] text-slate-400">
-                                  {it.category?.name ?? "Other"} ·{" "}
-                                  {it.unit_of_measure}
-                                  {it.track_serials && " · SERIAL"}
-                                </p>
-                              </div>
-                              <span className="shrink-0 text-[11px] font-bold text-slate-500 dark:text-slate-400">
-                                {stockLabel(it)}
-                              </span>
-                            </button>
-                          </li>
-                        ));
-                      })()}
-                    </ul>
                   )}
                 </div>
               </div>
@@ -1095,10 +1126,13 @@ export default function BranchStockModal({
               </Button>
             </form>
           )}
-        </Card>
-      </div>
-    </div>,
-    document.body
+            </Card>
+          </div>
+        </div>,
+        document.body
+      )}
+      {suggestionsEl}
+    </>
   );
 }
 
