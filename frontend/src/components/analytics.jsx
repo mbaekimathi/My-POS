@@ -1095,7 +1095,7 @@ export function AnalyticsShell({
 }) {
   const { user } = useAuth();
   const toast = useToast();
-  const nav = navProp ?? analyticsNav(roleBase(user));
+  const nav = navProp ?? analyticsNav(roleBase(user), user);
 
   const [searchParams, setSearchParams] = useSearchParams();
   const tab = searchParams.get("tab") === "visual" ? "visual" : "raw";

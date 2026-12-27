@@ -68,7 +68,12 @@ from payroll.models import (
     SalaryAdvance,
 )
 from payroll.serializers import PayslipListSerializer
-from accounts.permissions import SectionAccess, section_allowed
+from accounts.permissions import (
+    assert_report_export,
+    ITEMS_ONLY_ANALYTICS,
+    SectionAccess,
+    section_allowed,
+)
 from accounts.utils import date_range, day_end, day_start, filter_date_range
 from inventory.views import _pdf_response
 from inventory.serializers import (
@@ -893,16 +898,27 @@ class BranchVerifyCodeView(BranchScopedView):
     throttle_scope = "verify_code"
 
     def post(self, request, pk):
-        self.get_branch()
+        branch = self.get_branch()
         user = user_from_code(request.data.get("code"))
+        # Branch managers stay authorised at their allocated branches —
+        # the POS gets the effective flags so the signature check and
+        # checkout gates match what SaleCreateSerializer will enforce.
         return Response(
             {
                 "name": user.full_name,
                 "accountant": user.is_accountant,
-                "can_record_payments": user.can_record_payments,
-                "can_make_sales": user.can_make_sales,
-                "can_give_credit": user.can_give_credit,
-                "can_give_gifts": user.can_give_gifts,
+                "can_record_payments": user.can_authorize(
+                    "can_record_payments", branch
+                ),
+                "can_make_sales": user.can_authorize(
+                    "can_make_sales", branch
+                ),
+                "can_give_credit": user.can_authorize(
+                    "can_give_credit", branch
+                ),
+                "can_give_gifts": user.can_authorize(
+                    "can_give_gifts", branch
+                ),
             }
         )
 
@@ -1252,7 +1268,7 @@ class BranchSaleCancelView(BranchScopedView):
     def post(self, request, pk, sale_pk):
         branch = self.get_branch()
         user = user_from_code(request.data.get("code"))
-        if not user.can_void_receipts:
+        if not user.can_authorize("can_void_receipts", branch):
             raise PermissionDenied(
                 f"{user.full_name} is not allowed to void receipts."
             )
@@ -1280,7 +1296,7 @@ class BranchSaleReprintView(BranchScopedView):
     def post(self, request, pk, sale_pk):
         branch = self.get_branch()
         user = user_from_code(request.data.get("code"))
-        if not user.can_reprint_receipts:
+        if not user.can_authorize("can_reprint_receipts", branch):
             raise PermissionDenied(
                 f"{user.full_name} is not allowed to reprint receipts."
             )
@@ -2931,10 +2947,6 @@ class ReceiptCancelView(APIView):
     permission_classes = [SectionAccess("accounts")]
 
     def post(self, request, pk):
-        if not request.user.can_void_receipts:
-            raise PermissionDenied(
-                "You are not allowed to void receipts."
-            )
         qs = receipt_queryset()
         ids = branch_scope_ids(request.user)
         if ids is not None:
@@ -2943,6 +2955,10 @@ class ReceiptCancelView(APIView):
             sale = qs.get(pk=pk)
         except Sale.DoesNotExist:
             raise Http404
+        if not request.user.can_authorize("can_void_receipts", sale.branch):
+            raise PermissionDenied(
+                "You are not allowed to void receipts."
+            )
         if sale.is_cancelled:
             return Response(
                 {"detail": "This receipt is already cancelled."},
@@ -3035,7 +3051,9 @@ class ReceiptKindChangeView(APIView):
         )
         serializer.is_valid(raise_exception=True)
         approver = user_from_code(serializer.validated_data["code"])
-        if not approver.can_change_receipt_kind:
+        if not approver.can_authorize(
+            "can_change_receipt_kind", sale.branch
+        ):
             raise PermissionDenied(
                 f"{approver.full_name} is not allowed to change "
                 "receipt types."
@@ -3134,12 +3152,14 @@ class ReceiptStatusChangeView(APIView):
         target = serializer.validated_data["status"]
         approver = user_from_code(serializer.validated_data["code"])
         if target == Sale.ReceiptStatus.CONFIRMED:
-            if not approver.can_change_receipt_kind:
+            if not approver.can_authorize(
+                "can_change_receipt_kind", sale.branch
+            ):
                 raise PermissionDenied(
                     f"{approver.full_name} is not allowed to change "
                     "receipt types."
                 )
-        elif not approver.can_void_receipts:
+        elif not approver.can_authorize("can_void_receipts", sale.branch):
             raise PermissionDenied(
                 f"{approver.full_name} is not allowed to void "
                 "receipts."
@@ -4341,10 +4361,6 @@ class TillSessionEditView(APIView):
     permission_classes = [SectionAccess("accounts")]
 
     def post(self, request, pk):
-        if not request.user.can_edit_till:
-            raise PermissionDenied(
-                "You are not allowed to edit till sessions."
-            )
         qs = TillSession.objects.select_related(
             "branch", "opened_by", "closed_by"
         )
@@ -4355,6 +4371,10 @@ class TillSessionEditView(APIView):
             session = qs.get(pk=pk)
         except TillSession.DoesNotExist:
             raise Http404
+        if not request.user.can_authorize("can_edit_till", session.branch):
+            raise PermissionDenied(
+                "You are not allowed to edit till sessions."
+            )
 
         serializer = TillSessionUpdateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -4397,7 +4417,9 @@ class TillSessionEditView(APIView):
                     },
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-            if "target" in data and not verifier.can_edit_till:
+            if "target" in data and not verifier.can_authorize(
+                "can_edit_till", session.branch
+            ):
                 return Response(
                     {
                         "code": [
@@ -4640,6 +4662,11 @@ class TillSessionPdfView(APIView):
 
     def get(self, request, pk):
         payload = _till_session_payload(request, pk)
+        session_branch_id = payload["session"].get("branch")
+        assert_report_export(
+            request,
+            Branch(pk=session_branch_id) if session_branch_id else None,
+        )
         start, end = date_range(request)
         # ?sections=a,b,c limits the PDF to the picker's checked blocks
         # (same keys as the report page); absent renders everything.
@@ -4658,7 +4685,6 @@ class TillSessionPdfView(APIView):
         ):
             from inventory.views import stock_report_rows
 
-            session_branch_id = payload["session"].get("branch")
             stock_rows = [
                 r
                 for r in stock_report_rows(
@@ -4742,10 +4768,6 @@ class TillDrawingEditView(APIView):
     permission_classes = [SectionAccess("accounts")]
 
     def post(self, request, pk):
-        if not request.user.can_edit_till:
-            raise PermissionDenied(
-                "You are not allowed to edit till sessions."
-            )
         ids = branch_scope_ids(request.user)
         qs = TillDrawing.objects.select_related("branch", "created_by")
         if ids is not None:
@@ -4754,6 +4776,12 @@ class TillDrawingEditView(APIView):
             drawing = qs.get(pk=pk)
         except TillDrawing.DoesNotExist:
             raise Http404
+        if not request.user.can_authorize(
+            "can_edit_till", drawing.branch
+        ):
+            raise PermissionDenied(
+                "You are not allowed to edit till sessions."
+            )
 
         serializer = TillDrawingUpdateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -5550,12 +5578,13 @@ class DailyReportPdfView(APIView):
                 {"detail": "Invalid date. Use YYYY-MM-DD."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        payload = _daily_report_payload(request, day)
-        branch_name = None
+        b = None
         branch = request.query_params.get("branch")
         if branch:
             b = Branch.objects.filter(pk=branch).first()
-            branch_name = b.name if b else branch
+        assert_report_export(request, b)
+        payload = _daily_report_payload(request, day)
+        branch_name = b.name if b else (branch or None)
 
         def build():
             from inventory.pdf import build_daily_report_pdf
@@ -6677,21 +6706,25 @@ class AnalyticsView(APIView):
             "sessions": credit_sessions,
         }
 
-        return Response(
-            {
-                "range": {"from": start, "to": end},
-                "branches": [
-                    {"id": b.id, "name": b.name, "location": b.location}
-                    for b in branches
-                ],
-                "sales": sales_block,
-                "revenue": revenue_block,
-                "credits": credits_block,
-                "items": items_block,
-                "employees": employees,
-                "time": time_block,
-            }
-        )
+        data = {
+            "range": {"from": start, "to": end},
+            "branches": [
+                {"id": b.id, "name": b.name, "location": b.location}
+                for b in branches
+            ],
+            "sales": sales_block,
+            "revenue": revenue_block,
+            "credits": credits_block,
+            "items": items_block,
+            "employees": employees,
+            "time": time_block,
+        }
+        # Items-only roles (the company store manager) get the items
+        # block and nothing else — sales, revenue, credits, employee
+        # and time figures aren't theirs to see.
+        if user.role in ITEMS_ONLY_ANALYTICS:
+            data = {k: data[k] for k in ("range", "branches", "items")}
+        return Response(data)
 
 
 class AnalyticsMovementsView(APIView):
@@ -6723,6 +6756,10 @@ class AnalyticsMovementsView(APIView):
         )
         source = params.get("source") or ""
         user = request.user
+        if user.role in ITEMS_ONLY_ANALYTICS:
+            raise PermissionDenied(
+                "Your role's analytics access is item analytics only."
+            )
         branches = visible_branches(user)
         branch_id = params.get("branch") or None
         self_only = user.role == "BRANCH_EMPLOYEE"
@@ -6953,6 +6990,10 @@ class AnalyticsEmployeeSessionsView(APIView):
         )
 
         user = request.user
+        if user.role in ITEMS_ONLY_ANALYTICS:
+            raise PermissionDenied(
+                "Your role's analytics access is item analytics only."
+            )
         branches = visible_branches(user)
         branch_id = params.get("branch") or None
         self_only = user.role == "BRANCH_EMPLOYEE"

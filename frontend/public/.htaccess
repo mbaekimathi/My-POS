@@ -2,6 +2,10 @@
   RewriteEngine On
   RewriteBase /
   RewriteRule ^index\.html$ - [L]
+  # "/" is a real directory so the !-d fallback below skips it and the
+  # request lands on Passenger -> Django 404. Map the bare root to the
+  # SPA explicitly.
+  RewriteRule ^$ /index.html [L]
   # Same-domain API + Django admin must reach Passenger, not the SPA.
   RewriteCond %{REQUEST_URI} !^/api/
   RewriteCond %{REQUEST_URI} !^/django-admin/

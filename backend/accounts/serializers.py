@@ -80,7 +80,7 @@ class UserSerializer(serializers.ModelSerializer):
             "email", "phone", "profile_photo", "status", "role", "branches",
             "can_void_receipts", "can_record_payments", "can_edit_till",
             "can_reprint_receipts", "can_make_sales", "can_give_credit",
-            "can_give_gifts",
+            "can_give_gifts", "can_export_reports",
             "can_change_receipt_kind", "date_joined",
         ]
 
@@ -106,7 +106,7 @@ class AdminUserUpdateSerializer(serializers.ModelSerializer):
             "first_name", "last_name", "email", "phone", "login_code",
             "status", "role", "branch_ids", "can_void_receipts",
             "can_record_payments", "can_edit_till", "can_reprint_receipts",
-            "can_change_receipt_kind",
+            "can_change_receipt_kind", "can_export_reports",
             "can_make_sales", "can_give_credit", "can_give_gifts",
         ]
 

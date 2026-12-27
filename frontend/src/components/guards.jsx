@@ -3,6 +3,7 @@ import { useAuth } from "../context/AuthContext";
 import {
   canAccessSection,
   destinationFor,
+  ITEMS_ONLY_ANALYTICS,
   ROLE_SLUGS,
   ROLE_SLUG_SET,
 } from "../lib/api";
@@ -40,6 +41,16 @@ export function RoleSection() {
     .split("/")[0];
   if (section && !canAccessSection(user, section)) {
     return <Navigate to={`/${slug}/dashboard`} replace />;
+  }
+  // Items-only analytics roles — every analytics URL lands on the
+  // items page.
+  const sub = location.pathname.replace(/^\/[^/]+\/?/, "").split("/")[1];
+  if (
+    section === "analytics" &&
+    ITEMS_ONLY_ANALYTICS.has(user.role) &&
+    sub !== "items"
+  ) {
+    return <Navigate to={`/${slug}/analytics/items`} replace />;
   }
   // Company-level switches — a disabled section or sublink bounces to
   // the nearest enabled parent page (or the dashboard).

@@ -1196,13 +1196,17 @@ class SaleCreateSerializer(serializers.Serializer):
             )
         served_by = user_from_code(attrs["code"])
         # Each transaction kind has its own per-user permission flag —
-        # QUOTATION moves no stock and stays open to everyone.
+        # QUOTATION moves no stock and stays open to everyone. A branch
+        # manager's code stays authorised at their own branches even
+        # with the flag off (User.can_authorize).
         kind_perm = {
             Sale.Kind.SALE: ("can_make_sales", "make sales"),
             Sale.Kind.CREDIT: ("can_give_credit", "give credit"),
             Sale.Kind.GIFT: ("can_give_gifts", "give gifts"),
         }.get(kind)
-        if kind_perm and not getattr(served_by, kind_perm[0]):
+        if kind_perm and not served_by.can_authorize(
+            kind_perm[0], self.context["branch"]
+        ):
             raise serializers.ValidationError(
                 {
                     "code": (
@@ -1211,7 +1215,9 @@ class SaleCreateSerializer(serializers.Serializer):
                     )
                 }
             )
-        if payments and not served_by.can_record_payments:
+        if payments and not served_by.can_authorize(
+            "can_record_payments", self.context["branch"]
+        ):
             raise serializers.ValidationError(
                 {
                     "payments": (

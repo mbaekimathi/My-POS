@@ -3,6 +3,7 @@ import {
   ArrowLeftRight,
   Building2,
   CreditCard,
+  FileDown,
   Gift,
   HandCoins,
   Loader2,
@@ -96,6 +97,15 @@ const PERMISSIONS = [
     hint: "Their 6-digit code may authorise reprints from the branch receipts page. First prints at the POS are unaffected.",
     on: (n) => `${n} can now reprint receipts.`,
     off: (n) => `${n} can no longer reprint receipts.`,
+  },
+  {
+    key: "can_export_reports",
+    icon: FileDown,
+    tone: "bg-violet-50 text-violet-500 dark:bg-violet-500/10 dark:text-violet-400",
+    label: "Export reports",
+    hint: "Can open, share, download and print report PDFs directly — and their 6-digit code may authorise exports for others. Off = an authorised code is asked before every export.",
+    on: (n) => `${n} can now export reports.`,
+    off: (n) => `${n} now needs approval to export reports.`,
   },
   {
     key: "can_change_receipt_kind",
@@ -316,6 +326,12 @@ export default function EmployeePermissions() {
                     New employees start with everything on — switch off
                     what they shouldn't do.
                   </p>
+                  {employee.role === "BRANCH_MANAGER" && (
+                    <p className="mt-1 text-xs text-amber-500 dark:text-amber-400">
+                      Branch managers stay authorised at their allocated
+                      branches — these switches only limit them elsewhere.
+                    </p>
+                  )}
                 </div>
               </div>
               <div className="space-y-3">

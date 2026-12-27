@@ -77,11 +77,30 @@ class User(AbstractUser):
         default=True,
         help_text="May authorise gift vouchers at the POS.",
     )
+    can_export_reports = models.BooleanField(
+        default=True,
+        help_text=(
+            "May export reports (open, share, download or print PDFs) "
+            "and authorise report exports for others."
+        ),
+    )
 
     USERNAME_FIELD = "login_code"
     REQUIRED_FIELDS = ["email", "first_name", "last_name"]
 
     objects = UserManager()
+
+    def can_authorize(self, flag, branch=None):
+        """Effective value of a per-user permission flag at a branch.
+
+        The flag alone authorises everyone else; a branch manager stays
+        authorised at their allocated branches even with the flag off —
+        the toggles only restrict them elsewhere."""
+        if getattr(self, flag):
+            return True
+        if branch is None or self.role != self.Role.BRANCH_MANAGER:
+            return False
+        return self.branches.filter(pk=branch.pk).exists()
 
     @property
     def is_branch_role(self):

@@ -8,7 +8,11 @@ import {
   UsersRound,
   Warehouse,
 } from "lucide-react";
-import { canAccessSection, roleBase } from "./api";
+import {
+  canAccessSection,
+  ITEMS_ONLY_ANALYTICS,
+  roleBase,
+} from "./api";
 import { featureEnabled } from "./sections";
 
 const SECTION_LINKS = [
@@ -61,6 +65,10 @@ export function mainNav(user, feats) {
   ).map(({ section, icon, label }) => ({
     icon,
     label,
-    to: `${base}/${section}`,
+    // Items-only roles land straight on the items page.
+    to:
+      section === "analytics" && ITEMS_ONLY_ANALYTICS.has(user?.role)
+        ? `${base}/analytics/items`
+        : `${base}/${section}`,
   }));
 }

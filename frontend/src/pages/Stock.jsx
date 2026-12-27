@@ -6,17 +6,23 @@ import {
   PackageCheck,
   PackageMinus,
   PackagePlus,
+  ScanBarcode,
   Search,
   Settings2,
   Truck,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import DashboardLayout from "../components/DashboardLayout";
 import LiveSuggestInput from "../components/LiveSuggestInput";
 import PageHero from "../components/PageHero";
+import SerialPickModal from "../components/SerialPickModal";
 import StockActionSelect from "../components/StockActionSelect";
-import StockModal from "../components/StockModal";
 import StockSettingsModal from "../components/StockSettingsModal";
 import StockTransferPanel from "../components/StockTransferPanel";
 import { useAuth } from "../context/AuthContext";
@@ -166,12 +172,13 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
   const tab = THEMES[action] ? action : "STOCK_IN";
   const sectionName = section === "SHELF" ? "Shelf" : "Counter";
   const [search, setSearch] = useState("");
-  const [adjusting, setAdjusting] = useState(null);
+  const [serialFor, setSerialFor] = useState(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   const [qty, setQty] = useState({});
   const [price, setPrice] = useState({});
+  const [picked, setPicked] = useState({}); // itemId -> [serial]
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState(null);
 
@@ -234,6 +241,28 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
     setDetailsOpen(false);
   }, [tab]);
 
+  /* Picked serials persist per section/branch/activity until the user
+     clears them (or the movement submits) — a reload or tab switch
+     never loses a scanned list. */
+  const pickedKey = `ma_stock_serials_${section}_${stockBranch}_${tab}`;
+  const pickedKeyRef = useRef(null);
+  useEffect(() => {
+    try {
+      setPicked(JSON.parse(localStorage.getItem(pickedKey) ?? "{}") ?? {});
+    } catch {
+      setPicked({});
+    }
+    pickedKeyRef.current = pickedKey;
+  }, [pickedKey]);
+  useEffect(() => {
+    if (pickedKeyRef.current !== pickedKey) return;
+    try {
+      localStorage.setItem(pickedKey, JSON.stringify(picked));
+    } catch {
+      /* storage full/blocked — picking still works in memory */
+    }
+  }, [picked, pickedKey]);
+
   useEffect(() => {
     sessionStorage.setItem(LAST_STORE_SECTION_KEY, section);
   }, [section]);
@@ -248,7 +277,11 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
         (i.category?.name ?? "").includes(query)
     );
 
-  const canMove = (i) => !i.track_serials && !i.is_suspended;
+  const canMove = (i) => !i.is_suspended;
+
+  /* Serial-tracked lines: the scanned serials ARE the quantity — a
+     stock-in registers each one, out/trade remove existing ones. */
+  const serialsOf = (item) => picked[item.id] ?? [];
 
   // Per-section stock settings — Required collects the detail, Optional
   // shows it without forcing it, Off hides it entirely.
@@ -265,16 +298,19 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
     (showParty && tradeReason === "OTHER");
 
   const lines = items
-    .filter((i) => canMove(i) && Number(qty[i.id]) > 0)
+    .filter((i) => canMove(i))
     .map((i) => {
       const v = price[i.id] ?? i.last_buying_price;
+      const serials = i.track_serials ? serialsOf(i) : null;
       return {
         item: i,
-        qty: Number(qty[i.id]),
+        qty: serials ? serials.length : Number(qty[i.id]),
+        serials,
         buying_price:
           showPrice && v !== "" && v != null ? Number(v) : null,
       };
-    });
+    })
+    .filter((l) => l.qty > 0);
 
   const lineQtyTotal = lines.reduce((s, l) => s + l.qty, 0);
   const lineValueTotal = lines.reduce(
@@ -283,13 +319,20 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
   );
 
   const overQty = lines
-    .filter((l) => tab !== "STOCK_IN" && l.qty > Number(l.item.stock_qty ?? 0))
+    .filter(
+      (l) =>
+        !l.serials &&
+        tab !== "STOCK_IN" &&
+        l.qty > Number(l.item.stock_qty ?? 0)
+    )
     .map((l) => l.item.name);
 
   const submit = async () => {
     setFormError(null);
     if (lines.length === 0) {
-      setFormError("Enter a quantity for at least one item.");
+      setFormError(
+        "Enter a quantity (or scan serials) for at least one item."
+      );
       return;
     }
     if (overQty.length) {
@@ -322,7 +365,7 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
         kind: "STOCK_IN",
         lines: lines.map((l) => ({
           item: l.item.id,
-          qty: l.qty,
+          ...(l.serials ? { serials: l.serials } : { qty: l.qty }),
           buying_price: l.buying_price,
         })),
       };
@@ -351,7 +394,10 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
         money_returned: returned === "YES",
         returned_amount:
           returned === "YES" ? Number(returnedAmount) : null,
-        lines: lines.map((l) => ({ item: l.item.id, qty: l.qty })),
+        lines: lines.map((l) => ({
+          item: l.item.id,
+          ...(l.serials ? { serials: l.serials } : { qty: l.qty }),
+        })),
       };
     } else {
       if (!tradeReason) {
@@ -383,7 +429,10 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
               ? { id: party.id, contact: party.contact }
               : { name: party.name, contact: party.contact }
             : null,
-        lines: lines.map((l) => ({ item: l.item.id, qty: l.qty })),
+        lines: lines.map((l) => ({
+          item: l.item.id,
+          ...(l.serials ? { serials: l.serials } : { qty: l.qty }),
+        })),
       };
     }
 
@@ -404,6 +453,7 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
       );
       setQty({});
       setPrice({});
+      setPicked({});
       if (tab === "STOCK_IN") {
         setSupplier({ id: null, name: "", contact: "" });
         setPaid("");
@@ -422,6 +472,27 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
     } finally {
       setSubmitting(false);
     }
+  };
+
+  /* Serial button — opens the SerialPickModal for the item; shared by
+     the mobile list and the desktop table so they behave the same. */
+  const serialButton = (item, disabled = false) => {
+    const count = serialsOf(item).length;
+    return (
+      <button
+        type="button"
+        onClick={() => setSerialFor(item)}
+        disabled={disabled}
+        className={`inline-flex w-32 items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed ${
+          count > 0
+            ? "border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300"
+            : "border-slate-200 text-slate-500 hover:border-indigo-300 hover:text-indigo-600 dark:border-white/10 dark:text-slate-400"
+        }`}
+      >
+        <ScanBarcode className="h-3.5 w-3.5" />
+        {count} serial{count === 1 ? "" : "s"}
+      </button>
+    );
   };
 
   const sectionSlug = section === "SHELF" ? "shelf" : "counter";
@@ -552,16 +623,8 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
                               {`${fmtNum(item.stock_qty)} in stock`}
                             </p>
                           </div>
-                          {item.track_stock && item.track_serials ? (
-                            <button
-                              type="button"
-                              onClick={() => setAdjusting(item)}
-                              className="shrink-0 rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-indigo-50 hover:text-indigo-500 dark:hover:bg-indigo-500/10"
-                              aria-label={`Manage serials for ${item.name}`}
-                              title="Tracked by serial numbers — manage serials"
-                            >
-                              <PackagePlus className="h-4 w-4" />
-                            </button>
+                          {item.track_serials ? (
+                            serialButton(item, !movable)
                           ) : movable ? (
                             <div className="w-20 shrink-0">
                               <input
@@ -654,16 +717,24 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
                     <tbody className="divide-y divide-slate-100 dark:divide-white/5">
                       {visible.map((item) => {
                         const movable = canMove(item);
+                        const serialTracked = item.track_serials;
                         const over =
                           movable &&
+                          !serialTracked &&
                           item.track_stock &&
                           tab !== "STOCK_IN" &&
                           Number(qty[item.id]) > Number(item.stock_qty ?? 0);
+                        const active =
+                          serialTracked && serialsOf(item).length > 0;
                         return (
                           <tr
                             key={item.id}
                             className={`transition-colors hover:bg-slate-50/70 dark:hover:bg-white/[0.03] ${
                               item.is_suspended ? "opacity-50" : ""
+                            } ${
+                              active
+                                ? "bg-indigo-50/40 dark:bg-indigo-500/[0.06]"
+                                : ""
                             }`}
                           >
                             <td className="px-5 py-2.5">
@@ -682,7 +753,11 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
                               {fmtNum(item.stock_qty)}
                             </td>
                             <td className="px-3 py-2.5">
-                              {movable ? (
+                              {serialTracked ? (
+                                <div className="flex justify-end">
+                                  {serialButton(item, !movable)}
+                                </div>
+                              ) : movable ? (
                                 <input
                                   type="number"
                                   min="0"
@@ -746,15 +821,15 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
                               </td>
                             )}
                             <td className="px-3 py-2.5 text-center">
-                              {item.track_stock && item.track_serials && (
+                              {item.track_stock && serialTracked && (
                                 <button
                                   type="button"
-                                  onClick={() => setAdjusting(item)}
+                                  onClick={() => setSerialFor(item)}
                                   className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-indigo-50 hover:text-indigo-500 dark:hover:bg-indigo-500/10"
-                                  aria-label={`Manage serials for ${item.name}`}
-                                  title="Tracked by serial numbers — manage serials"
+                                  aria-label={`Serials for ${item.name}`}
+                                  title="Scan serials for this movement"
                                 >
-                                  <PackagePlus className="h-4 w-4" />
+                                  <ScanBarcode className="h-4 w-4" />
                                 </button>
                               )}
                             </td>
@@ -809,7 +884,9 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
                             {l.item.name}
                           </p>
                           <p className="text-[11px] tabular-nums text-slate-400">
-                            {fmtNum(l.qty)} {l.item.unit_of_measure}
+                            {l.serials
+                              ? `${l.serials.length} serial${l.serials.length === 1 ? "" : "s"}`
+                              : `${fmtNum(l.qty)} ${l.item.unit_of_measure}`}
                             {tab === "STOCK_IN" &&
                               l.buying_price != null &&
                               ` × ${fmtMoney(l.buying_price)}`}
@@ -1153,18 +1230,17 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
         readOnly={!canEditStockSettings(user)}
         onClose={() => setSettingsOpen(false)}
       />
-      <StockModal
-        item={adjusting}
-        stockBranch={stockBranch}
-        open={adjusting !== null}
-        onClose={() => setAdjusting(null)}
-        onSaved={async (saved) => {
-          setAdjusting(null);
-          toast.success(
-            `"${saved.name}" stock updated to ${fmtNum(saved.stock_qty ?? 0)}.`
-          );
-          await load();
-        }}
+      <SerialPickModal
+        item={serialFor}
+        open={serialFor !== null}
+        mode={tab === "STOCK_IN" ? "in" : "out"}
+        title={theme.label}
+        serials={serialFor ? serialsOf(serialFor) : []}
+        onChange={(next) =>
+          serialFor &&
+          setPicked((p) => ({ ...p, [serialFor.id]: next }))
+        }
+        onClose={() => setSerialFor(null)}
       />
     </DashboardLayout>
   );

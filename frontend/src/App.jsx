@@ -83,6 +83,7 @@ const Requisitions = lazy(() => import("./pages/Requisitions"));
 const RequisitionsReport = lazy(() => import("./pages/RequisitionsReport"));
 const RiderPortal = lazy(() => import("./pages/RiderPortal"));
 const RiderDelivered = lazy(() => import("./pages/RiderDelivered"));
+const SerialTracking = lazy(() => import("./pages/SerialTracking"));
 const Signup = lazy(() => import("./pages/Signup"));
 const Stock = lazy(() => import("./pages/Stock"));
 const StockMovementReport = lazy(() => import("./pages/StockMovementReport"));
@@ -302,6 +303,22 @@ export default function App() {
         <Route
           path="store-management/shelf-stock-report"
           element={<StockReport section="SHELF" />}
+        />
+        <Route
+          path="store-management/counter-serial-tracking"
+          element={<SerialTracking section="COUNTER" />}
+        />
+        <Route
+          path="store-management/counter-serial-tracking/:itemId"
+          element={<SerialTracking section="COUNTER" />}
+        />
+        <Route
+          path="store-management/shelf-serial-tracking"
+          element={<SerialTracking section="SHELF" />}
+        />
+        <Route
+          path="store-management/shelf-serial-tracking/:itemId"
+          element={<SerialTracking section="SHELF" />}
         />
         <Route
           path="store-management/requisitions-report"

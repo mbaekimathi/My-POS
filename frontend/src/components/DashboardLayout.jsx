@@ -19,6 +19,7 @@ import { useStoreRequests } from "../context/StoreRequestsContext";
 import {
   canAccessSection,
   destinationFor,
+  MANAGER_ROLES,
   roleBase,
   ROLE_LABELS,
   ROLE_TONES,
@@ -39,16 +40,18 @@ import StoreRequestBell from "./StoreRequestBell";
 import ThemeToggle from "./ThemeToggle";
 import { Avatar, Badge } from "./ui";
 
-const navItemCls = (active, danger) =>
+const navItemCls = (active, danger, manager) =>
   `flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-all duration-200 ${
     danger
       ? "text-rose-500 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/10 dark:hover:text-rose-400"
       : active
-        ? "bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/25"
+        ? `bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/25${
+            manager ? " dark:from-blue-600 dark:to-blue-800 dark:shadow-blue-900/40" : ""
+          }`
         : "text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/5 dark:hover:text-slate-200"
   }`;
 
-function NavEntries({ nav, onNavigate }) {
+function NavEntries({ nav, onNavigate, manager }) {
   const ctx = useStoreRequests();
   const pendingRequests = ctx?.pending?.length ?? 0;
   const pendingReturns = ctx?.pendingReturns?.length ?? 0;
@@ -72,7 +75,7 @@ function NavEntries({ nav, onNavigate }) {
           to={to}
           end={end}
           onClick={onNavigate}
-          className={({ isActive }) => navItemCls(isActive)}
+          className={({ isActive }) => navItemCls(isActive, false, manager)}
         >
           <Icon className="h-4.5 w-4.5 shrink-0" />
           {label}
@@ -87,7 +90,7 @@ function NavEntries({ nav, onNavigate }) {
             onClick?.();
             onNavigate?.();
           }}
-          className={`${navItemCls(active, danger)}${
+          className={`${navItemCls(active, danger, manager)}${
             locked ? " cursor-not-allowed opacity-45 hover:bg-transparent" : ""
           }`}
         >
@@ -100,10 +103,10 @@ function NavEntries({ nav, onNavigate }) {
   );
 }
 
-function NavItems({ nav, onNavigate }) {
+function NavItems({ nav, onNavigate, manager }) {
   return (
     <nav className="flex-1 space-y-1 overflow-y-auto px-3 py-4 scroll-slim">
-      <NavEntries nav={nav} onNavigate={onNavigate} />
+      <NavEntries nav={nav} onNavigate={onNavigate} manager={manager} />
     </nav>
   );
 }
@@ -111,23 +114,37 @@ function NavItems({ nav, onNavigate }) {
 // Empty-state nudge shown on mobile when a page renders no body content
 // (e.g. the role dashboards) — points first-time users at the menu button.
 function MenuHint() {
+  const { user } = useAuth();
+  const manager = MANAGER_ROLES.has(user?.role);
   return (
     <div className="relative flex min-h-[62dvh] flex-col items-center justify-center overflow-hidden px-6 text-center lg:hidden">
       <div className="pointer-events-none absolute inset-0 bg-dots opacity-60 [mask-image:radial-gradient(ellipse_at_center,black,transparent_70%)]" />
       <ArrowUpLeft
         aria-hidden
-        className="absolute left-2 top-1 h-8 w-8 animate-hint-arrow text-indigo-500 dark:text-indigo-400"
+        className={`absolute left-2 top-1 h-8 w-8 animate-hint-arrow text-indigo-500 dark:text-indigo-400${
+          manager ? " dark:text-blue-400" : ""
+        }`}
       />
       <div className="relative">
         <span
           aria-hidden
-          className="absolute -inset-4 animate-pulse-ring rounded-[2.2rem] bg-indigo-500/20"
+          className={`absolute -inset-4 animate-pulse-ring rounded-[2.2rem] bg-indigo-500/20${
+            manager ? " dark:bg-blue-500/20" : ""
+          }`}
         />
         <span
           aria-hidden
-          className="absolute -inset-4 animate-pulse-ring rounded-[2.2rem] bg-violet-500/15 [animation-delay:1.2s]"
+          className={`absolute -inset-4 animate-pulse-ring rounded-[2.2rem] bg-violet-500/15 [animation-delay:1.2s]${
+            manager ? " dark:bg-sky-500/15" : ""
+          }`}
         />
-        <div className="relative flex h-20 w-20 items-center justify-center rounded-[1.75rem] bg-gradient-to-br from-indigo-600 via-violet-600 to-fuchsia-500 text-white shadow-xl shadow-indigo-600/30">
+        <div
+          className={`relative flex h-20 w-20 items-center justify-center rounded-[1.75rem] bg-gradient-to-br from-indigo-600 via-violet-600 to-fuchsia-500 text-white shadow-xl shadow-indigo-600/30${
+            manager
+              ? " dark:from-blue-600 dark:via-blue-700 dark:to-sky-800 dark:shadow-blue-900/40"
+              : ""
+          }`}
+        >
           <Menu className="h-9 w-9" />
         </div>
         <MousePointerClick
@@ -156,6 +173,9 @@ export default function DashboardLayout({ nav, footerNav, title, header, headerA
   const [open, setOpen] = useState(false);
   const [installed, setInstalled] = useState(isInstalled);
   const showMenuHint = children === undefined || children === null;
+  // Managers get a subdued corporate-blue dark theme instead of the
+  // default indigo/violet/fuchsia accents — light mode is unchanged.
+  const manager = MANAGER_ROLES.has(user?.role);
 
   // Sublink switches — drop nav entries pointing at a disabled page.
   const allowed = ({ to }) =>
@@ -210,8 +230,16 @@ export default function DashboardLayout({ nav, footerNav, title, header, headerA
   ];
 
   const sidebar = (
-    <div className="relative flex h-full flex-col overflow-hidden border-r border-slate-200/80 bg-white dark:border-white/5 dark:bg-[#0a0f1e]">
-      <div className="pointer-events-none absolute -top-24 left-0 h-56 w-full bg-gradient-to-b from-indigo-500/10 via-violet-500/5 to-transparent" />
+    <div
+      className={`relative flex h-full flex-col overflow-hidden border-r border-slate-200/80 bg-white dark:border-white/5 ${
+        manager ? "dark:bg-[#0b1424]" : "dark:bg-[#0a0f1e]"
+      }`}
+    >
+      <div
+        className={`pointer-events-none absolute -top-24 left-0 h-56 w-full bg-gradient-to-b from-indigo-500/10 via-violet-500/5 to-transparent${
+          manager ? " dark:from-blue-500/10 dark:via-blue-500/5" : ""
+        }`}
+      />
       <div className="relative flex items-center justify-between px-5 py-5">
         <Logo />
         <button
@@ -225,6 +253,7 @@ export default function DashboardLayout({ nav, footerNav, title, header, headerA
       <NavItems
         nav={[...sharedTop, ...pageNav]}
         onNavigate={() => setOpen(false)}
+        manager={manager}
       />
       <div className="relative border-t border-slate-200/80 px-3 py-3 dark:border-white/5">
         {user && (
@@ -246,9 +275,17 @@ export default function DashboardLayout({ nav, footerNav, title, header, headerA
         )}
         <div className={`${user ? "mt-2" : ""} space-y-1`}>
           {footNav.length > 0 && (
-            <NavEntries nav={footNav} onNavigate={() => setOpen(false)} />
+            <NavEntries
+              nav={footNav}
+              onNavigate={() => setOpen(false)}
+              manager={manager}
+            />
           )}
-          <NavEntries nav={sharedBottom} onNavigate={() => setOpen(false)} />
+          <NavEntries
+            nav={sharedBottom}
+            onNavigate={() => setOpen(false)}
+            manager={manager}
+          />
         </div>
       </div>
     </div>
@@ -272,8 +309,18 @@ export default function DashboardLayout({ nav, footerNav, title, header, headerA
 
       {/* Main */}
       <div className="flex min-w-0 flex-1 flex-col overflow-x-clip lg:pl-64">
-        <header className="sticky top-0 z-20 border-b border-slate-200/80 bg-white/70 backdrop-blur-xl dark:border-white/5 dark:bg-[#060a14]/70">
-          <div className="absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-indigo-500 via-violet-500 to-fuchsia-500" />
+        <header
+          className={`sticky top-0 z-20 border-b border-slate-200/80 bg-white/70 backdrop-blur-xl dark:border-white/5 ${
+            manager ? "dark:bg-[#081020]/70" : "dark:bg-[#060a14]/70"
+          }`}
+        >
+          <div
+            className={`absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-indigo-500 via-violet-500 to-fuchsia-500${
+              manager
+                ? " dark:from-blue-600 dark:via-sky-600 dark:to-blue-800"
+                : ""
+            }`}
+          />
           <div className="flex min-h-16 items-center gap-2 px-4 py-2 sm:gap-3 sm:px-6">
             <button
               className="relative rounded-lg p-2 text-slate-500 hover:bg-slate-100 lg:hidden dark:text-slate-400 dark:hover:bg-white/10"
@@ -282,8 +329,16 @@ export default function DashboardLayout({ nav, footerNav, title, header, headerA
             >
               {showMenuHint && (
                 <span aria-hidden className="absolute -right-0.5 -top-0.5 flex h-2.5 w-2.5">
-                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-indigo-500 opacity-75" />
-                  <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-indigo-500" />
+                  <span
+                    className={`absolute inline-flex h-full w-full animate-ping rounded-full bg-indigo-500 opacity-75${
+                      manager ? " dark:bg-blue-500" : ""
+                    }`}
+                  />
+                  <span
+                    className={`relative inline-flex h-2.5 w-2.5 rounded-full bg-indigo-500${
+                      manager ? " dark:bg-blue-500" : ""
+                    }`}
+                  />
                 </span>
               )}
               <Menu className="h-5 w-5" />
@@ -291,7 +346,11 @@ export default function DashboardLayout({ nav, footerNav, title, header, headerA
             <button
               onClick={() => navigate(-1)}
               aria-label="Back"
-              className="flex shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-sm font-semibold text-slate-600 shadow-sm transition-colors hover:border-indigo-300 hover:text-indigo-600 sm:px-3 dark:border-white/10 dark:bg-white/5 dark:text-slate-300 dark:hover:border-indigo-500/40 dark:hover:text-indigo-300"
+              className={`flex shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-sm font-semibold text-slate-600 shadow-sm transition-colors hover:border-indigo-300 hover:text-indigo-600 sm:px-3 dark:border-white/10 dark:bg-white/5 dark:text-slate-300 ${
+                manager
+                  ? "dark:hover:border-blue-500/40 dark:hover:text-blue-300"
+                  : "dark:hover:border-indigo-500/40 dark:hover:text-indigo-300"
+              }`}
             >
               <ArrowLeft className="h-4.5 w-4.5" />
               <span className="hidden sm:inline">Back</span>
@@ -299,7 +358,11 @@ export default function DashboardLayout({ nav, footerNav, title, header, headerA
             <div className="min-w-0 flex-1">
               {header ?? (
                 <>
-                  <p className="hidden truncate text-[10px] font-bold uppercase tracking-[0.2em] text-indigo-600 sm:block dark:text-indigo-400">
+                  <p
+                    className={`hidden truncate text-[10px] font-bold uppercase tracking-[0.2em] text-indigo-600 sm:block dark:text-indigo-400${
+                      manager ? " dark:text-blue-400" : ""
+                    }`}
+                  >
                     {new Date().toLocaleDateString("en-US", {
                       weekday: "long",
                       month: "long",
@@ -334,7 +397,10 @@ export default function DashboardLayout({ nav, footerNav, title, header, headerA
               </button>
               {headerActions}
               {title && !header && (
-                <Badge tone="indigo" className="hidden lg:inline-flex">
+                <Badge
+                  tone={manager ? "blue" : "indigo"}
+                  className="hidden lg:inline-flex"
+                >
                   {title}
                 </Badge>
               )}

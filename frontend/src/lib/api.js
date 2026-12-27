@@ -255,10 +255,10 @@ export const ASSIGNABLE_ROLES = [
 export const ROLE_TONES = {
   ADMIN: "indigo",
   IT_SUPPORT: "slate",
-  COMPANY_MANAGER: "violet",
+  COMPANY_MANAGER: "blue",
   COMPANY_STORE_MANAGER: "amber",
   COMPANY_ACCOUNTANT: "emerald",
-  BRANCH_MANAGER: "violet",
+  BRANCH_MANAGER: "blue",
   BRANCH_ACCOUNTANT: "emerald",
   BRANCH_STORE_MANAGER: "amber",
   BRANCH_EMPLOYEE: "slate",
@@ -266,6 +266,10 @@ export const ROLE_TONES = {
   BRANCH_RIDER: "sky",
   PENDING: "slate",
 };
+
+// Manager roles get a corporate-blue dark theme — the violet accents read
+// too flashy at night. DashboardLayout/ProfileMenu key their chrome off this.
+export const MANAGER_ROLES = new Set(["COMPANY_MANAGER", "BRANCH_MANAGER"]);
 
 // App sections each branch role may open — mirrors
 // BRANCH_ROLE_SECTIONS in backend/accounts/permissions.py. Non-branch
@@ -288,6 +292,22 @@ export const BRANCH_ROLE_SECTIONS = {
   BRANCH_RIDER: ["delivered"],
 };
 
+// Company roles with a limited section set — mirrors
+// COMPANY_ROLE_SECTIONS in backend/accounts/permissions.py. Company
+// roles not listed stay unrestricted.
+export const COMPANY_ROLE_SECTIONS = {
+  // The company store manager runs the store only: store management,
+  // deliveries and analytics.
+  COMPANY_STORE_MANAGER: ["store-management", "deliveries", "analytics"],
+};
+
+// Roles whose analytics is the items page only — RoleSection bounces
+// every other /analytics sub-page to /analytics/items, the analytics
+// sidebar collapses to the single link and the backend trims the
+// endpoint to the items block (ITEMS_ONLY_ANALYTICS in
+// backend/accounts/permissions.py).
+export const ITEMS_ONLY_ANALYTICS = new Set(["COMPANY_STORE_MANAGER"]);
+
 // Path prefixes that don't map 1:1 onto a section key.
 const SECTION_ALIASES = { kra: "accounts" };
 const OPEN_SECTIONS = new Set(["dashboard", "profile"]);
@@ -295,8 +315,20 @@ const OPEN_SECTIONS = new Set(["dashboard", "profile"]);
 export function canAccessSection(user, section) {
   const key = SECTION_ALIASES[section] ?? section;
   if (OPEN_SECTIONS.has(key)) return true;
-  if (!BRANCH_ROLES.has(user?.role)) return true;
-  return (BRANCH_ROLE_SECTIONS[user.role] ?? []).includes(key);
+  if (BRANCH_ROLES.has(user?.role)) {
+    return (BRANCH_ROLE_SECTIONS[user.role] ?? []).includes(key);
+  }
+  const company = COMPANY_ROLE_SECTIONS[user?.role];
+  return company ? company.includes(key) : true;
+}
+
+// Effective per-user permission flag (can_make_sales, can_void_receipts,
+// ...). A branch manager stays authorised at their allocated branches
+// even with the toggle off — mirrored by User.can_authorize backend-side;
+// branch scoping already limits what a manager can open to their branches.
+export function hasPerm(user, key) {
+  if (!user) return false;
+  return Boolean(user[key]) || user.role === "BRANCH_MANAGER";
 }
 
 export const STATUS_TONES = {

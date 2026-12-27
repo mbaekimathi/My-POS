@@ -1,3 +1,5 @@
+from django.core import signing
+from django.core.exceptions import PermissionDenied
 from rest_framework.permissions import SAFE_METHODS, BasePermission
 
 
@@ -63,14 +65,32 @@ BRANCH_ROLE_SECTIONS = {
 }
 
 
+# Company roles with a limited section set — roles not listed stay
+# unrestricted. The frontend mirrors this map (COMPANY_ROLE_SECTIONS
+# in lib/api.js; route keys differ — "store" here vs
+# "store-management" there).
+COMPANY_ROLE_SECTIONS = {
+    # The company store manager runs the store only: store management,
+    # deliveries and analytics.
+    "COMPANY_STORE_MANAGER": {"store", "deliveries", "analytics"},
+}
+
+# Roles whose analytics access is item analytics only — AnalyticsView
+# trims its payload to the items block for them and the lazy
+# revenue/employee detail endpoints stay off-limits.
+ITEMS_ONLY_ANALYTICS = {"COMPANY_STORE_MANAGER"}
+
+
 def section_allowed(user, section):
-    """Whether the user's role may access a named app section. Only
-    branch roles are restricted — company/admin roles see everything."""
+    """Whether the user's role may access a named app section — branch
+    roles follow BRANCH_ROLE_SECTIONS, listed company roles
+    COMPANY_ROLE_SECTIONS, everyone else is unrestricted."""
     if user.is_staff or user.is_superuser:
         return True
-    if not user.is_branch_role:
-        return True
-    return section in BRANCH_ROLE_SECTIONS.get(user.role, set())
+    if user.is_branch_role:
+        return section in BRANCH_ROLE_SECTIONS.get(user.role, set())
+    company = COMPANY_ROLE_SECTIONS.get(user.role)
+    return company is None or section in company
 
 
 def SectionAccess(*sections, read=()):
@@ -96,3 +116,59 @@ def SectionAccess(*sections, read=()):
         + (f"_read_{'_'.join(read)}" if read else "")
     )
     return _SectionPermission
+
+
+EXPORT_GRANT_SALT = "my-accountant.report-export"
+# One approval covers the report's whole open/share/download/print run —
+# the grant outlives the client-side PDF cache (60 s) by a wide margin.
+EXPORT_GRANT_MAX_AGE = 300
+
+
+def export_allowed(user, branch=None):
+    """The effective report-export permission — mirrors hasPerm() in the
+    frontend. The can_export_reports flag authorises anyone (via
+    User.can_authorize, so a branch manager also stays authorised at
+    allocated branches with the toggle off); a branch manager on an
+    unscoped report counts too — their data is always limited to their
+    branches anyway."""
+    if not user or not user.is_authenticated:
+        return False
+    if user.can_authorize("can_export_reports", branch):
+        return True
+    return (
+        branch is None
+        and user.is_branch_role
+        and user.role == "BRANCH_MANAGER"
+        and user.branches.exists()
+    )
+
+
+def issue_export_grant(user):
+    """A short-lived signed token the user's report calls attach as
+    ?export_grant= — minted when an authorised code approves the export."""
+    return signing.dumps({"u": user.pk}, salt=EXPORT_GRANT_SALT)
+
+
+def assert_report_export(request, branch=None):
+    """Raise PermissionDenied unless the requester may export reports
+    themselves or carries a fresh grant from the authorise endpoint."""
+    if export_allowed(request.user, branch):
+        return
+    grant = request.query_params.get("export_grant")
+    if grant:
+        try:
+            data = signing.loads(
+                grant, salt=EXPORT_GRANT_SALT, max_age=EXPORT_GRANT_MAX_AGE
+            )
+        except signing.BadSignature:
+            data = None
+        if (
+            data
+            and request.user.is_authenticated
+            and data.get("u") == request.user.pk
+        ):
+            return
+    raise PermissionDenied(
+        "Report exports need approval — an authorised employee must "
+        "enter their 6-digit code."
+    )

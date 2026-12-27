@@ -8,7 +8,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
-import { destinationFor, roleBase, ROLE_LABELS, ROLE_TONES, STATUS_TONES } from "../lib/api";
+import { destinationFor, MANAGER_ROLES, roleBase, ROLE_LABELS, ROLE_TONES, STATUS_TONES } from "../lib/api";
 import { Avatar, Badge } from "./ui";
 
 const itemCls =
@@ -44,6 +44,8 @@ export default function ProfileMenu() {
 
   if (!user) return null;
 
+  const manager = MANAGER_ROLES.has(user.role);
+
   return (
     <div ref={ref} className="relative">
       <button
@@ -74,7 +76,13 @@ export default function ProfileMenu() {
           role="menu"
           className="absolute right-0 top-full z-50 mt-2 w-64 origin-top-right animate-menu-pop overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xl shadow-slate-900/10 dark:border-white/10 dark:bg-[#0d1424] dark:shadow-black/50"
         >
-          <div className="border-b border-slate-200/80 bg-gradient-to-br from-indigo-500/[0.06] to-violet-500/[0.08] p-4 dark:border-white/5 dark:from-indigo-500/10 dark:to-violet-500/10">
+          <div
+            className={`border-b border-slate-200/80 bg-gradient-to-br from-indigo-500/[0.06] to-violet-500/[0.08] p-4 dark:border-white/5 ${
+              manager
+                ? "dark:from-blue-500/10 dark:to-blue-600/10"
+                : "dark:from-indigo-500/10 dark:to-violet-500/10"
+            }`}
+          >
             <div className="flex items-center gap-3">
               <Avatar user={user} size="md" />
               <div className="min-w-0">

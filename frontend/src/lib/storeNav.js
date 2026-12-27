@@ -10,6 +10,7 @@ import {
   PackageMinus,
   PackageSearch,
   ReceiptText,
+  ScanBarcode,
   Settings2,
   ShoppingBasket,
   Warehouse,
@@ -122,7 +123,9 @@ export function storeNav(base, section = "COUNTER", feats) {
   ];
 }
 
-export function reportNav(base) {
+export function reportNav(base, section = "COUNTER") {
+  const sectionName = section === "SHELF" ? "Shelf" : "Counter";
+  const sectionSlug = section === "SHELF" ? "shelf" : "counter";
   return [
     {
       icon: FileText,
@@ -138,6 +141,11 @@ export function reportNav(base) {
       icon: ArrowLeftRight,
       label: "Stock Movement Report",
       to: `${base}/store-management/stock-movement-report`,
+    },
+    {
+      icon: ScanBarcode,
+      label: `${sectionName} Serial Tracking`,
+      to: `${base}/store-management/${sectionSlug}-serial-tracking`,
     },
   ];
 }

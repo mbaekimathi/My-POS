@@ -5,6 +5,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.core.cache import cache
 from django.core.exceptions import PermissionDenied
+from django.core.files.storage import default_storage
 from django.db import transaction
 from django.db.models import (
     Count,
@@ -17,17 +18,30 @@ from django.db.models import (
 )
 from django.db.models.functions import Coalesce
 from django.http import Http404, HttpResponse
+from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import generics, status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
-from accounts.permissions import SectionAccess
-from .signals import drop_item_caches, staff_items_cache_key
+from accounts.permissions import (
+    assert_report_export,
+    export_allowed,
+    issue_export_grant,
+    SectionAccess,
+)
+from .signals import (
+    catalog_version,
+    drop_item_caches,
+    staff_items_cache_key,
+)
 from .utils import (
     assert_stock_scope,
+    optimize_item_image,
     request_stock_branch,
+    scope_branch_token,
 )
 from accounts.utils import (
     date_range,
@@ -38,6 +52,7 @@ from accounts.utils import (
 from .combo import comp_parts, effective_components
 from .models import (
     BranchTransfer,
+    BranchTransferLine,
     ItemCategory,
     ItemSerial,
     ProductionBatch,
@@ -45,6 +60,7 @@ from .models import (
     Requisition,
     RequisitionLine,
     Section,
+    SerialEvent,
     STOCK_FIELD_MODES,
     STOCK_SETTINGS_DEFAULTS,
     StockMovement,
@@ -171,6 +187,7 @@ class RequisitionPdfView(APIView):
         except Requisition.DoesNotExist:
             raise Http404
         assert_stock_scope(request.user, req.branch)
+        assert_report_export(request, req.branch)
 
         production_view = request.GET.get("production") in (
             "1",
@@ -186,15 +203,51 @@ class RequisitionPdfView(APIView):
         return _pdf_response(f"REQ-{req.pk:04d}.pdf", build)
 
 
+class ReportExportAuthorizeView(APIView):
+    """POST {code, branch?} — authorise a report export for the
+    requester. Returns a short-lived signed grant the client attaches
+    as ?export_grant= on the PDF call; the code must belong to a user
+    allowed to export reports (a branch manager counts at allocated
+    branches even with the toggle off)."""
+
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "verify_code"
+
+    def post(self, request):
+        from branches.models import Branch
+
+        approver = user_from_code(request.data.get("code"))
+        raw = request.data.get("branch")
+        branch = (
+            Branch.objects.filter(pk=raw).first()
+            if raw not in (None, "", "main")
+            else None
+        )
+        if not export_allowed(approver, branch):
+            raise PermissionDenied(
+                f"{approver.full_name} is not allowed to authorise "
+                "report exports."
+            )
+        return Response(
+            {
+                "name": approver.full_name,
+                "grant": issue_export_grant(request.user),
+            }
+        )
+
+
 class RequisitionsReportPdfView(APIView):
     permission_classes = [SectionAccess("store")]
 
     def get(self, request):
+        branch = request_stock_branch(request)
+        assert_report_export(request, branch)
         reqs = (
             Requisition.objects.select_related("requested_by")
             .prefetch_related("lines")
             .exclude(status=Requisition.Status.DRAFT)
-            .filter(branch=request_stock_branch(request))
+            .filter(branch=branch)
         )
         start, end = date_range(request)
         reqs = filter_date_range(reqs, start, end)
@@ -213,9 +266,11 @@ class PurchaseReportPdfView(APIView):
     permission_classes = [SectionAccess("store")]
 
     def get(self, request):
+        branch = request_stock_branch(request)
+        assert_report_export(request, branch)
         qs = StockMovement.objects.filter(
             kind=StockMovement.Kind.STOCK_IN,
-            item__branch=request_stock_branch(request),
+            item__branch=branch,
         ).select_related("item", "supplier", "created_by")
         section = request.query_params.get("section")
         if section:
@@ -251,9 +306,11 @@ class StockMovementReportPdfView(APIView):
     permission_classes = [SectionAccess("store")]
 
     def get(self, request):
+        branch = request_stock_branch(request)
+        assert_report_export(request, branch)
         qs = StockMovement.objects.select_related(
             "item", "supplier", "trade_party", "created_by"
-        ).filter(item__branch=request_stock_branch(request))
+        ).filter(item__branch=branch)
         qs = filter_movement_type(qs, request)
         section = request.query_params.get("section")
         if section:
@@ -281,10 +338,12 @@ class SuppliersReportPdfView(APIView):
     permission_classes = [SectionAccess("store")]
 
     def get(self, request):
+        branch = request_stock_branch(request)
+        assert_report_export(request, branch)
         qs = StockMovement.objects.filter(
             kind=StockMovement.Kind.STOCK_IN,
             supplier__isnull=False,
-            item__branch=request_stock_branch(request),
+            item__branch=branch,
         )
         section = request.query_params.get("section")
         if section:
@@ -334,11 +393,13 @@ class ItemsReportPdfView(APIView):
     permission_classes = [SectionAccess("store", read=("production",))]
 
     def get(self, request):
+        branch = request_stock_branch(request)
+        assert_report_export(request, branch)
         qs = StoreItem.objects.select_related(
             "category", "updated_by"
         ).prefetch_related(
             "components__item"
-        ).filter(branch=request_stock_branch(request))
+        ).filter(branch=branch)
         section = (request.query_params.get("section") or "").upper()
         if section:
             if section not in Section.values:
@@ -380,6 +441,7 @@ class ProductionRequirementsPdfView(APIView):
 
     def get(self, request):
         scope = request_stock_branch(request)
+        assert_report_export(request, scope)
         items = list(
             StoreItem.objects.filter(
                 is_suspended=False, branch=scope
@@ -506,6 +568,414 @@ class StoreItemDetailView(generics.RetrieveUpdateDestroyAPIView):
         return qs
 
 
+class ItemSerialHistoryView(APIView):
+    """One serial number's full journey for a serial-tracked item.
+
+    The timeline is reconstructed from the documents that already name
+    serials — registrations (ItemSerial rows), sales / credits / gifts
+    (SaleLine.serials), branch transfers (serials_sent /
+    serials_received, plus cancelled consignments coming back) and
+    receipt cancellations restoring the unit — plus the SerialEvent
+    rows that log manual removals. History follows the serial number
+    across every scope the item family lives in (items matched by
+    name+section, the same key transfers use), so a unit sent to
+    another branch keeps one continuous story.
+    """
+
+    permission_classes = [SectionAccess("store")]
+
+    def get(self, request, pk):
+        from branches.models import SaleLine
+
+        qs = StoreItem.objects.select_related("branch", "category")
+        if request.user.is_branch_role:
+            qs = qs.filter(branch__members=request.user)
+        item = get_object_or_404(qs, pk=pk)
+        serial = (
+            request.query_params.get("serial") or ""
+        ).strip().upper()
+        if not serial:
+            return Response(
+                {"serial": "Enter a serial number."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        scope_name = item.branch.name if item.branch else "Main store"
+        # Same catalog row in every scope — the serial's transfer moves
+        # keep it inside this family.
+        family_ids = list(
+            StoreItem.objects.filter(
+                name__iexact=item.name, section=item.section
+            ).values_list("id", flat=True)
+        )
+
+        def scope_label(branch):
+            return branch.name if branch else "Main store"
+
+        events = []
+
+        # Registrations — the serial row landing in a scope's stock.
+        serial_rows = list(
+            ItemSerial.objects.filter(
+                item_id__in=family_ids, serial_number=serial
+            ).select_related("item__branch")
+        )
+        for row in serial_rows:
+            events.append(
+                {
+                    "kind": "STOCK_IN",
+                    "at": row.created_at,
+                    "ref": "",
+                    "branch": scope_label(row.item.branch),
+                    "detail": "Serial registered",
+                    "by": "",
+                }
+            )
+
+        # Sales / credits / gifts — SaleLine.serials names each unit;
+        # a cancelled receipt puts the unit back.
+        sale_lines = (
+            SaleLine.objects.filter(item_id__in=family_ids)
+            .exclude(serials=[])
+            .select_related(
+                "sale",
+                "sale__branch",
+                "sale__client",
+                "sale__served_by",
+                "sale__cancelled_by",
+            )
+        )
+        for line in sale_lines:
+            if serial not in (line.serials or []):
+                continue
+            sale = line.sale
+            client = sale.client.name if sale.client else ""
+            events.append(
+                {
+                    "kind": sale.kind,
+                    "at": sale.created_at,
+                    "ref": sale.receipt_no,
+                    "branch": sale.branch.name,
+                    "detail": client,
+                    "by": (
+                        sale.served_by.full_name
+                        if sale.served_by
+                        else ""
+                    ),
+                }
+            )
+            if sale.is_cancelled:
+                events.append(
+                    {
+                        "kind": "RETURN",
+                        "at": sale.cancelled_at,
+                        "ref": sale.receipt_no,
+                        "branch": sale.branch.name,
+                        "detail": "Receipt cancelled — back in stock",
+                        "by": (
+                            sale.cancelled_by.full_name
+                            if sale.cancelled_by
+                            else ""
+                        ),
+                    }
+                )
+
+        # Branch transfers — the serial moves source → target. A
+        # cancelled consignment sends un-received units back.
+        transfer_lines = (
+            BranchTransferLine.objects.filter(item_id__in=family_ids)
+            .exclude(serials_sent=[])
+            .select_related(
+                "transfer",
+                "transfer__source_branch",
+                "transfer__target_branch",
+                "transfer__sent_by",
+                "transfer__received_by",
+            )
+        )
+        for line in transfer_lines:
+            sent = serial in (line.serials_sent or [])
+            received = serial in (line.serials_received or [])
+            if not (sent or received):
+                continue
+            t = line.transfer
+            source = scope_label(t.source_branch)
+            if sent:
+                events.append(
+                    {
+                        "kind": "TRANSFER_OUT",
+                        "at": t.created_at,
+                        "ref": t.reference,
+                        "branch": source,
+                        "detail": f"Sent to {t.target_branch.name}",
+                        "by": (
+                            t.sent_by.full_name if t.sent_by else ""
+                        ),
+                    }
+                )
+            if received:
+                events.append(
+                    {
+                        "kind": "TRANSFER_IN",
+                        "at": t.closed_at or t.created_at,
+                        "ref": t.reference,
+                        "branch": t.target_branch.name,
+                        "detail": f"Received from {source}",
+                        "by": (
+                            t.received_by.full_name
+                            if t.received_by
+                            else ""
+                        ),
+                    }
+                )
+            elif sent and t.status == BranchTransfer.Status.CANCELLED:
+                events.append(
+                    {
+                        "kind": "RETURN",
+                        "at": t.closed_at or t.created_at,
+                        "ref": t.reference,
+                        "branch": source,
+                        "detail": (
+                            "Consignment cancelled — back in stock"
+                        ),
+                        "by": (
+                            t.received_by.full_name
+                            if t.received_by
+                            else ""
+                        ),
+                    }
+                )
+
+        # Manual removals — logged on SerialEvent (the only move no
+        # other document records).
+        for ev in (
+            SerialEvent.objects.filter(
+                item_id__in=family_ids, serial_number=serial
+            )
+            .select_related("item__branch", "created_by")
+        ):
+            events.append(
+                {
+                    "kind": ev.kind,
+                    "at": ev.created_at,
+                    "ref": "",
+                    "branch": scope_label(ev.item.branch),
+                    "detail": ev.note,
+                    "by": (
+                        ev.created_by.full_name
+                        if ev.created_by
+                        else ""
+                    ),
+                }
+            )
+
+        events.sort(key=lambda e: (e["at"] or timezone.now()))
+
+        current = serial_rows[0] if serial_rows else None
+        serial_status = (
+            "IN_TRANSIT"
+            if any(r.in_transit for r in serial_rows)
+            else ("IN_STOCK" if serial_rows else "GONE")
+        )
+        return Response(
+            {
+                "item": {
+                    "id": item.id,
+                    "name": item.name,
+                    "unit_of_measure": item.unit_of_measure,
+                    "section": item.section,
+                    "category": item.category.name
+                    if item.category
+                    else "",
+                    "branch": scope_name,
+                },
+                "serial": {
+                    "number": serial,
+                    "status": serial_status,
+                    "branch": (
+                        scope_label(current.item.branch)
+                        if current
+                        else ""
+                    ),
+                },
+                "events": [
+                    {
+                        **e,
+                        "at": e["at"].isoformat() if e["at"] else None,
+                    }
+                    for e in events
+                ],
+            }
+        )
+
+
+class StoreItemBranchSettingsView(APIView):
+    """Per-branch values for a main-store item — feeds the item form's
+    branch price / low-stock grid. The counterpart in each branch is
+    matched by name+section, the same key `find_or_create_counterpart`
+    uses for transfers."""
+
+    permission_classes = [SectionAccess("store")]
+
+    def get(self, request, pk):
+        from branches.models import Branch
+
+        try:
+            item = StoreItem.objects.get(pk=pk)
+        except StoreItem.DoesNotExist:
+            raise Http404
+        if item.branch_id is not None or request.user.is_branch_role:
+            return Response(
+                {
+                    "detail": (
+                        "Only main-store items carry per-branch settings."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        branches = list(Branch.objects.order_by("name"))
+        copies = {
+            copy.branch_id: copy
+            for copy in StoreItem.objects.filter(
+                branch__in=branches,
+                section=item.section,
+                name__iexact=item.name,
+            )
+        }
+        rows = []
+        for branch in branches:
+            copy = copies.get(branch.pk)
+            rows.append(
+                {
+                    "branch": branch.pk,
+                    "name": branch.name,
+                    "has_item": copy is not None,
+                    "price": (
+                        str(copy.min_selling_price)
+                        if copy and copy.min_selling_price is not None
+                        else None
+                    ),
+                    "low_stock_alert": bool(copy and copy.low_stock_alert),
+                    "low_stock_level": (
+                        str(copy.low_stock_level)
+                        if copy and copy.low_stock_level is not None
+                        else None
+                    ),
+                }
+            )
+        return Response({"branches": rows})
+
+
+class StoreItemBranchOverviewView(APIView):
+    """Cross-branch item overview for the store-management page: the
+    scoped catalog's items plus their counterparts in every branch the
+    user may see, matched by name+section (the same key
+    `find_or_create_counterpart` uses for transfers). Branch-allocated
+    users only ever get their allocated branches in `branches`; others
+    get all of them."""
+
+    permission_classes = [SectionAccess("store", read=("production",))]
+
+    def get(self, request):
+        from branches.models import Branch
+
+        scope = request_stock_branch(request)
+        branches = Branch.objects.filter(members=request.user)
+        if not request.user.is_branch_role and not branches.exists():
+            branches = Branch.objects.all()
+        branches = list(branches.order_by("name"))
+
+        key = (
+            f"staff-items-branch-overview:v{catalog_version()}"
+            f":{scope_branch_token(scope)}"
+            f":{','.join(str(b.pk) for b in branches)}"
+        )
+        data = cache.get(key)
+        if data is None:
+            data = self._payload(scope, branches)
+            cache.set(key, data, 30)
+        return Response(data)
+
+    @staticmethod
+    def _cell(item):
+        if item is None:
+            return None
+        return {
+            "id": item.pk,
+            "for_sale": item.for_sale,
+            "min_selling_price": (
+                str(item.min_selling_price)
+                if item.min_selling_price is not None
+                else None
+            ),
+            "track_stock": item.track_stock,
+            "stock_qty": (
+                str(item.stock_qty)
+                if item.stock_qty is not None
+                else None
+            ),
+            "is_suspended": item.is_suspended,
+        }
+
+    def _payload(self, scope, branches):
+        scope_id = scope.pk if scope else None
+        items = StoreItem.objects.filter(
+            Q(branch_id=scope_id) | Q(branch__in=branches)
+        ).select_related("category")
+
+        groups = {}
+        for it in items:
+            g = groups.setdefault(
+                (it.section, it.name.lower()), {"scope": None, "branches": {}}
+            )
+            if it.branch_id == scope_id:
+                g["scope"] = it
+            else:
+                g["branches"].setdefault(it.branch_id, it)
+
+        rows = []
+        for g in groups.values():
+            scoped = g["scope"]
+            branch_map = g["branches"]
+            active = [
+                it
+                for it in [scoped, *branch_map.values()]
+                if it is not None and not it.is_suspended
+            ]
+            if not active:
+                continue
+            rep = scoped if scoped and not scoped.is_suspended else active[0]
+            rows.append(
+                {
+                    "id": rep.pk,
+                    "name": rep.name,
+                    "section": rep.section,
+                    "category": {
+                        "id": rep.category_id,
+                        "name": rep.category.name,
+                    },
+                    "description": rep.description,
+                    "image": rep.image.url if rep.image else None,
+                    "unit_of_measure": rep.unit_of_measure,
+                    "is_suspended": rep.is_suspended,
+                    "base": self._cell(scoped),
+                    "branches": {
+                        str(b.pk): self._cell(branch_map.get(b.pk))
+                        for b in branches
+                    },
+                }
+            )
+        rows.sort(
+            key=lambda r: (r["category"]["name"].lower(), r["name"].lower())
+        )
+        return {
+            "scope": scope_id if scope_id is not None else "main",
+            "scope_name": scope.name if scope else "Main store",
+            "branches": [{"id": b.pk, "name": b.name} for b in branches],
+            "items": rows,
+        }
+
+
 class ItemTrackStockView(APIView):
     """Bulk-enable/disable stock tracking for every item in a section —
     combinations included. Requires the 6-digit code of an approved user —
@@ -555,6 +1025,61 @@ class ItemTrackStockView(APIView):
                 "updated": updated,
                 "track_stock": track_stock,
                 "by": actor.full_name,
+            }
+        )
+
+
+class ItemCategoryImageView(APIView):
+    """Apply one image to every item in a category — the "set image for
+    all" action on the item pages' category headers. Multipart: an
+    `image` file applies it to all of the category's items (suspended
+    included); an empty `image` value clears it. Requires the 6-digit
+    code of an approved user — recorded on each item's `updated_by`.
+    Per-item fixes then happen through the normal item edit."""
+
+    permission_classes = [SectionAccess("store")]
+
+    def post(self, request, pk):
+        branch = request_stock_branch(request)
+        category = get_object_or_404(ItemCategory, pk=pk, branch=branch)
+        actor = user_from_code(request.data.get("code"))
+        items = StoreItem.objects.filter(category=category)
+        if not items.exists():
+            return Response(
+                {"detail": "This category has no items."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        raw = request.data.get("image")
+        if raw == "":
+            # Empty multipart field — clear the image on every item.
+            updated = items.update(image=None, updated_by=actor)
+            drop_item_caches()
+            return Response({"updated": updated, "image": None})
+        if raw is None or not hasattr(raw, "read"):
+            return Response(
+                {"image": "Choose an image file."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            optimized = optimize_item_image(raw)
+        except Exception:
+            return Response(
+                {"image": "Could not process this image file."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        # Store the file once — every item's field points at the same
+        # path (later per-item edits replace the pointer, not the file).
+        path = default_storage.save(f"items/{optimized.name}", optimized)
+        updated = items.update(image=path, updated_by=actor)
+        # Bulk .update() fires no save signals — drop the item-list
+        # caches explicitly (same as ItemTrackStockView).
+        drop_item_caches()
+        return Response(
+            {
+                "updated": updated,
+                "image": request.build_absolute_uri(
+                    default_storage.url(path)
+                ),
             }
         )
 
@@ -2562,10 +3087,13 @@ class BranchTransferDetailView(APIView):
 
 
 class BranchTransferReceiveView(APIView):
-    """Confirm an incoming transfer. Every line must match the dispatch
-    exactly — received qty equals qty sent, received serials equal the
-    dispatched set — otherwise the receiver cancels the consignment
-    with a note instead."""
+    """Confirm an incoming transfer. Lines can be received one at a
+    time or all at once — each submitted line must match the dispatch
+    exactly (received qty equals qty sent, received serials equal the
+    dispatched set) or nothing lands. A line is pending while its
+    ``qty_received`` is NULL; the transfer closes once every line is
+    received, otherwise the receiver cancels the consignment with a
+    note instead."""
 
     permission_classes = [SectionAccess("store")]
 
@@ -2596,18 +3124,20 @@ class BranchTransferReceiveView(APIView):
         for entry in raw:
             try:
                 received[int(entry.get("line"))] = entry
-            except (TypeError, ValueError):
+            except (AttributeError, TypeError, ValueError):
                 continue
 
         errors = []
         mismatches = []
         parsed = []
-        for line in transfer.lines.all():
+        pending = [
+            line
+            for line in transfer.lines.all()
+            if line.qty_received is None
+        ]
+        for line in pending:
             entry = received.get(line.pk)
             if entry is None:
-                errors.append(
-                    f'Enter the received quantity for "{line.item.name}".'
-                )
                 continue
             serials_received = [
                 str(s).strip().upper()
@@ -2652,6 +3182,10 @@ class BranchTransferReceiveView(APIView):
                 if qty_received != line.qty_sent:
                     mismatches.append(line.pk)
             parsed.append((line, qty_received, serials_received))
+        if not parsed and not errors:
+            errors.append(
+                "Enter the received quantity for at least one item."
+            )
         if errors:
             return Response(
                 {"lines": errors}, status=status.HTTP_400_BAD_REQUEST
@@ -2715,19 +3249,24 @@ class BranchTransferReceiveView(APIView):
                 created_by=request.user,
             )
 
-        transfer.status = BranchTransfer.Status.RECEIVED
-        transfer.received_by = request.user
-        transfer.closed_at = timezone.now()
-        transfer.save(
-            update_fields=["status", "received_by", "closed_at"]
-        )
+        # The consignment only closes once every line has landed —
+        # partial receives leave it IN_TRANSIT for the rest.
+        if not transfer.lines.filter(qty_received__isnull=True).exists():
+            transfer.status = BranchTransfer.Status.RECEIVED
+            transfer.received_by = request.user
+            transfer.closed_at = timezone.now()
+            transfer.save(
+                update_fields=["status", "received_by", "closed_at"]
+            )
         drop_item_caches()
         return Response(BranchTransferSerializer(transfer).data)
 
 
 class BranchTransferCancelView(APIView):
-    """Cancel an in-transit transfer — stock and serials move back onto
-    the source catalog. Either side may cancel; a note is required."""
+    """Cancel an in-transit transfer — stock and serials for lines not
+    yet received move back onto the source catalog (lines already
+    counted in stay on the target's books). Either side may cancel; a
+    note is required."""
 
     permission_classes = [SectionAccess("store")]
 
@@ -2746,7 +3285,7 @@ class BranchTransferCancelView(APIView):
                 {"note": "Explain why this transfer is being cancelled."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        for line in transfer.lines.all():
+        for line in transfer.lines.filter(qty_received__isnull=True):
             item = line.item
             if item.track_serials:
                 item.serials.filter(

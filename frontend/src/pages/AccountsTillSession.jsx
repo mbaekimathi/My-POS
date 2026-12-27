@@ -37,7 +37,7 @@ import {
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { tillActionsNav } from "../lib/accountsNav";
-import { api, roleBase } from "../lib/api";
+import { api, hasPerm, roleBase } from "../lib/api";
 import { withStockBranch } from "../lib/stockBranch";
 
 export default function AccountsTillSession() {
@@ -178,7 +178,7 @@ export default function AccountsTillSession() {
             actions={
               <>
                 {session &&
-                  user?.can_edit_till &&
+                  hasPerm(user, "can_edit_till") &&
                   (session.is_open
                     ? session.opened_by === user?.id
                     : true) && (
@@ -265,7 +265,7 @@ export default function AccountsTillSession() {
             flowView={flowView}
             onFlowView={setFlowView}
             targetAction={
-              user?.can_edit_till && (
+              hasPerm(user, "can_edit_till") && (
                 <Button
                   variant="secondary"
                   size="sm"

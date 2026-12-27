@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import App from "./App.jsx";
 import InstallAppPrompt from "./components/InstallAppPrompt.jsx";
+import PdfExportGate from "./components/PdfExportGate.jsx";
 import SyncStatus from "./components/SyncStatus.jsx";
 import { AuthProvider } from "./context/AuthContext.jsx";
 import { StockFeedProvider } from "./context/StockFeedContext.jsx";
@@ -24,6 +25,7 @@ createRoot(document.getElementById("root")).render(
               <StockFeedProvider>
                 <App />
                 <InstallAppPrompt />
+                <PdfExportGate />
                 <SyncStatus />
               </StockFeedProvider>
             </StoreRequestsProvider>

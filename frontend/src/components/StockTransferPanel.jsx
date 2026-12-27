@@ -10,7 +10,13 @@ import {
   Truck,
   X,
 } from "lucide-react";
-import { Fragment, useCallback, useEffect, useState } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { useToast } from "../context/ToastContext";
 import { api } from "../lib/api";
 import { withStockBranch } from "../lib/stockBranch";
@@ -202,6 +208,9 @@ export default function StockTransferPanel({
   const [recvQty, setRecvQty] = useState({});
   const [recvSerials, setRecvSerials] = useState({});
   const [acting, setActing] = useState(null); // transfer id
+  const [actingLine, setActingLine] = useState(null); // transfer line id
+  const [badLines, setBadLines] = useState(new Set());
+  const [receiveForId, setReceiveForId] = useState(null);
   const [actionError, setActionError] = useState({});
 
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -245,11 +254,13 @@ export default function StockTransferPanel({
   useEffect(() => {
     loadTransfers();
     setQty({});
-    setPicked({});
     setPickOpen({});
     setScan({});
     setRecvQty({});
     setRecvSerials({});
+    setActingLine(null);
+    setBadLines(new Set());
+    setReceiveForId(null);
     setSendError(null);
     setActionError({});
     setSelBranches([]);
@@ -258,6 +269,40 @@ export default function StockTransferPanel({
   useEffect(() => {
     if (feed?.version != null) loadTransfers({ silent: true });
   }, [feed?.version, loadTransfers]);
+
+  /* Picked serials persist per section/branch until the user clears
+     them (or the transfer dispatches) — a reload or branch switch
+     never loses a scanned list. */
+  const pickedKey = `ma_transfer_serials_${section}_${stockBranch}`;
+  const pickedKeyRef = useRef(null);
+  useEffect(() => {
+    try {
+      const raw =
+        JSON.parse(localStorage.getItem(pickedKey) ?? "{}") ?? {};
+      const next = {};
+      for (const [iid, per] of Object.entries(raw))
+        next[iid] = Object.fromEntries(
+          Object.entries(per).map(([bid, arr]) => [bid, new Set(arr)])
+        );
+      setPicked(next);
+    } catch {
+      setPicked({});
+    }
+    pickedKeyRef.current = pickedKey;
+  }, [pickedKey]);
+  useEffect(() => {
+    if (pickedKeyRef.current !== pickedKey) return;
+    try {
+      const out = {};
+      for (const [iid, per] of Object.entries(picked))
+        out[iid] = Object.fromEntries(
+          Object.entries(per).map(([bid, set]) => [bid, [...set]])
+        );
+      localStorage.setItem(pickedKey, JSON.stringify(out));
+    } catch {
+      /* storage full/blocked — picking still works in memory */
+    }
+  }, [picked, pickedKey]);
 
   const query = search.trim().toUpperCase();
   const sectionItems = items
@@ -557,8 +602,26 @@ export default function StockTransferPanel({
 
   const lineQty = (l) => recvQty[l.id] ?? String(l.qty_sent);
 
-  const receive = async (t) => {
+  const clearBad = (lineId) =>
+    setBadLines((s) => {
+      if (!s.has(lineId)) return s;
+      const next = new Set(s);
+      next.delete(lineId);
+      return next;
+    });
+
+  /* Lines still waiting to be counted in — a line is pending until
+     its qty_received is stamped by the server. */
+  const pendingLines = (t) =>
+    t.lines.filter((l) => l.qty_received == null);
+
+  /* Receive a subset of a transfer's lines (one row's button, or all
+     pending lines). Each submitted line must match the dispatch —
+     the server only lands stock for counts that agree. */
+  const receive = async (t, lines, lineId = null) => {
+    if (lines.length === 0) return;
     setActing(t.id);
+    setActingLine(lineId);
     setActionError((m) => ({ ...m, [t.id]: null }));
     try {
       await api(
@@ -566,7 +629,7 @@ export default function StockTransferPanel({
         {
           method: "POST",
           body: {
-            lines: t.lines.map((l) =>
+            lines: lines.map((l) =>
               l.track_serials
                 ? { line: l.id, serials_received: [...lineSerials(l)] }
                 : { line: l.id, qty_received: Number(lineQty(l)) }
@@ -574,10 +637,16 @@ export default function StockTransferPanel({
           },
         }
       );
-      toast.success(`${t.reference} received — stock updated.`);
+      setBadLines(new Set());
+      toast.success(
+        lines.length === 1
+          ? `${lines[0].item_name} received — stock updated.`
+          : `${t.reference} received — stock updated.`
+      );
       await Promise.all([loadTransfers({ silent: true }), onItemsReload()]);
       feed?.refresh();
     } catch (err) {
+      if (err.data?.mismatch) setBadLines(new Set(err.data.lines ?? []));
       setActionError((m) => ({
         ...m,
         [t.id]:
@@ -587,6 +656,7 @@ export default function StockTransferPanel({
       }));
     } finally {
       setActing(null);
+      setActingLine(null);
     }
   };
 
@@ -628,6 +698,14 @@ export default function StockTransferPanel({
 
   const inTransit = incoming.filter((t) => t.status === "IN_TRANSIT");
   const incomingDone = incoming.filter((t) => t.status !== "IN_TRANSIT");
+  /* The consignment open in the receive popup — read live from
+     `incoming` so per-line receives re-render in place and the popup
+     closes itself once the last line lands (status flips to
+     RECEIVED). */
+  const receiveFor =
+    incoming.find(
+      (t) => t.id === receiveForId && t.status === "IN_TRANSIT"
+    ) ?? null;
 
   return (
     <div className="space-y-5">
@@ -645,7 +723,7 @@ export default function StockTransferPanel({
                 Incoming transfers
               </h3>
               <p className="text-xs text-slate-400">
-                Confirm what arrived — the counts must match the dispatch.
+                Review a consignment, then confirm what actually arrived.
               </p>
             </div>
             {inTransit.length > 0 && (
@@ -659,90 +737,53 @@ export default function StockTransferPanel({
             </div>
           ) : (
             <ul className="divide-y divide-slate-100 dark:divide-white/5">
-              {inTransit.map((t) => (
-                <li key={t.id} className="px-4 py-4 sm:px-5">
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                    <span className="font-display text-sm font-bold">
-                      {t.reference}
-                    </span>
-                    <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                      {t.source_branch_name ?? "MAIN STORE"}
-                      <ArrowRight className="mx-1 inline h-3 w-3" />
-                      {t.target_branch_name}
-                    </span>
-                    <span className="text-[11px] tabular-nums text-slate-400">
-                      {fmtDT(t.created_at)} · {t.sent_by_name}
-                    </span>
-                    <TransferStatus t={t} />
-                  </div>
-                  {t.send_note && (
-                    <p className="mt-1 text-xs italic text-slate-400">
-                      “{t.send_note}”
-                    </p>
-                  )}
-
-                  <div className="mt-3 space-y-2">
-                    {t.lines.map((l) => (
-                      <div
-                        key={l.id}
-                        className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-slate-200/80 px-3.5 py-2.5 dark:border-white/10"
+              {inTransit.map((t) => {
+                const doneCount = t.lines.length - pendingLines(t).length;
+                return (
+                  <li key={t.id} className="px-4 py-4 sm:px-5">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                      <span className="font-display text-sm font-bold">
+                        {t.reference}
+                      </span>
+                      <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                        {t.source_branch_name ?? "MAIN STORE"}
+                        <ArrowRight className="mx-1 inline h-3 w-3" />
+                        {t.target_branch_name}
+                      </span>
+                      <span className="text-[11px] tabular-nums text-slate-400">
+                        {fmtDT(t.created_at)} · {t.sent_by_name}
+                      </span>
+                      <TransferStatus t={t} />
+                      {doneCount > 0 && (
+                        <Badge tone="emerald">
+                          {doneCount} of {t.lines.length} received
+                        </Badge>
+                      )}
+                      <Button
+                        variant="success"
+                        size="sm"
+                        className="ml-auto"
+                        onClick={() => {
+                          setReceiveForId(t.id);
+                          setBadLines(new Set());
+                          setActionError((m) => ({ ...m, [t.id]: null }));
+                        }}
                       >
-                        <div className="min-w-40 flex-1">
-                          <p className="truncate text-sm font-semibold">
-                            {l.item_name}
-                          </p>
-                          <p className="truncate text-[11px] text-slate-400">
-                            {l.category_name ?? "UNCATEGORIZED"} ·{" "}
-                            {l.section === "SHELF" ? "Shelf" : "Counter"}
-                          </p>
-                        </div>
-                        <span className="text-xs font-semibold tabular-nums text-slate-500 dark:text-slate-400">
-                          sent {fmtNum(l.qty_sent)} {l.unit_of_measure}
-                        </span>
-                        <ReceiveCell
-                          line={l}
-                          qty={lineQty(l)}
-                          onQty={(v) =>
-                            setRecvQty((m) => ({ ...m, [l.id]: v }))
-                          }
-                          serials={lineSerials(l)}
-                          onSerials={(s) =>
-                            setRecvSerials((m) => ({ ...m, [l.id]: s }))
-                          }
-                        />
-                      </div>
-                    ))}
-                  </div>
-
-                  {actionError[t.id] && (
-                    <p className="mt-2.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-600 dark:border-rose-500/20 dark:bg-rose-500/10 dark:text-rose-400">
-                      {actionError[t.id]}
+                        <PackageCheck className="h-4 w-4" />
+                        Review & receive
+                      </Button>
+                    </div>
+                    {t.send_note && (
+                      <p className="mt-1 text-xs italic text-slate-400">
+                        “{t.send_note}”
+                      </p>
+                    )}
+                    <p className="mt-1.5 truncate text-xs text-slate-400">
+                      {t.lines.map((l) => l.item_name).join(", ")}
                     </p>
-                  )}
-
-                  <div className="mt-3 flex items-center justify-end gap-2">
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => {
-                        setCancelFor(t);
-                        setCancelNote("");
-                      }}
-                    >
-                      Reject consignment
-                    </Button>
-                    <Button
-                      variant="success"
-                      size="sm"
-                      loading={acting === t.id}
-                      onClick={() => receive(t)}
-                    >
-                      <PackageCheck className="h-4 w-4" />
-                      Receive into stock
-                    </Button>
-                  </div>
-                </li>
-              ))}
+                  </li>
+                );
+              })}
             </ul>
           )}
         </Card>
@@ -1266,6 +1307,123 @@ export default function StockTransferPanel({
           </span>
         )}
       </button>
+
+      {/* ---------- Receive consignment popup ---------- */}
+      {receiveFor && (
+        <ModalShell
+          icon={PackageCheck}
+          iconCls="bg-gradient-to-br from-emerald-600 to-teal-600 shadow-emerald-600/25"
+          title={`Receive ${receiveFor.reference}`}
+          sub={`${receiveFor.source_branch_name ?? "MAIN STORE"} → ${receiveFor.target_branch_name} · ${fmtDT(receiveFor.created_at)}`}
+          onClose={() => setReceiveForId(null)}
+          wide
+        >
+          <div className="space-y-3 px-5 py-4">
+            {receiveFor.send_note && (
+              <p className="text-xs italic text-slate-400">
+                “{receiveFor.send_note}”
+              </p>
+            )}
+            <p className="text-xs text-slate-400">
+              Enter the quantity that arrived — a line only lands in
+              stock when the count matches the dispatch.
+            </p>
+            <div className="space-y-2">
+              {receiveFor.lines.map((l) => {
+                const done = l.qty_received != null;
+                return (
+                  <div
+                    key={l.id}
+                    className={`flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border px-3.5 py-2.5 ${
+                      done
+                        ? "border-emerald-200 bg-emerald-50/50 dark:border-emerald-500/20 dark:bg-emerald-500/[0.06]"
+                        : badLines.has(l.id)
+                          ? "border-rose-300 bg-rose-50/50 dark:border-rose-500/25 dark:bg-rose-500/[0.06]"
+                          : "border-slate-200/80 dark:border-white/10"
+                    }`}
+                  >
+                    <div className="min-w-40 flex-1">
+                      <p className="truncate text-sm font-semibold">
+                        {l.item_name}
+                      </p>
+                      <p className="truncate text-[11px] text-slate-400">
+                        {l.category_name ?? "UNCATEGORIZED"} ·{" "}
+                        {l.section === "SHELF" ? "Shelf" : "Counter"}
+                      </p>
+                    </div>
+                    <span className="text-xs font-semibold tabular-nums text-slate-500 dark:text-slate-400">
+                      sent {fmtNum(l.qty_sent)} {l.unit_of_measure}
+                    </span>
+                    {done ? (
+                      <Badge tone="emerald">
+                        <Check className="h-3 w-3" />
+                        received {fmtNum(l.qty_received)}{" "}
+                        {l.unit_of_measure}
+                      </Badge>
+                    ) : (
+                      <>
+                        <ReceiveCell
+                          line={l}
+                          qty={lineQty(l)}
+                          onQty={(v) => {
+                            setRecvQty((m) => ({ ...m, [l.id]: v }));
+                            clearBad(l.id);
+                          }}
+                          serials={lineSerials(l)}
+                          onSerials={(s) => {
+                            setRecvSerials((m) => ({ ...m, [l.id]: s }));
+                            clearBad(l.id);
+                          }}
+                        />
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          loading={actingLine === l.id}
+                          disabled={acting === receiveFor.id}
+                          onClick={() => receive(receiveFor, [l], l.id)}
+                        >
+                          Receive
+                        </Button>
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            {actionError[receiveFor.id] && (
+              <p className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-600 dark:border-rose-500/20 dark:bg-rose-500/10 dark:text-rose-400">
+                {actionError[receiveFor.id]}
+              </p>
+            )}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setCancelFor(receiveFor);
+                  setCancelNote("");
+                  setReceiveForId(null);
+                }}
+              >
+                Reject consignment
+              </Button>
+              <Button
+                variant="success"
+                size="sm"
+                loading={acting === receiveFor.id && actingLine == null}
+                disabled={
+                  actingLine != null ||
+                  pendingLines(receiveFor).length === 0
+                }
+                onClick={() => receive(receiveFor, pendingLines(receiveFor))}
+              >
+                <PackageCheck className="h-4 w-4" />
+                Receive all ({pendingLines(receiveFor).length})
+              </Button>
+            </div>
+          </div>
+        </ModalShell>
+      )}
 
       {/* ---------- Cancel / reject modal ---------- */}
       {cancelFor && (

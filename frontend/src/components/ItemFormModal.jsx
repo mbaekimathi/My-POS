@@ -1,7 +1,8 @@
 import { ImagePlus, PackagePlus, Pencil, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { api } from "../lib/api";
+import { useAuth } from "../context/AuthContext";
+import { api, BRANCH_ROLES } from "../lib/api";
 import { qtyInput } from "../lib/num";
 import { withStockBranch } from "../lib/stockBranch";
 import { Button, Card, Input } from "./ui";
@@ -75,6 +76,12 @@ export default function ItemFormModal({
   onSaved,
 }) {
   const itemLabel = section === "COUNTER" ? "Counter Item" : "Shelf Item";
+  const { user } = useAuth();
+  // Per-branch grids only make sense on the main-store catalog — when a
+  // branch catalog is picked the single fields already edit that copy.
+  const isMainScope =
+    !BRANCH_ROLES.has(user?.role) &&
+    (stockBranch == null || stockBranch === "" || stockBranch === "main");
 
   const [categories, setCategories] = useState([]);
   const [categoryName, setCategoryName] = useState("");
@@ -90,6 +97,12 @@ export default function ItemFormModal({
   const [trackSerials, setTrackSerials] = useState(false);
   const [lowStockAlert, setLowStockAlert] = useState(false);
   const [lowStockLevel, setLowStockLevel] = useState("");
+  const [branches, setBranches] = useState([]);
+  // {branchId: {has_item}} + explicit per-branch overrides — a blank /
+  // untouched row falls back to the item's own price / level.
+  const [branchItems, setBranchItems] = useState({});
+  const [priceByBranch, setPriceByBranch] = useState({});
+  const [lowByBranch, setLowByBranch] = useState({});
   const [code, setCode] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState(null);
@@ -118,6 +131,10 @@ export default function ItemFormModal({
     setTrackSerials(editing?.track_serials ?? false);
     setLowStockAlert(editing?.low_stock_alert ?? false);
     setLowStockLevel(qtyInput(editing?.low_stock_level));
+    setBranches([]);
+    setBranchItems({});
+    setPriceByBranch({});
+    setLowByBranch({});
     setCode("");
     pickImage(null);
     if (fileRef.current) fileRef.current.value = "";
@@ -126,6 +143,31 @@ export default function ItemFormModal({
     api(withStockBranch(`/item-categories/?section=${section}`, stockBranch))
       .then(setCategories)
       .catch(() => setCategories([]));
+    if (isMainScope) {
+      api("/branches/")
+        .then(setBranches)
+        .catch(() => setBranches([]));
+      if (editing?.id) {
+        api(`/items/${editing.id}/branch-settings/`)
+          .then((data) => {
+            const info = {};
+            const prices = {};
+            const lows = {};
+            for (const row of data?.branches ?? []) {
+              info[row.branch] = { has_item: row.has_item };
+              if (row.has_item) {
+                if (row.price != null) prices[row.branch] = row.price;
+                if (row.low_stock_level != null)
+                  lows[row.branch] = qtyInput(row.low_stock_level);
+              }
+            }
+            setBranchItems(info);
+            setPriceByBranch(prices);
+            setLowByBranch(lows);
+          })
+          .catch(() => {});
+      }
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
@@ -189,6 +231,25 @@ export default function ItemFormModal({
     );
     if (trackStock && lowStockAlert && lowStockLevel !== "") {
       fd.append("low_stock_level", lowStockLevel);
+    }
+    if (
+      isMainScope &&
+      branches.length &&
+      (forSale || (trackStock && lowStockAlert))
+    ) {
+      const rows = branches.map((b) => {
+        const row = { branch: b.id };
+        if (forSale) {
+          const v = String(priceByBranch[b.id] ?? "").trim();
+          row.price = v || minPrice;
+        }
+        if (trackStock && lowStockAlert) {
+          const v = String(lowByBranch[b.id] ?? "").trim();
+          row.low_stock_level = v || lowStockLevel || "0";
+        }
+        return row;
+      });
+      fd.append("branch_settings", JSON.stringify(rows));
     }
     if (image) fd.append("image", image);
     else if (editing && clearImage) fd.append("image", "");
@@ -350,19 +411,64 @@ export default function ItemFormModal({
               onChange={setForSale}
             />
             {forSale && (
-              <Input
-                label="Minimum selling price"
-                name="min_selling_price"
-                type="number"
-                min="0"
-                step="0.01"
-                inputMode="decimal"
-                value={minPrice}
-                onChange={(e) => setMinPrice(e.target.value)}
-                placeholder="0.00"
-                error={fieldError(formError, "min_selling_price")}
-                required
-              />
+              <>
+                <Input
+                  label="Minimum selling price"
+                  name="min_selling_price"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  inputMode="decimal"
+                  value={minPrice}
+                  onChange={(e) => setMinPrice(e.target.value)}
+                  placeholder="0.00"
+                  error={fieldError(formError, "min_selling_price")}
+                  required
+                />
+                {isMainScope && branches.length > 0 && (
+                  <div className="space-y-2.5 rounded-xl border border-slate-200 px-4 py-3 dark:border-white/10">
+                    <div>
+                      <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
+                        Branch prices
+                      </p>
+                      <p className="mt-0.5 text-xs text-slate-400 dark:text-slate-500">
+                        The price this item sells at in each branch —
+                        defaults to the minimum selling price.
+                      </p>
+                    </div>
+                    <div className="space-y-2">
+                      {branches.map((b) => (
+                        <div key={b.id} className="flex items-center gap-3">
+                          <span className="min-w-0 flex-1 truncate text-xs font-semibold uppercase text-slate-600 dark:text-slate-300">
+                            {b.name}
+                            {branchItems[b.id]?.has_item === false && (
+                              <span className="ml-1.5 rounded bg-indigo-50 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wide text-indigo-500 dark:bg-indigo-500/10 dark:text-indigo-400">
+                                new
+                              </span>
+                            )}
+                          </span>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            inputMode="decimal"
+                            aria-label={`${b.name} price`}
+                            value={priceByBranch[b.id] ?? minPrice}
+                            onChange={(e) =>
+                              setPriceByBranch((prev) => ({
+                                ...prev,
+                                [b.id]: e.target.value,
+                              }))
+                            }
+                            placeholder={minPrice || "0.00"}
+                            className={`${selectCls} w-28 px-2.5 py-1.5 text-right`}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </>
             )}
 
             <Toggle
@@ -391,20 +497,68 @@ export default function ItemFormModal({
                   onChange={setLowStockAlert}
                 />
                 {lowStockAlert && (
-                  <Input
-                    label="Low stock level"
-                    name="low_stock_level"
-                    type="number"
-                    min="0"
-                    step="any"
-                    inputMode="decimal"
-                    value={lowStockLevel}
-                    onChange={(e) => setLowStockLevel(e.target.value)}
-                    placeholder="0"
-                    hint="Alert when quantity falls to this level or lower"
-                    error={fieldError(formError, "low_stock_level")}
-                    required
-                  />
+                  <>
+                    <Input
+                      label="Low stock level"
+                      name="low_stock_level"
+                      type="number"
+                      min="0"
+                      step="any"
+                      inputMode="decimal"
+                      value={lowStockLevel}
+                      onChange={(e) => setLowStockLevel(e.target.value)}
+                      placeholder="0"
+                      hint="Alert when quantity falls to this level or lower"
+                      error={fieldError(formError, "low_stock_level")}
+                      required
+                    />
+                    {isMainScope && branches.length > 0 && (
+                      <div className="space-y-2.5 rounded-xl border border-slate-200 px-4 py-3 dark:border-white/10">
+                        <div>
+                          <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
+                            Branch low stock levels
+                          </p>
+                          <p className="mt-0.5 text-xs text-slate-400 dark:text-slate-500">
+                            The alert level in each branch — defaults to
+                            the low stock level above.
+                          </p>
+                        </div>
+                        <div className="space-y-2">
+                          {branches.map((b) => (
+                            <div
+                              key={b.id}
+                              className="flex items-center gap-3"
+                            >
+                              <span className="min-w-0 flex-1 truncate text-xs font-semibold uppercase text-slate-600 dark:text-slate-300">
+                                {b.name}
+                                {branchItems[b.id]?.has_item === false && (
+                                  <span className="ml-1.5 rounded bg-indigo-50 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wide text-indigo-500 dark:bg-indigo-500/10 dark:text-indigo-400">
+                                    new
+                                  </span>
+                                )}
+                              </span>
+                              <input
+                                type="number"
+                                min="0"
+                                step="any"
+                                inputMode="decimal"
+                                aria-label={`${b.name} low stock level`}
+                                value={lowByBranch[b.id] ?? lowStockLevel}
+                                onChange={(e) =>
+                                  setLowByBranch((prev) => ({
+                                    ...prev,
+                                    [b.id]: e.target.value,
+                                  }))
+                                }
+                                placeholder={lowStockLevel || "0"}
+                                className={`${selectCls} w-28 px-2.5 py-1.5 text-right`}
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </>
                 )}
                 {fieldError(formError, "low_stock_alert") && (
                   <p className="text-xs text-rose-500">
@@ -497,6 +651,11 @@ export default function ItemFormModal({
 
             {formError?.message && !formError?.data && (
               <p className="text-sm text-rose-500">{formError.message}</p>
+            )}
+            {fieldError(formError, "branch_settings") && (
+              <p className="text-sm text-rose-500">
+                {fieldError(formError, "branch_settings")}
+              </p>
             )}
             {fieldError(formError, "non_field_errors") && (
               <p className="text-sm text-rose-500">

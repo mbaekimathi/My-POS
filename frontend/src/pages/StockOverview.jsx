@@ -4,16 +4,18 @@ import {
   Package,
   PackageCheck,
   PackageMinus,
+  ScanBarcode,
   Search,
   Settings2,
   Truck,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import DashboardLayout from "../components/DashboardLayout";
+import ModalShell from "../components/ModalShell";
 import PageHero from "../components/PageHero";
 import StockActionSelect from "../components/StockActionSelect";
 import StockSettingsModal from "../components/StockSettingsModal";
-import { Card, ErrorState, Spinner } from "../components/ui";
+import { Badge, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useStockFeed } from "../context/StockFeedContext";
 import { useToast } from "../context/ToastContext";
@@ -45,6 +47,61 @@ function qtyTone(item) {
   return "text-emerald-600 dark:text-emerald-400";
 }
 
+// Serial-tracked items show their qty as an indigo chip — click opens the
+// serial-number list for that scope.
+function SerialQty({ item, onClick }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title="Serial-tracked — view serial numbers"
+      className="inline-flex items-center gap-1 rounded-lg bg-indigo-50 px-1.5 py-0.5 ring-1 ring-inset ring-indigo-500/25 transition-colors hover:bg-indigo-100 hover:ring-indigo-500/40 dark:bg-indigo-500/10 dark:ring-indigo-400/25 dark:hover:bg-indigo-500/20"
+    >
+      <ScanBarcode className="h-3.5 w-3.5 text-indigo-500 dark:text-indigo-400" />
+      <span
+        className={`font-display font-bold tabular-nums ${qtyTone(item)}`}
+      >
+        {fmtNum(item.stock_qty)}
+      </span>
+    </button>
+  );
+}
+
+function SerialsModal({ view, onClose }) {
+  if (!view) return null;
+  const { name, unit, scope, item } = view;
+  const serials = item.serials ?? [];
+  const available = new Set(item.available_serials ?? serials);
+  return (
+    <ModalShell
+      icon={ScanBarcode}
+      title={name}
+      sub={`${scope.name} · ${fmtNum(item.stock_qty)} ${unit} in stock · ${serials.length} serial${serials.length === 1 ? "" : "s"}`}
+      onClose={onClose}
+    >
+      {serials.length === 0 ? (
+        <p className="text-sm text-slate-400 dark:text-slate-500">
+          No serial numbers registered for this item.
+        </p>
+      ) : (
+        <ol className="scroll-slim max-h-80 space-y-1 overflow-y-auto">
+          {serials.map((sn, i) => (
+            <li
+              key={sn}
+              className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-1.5 dark:bg-white/5"
+            >
+              <span className="truncate text-xs font-semibold tracking-wide">
+                {i + 1}. {sn}
+              </span>
+              {!available.has(sn) && <Badge tone="amber">IN TRANSIT</Badge>}
+            </li>
+          ))}
+        </ol>
+      )}
+    </ModalShell>
+  );
+}
+
 export default function StockOverview({ section = "COUNTER" }) {
   const { user } = useAuth();
   const toast = useToast();
@@ -58,6 +115,7 @@ export default function StockOverview({ section = "COUNTER" }) {
   const [loadError, setLoadError] = useState(null);
   const [search, setSearch] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [serialView, setSerialView] = useState(null); // {name, unit, scope, item}
 
   const load = useCallback(
     async ({ silent = false } = {}) => {
@@ -208,38 +266,63 @@ export default function StockOverview({ section = "COUNTER" }) {
             <>
               {/* Mobile: item + per-branch balances (qty coloured by status) */}
               <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
-                {visible.map((row) => (
-                  <li key={row.name} className="px-4 py-3">
-                    <div className="flex items-baseline gap-2">
-                      <p className="min-w-0 flex-1 truncate text-sm font-semibold">
-                        {row.name}
-                      </p>
-                      {row.price != null && (
-                        <span className="shrink-0 text-xs tabular-nums text-slate-400">
-                          {fmtMoney(row.price)}/{row.unit}
-                        </span>
-                      )}
-                    </div>
-                    <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5">
-                      {scopes.map((s) => {
-                        const it = row.items[s.id];
-                        return (
-                          <span
-                            key={s.id}
-                            className="text-[11px] text-slate-400"
-                          >
-                            {s.name}{" "}
-                            <span
-                              className={`font-semibold tabular-nums ${qtyTone(it)}`}
-                            >
-                              {it ? fmtNum(it.stock_qty) : "—"}
-                            </span>
+                {visible.map((row) => {
+                  const serialTracked = scopes.some(
+                    (s) => row.items[s.id]?.track_serials
+                  );
+                  return (
+                    <li key={row.name} className="px-4 py-3">
+                      <div className="flex items-baseline gap-2">
+                        <p className="min-w-0 flex-1 truncate text-sm font-semibold">
+                          {row.name}
+                        </p>
+                        {serialTracked && (
+                          <ScanBarcode
+                            className="h-3.5 w-3.5 shrink-0 text-indigo-400"
+                            aria-label="Serial tracked"
+                          />
+                        )}
+                        {row.price != null && (
+                          <span className="shrink-0 text-xs tabular-nums text-slate-400">
+                            {fmtMoney(row.price)}/{row.unit}
                           </span>
-                        );
-                      })}
-                    </div>
-                  </li>
-                ))}
+                        )}
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                        {scopes.map((s) => {
+                          const it = row.items[s.id];
+                          return (
+                            <span
+                              key={s.id}
+                              className="text-[11px] text-slate-400"
+                            >
+                              {s.name}{" "}
+                              {it?.track_serials ? (
+                                <SerialQty
+                                  item={it}
+                                  onClick={() =>
+                                    setSerialView({
+                                      name: row.name,
+                                      unit: row.unit,
+                                      scope: s,
+                                      item: it,
+                                    })
+                                  }
+                                />
+                              ) : (
+                                <span
+                                  className={`font-semibold tabular-nums ${qtyTone(it)}`}
+                                >
+                                  {it ? fmtNum(it.stock_qty) : "—"}
+                                </span>
+                              )}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    </li>
+                  );
+                })}
               </ul>
 
               {/* Tablet / desktop: one qty column per branch */}
@@ -263,30 +346,62 @@ export default function StockOverview({ section = "COUNTER" }) {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-white/5">
-                    {visible.map((row) => (
-                      <tr key={row.name}>
-                        <td className="px-5 py-2.5 font-semibold">
-                          {row.name}
-                        </td>
-                        <td className="px-3 py-2.5 text-xs text-slate-500 dark:text-slate-400">
-                          {row.unit}
-                        </td>
-                        <td className="px-3 py-2.5 text-right tabular-nums text-slate-600 dark:text-slate-300">
-                          {row.price != null ? fmtMoney(row.price) : "—"}
-                        </td>
-                        {scopes.map((s) => {
-                          const it = row.items[s.id];
-                          return (
-                            <td
-                              key={s.id}
-                              className={`whitespace-nowrap px-3 py-2.5 text-right font-display font-bold tabular-nums ${qtyTone(it)}`}
-                            >
-                              {it ? fmtNum(it.stock_qty) : "—"}
-                            </td>
-                          );
-                        })}
-                      </tr>
-                    ))}
+                    {visible.map((row) => {
+                      const serialTracked = scopes.some(
+                        (s) => row.items[s.id]?.track_serials
+                      );
+                      return (
+                        <tr key={row.name}>
+                          <td className="px-5 py-2.5 font-semibold">
+                            <span className="inline-flex items-center gap-1.5">
+                              {row.name}
+                              {serialTracked && (
+                                <ScanBarcode
+                                  className="h-3.5 w-3.5 text-indigo-400"
+                                  aria-label="Serial tracked"
+                                  title="Serial tracked"
+                                />
+                              )}
+                            </span>
+                          </td>
+                          <td className="px-3 py-2.5 text-xs text-slate-500 dark:text-slate-400">
+                            {row.unit}
+                          </td>
+                          <td className="px-3 py-2.5 text-right tabular-nums text-slate-600 dark:text-slate-300">
+                            {row.price != null ? fmtMoney(row.price) : "—"}
+                          </td>
+                          {scopes.map((s) => {
+                            const it = row.items[s.id];
+                            return (
+                              <td
+                                key={s.id}
+                                className="whitespace-nowrap px-3 py-2.5 text-right"
+                              >
+                                {it?.track_serials ? (
+                                  <SerialQty
+                                    item={it}
+                                    onClick={() =>
+                                      setSerialView({
+                                        name: row.name,
+                                        unit: row.unit,
+                                        scope: s,
+                                        item: it,
+                                      })
+                                    }
+                                  />
+                                ) : (
+                                  <span
+                                    className={`font-display font-bold tabular-nums ${qtyTone(it)}`}
+                                  >
+                                    {it ? fmtNum(it.stock_qty) : "—"}
+                                  </span>
+                                )}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -300,6 +415,7 @@ export default function StockOverview({ section = "COUNTER" }) {
         readOnly={!canEditStockSettings(user)}
         onClose={() => setSettingsOpen(false)}
       />
+      <SerialsModal view={serialView} onClose={() => setSerialView(null)} />
     </DashboardLayout>
   );
 }

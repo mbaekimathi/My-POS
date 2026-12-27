@@ -1,5 +1,39 @@
 import { apiBlob } from "./api";
 
+// Report exports can require approval: PdfExportGate registers a hook
+// that returns a signed ?export_grant= token once an authorised code is
+// entered — null when the user may export directly, false when approval
+// is declined.
+let exportGate = null;
+export function setPdfExportGate(fn) {
+  exportGate = fn;
+  lastGrant = null;
+}
+
+// A fresh grant covers the next few minutes of exports (server expires
+// it at 5 min) so approving once doesn't re-prompt on every action.
+const GRANT_REUSE_MS = 4 * 60_000;
+let lastGrant = null; // { token, at }
+
+async function gatedPath(path) {
+  if (!exportGate) return path;
+  let token = lastGrant && Date.now() - lastGrant.at < GRANT_REUSE_MS
+    ? lastGrant.token
+    : null;
+  if (!token) {
+    const grant = await exportGate(path);
+    if (grant === false) return null;
+    if (!grant) return path;
+    token = grant;
+    lastGrant = { token, at: Date.now() };
+  }
+  return `${path}${path.includes("?") ? "&" : "?"}export_grant=${encodeURIComponent(
+    token
+  )}`;
+}
+
+const isExportDenied = (err) => Boolean(err?.denied);
+
 const REVOKE_OPEN_MS = 5 * 60_000;
 const REVOKE_DOWNLOAD_MS = 10_000;
 
@@ -10,7 +44,13 @@ const REVOKE_DOWNLOAD_MS = 10_000;
 const PDF_CACHE_MS = 60_000;
 const pdfBlobCache = new Map(); // path -> { at, blob, promise }
 
-export function fetchPdfBlob(path) {
+export async function fetchPdfBlob(path) {
+  const gated = await gatedPath(path);
+  if (gated == null) {
+    const err = new Error("Report export declined — approval is required.");
+    err.denied = true;
+    throw err;
+  }
   const now = Date.now();
   const hit = pdfBlobCache.get(path);
   if (hit) {
@@ -20,7 +60,7 @@ export function fetchPdfBlob(path) {
     if (hit.promise) return hit.promise;
   }
   const entry = { at: now, blob: null, promise: null };
-  entry.promise = apiBlob(path).then(
+  entry.promise = apiBlob(gated).then(
     (blob) => {
       entry.at = Date.now();
       entry.blob = blob;
@@ -108,12 +148,20 @@ export async function openPdf(path, filename = "report.pdf") {
     return "downloaded";
   } catch (err) {
     w?.close();
+    if (isExportDenied(err)) return "aborted";
     throw err;
   }
 }
 
 export async function downloadPdf(path, filename) {
-  downloadBlob(await fetchPdfBlob(path), filename);
+  let blob;
+  try {
+    blob = await fetchPdfBlob(path);
+  } catch (err) {
+    if (isExportDenied(err)) return "aborted";
+    throw err;
+  }
+  downloadBlob(blob, filename);
   return "downloaded";
 }
 
@@ -161,7 +209,13 @@ function printBlobInIframe(blob) {
 }
 
 export async function printPdf(path, filename = "report.pdf") {
-  const blob = await fetchPdfBlob(path);
+  let blob;
+  try {
+    blob = await fetchPdfBlob(path);
+  } catch (err) {
+    if (isExportDenied(err)) return "aborted";
+    throw err;
+  }
   // Phones/tablets can't print an embedded PDF — the native share sheet
   // offers Print / Save to Files instead.
   if (isIOS() || isAndroid()) {
@@ -190,6 +244,7 @@ export async function sharePdf(path, filename, { title, text } = {}) {
   try {
     blob = await fetchPdfBlob(path);
   } catch (err) {
+    if (isExportDenied(err)) return "aborted";
     fetchError = err;
   }
   if (blob) {

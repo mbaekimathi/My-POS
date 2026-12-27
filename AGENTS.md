@@ -299,16 +299,26 @@ all; rate-only mode shows just the VAT row).
 
 `BRANCH_ROLE_SECTIONS` (mirrored in `backend/accounts/permissions.py` and
 `frontend/src/lib/api.js` as `canAccessSection()`) restricts which sections
-each branch role may open — non-branch roles are unrestricted:
+each branch role may open; `COMPANY_ROLE_SECTIONS` (same two files) does
+the same for listed company roles — unlisted roles are unrestricted:
 
-| Role                 | Sections                                        |
-|----------------------|-------------------------------------------------|
-| BRANCH_MANAGER       | all                                             |
-| BRANCH_STORE_MANAGER | store-management, production-management         |
-| BRANCH_ACCOUNTANT    | accounts (+kra), analytics                      |
-| BRANCH_EMPLOYEE      | analytics — scoped to their own `served_by`     |
-| BRANCH_PRODUCTION    | production-management                           |
-| BRANCH_RIDER         | delivered (dashboard = portal, plus history)    |
+| Role                  | Sections                                        |
+|-----------------------|-------------------------------------------------|
+| COMPANY_STORE_MANAGER | store-management, deliveries, analytics (items only) |
+| BRANCH_MANAGER        | all                                             |
+| BRANCH_STORE_MANAGER  | store-management, production-management         |
+| BRANCH_ACCOUNTANT     | accounts (+kra), analytics                      |
+| BRANCH_EMPLOYEE       | analytics — scoped to their own `served_by`     |
+| BRANCH_PRODUCTION     | production-management                           |
+| BRANCH_RIDER          | delivered (dashboard = portal, plus history)    |
+
+`ITEMS_ONLY_ANALYTICS` (frontend `lib/api.js` + backend
+`accounts/permissions.py`) marks roles whose analytics is the items
+page alone — `RoleSection` bounces every `/{role}/analytics*` URL to
+`/{role}/analytics/items`, `analyticsNav`/`mainNav` collapse to the
+single Items link, `AnalyticsView` trims its payload to
+`range`/`branches`/`items`, and `/analytics/movements/` +
+`/analytics/employee-sessions/` 403 for them.
 
 Enforced twice: `RoleSection` (guards.jsx) redirects disallowed
 `/{role}/{section}` URLs to `/{role}/dashboard`, and backend views use
@@ -376,6 +386,49 @@ only (company roles unfiltered → all scopes incl. main store);
 `?branch=` on those endpoints remains the sales-branch filter and
 also narrows the item side.
 
+`GET /api/items/branch-overview/` (`StoreItemBranchOverviewView`,
+`SectionAccess("store", read=("production",))`) feeds the
+store-management overview page: items grouped across the scoped
+catalog + every branch the user may see (matched by
+`section`+`name__iexact`, the same key `find_or_create_counterpart`
+uses for transfers), each row carrying `base` (the scoped catalog's
+`for_sale`/`min_selling_price`/`track_stock`/`stock_qty`) and a
+`branches` map `{<branch_id>: same cell | null}`. `branches` (the
+column list) is the user's allocated branches when they have any —
+branch roles are confined anyway — else every branch; `scope` /
+`scope_name` name the base column ("main"/"Main store" for company
+roles on the default scope). Groups with no active row are dropped
+(suspended items stay hidden, same as `/items/`); cached under
+`staff-items-branch-overview:v<cat>:<scope>:<branch ids>` on the
+catalog version. `StoreManagement.jsx` renders it as Pricing | Stock
+tabs (`ma_store_last_view`) over the existing Counter/Shelf split:
+the scoped column ("Min price"/"Stock" + scope name) then one
+right-aligned column per other visible branch — the scope branch's
+own column is deduped.
+
+**Per-branch item settings from the main catalog** — when the item
+form (`ItemFormModal.jsx`) is used on the main-store scope (company
+roles, `stockBranch` empty/"main"), "For sale" reveals a **Branch
+prices** grid and "Low stock notification" a **Branch low stock
+levels** grid — one row per branch, each defaulting to the item's
+minimum selling price / low stock level. Saving appends a
+`branch_settings` JSON list to the multipart payload;
+`StoreItemSerializer` pushes each entry onto that branch's own copy
+(`_apply_branch_settings` — matched by name+section like
+`find_or_create_counterpart`, created when missing, renames followed
+via the pre-update name so a rename never duplicates), setting
+`min_selling_price`(+`for_sale`) / `low_stock_alert`+
+`low_stock_level` and stamping `updated_by` with the code signer;
+edits therefore still need the 6-digit code. Invalid branch ids /
+non-decimal or negative values 400 under `branch_settings`.
+`GET /api/items/<pk>/branch-settings/`
+(`StoreItemBranchSettingsView`, `SectionAccess("store")`, main-store
+items only) reports every branch with `has_item` + the copy's current
+price/alert/level — the modal prefills the grids from it; branches
+lacking the item show a "new" chip. On a picked branch catalog the
+grids stay hidden — the plain price/level fields already edit that
+branch's copy.
+
 ### Company feature switches (lib/sections.js)
 
 The POS-defaults `sections` group holds company-wide on/off flags for
@@ -424,15 +477,26 @@ filtered — the guard bounce covers them.
 
 ### Per-user permissions (sales / credit / gifts / void / payments / till edits / reprints / kind changes)
 
-Eight per-user flags (`can_void_receipts` is from `0007`,
+Nine per-user flags (`can_void_receipts` is from `0007`,
 `can_record_payments` + `can_edit_till` from `0008`,
 `can_reprint_receipts` from `0009`, `can_make_sales` from `0010`,
 `can_change_receipt_kind` from `0011`, `can_give_credit` +
-`can_give_gifts` from `0012`),
+`can_give_gifts` from `0012`, `can_export_reports` from `0015`),
 exposed on `UserSerializer` +
 writable via `AdminUserUpdateSerializer` — only toggled-on users may do
-the action, regardless of role. **All eight default ON** — `0013`
-flipped the defaults and switched every existing user on, so a new
+the action, regardless of role. **Exception: `BRANCH_MANAGER` is always
+authorised at their allocated branches** — `User.can_authorize(flag,
+branch)` returns the flag, or True for a manager whose `branches` M2M
+holds the branch; every gate below calls it with the sale/session/branch
+being acted on (`ReceiptCancelView`, `TillSessionEditView` and
+`TillDrawingEditView` fetch the row first so its branch is known), and
+`verify-code` returns the effective flags so the POS signature check +
+offline `rememberCode` rows match what the sale endpoint enforces. The
+frontend mirrors it with `hasPerm(user, key)` in `lib/api.js` (hides the
+cancel / edit-till / target buttons), and `EmployeePermissions` notes
+the bypass on a manager's page. **All eight default ON** — `0013`
+flipped the defaults and switched every existing user on (the later
+`0015` flag follows the same all-on posture), so a new
 registration loads the permissions page fully enabled and admins opt
 out per user:
 
@@ -503,6 +567,28 @@ out per user:
   `ReceiptDetailModal` "Change receipt" card → kind pick + optional
   client fields → `CodePromptModal` for the authorising code, and a
   "Type changes" history card when `kind_changes` exist.
+- `can_export_reports` — gates report PDF exports (open / share /
+  download / print). Flag ON → export directly; OFF → the
+  `PdfExportGate` component (mounted in `main.jsx`, registered into
+  `lib/pdf.js` via `setPdfExportGate`) opens a `CodePromptModal`
+  before every export — the code must belong to a user where
+  `export_allowed` holds (`accounts/permissions.py`: the flag via
+  `can_authorize`, or a branch manager — unscoped reports count since
+  their data is branch-limited anyway; mirrors `hasPerm`). Approving
+  POSTs `/api/reports/export-authorize/`
+  (`ReportExportAuthorizeView`, `IsAuthenticated` + `verify_code`
+  throttle, body `{code, branch?}`) which returns `{name, grant}` — a
+  5-minute signed token (`django.core.signing`, bound to the
+  REQUESTER's pk). `fetchPdfBlob` attaches it as `?export_grant=` and
+  `lib/pdf.js` memoises it for 4 min so one approval covers a run of
+  actions. Every report-PDF endpoint calls
+  `assert_report_export(request, branch)` — inventory's
+  requisition/requisitions/purchases/stock-movements/suppliers/items/
+  production-requirements PDFs (branch from `request_stock_branch` or
+  `req.branch`) and branches' till-session + daily-report PDFs
+  (session's branch / `?branch=`). Grant-less flag-off calls 403;
+  declining the prompt returns `"aborted"` silently. Payroll PDFs
+  (own payslip etc.) are not gated — personal documents.
 - Status changes ride the same card: `ReceiptStatusChangeView`
   (`POST /api/receipts/<id>/status/`, body `{status, code}`) moves a
   receipt between CONFIRMED ↔ PENDING or to CANCELLED on
@@ -1451,6 +1537,27 @@ a per-group summary line (`groupSummary(g.rows)` → "Total KSh …" /
 inside a day the first column is a "Time" column rather than the full
 datetime.
 
+**Serial-tracked items move by scanning serials** — a batch-movement
+line may carry `serials: []` instead of `qty` (the serial count becomes
+the qty, same rule as transfers/sales). `StockMovementBatchSerializer`
+requires them deduped; STOCK_IN rejects serials already registered on
+the item and bulk-creates `ItemSerial` rows, STOCK_OUT/TRADE_OUT
+require the serials available (`in_transit=False`), delete their rows
+and log `SerialEvent` STOCK_OUTs (note = the stock-out reason or
+"TRADE OUT <party>"). `stock_qty` is re-derived as the remaining
+available count. On `Stock.jsx` (counter/shelf stock-in, stock-out,
+trade) a serial row's Qty cell is a "N serials" button that opens
+`SerialPickModal.jsx` — scan/type serials (comma/newline paste allowed;
+out-kinds also show the item's available serials as tap-to-add chips),
+a numbered picked list with X per row + clear-all and a qty footer; it
+only edits the picked list, never the item's stock. Picked serials
+persist in `localStorage` —
+`ma_stock_serials_<section>_<branch>_<tab>` on stock pages and
+`ma_transfer_serials_<section>_<branch>` in `StockTransferPanel`
+(`{itemId: {branchId: [serials]}}` — Sets serialized as arrays) — so a
+reload or tab/branch switch restores them; only submitting the
+movement or the user's clear removes them.
+
 Models: `Client` (unique phone, auto-registered on sale), `Sale`,
 `SaleLine` (snapshot name/uom/price + `serials` JSON list).
 Stock rules in `SaleCreateSerializer`: serial-tracked items must list
@@ -1492,6 +1599,18 @@ takes, supplier history and sales/item analytics are records of what
 happened, not item listings. The items-report PDF
 (`ItemsReportPdfView`) is the printout of the item-management page, so
 it keeps suspended rows marked SUSPENDED.
+
+Item images also bulk-apply per category: each category header on the
+item-management pages carries an "Image" button opening
+`components/CategoryImageModal.jsx`, which POSTs
+`multipart/form-data` to `POST /api/item-categories/<id>/image/`
+(`ItemCategoryImageView`, `SectionAccess("store")`, branch-scoped) —
+an `image` file is stored once and every item in the category (suspended
+included) points at the same path; `image=""` clears them all. Like the
+item edit it requires the 6-digit code of an approved user, stamped on
+each item's `updated_by`; the bulk `.update()` calls
+`drop_item_caches()` directly since it fires no save signals. Per-item
+exceptions are then changed or removed in the normal item edit popup.
 
 `fifo_issued_costs(start, end)` (`inventory/views.py`) replays every
 item's movement ledger and prices outflows FIFO: STOCK_IN / TRADE_IN /
@@ -1570,22 +1689,33 @@ non-serial qty ≤ stock; creates lines, flags serials `in_transit`
 (unsellable until resolution), deducts `stock_qty` and lands a
 `TRANSFER`-kind `StockMovement` (reason `TRANSFER OUT <ref>`,
 `movement.transfer` FK, ref auto-`TRF-####`).
-**Receive** is **strict-match**: `qty_received`/`serials_received`
-must equal what was dispatched, else `400 {mismatch}` and the receiver
-cancels instead. On match it calls `find_or_create_counterpart`
-(`inventory/services.py` — auto-creates the item in the target catalog
-when absent), moves/reactivates serials onto the target item, and
-lands `TRANSFER_IN` movements per line. **Cancel** (either side, note
-required) restores source stock + unlocks serials with a `TRADE_IN`
-reversal movement. **Ack** clears the closed outcome on the source
-side (`source_acknowledged`). `summary/` returns `{incoming,
+**Receive** is **strict-match per line** and **partial**: the request
+may carry any subset of pending lines (a line is pending while its
+`qty_received` is NULL — no schema flag needed), and each submitted
+line's `qty_received`/`serials_received` must equal what was
+dispatched, else `400 {mismatch, lines:[ids]}`. On match it calls
+`find_or_create_counterpart` (`inventory/services.py` — auto-creates
+the item in the target catalog when absent), moves/reactivates serials
+onto the target item, and lands `TRANSFER_IN` movements per line; the
+transfer only flips to RECEIVED once every line has landed (partial
+receives leave it IN_TRANSIT). **Cancel** (either side, note required)
+restores source stock + unlocks serials with a `TRADE_IN` reversal
+movement — for the still-pending lines only; already-received lines
+stay on the target's books. **Ack** clears the closed outcome on the
+source side (`source_acknowledged`). `summary/` returns `{incoming,
 outcomes}` counts polled by `StoreRequestsContext` (15s, scoped to the
 active stock scope — chime + toast + bell badge; `StoreRequestPopup`
 lists incoming transfers and the bell navigates to the transfer page).
 Frontend: `components/StockTransferPanel.jsx` replaces the old
 "coming soon" card on the `{counter|shelf}-transfer` routes — incoming
-card (per-line qty/serial confirm + Reject-with-note), send card
-(target branch select + item qtys + serial chip/scan picker,
+card rows are compact (ref, route, item names, "x of y received"
+badge) with a **Review & receive** button that opens a ModalShell
+popup listing the lines: per-line qty input / serial chips, a
+per-line **Receive** button (one item at a time) and **Receive all**
+in the footer, plus **Reject consignment** (opens the cancel-note
+modal); already-received lines render a green received badge and the
+popup auto-closes when the last line lands. Send card (target branch
+select + item qtys + serial chip/scan picker,
 `item.available_serials`) and a sent/outcomes card (Recall for
 in-transit, "Got it" ack for closed).
 
@@ -1602,6 +1732,35 @@ Stock, StoreManagement, ItemManagement, ProductionManagement,
 ProductionDetail, ProductionAnalytics, ProductionReport, StockReport,
 StockTake, and StockMovementReport (bumps `PdfReport`'s `refreshKey`).
 BranchDashboard is excluded — it already polls `/branches/<id>/items/`.
+
+### Serial tracking
+
+The `/{counter|shelf}-serial-tracking` routes (`SerialTracking.jsx`,
+linked from `reportNav(base, section)` as "Counter/Shelf Serial
+Tracking") drill into serial-tracked stock: the list shows items with
+`track_serials` for the picked stock scope (serials count + in-transit
+count), an item row opens its serial list (`serials` vs
+`available_serials` = in-transit), and a serial opens its movement
+timeline. `GET /api/items/<id>/serial-history/?serial=`
+(`ItemSerialHistoryView`, `SectionAccess("store")`, branch roles limited
+to allocated branches) rebuilds the journey across the whole item
+family (same name+section in every scope — the key transfers use) from
+the documents that already name serials: `ItemSerial.created_at`
+(STOCK_IN "Serial registered"), `SaleLine.serials` (kind →
+SALE/CREDIT/GIFT/QUOTATION + receipt ref; a cancelled receipt adds a
+RETURN "back in stock" row), `BranchTransferLine.serials_sent`
+(TRANSFER_OUT) / `serials_received` (TRANSFER_IN) with a RETURN row
+when the consignment was cancelled un-received, and `SerialEvent` rows.
+`SerialEvent` (`inventory/models.py`, migration `0030`) exists because
+dropping a serial from an item's list (`_sync_serials` — or switching
+`track_serials` off, which logs with note "SERIAL TRACKING DISABLED")
+deletes its row leaving no trace; those removals are logged as
+STOCK_OUT events so the timeline stays complete. Serial items can
+never move through stock movements / store requests / store returns /
+combos — sales, transfers and serial edits are the only paths. The
+same serial chip pattern marks serial-tracked rows on
+`StockOverview.jsx` — the qty renders as a clickable indigo chip
+opening a `ModalShell` serial list per scope.
 
 ### Stock settings (per-section)
 
@@ -2339,6 +2498,12 @@ are hand-rolled Tailwind/SVG (no chart lib).
 
 `/{role}/dashboard` (`RoleDashboard.jsx`) renders `CompanyTrends.jsx`
 (`pages/dashboard/`) for every role with `analytics` section access —
+except `COMPANY_STORE_MANAGER`, whose dashboard is store-scoped:
+link cards for Store Management + Deliveries, then
+`StoreItemAnalytics.jsx` (a DateFilter + the `CategoryVisual` and
+`ItemsPanel` panels exported from `AnalyticsItems.jsx`, fed by the
+items-trimmed `/analytics/` payload — no sales/revenue/credits/
+employee/time figures). Other roles get `CompanyTrends` —
 a card per metric, one line per branch: sales, collections, expenses,
 credits (+ outstanding), stock in/out (direction toggle), sales value
 by hour, and top-employee bars per branch. It reads

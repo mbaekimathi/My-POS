@@ -144,6 +144,45 @@ class ItemSerial(models.Model):
         return f"{self.item.name} #{self.serial_number}"
 
 
+class SerialEvent(models.Model):
+    """One serial-number event the ledgers can't reconstruct later.
+
+    Sales, transfers and receipt cancellations already record the serial
+    numbers they moved (SaleLine.serials, BranchTransferLine.serials_*),
+    and registrations live on ItemSerial.created_at — but a serial
+    dropped from an item's list (manual stock-out, or serial tracking
+    switched off) deletes its row leaving no trace. Those removals are
+    logged here so the serial-history view shows the whole journey.
+    """
+
+    class Kind(models.TextChoices):
+        STOCK_OUT = "STOCK_OUT", "Removed from stock"
+
+    item = models.ForeignKey(
+        StoreItem, on_delete=models.CASCADE, related_name="serial_events"
+    )
+    serial_number = models.CharField(max_length=100)
+    kind = models.CharField(max_length=12, choices=Kind.choices)
+    note = models.CharField(max_length=255, blank=True, default="")
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="serial_events",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["item", "serial_number"]),
+        ]
+
+    def __str__(self):
+        return f"{self.item.name} #{self.serial_number} {self.kind}"
+
+
 
 class Supplier(models.Model):
     name = models.CharField(max_length=150)
@@ -694,12 +733,15 @@ class BranchTransfer(models.Model):
     The source branch sends lines (qty + serials for serial-tracked
     items); stock is moved out of the source items immediately and the
     named serials flagged ``in_transit`` so they can't be sold while on
-    the road. The target branch counts what actually arrived: a full
-    match lands TRANSFER_IN stock-ins on the target's own catalog
-    (items are matched by SKU, falling back to name + section, and
-    auto-created when missing so catalogs stay aligned); a mismatch is
-    closed as CANCELLED with the receiver's note and the sender sees the
-    outcome until they acknowledge it (``source_acknowledged``).
+    the road. The target branch counts what actually arrived: each line
+    whose count matches the dispatch lands a TRANSFER_IN stock-in on
+    the target's own catalog (items are matched by SKU, falling back to
+    name + section, and auto-created when missing so catalogs stay
+    aligned) — lines can be confirmed one at a time and the transfer
+    closes once they have all landed; a consignment that can't be
+    reconciled is closed as CANCELLED with the receiver's note and the
+    sender sees the outcome until they acknowledge it
+    (``source_acknowledged``).
     """
 
     class Status(models.TextChoices):

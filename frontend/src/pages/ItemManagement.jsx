@@ -3,6 +3,7 @@ import {
   CirclePause,
   CirclePlay,
   FileDown,
+  ImagePlus,
   Layers,
   Package,
   PackagePlus,
@@ -15,6 +16,7 @@ import {
   ToggleRight,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import CategoryImageModal from "../components/CategoryImageModal";
 import CodePromptModal from "../components/CodePromptModal";
 import ComboFormModal from "../components/ComboFormModal";
 import DashboardLayout from "../components/DashboardLayout";
@@ -69,6 +71,7 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
   const [comboOpen, setComboOpen] = useState(false);
   const [editingCombo, setEditingCombo] = useState(null);
   const [codeAction, setCodeAction] = useState(null);
+  const [imageTarget, setImageTarget] = useState(null);
   const [search, setSearch] = useState("");
   const [busy, setBusy] = useState(null);
 
@@ -402,6 +405,50 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
     </>
   );
 
+  // The category header's shared bits — badge, the shared image (when
+  // every item carries the same one), the count and the "image for all"
+  // button — used by both the mobile header bar and the table's row.
+  const groupHeaderInner = (categoryName, groupItems) => {
+    const category = groupItems[0]?.category;
+    const shared =
+      groupItems[0]?.image &&
+      groupItems.every((i) => i.image === groupItems[0].image)
+        ? groupItems[0].image
+        : null;
+    return (
+      <>
+        <Badge tone="violet">{categoryName}</Badge>
+        {shared && (
+          <img
+            src={shared}
+            alt=""
+            className="h-6 w-6 rounded-md object-cover ring-1 ring-slate-200 dark:ring-white/10"
+          />
+        )}
+        <span className="text-xs text-slate-400">
+          {groupItems.length} item{groupItems.length !== 1 && "s"}
+        </span>
+        {category?.id && (
+          <button
+            type="button"
+            onClick={() =>
+              setImageTarget({
+                category,
+                count: groupItems.length,
+                image: shared,
+              })
+            }
+            title={`Set an image for every item in ${category.name}`}
+            className="ml-auto flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-500 transition-colors hover:border-indigo-300 hover:text-indigo-600 dark:border-white/10 dark:text-slate-400 dark:hover:border-indigo-400 dark:hover:text-indigo-400"
+          >
+            <ImagePlus className="h-3.5 w-3.5" />
+            Image
+          </button>
+        )}
+      </>
+    );
+  };
+
   const groupHeader = (categoryName, groupItems, gi) => (
     <div
       className={`flex items-center gap-2 bg-slate-50/70 px-4 py-2.5 sm:px-5 dark:bg-white/[0.03] ${
@@ -410,10 +457,7 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
           : ""
       }`}
     >
-      <Badge tone="violet">{categoryName}</Badge>
-      <span className="text-xs text-slate-400">
-        {groupItems.length} item{groupItems.length !== 1 && "s"}
-      </span>
+      {groupHeaderInner(categoryName, groupItems)}
     </div>
   );
 
@@ -610,11 +654,7 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
                         >
                           <td colSpan={6} className="px-5 py-2.5">
                             <div className="flex items-center gap-2">
-                              <Badge tone="violet">{categoryName}</Badge>
-                              <span className="text-xs text-slate-400">
-                                {groupItems.length} item
-                                {groupItems.length !== 1 && "s"}
-                              </span>
+                              {groupHeaderInner(categoryName, groupItems)}
                             </div>
                           </td>
                         </tr>
@@ -731,6 +771,27 @@ export default function ItemManagement({ section, title, icon: TitleIcon, blurb 
         open={!!codeAction}
         onClose={() => setCodeAction(null)}
         {...codePrompt()}
+      />
+      <CategoryImageModal
+        open={!!imageTarget}
+        category={imageTarget?.category}
+        itemCount={imageTarget?.count ?? 0}
+        currentImage={imageTarget?.image ?? null}
+        stockBranch={stockBranch}
+        onClose={() => setImageTarget(null)}
+        onSaved={async (res, removed) => {
+          toast.success(
+            removed
+              ? `Image removed from ${res.updated} item${
+                  res.updated !== 1 ? "s" : ""
+                }.`
+              : `Image applied to ${res.updated} item${
+                  res.updated !== 1 ? "s" : ""
+                } — edit an item to change or remove it.`
+          );
+          setImageTarget(null);
+          await load();
+        }}
       />
     </DashboardLayout>
   );

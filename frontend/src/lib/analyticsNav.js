@@ -7,8 +7,16 @@ import {
   ShoppingCart,
   UsersRound,
 } from "lucide-react";
+import { ITEMS_ONLY_ANALYTICS } from "./api";
 
-export function analyticsNav(base) {
+export function analyticsNav(base, user) {
+  // Items-only roles get the single page — their whole analytics
+  // section is item analytics.
+  if (ITEMS_ONLY_ANALYTICS.has(user?.role)) {
+    return [
+      { icon: PackageOpen, label: "Items", to: `${base}/analytics/items` },
+    ];
+  }
   return [
     {
       icon: ChartColumn,

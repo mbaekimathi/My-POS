@@ -20,7 +20,7 @@ import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
-import { api, roleBase } from "../lib/api";
+import { api, hasPerm, roleBase } from "../lib/api";
 import {
   paymentDetailText,
   payThroughLines,
@@ -1267,7 +1267,7 @@ export default function ReceiptDetailModal({
 
                 {!sale.generated &&
                   !sale.is_cancelled &&
-                  me?.can_void_receipts &&
+                  hasPerm(me, "can_void_receipts") &&
                   (confirmCancel ? (
                     <Card className="border-rose-200 p-4 dark:border-rose-500/20">
                       <p className="text-sm font-semibold text-rose-700 dark:text-rose-400">

@@ -1,0 +1,300 @@
+import { useState } from "react";
+import { ChevronDown, ChevronUp, PackageOpen, Tags } from "lucide-react";
+import {
+  Empty,
+  fmtNum,
+  HBar,
+  Panel,
+  RawTable,
+} from "./analytics";
+
+const COLUMNS = [
+  {
+    key: "item_name",
+    label: "Item",
+    render: (r) => (
+      <span className="font-semibold leading-tight">{r.item_name}</span>
+    ),
+  },
+  {
+    key: "sold_qty",
+    label: "Qty sold",
+    right: true,
+    render: (r) => (
+      <span className="text-slate-500 dark:text-slate-400">
+        {fmtNum(r.sold_qty)}
+      </span>
+    ),
+  },
+  {
+    key: "amount",
+    label: "Amount",
+    right: true,
+    render: (r) => fmtNum(r.amount),
+  },
+];
+
+// Items (and combinations) behind one category row — `items.all`
+// carries plain items, `items.combos` the combination sales (combo
+// money stays on the combination line, so both are needed to cover
+// the category total).
+function categoryRows(items, category) {
+  const norm = (c) => c || "Uncategorized";
+  const plain = (items?.all ?? []).filter(
+    (r) => norm(r.category) === category
+  );
+  const combos = (items?.combos ?? [])
+    .filter((r) => norm(r.category) === category)
+    .map((r) => ({ ...r, _combo: true }));
+  return [...plain, ...combos].sort(
+    (a, b) => Number(b.amount) - Number(a.amount)
+  );
+}
+
+function ComboChip() {
+  return (
+    <span className="ml-1.5 rounded bg-fuchsia-100 px-1 py-px align-middle text-[9px] font-bold uppercase tracking-wide text-fuchsia-600 dark:bg-fuchsia-500/15 dark:text-fuchsia-300">
+      combo
+    </span>
+  );
+}
+
+function ItemName({ r }) {
+  return (
+    <>
+      <span className="font-medium text-slate-600 dark:text-slate-300">
+        {r.item_name}
+      </span>
+      {r._combo && <ComboChip />}
+      {r.components?.length > 0 && (
+        <span className="block text-[10px] font-normal text-slate-400">
+          {r.components.map((c) => `${c.name} ×${c.portions}`).join(", ")}
+        </span>
+      )}
+    </>
+  );
+}
+
+// Expanded item list under a category — the mini-table variant used
+// by the Visual tab (the Raw tab folds items in as table rows).
+function CategoryItems({ items, category }) {
+  const rows = categoryRows(items, category);
+  if (!rows.length)
+    return (
+      <p className="py-1.5 text-xs text-slate-400">
+        No item rows in this range.
+      </p>
+    );
+  return (
+    <table className="w-full text-xs">
+      <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+        {rows.map((r) => (
+          <tr key={`${r._combo ? "c" : "i"}-${r.item}`}>
+            <td className="py-1.5 pr-3 leading-tight">
+              <ItemName r={r} />
+            </td>
+            <td className="whitespace-nowrap py-1.5 pr-3 text-right text-slate-400 tabular-nums">
+              {fmtNum(r.sold_qty)}
+            </td>
+            <td className="py-1.5 text-right font-semibold tabular-nums">
+              {fmtNum(r.amount)}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+const toggleSet = (set, key) => {
+  const next = new Set(set);
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
+  return next;
+};
+
+const CAT_SUB =
+  "Sales value generated per category — tap a category for its items";
+
+export function CategoryVisual({ categories, items }) {
+  const [open, setOpen] = useState(() => new Set());
+  if (!categories) return null;
+  const max = Math.max(...categories.map((c) => Number(c.amount)), 0);
+  return (
+    <Panel
+      icon={Tags}
+      title="Category performance"
+      sub={CAT_SUB}
+      tone="from-fuchsia-500 to-purple-600"
+    >
+      {categories.length === 0 ? (
+        <Empty text="No sales in this range." />
+      ) : (
+        <div className="space-y-3.5 px-5 py-5">
+          {categories.map((c) => {
+            const isOpen = open.has(c.category);
+            return (
+              <div key={c.category}>
+                <button
+                  type="button"
+                  onClick={() => setOpen((s) => toggleSet(s, c.category))}
+                  aria-expanded={isOpen}
+                  className="block w-full text-left"
+                >
+                  <div className="flex items-start gap-1.5">
+                    <span className="mt-px shrink-0">
+                      {isOpen ? (
+                        <ChevronUp className="h-3.5 w-3.5 text-slate-400" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+                      )}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <HBar
+                        label={`${c.category} · ${fmtNum(c.sold_qty)} sold`}
+                        value={c.amount}
+                        max={max}
+                        tone="from-fuchsia-500 to-purple-500"
+                      />
+                    </div>
+                  </div>
+                </button>
+                {isOpen && (
+                  <div className="ml-5 mt-1.5 rounded-lg bg-slate-50 px-3 py-2 dark:bg-white/5">
+                    <CategoryItems items={items} category={c.category} />
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </Panel>
+  );
+}
+
+export function CategoryRaw({ categories, items }) {
+  const [open, setOpen] = useState(() => new Set());
+  if (!categories) return null;
+  const sum = categories.reduce(
+    (acc, c) => ({
+      sold_qty: acc.sold_qty + Number(c.sold_qty),
+      amount: acc.amount + Number(c.amount),
+    }),
+    { sold_qty: 0, amount: 0 }
+  );
+  // Expanded categories fold their item rows in beneath them, keyed
+  // "<category>::<item>" so RawTable keys stay unique.
+  const rows = [];
+  for (const c of categories) {
+    rows.push({ ...c, _key: c.category });
+    if (open.has(c.category)) {
+      const subs = categoryRows(items, c.category);
+      if (subs.length === 0) {
+        rows.push({ _key: `${c.category}::empty`, _sub: true, _empty: true });
+      } else {
+        for (const r of subs)
+          rows.push({
+            ...r,
+            _key: `${c.category}::${r._combo ? "c" : "i"}${r.item}`,
+            _sub: true,
+          });
+      }
+    }
+  }
+  if (categories.length) rows.push({ ...sum, _key: "total" });
+  const num = (key) => (r) =>
+    r._empty ? null : (
+      <span
+        className={
+          r._key === "total"
+            ? "font-bold"
+            : r._sub
+              ? "font-normal"
+              : undefined
+        }
+      >
+        {fmtNum(r[key] ?? 0)}
+      </span>
+    );
+  return (
+    <Panel
+      icon={Tags}
+      title="Category performance"
+      sub={CAT_SUB}
+      tone="from-fuchsia-500 to-purple-600"
+    >
+      <RawTable
+        empty="No sales in this range."
+        columns={[
+          {
+            key: "category",
+            label: "Category",
+            render: (r) =>
+              r._key === "total" ? (
+                <span className="font-bold">Total</span>
+              ) : r._empty ? (
+                <span className="block pl-6 text-xs italic text-slate-400">
+                  No item rows in this range.
+                </span>
+              ) : r._sub ? (
+                <span className="block pl-6 leading-tight">
+                  <ItemName r={r} />
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setOpen((s) => toggleSet(s, r.category))}
+                  aria-expanded={open.has(r.category)}
+                  className="flex items-center gap-1.5 font-semibold leading-tight hover:text-fuchsia-600 dark:hover:text-fuchsia-300"
+                >
+                  {open.has(r.category) ? (
+                    <ChevronUp className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                  )}
+                  {r.category}
+                </button>
+              ),
+          },
+          {
+            key: "sold_qty",
+            label: "Qty sold",
+            right: true,
+            className: "text-slate-500 dark:text-slate-400",
+            render: num("sold_qty"),
+          },
+          { key: "amount", label: "Amount", right: true, render: num("amount") },
+          {
+            key: "share",
+            label: "Share",
+            right: true,
+            render: (r) =>
+              r._empty
+                ? null
+                : `${sum.amount > 0 ? ((Number(r.amount) / sum.amount) * 100).toFixed(1) : "0.0"}%`,
+          },
+        ]}
+        rows={rows}
+      />
+    </Panel>
+  );
+}
+
+export function ItemsPanel({ items }) {
+  if (!items) return null;
+  return (
+    <Panel
+      icon={PackageOpen}
+      title="Items sold"
+      sub={`${fmtNum(items.all?.length ?? 0)} items`}
+      tone="from-violet-500 to-purple-600"
+    >
+      <RawTable
+        empty="No items sold in this range."
+        columns={COLUMNS}
+        rows={(items.all ?? []).map((r) => ({ ...r, _key: r.item }))}
+      />
+    </Panel>
+  );
+}

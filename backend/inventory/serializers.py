@@ -1,4 +1,5 @@
-from decimal import Decimal
+import json
+from decimal import Decimal, InvalidOperation
 
 from django.conf import settings
 from django.db import transaction
@@ -16,6 +17,7 @@ from .models import (
     Requisition,
     RequisitionLine,
     Section,
+    SerialEvent,
     StockMovement,
     StockTake,
     StoreItem,
@@ -27,6 +29,7 @@ from .models import (
     TradeParty,
     stock_settings,
 )
+from .services import find_or_create_counterpart
 from .signals import drop_item_caches
 from .utils import optimize_item_image
 from branches.models import Branch
@@ -86,6 +89,13 @@ class StoreItemSerializer(serializers.ModelSerializer):
         write_only=True,
     )
     components = ItemComponentSerializer(many=True, required=False)
+    # JSON list written by the item form's per-branch grid — only
+    # applies to main-store items (branch=NULL): each entry pushes a
+    # selling price / low-stock level onto that branch's own copy of
+    # the item.
+    branch_settings = serializers.CharField(
+        write_only=True, required=False, allow_blank=True
+    )
     code = serializers.CharField(write_only=True, required=False, allow_blank=True)
     updated_by_name = serializers.CharField(
         source="updated_by.full_name", read_only=True
@@ -112,6 +122,7 @@ class StoreItemSerializer(serializers.ModelSerializer):
             "low_stock_level",
             "serials",
             "components",
+            "branch_settings",
             "is_suspended",
             "code",
             "updated_by_name",
@@ -187,6 +198,55 @@ class StoreItemSerializer(serializers.ModelSerializer):
                 )
             seen.add(v)
             cleaned.append(v)
+        return cleaned
+
+    def validate_branch_settings(self, value):
+        if not str(value).strip():
+            return []
+        try:
+            rows = json.loads(value)
+        except (TypeError, ValueError):
+            raise serializers.ValidationError(
+                "Branch settings must be a JSON list."
+            )
+        if not isinstance(rows, list):
+            raise serializers.ValidationError(
+                "Branch settings must be a JSON list."
+            )
+        cleaned, seen = [], set()
+        for row in rows:
+            if not isinstance(row, dict):
+                raise serializers.ValidationError(
+                    "Each branch setting must be an object."
+                )
+            branch = Branch.objects.filter(pk=row.get("branch")).first()
+            if branch is None:
+                raise serializers.ValidationError(
+                    f'Unknown branch "{row.get("branch")}".'
+                )
+            if branch.pk in seen:
+                continue
+            seen.add(branch.pk)
+            entry = {"branch": branch}
+            for key in ("price", "low_stock_level"):
+                raw = row.get(key)
+                if raw in (None, ""):
+                    continue
+                try:
+                    val = Decimal(str(raw))
+                except (InvalidOperation, TypeError, ValueError):
+                    val = None
+                if val is None or not val.is_finite():
+                    raise serializers.ValidationError(
+                        f'"{branch.name}" has an invalid '
+                        f'{"price" if key == "price" else "low stock level"}.'
+                    )
+                if val < 0:
+                    raise serializers.ValidationError(
+                        f'"{branch.name}": value cannot be negative.'
+                    )
+                entry[key] = val
+            cleaned.append(entry)
         return cleaned
 
     def validate_components(self, components):
@@ -365,16 +425,39 @@ class StoreItemSerializer(serializers.ModelSerializer):
         )
 
     @staticmethod
-    def _sync_serials(item, serials):
+    def _log_serial_stock_out(item, numbers, actor, note=""):
+        if not numbers:
+            return
+        SerialEvent.objects.bulk_create(
+            [
+                SerialEvent(
+                    item=item,
+                    serial_number=n,
+                    kind=SerialEvent.Kind.STOCK_OUT,
+                    note=note,
+                    created_by=actor,
+                )
+                for n in numbers
+            ]
+        )
+
+    @staticmethod
+    def _sync_serials(item, serials, actor=None):
         qs = ItemSerial.objects.filter(item=item)
         if serials is not None:
             wanted = list(dict.fromkeys(serials))
             # Serials dispatched on a pending transfer are never removed
             # by an item-form save — the transfer owns them until it's
             # closed.
-            qs.exclude(serial_number__in=wanted).filter(
+            removed_qs = qs.exclude(serial_number__in=wanted).filter(
                 in_transit=False
-            ).delete()
+            )
+            StoreItemSerializer._log_serial_stock_out(
+                item,
+                list(removed_qs.values_list("serial_number", flat=True)),
+                actor,
+            )
+            removed_qs.delete()
             existing = set(qs.values_list("serial_number", flat=True))
             ItemSerial.objects.bulk_create(
                 [
@@ -396,9 +479,58 @@ class StoreItemSerializer(serializers.ModelSerializer):
             ]
         )
 
+    @transaction.atomic
+    def _apply_branch_settings(self, instance, rows, old_name=None):
+        """Push the submitted per-branch values onto this main-store
+        item's counterpart in each branch — matched by name+section
+        (the key `find_or_create_counterpart` uses; a rename is
+        followed via `old_name` so the copy is renamed rather than
+        duplicated), created when the branch doesn't carry the item
+        yet. Only `min_selling_price` / `for_sale` and the low-stock
+        pair are managed — every other field stays branch-local."""
+        if instance.branch_id is not None or not rows:
+            return
+        actor = getattr(self, "_actor", None) or getattr(
+            self.context.get("request"), "user", None
+        )
+        for row in rows:
+            branch = row["branch"]
+            qs = StoreItem.objects.filter(
+                branch=branch, section=instance.section
+            )
+            copy = qs.filter(name__iexact=instance.name).first()
+            renamed = False
+            if copy is None and old_name and old_name != instance.name:
+                copy = qs.filter(name__iexact=old_name).first()
+                renamed = copy is not None
+            if copy is None:
+                copy = find_or_create_counterpart(
+                    instance, branch, user=actor
+                )
+            changed = []
+            if renamed:
+                copy.name = instance.name
+                changed.append("name")
+            if row.get("price") is not None:
+                copy.min_selling_price = row["price"]
+                changed.append("min_selling_price")
+                if instance.for_sale:
+                    copy.for_sale = True
+                    changed.append("for_sale")
+            if row.get("low_stock_level") is not None:
+                copy.low_stock_alert = True
+                copy.low_stock_level = row["low_stock_level"]
+                changed += ["low_stock_alert", "low_stock_level"]
+            if actor is not None:
+                copy.updated_by = actor
+                changed.append("updated_by")
+            if changed:
+                copy.save(update_fields=changed)
+
     def create(self, validated_data):
         serials = validated_data.pop("serials", [])
         components = validated_data.pop("components", [])
+        branch_settings = validated_data.pop("branch_settings", [])
         category_name = validated_data.pop("category_name")
         validated_data["category"] = self._resolve_category(
             validated_data["section"],
@@ -407,9 +539,14 @@ class StoreItemSerializer(serializers.ModelSerializer):
         )
         instance = super().create(validated_data)
         if instance.track_serials:
-            self._sync_serials(instance, serials)
+            self._sync_serials(
+                instance,
+                serials,
+                actor=self.context["request"].user,
+            )
         if components:
             self._sync_components(instance, components)
+        self._apply_branch_settings(instance, branch_settings)
         return instance
 
     def update(self, instance, validated_data):
@@ -421,7 +558,9 @@ class StoreItemSerializer(serializers.ModelSerializer):
             else None
         )
         components = validated_data.pop("components", None)
+        branch_settings = validated_data.pop("branch_settings", [])
         category_name = validated_data.pop("category_name", None)
+        old_name = instance.name
         if category_name:
             validated_data["category"] = self._resolve_category(
                 validated_data.get("section", instance.section),
@@ -429,12 +568,26 @@ class StoreItemSerializer(serializers.ModelSerializer):
                 branch=instance.branch,
             )
         instance = super().update(instance, validated_data)
+        actor = getattr(self, "_actor", None) or self.context[
+            "request"
+        ].user
         if instance.track_serials:
-            self._sync_serials(instance, serials)
+            self._sync_serials(instance, serials, actor=actor)
         else:
+            removed = list(
+                ItemSerial.objects.filter(item=instance).values_list(
+                    "serial_number", flat=True
+                )
+            )
+            self._log_serial_stock_out(
+                instance, removed, actor, note="SERIAL TRACKING DISABLED"
+            )
             ItemSerial.objects.filter(item=instance).delete()
         if components is not None:
             self._sync_components(instance, components)
+        self._apply_branch_settings(
+            instance, branch_settings, old_name=old_name
+        )
         return instance
 
 
@@ -755,7 +908,14 @@ class StockMovementLineSerializer(serializers.Serializer):
         queryset=StoreItem.objects.all()
     )
     qty = serializers.DecimalField(
-        max_digits=12, decimal_places=6, min_value=Decimal("0.000001")
+        max_digits=12,
+        decimal_places=6,
+        min_value=Decimal("0.000001"),
+        required=False,
+    )
+    serials = serializers.ListField(
+        child=serializers.CharField(max_length=100, allow_blank=False),
+        required=False,
     )
     buying_price = serializers.DecimalField(
         max_digits=12,
@@ -805,6 +965,12 @@ class StockMovementBatchSerializer(serializers.Serializer):
         scope_id = getattr(self.context.get("stock_branch"), "pk", None)
         for line in lines:
             item = line["item"]
+            serials = [
+                s.strip().upper()
+                for s in (line.get("serials") or [])
+                if s.strip()
+            ]
+            line["serials"] = serials
             if item.pk in seen:
                 raise serializers.ValidationError(
                     {"lines": f'"{item.name}" appears more than once.'}
@@ -819,17 +985,67 @@ class StockMovementBatchSerializer(serializers.Serializer):
                         )
                     }
                 )
-            if item.track_serials:
-                raise serializers.ValidationError(
-                    {
-                        "lines": f'"{item.name}" is tracked by serial numbers.'
-                    }
-                )
             if item.is_suspended:
                 raise serializers.ValidationError(
                     {"lines": f'"{item.name}" is suspended.'}
                 )
-            if (
+            if item.track_serials:
+                # Scanned serials ARE the quantity — stock-in registers
+                # each one, out-kinds remove existing ones.
+                if not serials:
+                    raise serializers.ValidationError(
+                        {
+                            "lines": (
+                                f'"{item.name}" needs its serial '
+                                "numbers scanned."
+                            )
+                        }
+                    )
+                if len(set(serials)) != len(serials):
+                    raise serializers.ValidationError(
+                        {
+                            "lines": (
+                                f'"{item.name}" has a duplicate '
+                                "serial number."
+                            )
+                        }
+                    )
+                registered = set(
+                    item.serials.values_list("serial_number", flat=True)
+                )
+                if kind == StockMovement.Kind.STOCK_IN:
+                    dupes = [s for s in serials if s in registered]
+                    if dupes:
+                        raise serializers.ValidationError(
+                            {
+                                "lines": (
+                                    f'"{item.name}" serial(s) already '
+                                    "in stock: " + ", ".join(dupes)
+                                )
+                            }
+                        )
+                else:
+                    available = set(
+                        item.serials.filter(in_transit=False).values_list(
+                            "serial_number", flat=True
+                        )
+                    )
+                    missing = [s for s in serials if s not in available]
+                    if missing:
+                        raise serializers.ValidationError(
+                            {
+                                "lines": (
+                                    f'"{item.name}" serial(s) not '
+                                    "available: " + ", ".join(missing)
+                                )
+                            }
+                        )
+                line["qty"] = Decimal(len(serials))
+            elif line.get("qty") is None:
+                raise serializers.ValidationError(
+                    {"lines": f'Enter a quantity for "{item.name}".'}
+                )
+            elif (
                 kind != StockMovement.Kind.STOCK_IN
                 and item.track_stock
                 and line["qty"] > (item.stock_qty or 0)
@@ -961,14 +1177,50 @@ class StockMovementBatchSerializer(serializers.Serializer):
             TradeParty, validated_data.get("trade_party")
         )
         money_returned = validated_data.get("money_returned")
+        actor = self.context["request"].user
         movements = []
         for line in validated_data["lines"]:
             item = line["item"]
             qty = line["qty"]
-            item.stock_qty = (item.stock_qty or Decimal("0")) + (
-                qty if is_in else -qty
-            )
-            update_fields = ["stock_qty"]
+            serials = line.get("serials") or []
+            if item.track_serials:
+                # Serial stock derives from the ItemSerial rows — a
+                # stock-in registers each scanned serial, an out-kind
+                # deletes it (logged on SerialEvent so the serial
+                # history keeps the whole journey).
+                if is_in:
+                    ItemSerial.objects.bulk_create(
+                        [
+                            ItemSerial(item=item, serial_number=s)
+                            for s in serials
+                        ]
+                    )
+                else:
+                    removed = item.serials.filter(
+                        serial_number__in=serials, in_transit=False
+                    )
+                    StoreItemSerializer._log_serial_stock_out(
+                        item,
+                        list(
+                            removed.values_list("serial_number", flat=True)
+                        ),
+                        actor,
+                        note=(
+                            validated_data.get("reason", "").strip().upper()
+                            if kind == StockMovement.Kind.STOCK_OUT
+                            else f"TRADE OUT {trade_party.name if trade_party else ''}".strip()
+                        ),
+                    )
+                    removed.delete()
+                item.stock_qty = item.serials.filter(
+                    in_transit=False
+                ).count()
+                update_fields = ["stock_qty"]
+            else:
+                item.stock_qty = (item.stock_qty or Decimal("0")) + (
+                    qty if is_in else -qty
+                )
+                update_fields = ["stock_qty"]
             if is_in and line.get("buying_price") is not None:
                 item.last_buying_price = line["buying_price"]
                 update_fields.append("last_buying_price")

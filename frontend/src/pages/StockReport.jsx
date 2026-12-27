@@ -107,7 +107,7 @@ export default function StockReport({ section = "COUNTER" }) {
   const toast = useToast();
   const base = roleBase(user);
   const sectionName = section === "SHELF" ? "Shelf" : "Counter";
-  const nav = reportNav(base);
+  const nav = reportNav(base, section);
   const [stockBranch, setStockBranch] = useStockBranch(user);
   const today = iso(new Date());
   const { range, onRange } = useDateRange({ from: today, to: today });

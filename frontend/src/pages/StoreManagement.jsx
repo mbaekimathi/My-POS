@@ -31,11 +31,48 @@ const TABS = [
   { key: "SHELF", label: "Shelf", icon: Boxes },
 ];
 
+const VIEW_TABS = [
+  { key: "PRICES", label: "Pricing", icon: Tag },
+  { key: "STOCK", label: "Stock", icon: Package },
+];
+
+const LAST_STORE_VIEW_KEY = "ma_store_last_view";
+
 const chipCls =
   "rounded-md px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ring-1 ring-inset";
 
 const fieldCls =
   "w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 shadow-sm transition-all placeholder:text-slate-400 hover:border-slate-300 focus:outline-none focus:ring-4 focus:border-indigo-500 focus:ring-indigo-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:placeholder:text-slate-500 dark:hover:border-white/20 dark:focus:border-indigo-400";
+
+const dash = (
+  <span className="text-slate-300 dark:text-slate-600">—</span>
+);
+
+function TabButtons({ tabs, active, onSelect }) {
+  return (
+    <div className="flex gap-1 rounded-xl border border-slate-200 p-1 dark:border-white/10">
+      {tabs.map((t) => {
+        const Icon = t.icon;
+        const isActive = active === t.key;
+        return (
+          <button
+            key={t.key}
+            type="button"
+            onClick={() => onSelect(t.key)}
+            className={`flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+              isActive
+                ? "bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/30"
+                : "text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/10"
+            }`}
+          >
+            <Icon className="h-3.5 w-3.5" />
+            {t.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
 
 export default function StoreManagement() {
   const { user } = useAuth();
@@ -44,7 +81,7 @@ export default function StoreManagement() {
   const feats = useFeatureSections();
   const [stockBranch, setStockBranch] = useStockBranch(user);
 
-  const [items, setItems] = useState([]);
+  const [overview, setOverview] = useState(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
   const [picked, setPicked] = useState(() =>
@@ -56,6 +93,11 @@ export default function StoreManagement() {
   // one (the guard bounces the page entirely when both are off).
   const section = preferredStoreSection(feats, picked);
   const setSection = (s) => setPicked(s);
+  const [view, setView] = useState(() =>
+    sessionStorage.getItem(LAST_STORE_VIEW_KEY) === "STOCK"
+      ? "STOCK"
+      : "PRICES"
+  );
   const [search, setSearch] = useState("");
 
   const nav = [
@@ -83,7 +125,9 @@ export default function StoreManagement() {
     async ({ silent = false } = {}) => {
       if (!silent) setLoading(true);
       try {
-        setItems(await api(withStockBranch("/items/", stockBranch)));
+        setOverview(
+          await api(withStockBranch("/items/branch-overview/", stockBranch))
+        );
         setLoadError(null);
       } catch (err) {
         setLoadError(err.message);
@@ -108,6 +152,19 @@ export default function StoreManagement() {
     sessionStorage.setItem(LAST_STORE_SECTION_KEY, section);
   }, [section]);
 
+  useEffect(() => {
+    sessionStorage.setItem(LAST_STORE_VIEW_KEY, view);
+  }, [view]);
+
+  const items = overview?.items ?? [];
+  const scopeName = overview?.scope_name ?? "Main store";
+  // The scoped catalog fills the first value column, so its branch
+  // column (when the scope is itself a branch) is dropped to avoid
+  // showing the same figures twice.
+  const branchCols = (overview?.branches ?? []).filter(
+    (b) => String(b.id) !== String(overview?.scope)
+  );
+
   const query = search.trim().toUpperCase();
   const visible = items
     .filter((i) => i.section === section)
@@ -124,46 +181,55 @@ export default function StoreManagement() {
     return acc;
   }, {});
 
+  // The value a scope/branch cell carries for the active view.
+  const cellValue = (cell) =>
+    view === "PRICES"
+      ? cell?.for_sale
+        ? fmtNum(cell.min_selling_price)
+        : null
+      : cell?.track_stock
+        ? fmtNum(cell.stock_qty ?? 0)
+        : null;
+
+  const valueTone =
+    view === "PRICES"
+      ? "text-emerald-600 dark:text-emerald-400"
+      : "text-amber-600 dark:text-amber-400";
+
+  const sectionTabs = TABS.filter((t) =>
+    featureEnabled(
+      feats,
+      t.key === "SHELF" ? "store_shelf" : "store_counter"
+    )
+  );
+
   return (
     <DashboardLayout nav={nav} title="Store Management">
-      <div className="mx-auto max-w-4xl">
+      <div className="mx-auto max-w-5xl">
         <PageHero
           icon={Warehouse}
           title="Store Management"
-          sub="Browse store items by section."
+          sub="Compare item prices and stock across branches."
         />
 
         <Card className="overflow-hidden">
           <div className="flex flex-wrap items-center gap-3 border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
-            <div className="flex gap-1 rounded-xl border border-slate-200 p-1 dark:border-white/10">
-              {TABS.filter((t) =>
-                featureEnabled(
-                  feats,
-                  t.key === "SHELF" ? "store_shelf" : "store_counter"
-                )
-              ).map((t) => {
-                const Icon = t.icon;
-                const active = section === t.key;
-                return (
-                  <button
-                    key={t.key}
-                    type="button"
-                    onClick={() => {
-                      setSection(t.key);
-                      setSearch("");
-                    }}
-                    className={`flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors ${
-                      active
-                        ? "bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/30"
-                        : "text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/10"
-                    }`}
-                  >
-                    <Icon className="h-3.5 w-3.5" />
-                    {t.label}
-                  </button>
-                );
-              })}
-            </div>
+            <TabButtons
+              tabs={VIEW_TABS}
+              active={view}
+              onSelect={(v) => {
+                setView(v);
+                setSearch("");
+              }}
+            />
+            <TabButtons
+              tabs={sectionTabs}
+              active={section}
+              onSelect={(s) => {
+                setSection(s);
+                setSearch("");
+              }}
+            />
             <StockBranchPicker
               branch={stockBranch}
               onChange={setStockBranch}
@@ -189,7 +255,7 @@ export default function StoreManagement() {
             <div className="flex justify-center py-16">
               <Spinner />
             </div>
-          ) : loadError && items.length === 0 ? (
+          ) : loadError && !overview ? (
             <ErrorState message={loadError} onRetry={load} />
           ) : visible.length === 0 ? (
             <div className="flex flex-col items-center gap-2 px-6 py-16 text-center">
@@ -261,16 +327,29 @@ export default function StoreManagement() {
                                 >
                                   {item.unit_of_measure || "—"}
                                 </span>
-                                {item.for_sale && (
-                                  <span className="text-[11px] font-medium tabular-nums text-emerald-600 dark:text-emerald-400">
-                                    min {fmtNum(item.min_selling_price)}
+                                {cellValue(item.base) != null && (
+                                  <span
+                                    className={`text-[11px] font-medium tabular-nums ${valueTone}`}
+                                  >
+                                    {cellValue(item.base)} · {scopeName}
                                   </span>
                                 )}
-                                {item.track_stock && (
-                                  <span className="text-[11px] font-medium tabular-nums text-amber-600 dark:text-amber-400">
-                                    {fmtNum(item.stock_qty)} in stock
-                                  </span>
-                                )}
+                                {branchCols.map((b) => {
+                                  const v = cellValue(item.branches?.[b.id]);
+                                  if (v == null) return null;
+                                  return (
+                                    <span
+                                      key={b.id}
+                                      className={`text-[11px] font-medium tabular-nums ${valueTone} ${
+                                        item.branches?.[b.id]?.is_suspended
+                                          ? "opacity-50"
+                                          : ""
+                                      }`}
+                                    >
+                                      {v} · {b.name}
+                                    </span>
+                                  );
+                                })}
                               </div>
                             </div>
                           </div>
@@ -293,12 +372,20 @@ export default function StoreManagement() {
                         </span>
                       </th>
                       <th className="w-24 px-4 py-3.5 font-semibold">Unit</th>
-                      <th className="w-24 px-4 py-3.5 text-right font-semibold">
-                        Min price
+                      <th className="w-28 px-4 py-3.5 text-right font-semibold">
+                        {view === "PRICES" ? "Min price" : "Stock"}
+                        <span className="block text-[10px] font-medium normal-case tracking-normal text-slate-400 dark:text-slate-500">
+                          {scopeName}
+                        </span>
                       </th>
-                      <th className="w-20 px-5 py-3.5 text-right font-semibold">
-                        Stock
-                      </th>
+                      {branchCols.map((b) => (
+                        <th
+                          key={b.id}
+                          className="w-28 px-4 py-3.5 text-right font-semibold"
+                        >
+                          {b.name}
+                        </th>
+                      ))}
                     </tr>
                   </thead>
                   {Object.entries(grouped).map(([categoryName, groupItems], gi) => (
@@ -313,7 +400,10 @@ export default function StoreManagement() {
                             : ""
                         }`}
                       >
-                        <td colSpan={4} className="px-5 py-2.5">
+                        <td
+                          colSpan={3 + branchCols.length}
+                          className="px-5 py-2.5"
+                        >
                           <div className="flex items-center gap-2">
                             <Badge tone="violet">{categoryName}</Badge>
                             <span className="text-xs text-slate-400">
@@ -367,18 +457,24 @@ export default function StoreManagement() {
                               {item.unit_of_measure || "—"}
                             </span>
                           </td>
-                          <td className="whitespace-nowrap px-4 py-3.5 text-right text-xs font-medium tabular-nums text-emerald-600 dark:text-emerald-400">
-                            {item.for_sale ? (
-                              fmtNum(item.min_selling_price)
-                            ) : (
-                              <span className="text-slate-300 dark:text-slate-600">
-                                —
-                              </span>
-                            )}
+                          <td
+                            className={`whitespace-nowrap px-4 py-3.5 text-right text-xs font-medium tabular-nums ${valueTone}`}
+                          >
+                            {cellValue(item.base) ?? dash}
                           </td>
-                          <td className="whitespace-nowrap px-5 py-3.5 text-right text-xs font-medium tabular-nums text-amber-600 dark:text-amber-400">
-                            {fmtNum(item.stock_qty)}
-                          </td>
+                          {branchCols.map((b) => {
+                            const cell = item.branches?.[b.id];
+                            return (
+                              <td
+                                key={b.id}
+                                className={`whitespace-nowrap px-4 py-3.5 text-right text-xs font-medium tabular-nums ${valueTone} ${
+                                  cell?.is_suspended ? "opacity-50" : ""
+                                }`}
+                              >
+                                {cellValue(cell) ?? dash}
+                              </td>
+                            );
+                          })}
                         </tr>
                       ))}
                     </tbody>
