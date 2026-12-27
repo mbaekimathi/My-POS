@@ -281,6 +281,7 @@ export default function BranchStockModal({
   const [action, setAction] = useState(null);
   const [ctx, setCtx] = useState(null);
   const [itemSearch, setItemSearch] = useState("");
+  const [searchFocused, setSearchFocused] = useState(false);
   const [results, setResults] = useState(null);
   const [searching, setSearching] = useState(false);
   const [lines, setLines] = useState([]);
@@ -345,10 +346,14 @@ export default function BranchStockModal({
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
 
-  // Live item search — the branch's counter catalog, debounced; an
-  // empty query browses the first rows.
+  // Live item search — the branch's counter catalog, debounced. The
+  // suggestions only surface while a query is typed (floating dropdown,
+  // not an in-flow list).
   useEffect(() => {
-    if (!open || !branch?.id || !action) return;
+    if (!open || !branch?.id || !action || !itemSearch.trim()) {
+      setResults(null);
+      return;
+    }
     let cancelled = false;
     setSearching(true);
     const t = setTimeout(async () => {
@@ -713,6 +718,10 @@ export default function BranchStockModal({
                     onChange={(e) =>
                       setItemSearch(e.target.value.toUpperCase())
                     }
+                    onFocus={() => setSearchFocused(true)}
+                    onBlur={() =>
+                      setTimeout(() => setSearchFocused(false), 150)
+                    }
                     placeholder="SEARCH ITEMS"
                     autoComplete="off"
                     autoFocus
@@ -721,26 +730,32 @@ export default function BranchStockModal({
                   {searching && (
                     <Loader2 className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-slate-400" />
                   )}
-                </div>
-                {(() => {
-                  const added = new Set(lines.map((l) => l.item.id));
-                  const list = (results ?? []).filter(
-                    (it) => !added.has(it.id)
-                  );
-                  return (
-                    <ul className="divide-y divide-slate-100 overflow-hidden rounded-xl border border-slate-200 dark:divide-white/5 dark:border-white/10">
-                      {results === null ? (
-                        <li className="px-4 py-6 text-center text-xs text-slate-400">
-                          Loading items…
-                        </li>
-                      ) : list.length === 0 ? (
-                        <li className="px-4 py-6 text-center text-xs text-slate-400">
-                          {results.length > 0
-                            ? "All matches are already added."
-                            : "No items match."}
-                        </li>
-                      ) : (
-                        list.map((it) => (
+                  {searchFocused && itemSearch.trim() !== "" && (
+                    <ul className="scroll-slim absolute inset-x-0 top-full z-20 mt-1.5 max-h-64 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-xl shadow-slate-900/10 dark:divide-white/5 dark:border-white/10 dark:bg-slate-900 dark:shadow-black/40">
+                      {(() => {
+                        const added = new Set(
+                          lines.map((l) => l.item.id)
+                        );
+                        const list = (results ?? []).filter(
+                          (it) => !added.has(it.id)
+                        );
+                        if (results === null) {
+                          return (
+                            <li className="px-4 py-4 text-center text-xs text-slate-400">
+                              Searching…
+                            </li>
+                          );
+                        }
+                        if (list.length === 0) {
+                          return (
+                            <li className="px-4 py-4 text-center text-xs text-slate-400">
+                              {results.length > 0
+                                ? "All matches are already added."
+                                : "No items match."}
+                            </li>
+                          );
+                        }
+                        return list.map((it) => (
                           <li key={it.id}>
                             <button
                               type="button"
@@ -763,11 +778,11 @@ export default function BranchStockModal({
                               </span>
                             </button>
                           </li>
-                        ))
-                      )}
+                        ));
+                      })()}
                     </ul>
-                  );
-                })()}
+                  )}
+                </div>
               </div>
 
               {lines.length > 0 && (
