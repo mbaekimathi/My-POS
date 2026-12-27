@@ -1409,7 +1409,11 @@ class BranchOfflineNumbersView(BranchScopedView):
 
 class BranchSaleDetailView(BranchScopedView):
     """Full receipt payload for one of the branch's sales — fetched on
-    demand when a receipt row is opened (the list returns slim rows)."""
+    demand when a receipt row is opened (the list returns slim rows).
+    POST records payment installment(s) — the POS wrapper for
+    ``ReceiptDetailView.post`` (same ``SalePaymentCreateSerializer``,
+    same till-open gate). The 6-digit ``code`` of a user allowed to
+    record payments authorises it and is stamped ``created_by``."""
 
     def get(self, request, pk, sale_pk):
         branch = self.get_branch()
@@ -1417,7 +1421,39 @@ class BranchSaleDetailView(BranchScopedView):
             sale = receipt_queryset().get(pk=sale_pk, branch=branch)
         except Sale.DoesNotExist:
             raise Http404
-        return Response(SaleSerializer(sale).data)
+        data = SaleSerializer(sale).data
+        data["till_open"] = TillSession.objects.filter(
+            is_open=True, branch=branch
+        ).exists()
+        return Response(data)
+
+    def post(self, request, pk, sale_pk):
+        branch = self.get_branch()
+        approver = user_from_code(request.data.get("code"))
+        if not approver.can_authorize("can_record_payments", branch):
+            raise PermissionDenied(
+                f"{approver.full_name} is not allowed to record "
+                "payments."
+            )
+        try:
+            sale = receipt_queryset().get(pk=sale_pk, branch=branch)
+        except Sale.DoesNotExist:
+            raise Http404
+        serializer = SalePaymentCreateSerializer(
+            data=request.data,
+            context={
+                "sale": sale,
+                "request": request,
+                "actor": approver,
+            },
+        )
+        serializer.is_valid(raise_exception=True)
+        retry_on_db_lock(serializer.save)
+        data = SaleSerializer(receipt_queryset().get(pk=sale_pk)).data
+        data["till_open"] = TillSession.objects.filter(
+            is_open=True, branch=branch
+        ).exists()
+        return Response(data, status=status.HTTP_201_CREATED)
 
 
 class BranchSaleCancelView(BranchScopedView):
@@ -1445,6 +1481,52 @@ class BranchSaleCancelView(BranchScopedView):
         return Response(
             SaleSerializer(receipt_queryset().get(pk=sale_pk)).data
         )
+
+
+class BranchSaleConfirmView(BranchScopedView):
+    """Confirm one of the branch's receipts — the POS wrapper for the
+    staff status change to CONFIRMED (`ReceiptStatusChangeView`). The
+    rules are the same because they run through the same machinery:
+    `ReceiptStatusUpdateSerializer` (till open, not cancelled, not a
+    QUOTATION, not already confirmed) then `_change_sale_status()` —
+    the 6-digit code of a user allowed to change receipt types
+    authorises the stamp and owns `confirmed_by` plus both sides of
+    the `SaleStatusChange` audit row (a branch session has no staff
+    user)."""
+
+    def post(self, request, pk, sale_pk):
+        branch = self.get_branch()
+        try:
+            sale = receipt_queryset().get(pk=sale_pk, branch=branch)
+        except Sale.DoesNotExist:
+            raise Http404
+        serializer = ReceiptStatusUpdateSerializer(
+            data={
+                "status": Sale.ReceiptStatus.CONFIRMED,
+                "code": request.data.get("code"),
+            },
+            context={"sale": sale},
+        )
+        serializer.is_valid(raise_exception=True)
+        approver = user_from_code(serializer.validated_data["code"])
+        if not approver.can_authorize("can_change_receipt_kind", branch):
+            raise PermissionDenied(
+                f"{approver.full_name} is not allowed to change "
+                "receipt types."
+            )
+        retry_on_db_lock(
+            lambda: _change_sale_status(
+                sale,
+                Sale.ReceiptStatus.CONFIRMED,
+                approver,
+                approver,
+            )
+        )
+        data = SaleSerializer(receipt_queryset().get(pk=sale_pk)).data
+        data["till_open"] = TillSession.objects.filter(
+            is_open=True, branch=branch
+        ).exists()
+        return Response(data)
 
 
 class BranchSaleReprintView(BranchScopedView):

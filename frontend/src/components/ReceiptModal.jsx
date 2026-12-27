@@ -1,17 +1,19 @@
-import { Ban, Printer } from "lucide-react";
+import { Ban, CheckCircle2, Printer, Vault } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   DEFAULT_POS_SETTINGS,
   RECEIPT_COPIES,
+  posSettingsOf,
   receiptCopiesOf,
 } from "../lib/posSettings";
 import { printReceipt } from "../lib/printer";
 import { warmReceiptPdfLibs } from "../lib/receiptPdf";
-import { receiptTitle } from "./receiptMeta";
+import { PAYABLE_KINDS, receiptTitle } from "./receiptMeta";
 import CodePromptModal from "./CodePromptModal";
-import { Button } from "./ui";
+import PaymentForm from "./PaymentForm";
+import { Button, Card } from "./ui";
 
 const fmtMoney = (v) =>
   Number(v).toLocaleString(undefined, {
@@ -478,6 +480,11 @@ export default function ReceiptModal({
   closeLabel = "New sale",
   onCancelled = null,
   cancelToken,
+  onConfirmed = null,
+  confirmToken,
+  onPaid = null,
+  payToken,
+  onRefresh = null,
   settings,
   onPrint = null,
   printEndpoint = null,
@@ -486,6 +493,8 @@ export default function ReceiptModal({
   paper = "80",
 }) {
   const [confirmCancel, setConfirmCancel] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [pendingPayments, setPendingPayments] = useState(null);
   const [authPrint, setAuthPrint] = useState(false);
   const rc = { ...DEFAULT_POS_SETTINGS.receipt, ...(settings ?? {}) };
   const doPrint = onPrint ?? printReceipt;
@@ -516,12 +525,33 @@ export default function ReceiptModal({
 
   useEffect(() => {
     setConfirmCancel(false);
+    setConfirming(false);
+    setPendingPayments(null);
     setAuthPrint(false);
   }, [sale?.id]);
+
+  // Per-branch POS settings feed the payment-method grid — a branchless
+  // receipt falls back to the bundled defaults.
+  const payCfg = posSettingsOf(branch ?? { settings: {} });
 
   if (!sale) return null;
 
   const paid = Number(sale.amount_paid ?? 0);
+  const balance = Number(sale.balance ?? 0);
+  // Receipt-status PENDING — nothing stamped and no money recorded.
+  // Confirming stamps the receipt via the authorising employee's code;
+  // the branch till must be open (checked live by the endpoint too).
+  const confirmable =
+    onConfirmed &&
+    !sale.is_cancelled &&
+    !sale.is_confirmed &&
+    paid <= 0 &&
+    sale.kind !== "QUOTATION";
+  const payCard =
+    onPaid &&
+    PAYABLE_KINDS.has(sale.kind) &&
+    balance > 0 &&
+    !sale.is_cancelled;
 
   return createPortal(
     <div className="fixed inset-x-0 top-0 z-[70] flex h-dvh items-center justify-center p-4">
@@ -530,40 +560,106 @@ export default function ReceiptModal({
         onClick={onClose}
       />
       <div className="relative w-full max-w-sm animate-menu-pop">
-        <div
-          id="pos-receipt"
-          className={`scroll-slim max-h-[80dvh] overflow-y-auto rounded-lg bg-white px-5 py-5 font-sans text-[13px] leading-snug text-slate-900 shadow-2xl ${
-            paper === "58" ? "receipt-58" : ""
-          }`}
-        >
-          <ReceiptCopies
-            sale={sale}
-            branch={branch}
-            rc={rc}
-            reprinted={reprinted}
-            payThrough={payThrough}
-          />
-        </div>
-        <div className="mt-3 space-y-2.5">
-          <div className="flex gap-2.5">
-            <Button className="flex-1" onClick={requestPrint}>
-              <Printer className="h-4 w-4" />
-              {printLabel}
-            </Button>
-            <Button variant="secondary" className="flex-1" onClick={onClose}>
-              {closeLabel}
-            </Button>
-          </div>
-          {onCancelled && !sale.is_cancelled && (
-            <button
-              type="button"
-              onClick={() => setConfirmCancel(true)}
-              className="mx-auto flex items-center gap-1.5 text-xs font-semibold text-slate-400 transition-colors hover:text-rose-500"
-            >
-              <Ban className="h-3.5 w-3.5" />
-              Cancel receipt
-            </button>
+        <div className="scroll-slim flex max-h-[94dvh] flex-col overflow-y-auto">
+          {/* Same "Confirm payment" card as the accounts receipt modal —
+              the shared PaymentForm posts the payments through the
+              code prompt (the branch token stands in for the staff
+              session, so the 6-digit code names the authoriser). */}
+          {payCard && (
+            <Card className="mb-3 shrink-0 p-4">
+              <h3 className="font-display text-sm font-semibold">
+                Confirm payment
+              </h3>
+              {sale.till_open === false ? (
+                <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50/60 px-4 py-3 dark:border-amber-500/20 dark:bg-amber-500/5">
+                  <div className="flex items-start gap-2.5">
+                    <Vault className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-amber-700 dark:text-amber-300">
+                        Till closed
+                      </p>
+                      <p className="mt-0.5 text-xs text-amber-700/90 dark:text-amber-300/80">
+                        The till for this branch is closed — open it
+                        before recording a payment.
+                      </p>
+                      {onRefresh && (
+                        <div className="mt-2.5 flex items-center gap-2">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={onRefresh}
+                          >
+                            Recheck
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <PaymentForm
+                  sale={sale}
+                  bcfg={payCfg}
+                  onSubmit={setPendingPayments}
+                />
+              )}
+            </Card>
           )}
+          <div
+            id="pos-receipt"
+            className={`scroll-slim min-h-0 shrink overflow-y-auto rounded-lg bg-white px-5 py-5 font-sans text-[13px] leading-snug text-slate-900 shadow-2xl ${
+              paper === "58" ? "receipt-58" : ""
+            }`}
+          >
+            <ReceiptCopies
+              sale={sale}
+              branch={branch}
+              rc={rc}
+              reprinted={reprinted}
+              payThrough={payThrough}
+            />
+          </div>
+          <div className="mt-3 shrink-0 space-y-2.5">
+            {confirmable &&
+              (sale.till_open === false ? (
+                <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50/80 px-3.5 py-2.5 text-xs font-semibold text-amber-700 dark:border-amber-500/20 dark:bg-amber-500/5 dark:text-amber-300">
+                  <Vault className="h-3.5 w-3.5 shrink-0" />
+                  Till closed — open it before confirming this receipt.
+                </div>
+              ) : (
+                <Button
+                  variant="success"
+                  className="w-full"
+                  onClick={() => setConfirming(true)}
+                >
+                  <CheckCircle2 className="h-4 w-4" />
+                  Confirm receipt
+                </Button>
+              ))}
+            <div className="flex gap-2.5">
+              <Button className="flex-1" onClick={requestPrint}>
+                <Printer className="h-4 w-4" />
+                {printLabel}
+              </Button>
+              <Button
+                variant="secondary"
+                className="flex-1"
+                onClick={onClose}
+              >
+                {closeLabel}
+              </Button>
+            </div>
+            {onCancelled && !sale.is_cancelled && (
+              <button
+                type="button"
+                onClick={() => setConfirmCancel(true)}
+                className="mx-auto flex items-center gap-1.5 text-xs font-semibold text-slate-400 transition-colors hover:text-rose-500"
+              >
+                <Ban className="h-3.5 w-3.5" />
+                Cancel receipt
+              </button>
+            )}
+          </div>
         </div>
       </div>
       <CodePromptModal
@@ -577,6 +673,35 @@ export default function ReceiptModal({
         onDone={() => {
           setAuthPrint(false);
           printAndClose();
+        }}
+      />
+      <CodePromptModal
+        open={!!pendingPayments}
+        title="Authorise payment"
+        hint={`Recording a payment on ${sale.receipt_no} needs the 6-digit code of an employee allowed to record payments.`}
+        endpoint={`/branches/${sale.branch}/sales/${sale.id}/`}
+        token={payToken}
+        extraBody={
+          pendingPayments ? { payments: pendingPayments } : undefined
+        }
+        submitLabel="Record payment"
+        onClose={() => setPendingPayments(null)}
+        onDone={(updated) => {
+          setPendingPayments(null);
+          onPaid?.(updated);
+        }}
+      />
+      <CodePromptModal
+        open={confirming}
+        title="Confirm receipt"
+        hint={`This stamps ${sale.receipt_no} confirmed by the authorising employee. Enter the 6-digit code of an employee allowed to change receipt types.`}
+        endpoint={`/branches/${sale.branch}/sales/${sale.id}/confirm/`}
+        token={confirmToken}
+        submitLabel="Confirm receipt"
+        onClose={() => setConfirming(false)}
+        onDone={(updated) => {
+          setConfirming(false);
+          onConfirmed?.(updated);
         }}
       />
       <CodePromptModal

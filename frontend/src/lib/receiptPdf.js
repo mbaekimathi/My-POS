@@ -98,7 +98,7 @@ export async function buildReceiptPdf(el) {
   // copy ends up ~68mm/~44mm wide, matching the imgW cap below so it
   // lands on the page at ~1:1 scale.
   el.style.padding =
-    paper === 58 ? "2mm 10mm 2mm 4mm" : "2mm 8mm 2mm 4mm";
+    paper === 58 ? "2mm 12mm 2mm 2mm" : "2mm 10mm 2mm 2mm";
   el.style.height = "max-content";
   el.style.maxHeight = "none";
   el.style.overflow = "visible";
@@ -119,17 +119,18 @@ export async function buildReceiptPdf(el) {
       const png = pngs[i];
       const wMm = dims[i][0] / PX_PER_MM;
       const hMm = dims[i][1] / PX_PER_MM;
-      // Loose copies sit centred on the paper with a small margin; the
+      // Loose copies get a small top margin on the page; the
       // whole-receipt raster already carries the receipt's own padding.
       const margin = wholeReceipt ? 0 : 1;
       const pageW = wholeReceipt ? wMm : paper;
-      // Keep the image inside the printer's printable area — drivers on
-      // 80mm rolls typically print ~72mm and 58mm rolls ~48mm, and the
-      // printable strip may be left-justified or centred on the sheet.
-      // 68mm starting at 4mm stays inside either way on 80mm (POS-80C
-      // reports "80(72.1)"); 44mm does the same on 58mm. A full-width
-      // raster loses its right edge.
-      const imgW = Math.min(wMm, pageW - (paper === 58 ? 14 : 12));
+      // Anchor the image to the left of the printer's printable strip
+      // — the rightmost ~12mm of an 80mm roll (and the head edges
+      // generally) is where thermal prints fade or get clipped, so the
+      // raster spans ~2–68mm on 80mm paper and ~2–46mm on 58mm. A
+      // centred/right-placed raster loses its right edge on
+      // left-justified heads.
+      const imgX = 2;
+      const imgW = Math.min(wMm, pageW - imgX - 12);
       const imgH = imgW * (hMm / wMm);
       // Receipts must always feed vertically — jsPDF normalizes a
       // format array to the orientation (portrait = tall side last),
@@ -148,7 +149,7 @@ export async function buildReceiptPdf(el) {
       } else {
         doc.addPage([pageW, pageH], orient);
       }
-      doc.addImage(png, "PNG", 4, margin, imgW, imgH);
+      doc.addImage(png, "PNG", imgX, margin, imgW, imgH);
     }
     doc.autoPrint();
     return doc.output("bloburl");

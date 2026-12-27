@@ -422,6 +422,38 @@ export default function BranchReceipts() {
     [toast]
   );
 
+  const applyConfirmed = useCallback(
+    (updated) => {
+      setSales((prev) =>
+        (prev ?? []).map((s) => (s.id === updated.id ? updated : s))
+      );
+      setViewing(updated);
+      toast.success(
+        `${updated.receipt_no} confirmed${
+          updated.confirmed_by_name
+            ? ` by ${updated.confirmed_by_name}`
+            : ""
+        }.`
+      );
+    },
+    [toast]
+  );
+
+  const applyPaid = useCallback(
+    (updated) => {
+      setSales((prev) =>
+        (prev ?? []).map((s) => (s.id === updated.id ? updated : s))
+      );
+      setViewing(updated);
+      toast.success(
+        updated.payment_status === "CONFIRMED"
+          ? "Payment confirmed — receipt fully paid."
+          : "Partial payment recorded."
+      );
+    },
+    [toast]
+  );
+
   /* ---------- locked state ---------- */
 
   if (!session) {
@@ -752,6 +784,31 @@ export default function BranchReceipts() {
             viewing.pending_sync || session === "offline"
               ? undefined
               : session
+          }
+          onConfirmed={
+            viewing.pending_sync || viewing.__queued
+              ? undefined
+              : applyConfirmed
+          }
+          confirmToken={
+            viewing.pending_sync || session === "offline"
+              ? undefined
+              : session
+          }
+          onPaid={
+            viewing.pending_sync || viewing.__queued
+              ? undefined
+              : applyPaid
+          }
+          payToken={
+            viewing.pending_sync || session === "offline"
+              ? undefined
+              : session
+          }
+          onRefresh={
+            viewing.pending_sync || viewing.__queued || viewing.__local
+              ? undefined
+              : () => openSale(viewing)
           }
           settings={bcfg.receipt}
           payThrough={payThrough}

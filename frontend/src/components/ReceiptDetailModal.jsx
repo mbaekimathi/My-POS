@@ -2,17 +2,10 @@ import {
   ArrowLeftRight,
   ArrowRight,
   Ban,
-  Banknote,
-  Building2,
-  CreditCard,
   FileCheck2,
-  Phone,
   Printer,
   ReceiptText,
-  Smartphone,
-  Split,
   Vault,
-  Wallet,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
@@ -27,21 +20,16 @@ import {
   PHONE_PLACEHOLDER,
 } from "../lib/phone";
 import {
-  paymentDetailText,
   payThroughLines,
   posSettingsOf,
 } from "../lib/posSettings";
 import { printReceipt } from "../lib/printer";
 import { warmReceiptPdfLibs } from "../lib/receiptPdf";
-import {
-  ALL_MODE_KEYS,
-  MOBILE_MODES,
-  PAYMENT_MODES,
-  useDefaultPosSettings,
-} from "./DrawingModal";
+import { useDefaultPosSettings } from "./DrawingModal";
 import { QRCodeSVG } from "qrcode.react";
 import Barcode from "./Barcode";
 import CodePromptModal from "./CodePromptModal";
+import PaymentForm, { MODE_LABELS } from "./PaymentForm";
 import LiveSuggestInput from "./LiveSuggestInput";
 import {
   KIND_TONES,
@@ -55,7 +43,6 @@ import {
   Button,
   Card,
   ErrorState,
-  Input,
   Spinner,
 } from "./ui";
 
@@ -96,28 +83,6 @@ const CHANGE_STATUSES = [
 const STATUS_BADGE_TONES = { ...STATUS_TONES, CANCELLED: "rose" };
 const STATUS_BADGE_LABELS = { ...STATUS_LABELS, CANCELLED: "Cancelled" };
 
-const MODES = [
-  { key: "CASH", label: "Cash", icon: Banknote },
-  { key: "MPESA", label: "M-Pesa", icon: Smartphone },
-  { key: "MPESA_TILL", label: "M-Pesa Till", icon: Smartphone },
-  { key: "MPESA_PAYBILL", label: "M-Pesa Paybill", icon: Building2 },
-  { key: "MPESA_POCHI", label: "Pochi la Biashara", icon: Wallet },
-  { key: "MPESA_PHONE", label: "Phone Number", icon: Phone },
-  { key: "VISA", label: "Visa", icon: CreditCard },
-  { key: "MULTIPLE", label: "Multiple", icon: Split },
-];
-
-const MODE_LABELS = Object.fromEntries(PAYMENT_MODES);
-
-const MPESA_MODES = MOBILE_MODES;
-const codeLabel = (m) =>
-  m === "MPESA_PHONE" ? "Phone number paid from" : "M-Pesa transaction code";
-const SPLIT_MODES = ALL_MODE_KEYS;
-const EMPTY_SPLIT = Object.fromEntries(ALL_MODE_KEYS.map((m) => [m, ""]));
-const EMPTY_CODES = Object.fromEntries(
-  [...MOBILE_MODES].map((m) => [m, ""])
-);
-
 /* ---------- receipt paper decorations ---------- */
 
 function Zigzag({ flip = false }) {
@@ -156,11 +121,6 @@ export default function ReceiptDetailModal({
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
 
-  const [mode, setMode] = useState("CASH");
-  const [amount, setAmount] = useState("");
-  const [mpesaCode, setMpesaCode] = useState("");
-  const [split, setSplit] = useState(EMPTY_SPLIT);
-  const [splitCodes, setSplitCodes] = useState(EMPTY_CODES);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState(null);
   const [confirmCancel, setConfirmCancel] = useState(false);
@@ -179,10 +139,6 @@ export default function ReceiptDetailModal({
 
   const applySale = useCallback((s) => {
     setSale(s);
-    setAmount(String(Number(s.balance) || ""));
-    setMpesaCode("");
-    setSplit(EMPTY_SPLIT);
-    setSplitCodes(EMPTY_CODES);
     setFormError(null);
     setConfirmCancel(false);
     setKindOpen(false);
@@ -267,56 +223,8 @@ export default function ReceiptDetailModal({
   const bcfg = branch ? posSettingsOf(branch) : defaultCfg;
   const rc = bcfg.receipt;
   const payThrough = payThroughLines(bcfg);
-  const splitModes = SPLIT_MODES.filter((m) =>
-    bcfg.payment_methods.includes(m)
-  );
-  const modes = MODES.filter((m) =>
-    m.key === "MULTIPLE"
-      ? splitModes.length > 1
-      : splitModes.includes(m.key)
-  );
-  const activeMode = modes.some((m) => m.key === mode)
-    ? mode
-    : splitModes[0];
-
-  const submit = async (e) => {
-    e.preventDefault();
+  const recordPayment = async (payments) => {
     setFormError(null);
-
-    const payments =
-      activeMode === "MULTIPLE"
-        ? Object.entries(split)
-            .filter(
-              ([m, v]) => splitModes.includes(m) && Number(v) > 0
-            )
-            .map(([m, v]) => ({
-              mode: m,
-              amount: v,
-              mpesa_code: MPESA_MODES.has(m) ? splitCodes[m] : "",
-            }))
-        : [
-            {
-              mode: activeMode,
-              amount,
-              mpesa_code: MPESA_MODES.has(activeMode) ? mpesaCode : "",
-            },
-          ];
-
-    if (payments.length === 0) {
-      setFormError({ message: "Enter at least one payment amount." });
-      return;
-    }
-    if (
-      payments.some(
-        (p) => MPESA_MODES.has(p.mode) && !p.mpesa_code.trim()
-      )
-    ) {
-      setFormError({
-        message: "Enter the M-Pesa transaction code or phone number.",
-      });
-      return;
-    }
-
     setSubmitting(true);
     try {
       const updated = await api(`/receipts/${saleId}/`, {
@@ -468,152 +376,13 @@ export default function ReceiptDetailModal({
                       </div>
                     </div>
                   ) : (
-                  <form onSubmit={submit} className="mt-3 space-y-3">
-                    <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
-                      {modes.map(({ key, label, icon: Icon }) => (
-                        <button
-                          key={key}
-                          type="button"
-                          onClick={() => setMode(key)}
-                          className={`flex items-center justify-center gap-1.5 rounded-xl border px-2 py-2 text-xs font-semibold transition-all ${
-                            activeMode === key
-                              ? "border-indigo-500 bg-indigo-50 text-indigo-700 ring-2 ring-indigo-500/20 dark:border-indigo-400 dark:bg-indigo-500/10 dark:text-indigo-300"
-                              : "border-slate-200 text-slate-500 hover:border-slate-300 hover:text-slate-700 dark:border-white/15 dark:bg-white/5 dark:text-slate-300 dark:hover:border-white/25 dark:hover:bg-white/10 dark:hover:text-slate-100"
-                          }`}
-                        >
-                          <Icon className="h-3.5 w-3.5" />
-                          {label}
-                        </button>
-                      ))}
-                    </div>
-
-                    {activeMode !== "MULTIPLE" &&
-                      paymentDetailText(
-                        bcfg.payment_details,
-                        activeMode
-                      ) && (
-                        <p className="text-[11px] font-semibold text-slate-400">
-                          Pay to:{" "}
-                          {paymentDetailText(
-                            bcfg.payment_details,
-                            activeMode
-                          )}
-                        </p>
-                      )}
-
-                    {activeMode === "MULTIPLE" ? (
-                      <div className="space-y-3">
-                        {splitModes.map((m) => (
-                          <div
-                            key={m}
-                            className="flex flex-wrap items-end gap-2"
-                          >
-                            <div className="w-20 shrink-0 pb-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
-                              {MODE_LABELS[m]}
-                              {paymentDetailText(
-                                bcfg.payment_details,
-                                m
-                              ) && (
-                                <span className="block text-[10px] font-normal text-slate-400">
-                                  {paymentDetailText(
-                                    bcfg.payment_details,
-                                    m
-                                  )}
-                                </span>
-                              )}
-                            </div>
-                            <div className="min-w-20 flex-1">
-                              <Input
-                                label="Amount"
-                                name={`split-${m}`}
-                                type="number"
-                                min="0"
-                                step="0.01"
-                                inputMode="decimal"
-                                value={split[m]}
-                                onChange={(e) =>
-                                  setSplit((s) => ({
-                                    ...s,
-                                    [m]: e.target.value,
-                                  }))
-                                }
-                                placeholder="0.00"
-                              />
-                            </div>
-                            {MPESA_MODES.has(m) &&
-                              Number(split[m]) > 0 && (
-                                <div className="min-w-24 flex-1">
-                                  <Input
-                                    label={codeLabel(m)}
-                                    name={`split-code-${m}`}
-                                    value={splitCodes[m]}
-                                    onChange={(e) =>
-                                      setSplitCodes((s) => ({
-                                        ...s,
-                                        [m]: e.target.value.toUpperCase(),
-                                      }))
-                                    }
-                                    placeholder={
-                                      m === "MPESA_PHONE"
-                                        ? "PHONE"
-                                        : "TXN CODE"
-                                    }
-                                    required
-                                  />
-                                </div>
-                              )}
-                          </div>
-                        ))}
-                      </div>
-                    ) : (
-                      <div className="space-y-3">
-                        <Input
-                          label="Amount"
-                          name="amount"
-                          type="number"
-                          min="0.01"
-                          max={sale.balance}
-                          step="0.01"
-                          inputMode="decimal"
-                          value={amount}
-                          onChange={(e) => setAmount(e.target.value)}
-                          placeholder="0.00"
-                          hint={`Balance: ${fmtNum(sale.balance)} — enter less for a partial payment.`}
-                          required
-                        />
-                        {MPESA_MODES.has(activeMode) && (
-                          <Input
-                            label={codeLabel(activeMode)}
-                            name="mpesa_code"
-                            value={mpesaCode}
-                            onChange={(e) =>
-                              setMpesaCode(e.target.value.toUpperCase())
-                            }
-                            placeholder={
-                              activeMode === "MPESA_PHONE"
-                                ? "E.G. 0712 345 678"
-                                : "E.G. SH12AB3CD4"
-                            }
-                            required
-                          />
-                        )}
-                      </div>
-                    )}
-
-                    {formError?.message && (
-                      <p className="text-xs font-semibold text-rose-500">
-                        {formError.message}
-                      </p>
-                    )}
-
-                    <Button
-                      type="submit"
-                      loading={submitting}
-                      className="w-full"
-                    >
-                      Record payment
-                    </Button>
-                  </form>
+                    <PaymentForm
+                      sale={sale}
+                      bcfg={bcfg}
+                      submitting={submitting}
+                      error={formError}
+                      onSubmit={recordPayment}
+                    />
                   )}
                 </Card>
               )}

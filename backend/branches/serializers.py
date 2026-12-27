@@ -871,7 +871,9 @@ class SalePaymentCreateSerializer(serializers.Serializer):
     @transaction.atomic
     def create(self, validated_data):
         sale = self.context["sale"]
-        user = self.context["request"].user
+        # Branch sessions have no request.user — the view passes the
+        # authorising code's user as `actor` instead.
+        user = self.context.get("actor") or self.context["request"].user
         new_total = Decimal("0")
         for p in validated_data["payments"]:
             SalePayment.objects.create(sale=sale, created_by=user, **p)
