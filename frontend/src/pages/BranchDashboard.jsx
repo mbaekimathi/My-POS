@@ -3,6 +3,7 @@ import {
   Banknote,
   Barcode,
   Bike,
+  Boxes,
   ChevronDown,
   ChevronRight,
   Clock,
@@ -28,12 +29,15 @@ import {
   Smartphone,
   Store,
   Trash2,
+  Wallet,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
+import BranchExpenseModal from "../components/BranchExpenseModal";
 import BranchHeader from "../components/BranchHeader";
+import BranchStockModal from "../components/BranchStockModal";
 import CodeInput from "../components/CodeInput";
 import DashboardLayout from "../components/DashboardLayout";
 import { MOBILE_MODES } from "../components/DrawingModal";
@@ -52,6 +56,7 @@ import {
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { api, canAccessSection, roleBase } from "../lib/api";
+import { cleanQty } from "../lib/num";
 import {
   applySaleToItems,
   buildOfflineReceipt,
@@ -348,6 +353,8 @@ export default function BranchDashboard() {
   const [checkoutError, setCheckoutError] = useState(null);
   const [receipt, setReceipt] = useState(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [expenseOpen, setExpenseOpen] = useState(false);
+  const [stockOpen, setStockOpen] = useState(false);
   const [cartOpen, setCartOpen] = useState(false);
   const [clock, setClock] = useState("");
   /* delivery dispatch */
@@ -697,15 +704,14 @@ export default function BranchDashboard() {
 
   const bumpQty = (line, delta) =>
     setCart((prev) =>
-      prev.map((l) => {
-        if (l !== line) return l;
+      prev.flatMap((l) => {
+        if (l !== line) return [l];
         const stock = stockOf(l.item);
         const max = stock === null ? Infinity : stock;
-        const next = Math.min(
-          Math.max(0.000001, Number(l.qty || 0) + delta),
-          max
-        );
-        return { ...l, qty: String(next) };
+        const next = Math.min(Number(l.qty || 0) + delta, max);
+        // Minus at zero (or below) removes the line instead of
+        // pinning the quantity at the floor.
+        return next <= 0 ? [] : [{ ...l, qty: String(next) }];
       })
     );
 
@@ -715,8 +721,17 @@ export default function BranchDashboard() {
         if (l !== line) return l;
         const stock = stockOf(l.item);
         const n = Number(value);
+        // Keep the typed string when it parses in range so a trailing
+        // "." or "0" survives mid-entry ("1.", "1.50"); only clamp
+        // when the value actually exceeds stock.
+        const within =
+          Number.isFinite(n) && n >= 0 && (stock === null || n <= stock);
         const next =
-          value === "" ? "" : String(Math.min(Math.max(0, n), stock ?? n));
+          value === ""
+            ? ""
+            : within
+              ? value
+              : String(Math.min(Math.max(0, n), stock ?? n));
         return { ...l, qty: next };
       })
     );
@@ -1216,6 +1231,28 @@ export default function BranchDashboard() {
             to: user
               ? `${base}/my-branches/${branchId}/receipts`
               : `/branch/${branchId}/receipts`,
+          },
+        ]
+      : []),
+    // Expense entry needs a live branch token — hidden on the locked
+    // screen and in offline mode.
+    ...(cfg.nav.expense && token
+      ? [
+          {
+            icon: Wallet,
+            label: "Register Expense",
+            onClick: () => setExpenseOpen(true),
+          },
+        ]
+      : []),
+    // Same for stock activity — in/out, trades and transfers need a
+    // live branch token.
+    ...(cfg.nav.stock && token
+      ? [
+          {
+            icon: Boxes,
+            label: "Stock",
+            onClick: () => setStockOpen(true),
           },
         ]
       : []),
@@ -1758,11 +1795,12 @@ export default function BranchDashboard() {
                               <Minus className="h-3.5 w-3.5" />
                             </button>
                             <input
-                              type="number"
-                              min="0.000001"
-                              step="any"
+                              type="text"
+                              inputMode="decimal"
                               value={l.qty}
-                              onChange={(e) => setQty(l, e.target.value)}
+                              onChange={(e) =>
+                                setQty(l, cleanQty(e.target.value))
+                              }
                               className="w-12 border-x border-slate-200 py-1 text-center text-sm font-bold tabular-nums focus:outline-none dark:border-white/10 dark:bg-transparent [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                             />
                             <button
@@ -2305,6 +2343,29 @@ export default function BranchDashboard() {
           onClose={() => setSerialItem(null)}
           onAdd={(serials) => addSerials(serialItem, serials)}
           t={t}
+        />
+      )}
+
+      {expenseOpen && (
+        <BranchExpenseModal
+          open={expenseOpen}
+          onClose={() => setExpenseOpen(false)}
+          onSaved={() => toast.success("Expense recorded.")}
+          branch={branch}
+          token={token}
+        />
+      )}
+
+      {stockOpen && (
+        <BranchStockModal
+          open={stockOpen}
+          onClose={() => setStockOpen(false)}
+          onSaved={() => {
+            toast.success("Stock updated.");
+            loadItems(session);
+          }}
+          branch={branch}
+          token={token}
         />
       )}
 

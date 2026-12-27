@@ -21,6 +21,7 @@ import { useStockFeed } from "../context/StockFeedContext";
 import { useToast } from "../context/ToastContext";
 import StockBranchPicker from "../components/StockBranchPicker";
 import { api, roleBase } from "../lib/api";
+import { cleanQty } from "../lib/num";
 import { useStockBranch, withStockBranch } from "../lib/stockBranch";
 import { canEditStockSettings } from "../lib/stockSettings";
 import { LAST_STORE_SECTION_KEY } from "../lib/storeNav";
@@ -335,16 +336,14 @@ export default function StockTake({ section = "COUNTER" }) {
                       </div>
                       <div className="w-20 shrink-0">
                         <input
-                          type="number"
-                          min="0"
-                          step="any"
+                          type="text"
                           inputMode="decimal"
                           value={counts[item.id] ?? ""}
                           disabled={saving[item.id]}
                           onChange={(e) =>
                             setCounts((prev) => ({
                               ...prev,
-                              [item.id]: e.target.value,
+                              [item.id]: cleanQty(e.target.value),
                             }))
                           }
                           onBlur={() => save(item)}
@@ -410,16 +409,14 @@ export default function StockTake({ section = "COUNTER" }) {
                         </td>
                         <td className="px-3 py-2.5">
                           <input
-                            type="number"
-                            min="0"
-                            step="any"
+                            type="text"
                             inputMode="decimal"
                             value={counts[item.id] ?? ""}
                             disabled={saving[item.id]}
                             onChange={(e) =>
                               setCounts((prev) => ({
                                 ...prev,
-                                [item.id]: e.target.value,
+                                [item.id]: cleanQty(e.target.value),
                               }))
                             }
                             onBlur={() => save(item)}

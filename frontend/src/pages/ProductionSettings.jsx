@@ -23,7 +23,7 @@ import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import StockBranchPicker from "../components/StockBranchPicker";
 import { api, roleBase } from "../lib/api";
-import { qtyInput } from "../lib/num";
+import { cleanQty, qtyInput } from "../lib/num";
 import { useStockBranch, withStockBranch } from "../lib/stockBranch";
 import { downloadPdf, printPdf, sharePdf } from "../lib/pdf";
 import { productionNav } from "../lib/storeNav";
@@ -671,15 +671,13 @@ export default function ProductionSettings() {
                                   : `per 1 ${link.shelf_unit} ${shelf?.name ?? link.shelf_item_name}`}
                               </span>
                               <input
-                                type="number"
-                                min="0"
-                                step="any"
+                                type="text"
                                 inputMode="decimal"
                                 value={draft ?? qtyInput(link.yield_qty)}
                                 onChange={(e) =>
                                   setDrafts((prev) => ({
                                     ...prev,
-                                    [link.id]: e.target.value,
+                                    [link.id]: cleanQty(e.target.value),
                                   }))
                                 }
                                 onKeyDown={(e) =>
@@ -876,12 +874,10 @@ export default function ProductionSettings() {
                       </div>
                       <div className="flex items-center gap-2">
                         <input
-                          type="number"
-                          min="0"
-                          step="any"
+                          type="text"
                           inputMode="decimal"
                           value={newQty}
-                          onChange={(e) => setNewQty(e.target.value)}
+                          onChange={(e) => setNewQty(cleanQty(e.target.value))}
                           onKeyDown={(e) => e.key === "Enter" && addLink()}
                           placeholder="YIELD"
                           title="Default yield — applied to every selected item that doesn't have its own yield below"
@@ -921,15 +917,13 @@ export default function ProductionSettings() {
                                 </p>
                               </div>
                               <input
-                                type="number"
-                                min="0"
-                                step="any"
+                                type="text"
                                 inputMode="decimal"
                                 value={newYields[i.id] ?? ""}
                                 onChange={(e) =>
                                   setNewYields((prev) => ({
                                     ...prev,
-                                    [i.id]: e.target.value,
+                                    [i.id]: cleanQty(e.target.value),
                                   }))
                                 }
                                 onKeyDown={(e) =>

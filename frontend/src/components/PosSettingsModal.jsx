@@ -1180,6 +1180,22 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved, defa
                         setGroup("nav", "receipts", !cfg.nav.receipts)
                       }
                     />
+                    <ToggleRow
+                      label="“Register Expense” link"
+                      hint="Show the branch expense entry link — each entry is signed with an employee's code."
+                      checked={cfg.nav.expense}
+                      onChange={() =>
+                        setGroup("nav", "expense", !cfg.nav.expense)
+                      }
+                    />
+                    <ToggleRow
+                      label="“Stock” link"
+                      hint="Show the stock activity link — stock in/out, trades & branch transfers."
+                      checked={cfg.nav.stock}
+                      onChange={() =>
+                        setGroup("nav", "stock", !cfg.nav.stock)
+                      }
+                    />
                   </div>
                   <p className="pt-2 text-xs font-bold uppercase tracking-wide text-slate-400">
                     Cart

@@ -54,6 +54,7 @@ from inventory.models import (
     ItemSerial,
     Section,
     StockMovement,
+    stock_settings,
     StoreItem,
     Supplier,
     TradeParty,
@@ -78,6 +79,9 @@ from accounts.utils import date_range, day_end, day_start, filter_date_range
 from inventory.views import _pdf_response
 from inventory.utils import phone_search_q
 from inventory.serializers import (
+    BranchTransferSendSerializer,
+    BranchTransferSerializer,
+    StockMovementBatchSerializer,
     StockMovementSerializer,
     StoreItemSerializer,
     SupplierSerializer,
@@ -892,6 +896,20 @@ class BranchClientsView(BranchScopedView):
         return Response(ClientSerializer(qs[:8], many=True).data)
 
 
+class BranchSuppliersView(BranchScopedView):
+    """Live supplier suggestions for the till's register-expense form."""
+
+    def get(self, request, pk):
+        self.get_branch()
+        q = request.query_params.get("q", "").strip()
+        qs = Supplier.objects.all()
+        if q:
+            qs = qs.filter(
+                Q(name__icontains=q) | phone_search_q("contact", q)
+            )
+        return Response(SupplierSerializer(qs[:8], many=True).data)
+
+
 class BranchVerifyCodeView(BranchScopedView):
     """Verify a staff member's 6-digit code for the POS signature step."""
 
@@ -1202,6 +1220,147 @@ class BranchSalesView(BranchScopedView):
         sale = receipt_queryset().get(pk=sale.pk)
         return Response(
             SaleSerializer(sale).data, status=status.HTTP_201_CREATED
+        )
+
+
+class BranchExpensesView(BranchScopedView):
+    """Till-side expense entry — the POS sidebar's "Register Expense"
+    link posts here. Like a sale, the entry is signed with an
+    employee's 6-digit code, which supplies the expense's created_by."""
+
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "verify_code"
+
+    def post(self, request, pk):
+        branch = self.get_branch()
+        recorded_by = user_from_code(request.data.get("code"))
+        serializer = ExpenseCreateSerializer(
+            data={**request.data, "branch": branch.pk},
+            context={"request": request, "recorded_by": recorded_by},
+        )
+        serializer.is_valid(raise_exception=True)
+        expense = retry_on_db_lock(serializer.save)
+        expense = Expense.objects.select_related(
+            "supplier", "branch", "created_by"
+        ).get(pk=expense.pk)
+        return Response(
+            ExpenseSerializer(expense).data, status=status.HTTP_201_CREATED
+        )
+
+
+class BranchTradePartiesView(BranchScopedView):
+    """Live trader suggestions for the till's stock trade-out form."""
+
+    def get(self, request, pk):
+        self.get_branch()
+        q = request.query_params.get("q", "").strip()
+        qs = TradeParty.objects.all()
+        if q:
+            qs = qs.filter(
+                Q(name__icontains=q) | phone_search_q("contact", q)
+            )
+        return Response(TradePartySerializer(qs[:8], many=True).data)
+
+
+class BranchStockContextView(BranchScopedView):
+    """Stock popup context — destination branches for transfers and the
+    counter section's field config (supplier/buying price/stock-out
+    reason/trade party REQUIRED / OPTIONAL / OFF)."""
+
+    def get(self, request, pk):
+        branch = self.get_branch()
+        targets = Branch.objects.filter(suspended_at__isnull=True).exclude(
+            pk=branch.pk
+        )
+        return Response(
+            {
+                "branches": [
+                    {"id": b.pk, "name": b.name, "location": b.location}
+                    for b in targets
+                ],
+                "config": stock_settings(Section.COUNTER),
+            }
+        )
+
+
+class BranchStockItemsView(BranchScopedView):
+    """Live item search for the till's Stock popup — the branch's whole
+    counter catalog, not just the for-sale rows the POS grid serves."""
+
+    def get(self, request, pk):
+        branch = self.get_branch()
+        q = request.query_params.get("q", "").strip()
+        qs = (
+            StoreItem.objects.filter(
+                branch=branch,
+                section=Section.COUNTER,
+                is_suspended=False,
+            )
+            .select_related("category")
+            .prefetch_related("serials")
+        )
+        if q:
+            qs = qs.filter(
+                Q(name__icontains=q) | Q(category__name__icontains=q)
+            )
+        return Response(
+            StoreItemSerializer(
+                qs[:10], many=True, context={"request": request}
+            ).data
+        )
+
+
+class BranchStockMovementsView(BranchScopedView):
+    """Till-side stock in/out/trade — shares StockMovementBatchSerializer
+    with the staff endpoint, scoped to this branch's catalog. The
+    signature code supplies created_by like the expense flow."""
+
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "verify_code"
+
+    def post(self, request, pk):
+        branch = self.get_branch()
+        recorded_by = user_from_code(request.data.get("code"))
+        serializer = StockMovementBatchSerializer(
+            data=request.data,
+            context={
+                "request": request,
+                "stock_branch": branch,
+                "recorded_by": recorded_by,
+            },
+        )
+        serializer.is_valid(raise_exception=True)
+        movements = retry_on_db_lock(serializer.save)
+        return Response(
+            StockMovementSerializer(movements, many=True).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class BranchStockTransfersView(BranchScopedView):
+    """Till-side transfer dispatch — shares BranchTransferSendSerializer
+    with the staff endpoint; the signature code becomes sent_by and
+    stock moves out of this branch immediately."""
+
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "verify_code"
+
+    def post(self, request, pk):
+        branch = self.get_branch()
+        recorded_by = user_from_code(request.data.get("code"))
+        serializer = BranchTransferSendSerializer(
+            data=request.data,
+            context={
+                "request": request,
+                "stock_branch": branch,
+                "recorded_by": recorded_by,
+            },
+        )
+        serializer.is_valid(raise_exception=True)
+        transfer = retry_on_db_lock(serializer.save)
+        return Response(
+            BranchTransferSerializer(transfer).data,
+            status=status.HTTP_201_CREATED,
         )
 
 

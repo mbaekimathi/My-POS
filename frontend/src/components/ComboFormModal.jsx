@@ -2,7 +2,7 @@ import { ChevronDown, ImagePlus, Layers, Plus, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../lib/api";
-import { qtyInput } from "../lib/num";
+import { cleanQty, qtyInput } from "../lib/num";
 import { withStockBranch } from "../lib/stockBranch";
 import { Button, Card, Input } from "./ui";
 
@@ -419,13 +419,13 @@ export default function ComboFormModal({
                       />
                       <div className="w-28 shrink-0">
                         <input
-                          type="number"
-                          min="0.000001"
-                          step="any"
+                          type="text"
                           inputMode="decimal"
                           value={line.portions}
                           onChange={(e) =>
-                            setLine(idx, { portions: e.target.value })
+                            setLine(idx, {
+                              portions: cleanQty(e.target.value),
+                            })
                           }
                           placeholder="Portions"
                           aria-label={`Portions for item ${idx + 1}`}

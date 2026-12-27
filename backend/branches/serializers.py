@@ -368,13 +368,20 @@ class ExpenseCreateSerializer(serializers.Serializer):
             raise serializers.ValidationError(
                 {"supplier": "Enter the supplier's details."}
             )
+        # Till-side posts (branch token) pass the signature-code user as
+        # `recorded_by`; staff posts fall back to request.user, which is
+        # anonymous on the branch-token endpoint.
+        recorded_by = self.context.get("recorded_by")
+        if recorded_by is None:
+            user = self.context["request"].user
+            recorded_by = user if user.is_authenticated else None
         return Expense.objects.create(
             supplier=supplier,
             branch=validated_data.get("branch"),
             description=validated_data.get("description", ""),
             amount=validated_data["amount"],
             mode=validated_data["mode"],
-            created_by=self.context["request"].user,
+            created_by=recorded_by,
         )
 
 

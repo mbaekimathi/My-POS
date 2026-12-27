@@ -19,6 +19,7 @@ import {
 } from "react";
 import { useToast } from "../context/ToastContext";
 import { api } from "../lib/api";
+import { cleanQty } from "../lib/num";
 import { withStockBranch } from "../lib/stockBranch";
 import ModalShell from "./ModalShell";
 import StockActionSelect from "./StockActionSelect";
@@ -149,12 +150,10 @@ function ReceiveCell({ line, qty, onQty, serials, onSerials }) {
   }
   return (
     <input
-      type="number"
-      min="0"
-      step="any"
+      type="text"
       inputMode="decimal"
       value={qty}
-      onChange={(e) => onQty(e.target.value)}
+      onChange={(e) => onQty(cleanQty(e.target.value))}
       aria-label={`Received quantity for ${line.item_name}`}
       className="w-24 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-right text-sm tabular-nums text-slate-900 shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/15 focus:border-indigo-500 dark:border-white/10 dark:bg-white/5 dark:text-slate-100"
     />
@@ -880,9 +879,7 @@ export default function StockTransferPanel({
                           </span>
                           <div className="w-24 shrink-0">
                             <input
-                              type="number"
-                              min="0"
-                              step="any"
+                              type="text"
                               inputMode="decimal"
                               value={qty[item.id]?.[b.id] ?? ""}
                               onChange={(e) =>
@@ -890,7 +887,7 @@ export default function StockTransferPanel({
                                   ...prev,
                                   [item.id]: {
                                     ...(prev[item.id] ?? {}),
-                                    [b.id]: e.target.value,
+                                    [b.id]: cleanQty(e.target.value),
                                   },
                                 }))
                               }
@@ -983,9 +980,7 @@ export default function StockTransferPanel({
                                 </div>
                               ) : movable(item) ? (
                                 <input
-                                  type="number"
-                                  min="0"
-                                  step="any"
+                                  type="text"
                                   inputMode="decimal"
                                   value={qty[item.id]?.[b.id] ?? ""}
                                   onChange={(e) =>
@@ -993,7 +988,7 @@ export default function StockTransferPanel({
                                       ...prev,
                                       [item.id]: {
                                         ...(prev[item.id] ?? {}),
-                                        [b.id]: e.target.value,
+                                        [b.id]: cleanQty(e.target.value),
                                       },
                                     }))
                                   }

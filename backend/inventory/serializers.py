@@ -1204,7 +1204,13 @@ class StockMovementBatchSerializer(serializers.Serializer):
             TradeParty, validated_data.get("trade_party")
         )
         money_returned = validated_data.get("money_returned")
-        actor = self.context["request"].user
+        # Till-side posts (branch token) pass the signature-code user as
+        # `recorded_by`; staff posts fall back to request.user, which is
+        # anonymous on the branch-token endpoint.
+        actor = self.context.get("recorded_by")
+        if actor is None:
+            user = self.context["request"].user
+            actor = user if getattr(user, "is_authenticated", False) else None
         movements = []
         for line in validated_data["lines"]:
             item = line["item"]
@@ -1282,7 +1288,7 @@ class StockMovementBatchSerializer(serializers.Serializer):
                         else None
                     ),
                     trade_party=trade_party,
-                    created_by=self.context["request"].user,
+                    created_by=actor,
                 )
             )
         return movements
@@ -2147,11 +2153,18 @@ class BranchTransferSendSerializer(serializers.Serializer):
     def create(self, validated_data):
         request = self.context["request"]
         source = self.context.get("stock_branch")
+        # Till-side posts (branch token) pass the signature-code user as
+        # `recorded_by`; request.user is anonymous there.
+        sent_by = self.context.get("recorded_by")
+        if sent_by is None:
+            sent_by = (
+                request.user if request.user.is_authenticated else None
+            )
         transfer = BranchTransfer.objects.create(
             source_branch=source,
             target_branch=validated_data["target_branch"],
             send_note=(validated_data.get("note") or "").strip().upper(),
-            sent_by=request.user,
+            sent_by=sent_by,
         )
         for line in validated_data["lines"]:
             item = line["item"]
@@ -2179,7 +2192,7 @@ class BranchTransferSendSerializer(serializers.Serializer):
                 qty=qty,
                 reason=f"TRANSFER OUT {transfer.reference}",
                 transfer=transfer,
-                created_by=request.user,
+                created_by=sent_by,
             )
         drop_item_caches()
         return transfer

@@ -53,7 +53,7 @@ export const DEFAULT_POS_SETTINGS = {
     barcode_enabled: false,
     show_payment_methods: true,
   },
-  nav: { my_branches: true, receipts: true },
+  nav: { my_branches: true, receipts: true, expense: true, stock: true },
   cart: {
     show_stock: true,
     confirm_clear: false,

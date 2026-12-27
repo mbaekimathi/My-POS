@@ -705,6 +705,11 @@ Branch-token endpoints (all under
 
 - `GET clients/?q=` — live client suggestions (name icontains +
   phone matched on the local digits).
+- `GET suppliers/?q=` — live supplier suggestions for the POS's
+  "Register Expense" and stock-in forms (name icontains + contact
+  matched on the local digits — same shape as `GET clients/`).
+- `GET trade-parties/?q=` — same live suggestions for the stock
+  popup's trade-out "picked by"/trader field.
 
 **Phone numbers are stored with the country code** — `Client.phone`
 and `Supplier`/`TradeParty.contact` always read "+254" + the 9 local
@@ -780,6 +785,45 @@ report measures attainment on. `expected_pct` is
   (position persisted per branch in `localStorage`
   `ma_target_pos_<id>`) and opens an employee-performance popup on
   click. Hidden when there is no target or the session is offline.
+- `POST expenses/` — the POS sidebar's "Register Expense" link (nav
+  button, `nav.expense` toggle, real branch token required — hidden on
+  the locked screen and offline mode) opens
+  `components/BranchExpenseModal.jsx`: supplier (live-suggested via
+  `GET suppliers/`), contact, amount, paid-via (the branch's
+  `payment_methods`), description and a masked 6-digit signature code.
+  Body `{supplier:{id?|name,contact}, description, amount, mode, code}`
+  — `code` resolves through `user_from_code` (the `verify_code`
+  throttle scope rate-limits guesses) and lands as the expense's
+  `created_by` (`ExpenseCreateSerializer.create` honours a
+  `recorded_by` context override, falling back to the authenticated
+  `request.user` — anonymous on this endpoint). The branch is forced
+  to `<id>` and the shared open-till validation applies — a closed
+  till returns 400.
+- `GET stock/` — context for the POS sidebar's "Stock" popup
+  (`nav.stock` toggle, same live-token gate): `{branches: [{id, name,
+  location}]}` — the non-suspended transfer destinations — plus
+  `config`, the counter section's stock-field modes
+  (`stock_settings(Section.COUNTER)` — supplier/buying_price/
+  stock_out_reason/trade_party REQUIRED|OPTIONAL|OFF).
+- `GET stock/items/?q=` — the popup's live item search: the branch's
+  whole **counter** catalog (not just for-sale rows), name or
+  category match, suspended excluded, first 10 as `StoreItemSerializer`
+  rows (so `serials`/`available_serials` drive the picker's serial UI).
+- `POST stock-movements/` — `{kind: STOCK_IN|STOCK_OUT|TRADE_OUT,
+  lines: [{item, qty | serials, buying_price?}], supplier?, paid?,
+  reason?, money_returned?, returned_amount?, trade_reason?,
+  trade_party?, code}` — runs `StockMovementBatchSerializer` scoped
+  to the branch's catalog (same `verify_code` throttle; the code →
+  `recorded_by` context → `created_by` + serial-log actor).
+- `POST stock-transfers/` — `{target_branch, note, lines, code}` —
+  `BranchTransferSendSerializer` with the branch as source: stock
+  moves out immediately, serials flag `in_transit`; the code →
+  `sent_by` (the `recorded_by` context, also stamped on the
+  TRANSFER-OUT `StockMovement`).
+  `components/BranchStockModal.jsx` drives all four: activity tiles →
+  debounced live item search → qty/serial picker + the per-action
+  detail fields the config marks REQUIRED/OPTIONAL (OFF hides), then
+  the signature code.
 
 **POS settings**: `Branch.pos_settings` JSONField (exposed as `settings` on
 `BranchSerializer`; migration `0010_branch_settings`) holds per-branch POS
@@ -817,7 +861,7 @@ the override), `receipt` (`footer` +
 show_location/contact/email/served_by + `copies` {customer/cashier/
 staff — staff copy is smaller, items-only, no amounts} + `qr_enabled` +
 `website` (QR on the receipt opens the company website) +
-`barcode_enabled` + `show_payment_methods`), `nav` (`my_branches`/`receipts`),
+`barcode_enabled` + `show_payment_methods`), `nav` (`my_branches`/`receipts`/`expense`/`stock`),
 `cart` (`show_stock`/`confirm_clear`/`show_payment`/`show_client`/
 `kinds` — which SALE/CREDIT/QUOTATION/GIFT buttons the checkout
 offers; the client block still shows whenever the selected kind
@@ -851,7 +895,17 @@ fails returns false so callers fall back to `window.print()`.
 **Receipt copies + codes**: `receiptCopiesOf(rc)` (`lib/posSettings.js`)
 returns the enabled copies (`RECEIPT_COPIES` order) — `ReceiptModal`
 renders each inside `#pos-receipt` in `.receipt-copy` wrappers
-separated by a dashed rule (staff copy `zoom:0.8`, amounts stripped);
+separated by a dashed rule (staff copy `zoom:0.8`, amounts stripped).
+Every copy's content is `font-extrabold` `text-slate-900` inside a
+`border-2 border-slate-900 p-2` frame (the dashed tear rule stays
+outside it), so all details print dark and bounded — the reprint
+paper in `ReceiptDetailModal` carries the same frame + weights, and
+`buildTicket`/`buildDeliveryTicket` draw the equivalent on ESC/POS:
+the body sits inside a `+…+` / `| … |` character frame (`iw = cols-4`
+content width, `fl`/`fc` emit left/centred frame lines, `+---+` rules
+replace the old `-----` dividers; the double-size TOTAL uses tight
+`|…|` bars and drops to normal width when the amount can't fit
+`floor(cols/2) - 2` chars instead of truncating).
 `printSaleTicket` sends one ticket per copy (`buildTicket`
 `opts.label`/`opts.minimal`), each ending in a **full cut** so copies
 detach — a 2-line feed, then `GS V 65 3` (feed to the printer's own
@@ -1519,10 +1573,15 @@ still clears `track_serials`/low-stock alerts and deletes serial rows).
 `SaleLine.qty`) is `DecimalField(max_digits=12, decimal_places=6)`;
 money stays at 2dp. Serializers mirror it (`decimal_places=6`,
 `min_value=Decimal("0.000001")` where a qty is required) and
-production math quantizes to `0.000001`. Frontend qty inputs use
-`step="any"` (money inputs keep `step="0.01"`), and `qtyInput()`
-(`lib/num.js`) strips padded zeros when prefilling inputs
-("10.000000" → "10") — decimals only display when they exist.
+production math quantizes to `0.000001`. Frontend qty inputs are
+`type="text" inputMode="decimal"` wired through `cleanQty()`
+(`lib/num.js`) — digits plus a single "." only, so a decimal can
+only appear when the user presses the fullstop key (blocks the
+`type="number"` exponent hole where `1e-6` stored qty `0.000001`
+and printed `0.00` receipts); money inputs keep `type="number"
+step="0.01"`. `qtyInput()` (`lib/num.js`) strips padded zeros when
+prefilling inputs ("10.000000" → "10") — decimals only display
+when they exist.
 `fmtNum`/`_fmt_num` format up to 6 fraction digits (money keeps its
 2-decimal baseline) so stored precision is never silently rounded
 away.

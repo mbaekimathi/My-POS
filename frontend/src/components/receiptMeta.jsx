@@ -21,6 +21,27 @@ export const STATUS_LABELS = {
 
 export const PAYABLE_KINDS = new Set(["SALE", "CREDIT"]);
 
+export const KIND_TITLES = {
+  SALE: "SALES RECEIPT",
+  CREDIT: "CREDIT SALE",
+  QUOTATION: "QUOTATION",
+  GIFT: "GIFT VOUCHER",
+};
+
+// The paper's title band: a payable receipt still carrying a balance
+// isn't a receipt yet, it's a bill — it reads "INVOICE TO PAY" until
+// payment is confirmed, then the kind title takes over.
+export function receiptTitle(sale) {
+  if (
+    !PAYABLE_KINDS.has(sale?.kind) ||
+    sale?.is_cancelled ||
+    sale?.payment_status === "CONFIRMED"
+  ) {
+    return KIND_TITLES[sale?.kind] ?? "RECEIPT";
+  }
+  return "INVOICE TO PAY";
+}
+
 export function PaymentStatusBadge({ kind, status, cancelled }) {
   if (cancelled) {
     return <Badge tone="rose">Cancelled</Badge>;

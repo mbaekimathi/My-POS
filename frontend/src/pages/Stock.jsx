@@ -31,6 +31,7 @@ import { useToast } from "../context/ToastContext";
 import { Badge, Card, ErrorState, Spinner } from "../components/ui";
 import StockBranchPicker from "../components/StockBranchPicker";
 import { api, roleBase } from "../lib/api";
+import { cleanQty } from "../lib/num";
 import {
   normalizePhone,
   phoneDraft,
@@ -655,15 +656,13 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
                           ) : movable ? (
                             <div className="w-20 shrink-0">
                               <input
-                                type="number"
-                                min="0"
-                                step="any"
+                                type="text"
                                 inputMode="decimal"
                                 value={qty[item.id] ?? ""}
                                 onChange={(e) =>
                                   setQty((prev) => ({
                                     ...prev,
-                                    [item.id]: e.target.value,
+                                    [item.id]: cleanQty(e.target.value),
                                   }))
                                 }
                                 placeholder="0"
@@ -786,15 +785,13 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
                                 </div>
                               ) : movable ? (
                                 <input
-                                  type="number"
-                                  min="0"
-                                  step="any"
+                                  type="text"
                                   inputMode="decimal"
                                   value={qty[item.id] ?? ""}
                                   onChange={(e) =>
                                     setQty((prev) => ({
                                       ...prev,
-                                      [item.id]: e.target.value,
+                                      [item.id]: cleanQty(e.target.value),
                                     }))
                                   }
                                   placeholder="0"

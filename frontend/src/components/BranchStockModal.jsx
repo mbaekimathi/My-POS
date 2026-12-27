@@ -1,0 +1,924 @@
+import {
+  ArrowLeft,
+  ArrowLeftRight,
+  Barcode,
+  Boxes,
+  Loader2,
+  PackageMinus,
+  PackagePlus,
+  Search,
+  Truck,
+  X,
+} from "lucide-react";
+import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import { api } from "../lib/api";
+import { normalizePhone, phoneDraft } from "../lib/phone";
+import { posSettingsOf } from "../lib/posSettings";
+import CodeInput from "./CodeInput";
+import LiveSuggestInput from "./LiveSuggestInput";
+import { Button, Card, Input, PhoneInput } from "./ui";
+
+const inputCls =
+  "w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 shadow-sm transition-all hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-4 focus:ring-indigo-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:hover:border-white/20 dark:focus:border-indigo-400";
+
+const selectCls = inputCls;
+
+const ACTIONS = {
+  STOCK_IN: {
+    label: "Stock In",
+    icon: PackagePlus,
+    blurb: "Receive stock from a supplier.",
+    tile: "hover:border-emerald-300 hover:bg-emerald-50/60 dark:hover:border-emerald-500/40 dark:hover:bg-emerald-500/10",
+    chip: "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300",
+    iconCls: "text-emerald-600 dark:text-emerald-400",
+  },
+  STOCK_OUT: {
+    label: "Stock Out",
+    icon: PackageMinus,
+    blurb: "Take stock out — damaged, returned or written-off.",
+    tile: "hover:border-rose-300 hover:bg-rose-50/60 dark:hover:border-rose-500/40 dark:hover:bg-rose-500/10",
+    chip: "bg-rose-100 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300",
+    iconCls: "text-rose-600 dark:text-rose-400",
+  },
+  TRADE: {
+    label: "Trade",
+    icon: ArrowLeftRight,
+    blurb: "Trade stock out for production or to another party.",
+    tile: "hover:border-amber-300 hover:bg-amber-50/60 dark:hover:border-amber-500/40 dark:hover:bg-amber-500/10",
+    chip: "bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300",
+    iconCls: "text-amber-600 dark:text-amber-400",
+  },
+  TRANSFER: {
+    label: "Transfer",
+    icon: Truck,
+    blurb: "Move stock to another branch.",
+    tile: "hover:border-indigo-300 hover:bg-indigo-50/60 dark:hover:border-indigo-500/40 dark:hover:bg-indigo-500/10",
+    chip: "bg-indigo-100 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300",
+    iconCls: "text-indigo-600 dark:text-indigo-400",
+  },
+};
+
+// Fallback until the context fetch lands — mirrors
+// STOCK_SETTINGS_DEFAULTS backend-side.
+const DEFAULT_CONFIG = {
+  supplier: "REQUIRED",
+  buying_price: "REQUIRED",
+  stock_out_reason: "REQUIRED",
+  trade_party: "OPTIONAL",
+};
+
+const fmtNum = (v) =>
+  Number(v).toLocaleString(undefined, { maximumFractionDigits: 6 });
+
+function fieldError(err, field) {
+  const v = err?.data?.[field];
+  if (!v) return null;
+  return Array.isArray(v) ? v[0] : String(v);
+}
+
+const firstErr = (d) => {
+  if (!d) return null;
+  if (typeof d === "string") return d;
+  if (Array.isArray(d)) return firstErr(d[0]);
+  if (typeof d === "object") return firstErr(Object.values(d)[0]);
+  return String(d);
+};
+
+function stockLabel(item) {
+  if (item.track_serials) {
+    const n = (item.available_serials ?? []).length;
+    return `${n} serial${n === 1 ? "" : "s"}`;
+  }
+  if (!item.track_stock) return "∞";
+  const q = Number(item.stock_qty ?? 0);
+  return `${fmtNum(q)} in stock`;
+}
+
+/* Serial chip picker — stock-in accepts typed/scanned serials (they
+   register as new); the out-kinds pick from the item's available
+   serials, with typing for a barcode-scan add. */
+function SerialPicker({ item, isIn, serials, setSerials, input, setInput }) {
+  const available = item.available_serials ?? [];
+  const toggle = (s) =>
+    setSerials((p) =>
+      p.includes(s) ? p.filter((x) => x !== s) : [...p, s]
+    );
+  const add = (s) => {
+    const v = s.trim().toUpperCase();
+    if (v && !serials.includes(v)) setSerials((p) => [...p, v]);
+    setInput("");
+  };
+  const onKey = (e) => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    add(input);
+  };
+  return (
+    <div className="space-y-2">
+      <input
+        value={input}
+        onChange={(e) => setInput(e.target.value.toUpperCase())}
+        onKeyDown={onKey}
+        placeholder={
+          isIn ? "TYPE OR SCAN A SERIAL NUMBER" : "SCAN A SERIAL TO PICK"
+        }
+        autoComplete="off"
+        className={`${inputCls} uppercase`}
+      />
+      {serials.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {serials.map((s) => (
+            <button
+              key={s}
+              type="button"
+              onClick={() => toggle(s)}
+              className="inline-flex items-center gap-1 rounded-full bg-indigo-600 px-2.5 py-1 text-xs font-bold text-white"
+            >
+              {s}
+              <X className="h-3 w-3" />
+            </button>
+          ))}
+        </div>
+      )}
+      {!isIn && available.length > 0 && (
+        <div className="scroll-slim max-h-36 overflow-y-auto rounded-xl border border-slate-200 dark:border-white/10">
+          <ul className="divide-y divide-slate-100 dark:divide-white/5">
+            {available.map((s) => {
+              const on = serials.includes(s);
+              return (
+                <li key={s}>
+                  <button
+                    type="button"
+                    onClick={() => toggle(s)}
+                    className={`flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-sm font-semibold transition-colors ${
+                      on
+                        ? "bg-indigo-50 text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-300"
+                        : "hover:bg-slate-50 dark:hover:bg-white/5"
+                    }`}
+                  >
+                    <Barcode className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                    <span className="flex-1 truncate">{s}</span>
+                    {on && <span className="text-[10px] font-bold">PICKED</span>}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* Till-side stock activity — the branch-token version of the Stock
+   pages. Pick an activity, live-search the branch's counter catalog,
+   then fill the activity's details; every entry is signed with an
+   employee's 6-digit code (created_by / sent_by server-side). */
+export default function BranchStockModal({
+  open,
+  onClose,
+  onSaved,
+  branch,
+  token,
+}) {
+  const [action, setAction] = useState(null);
+  const [ctx, setCtx] = useState(null);
+  const [itemSearch, setItemSearch] = useState("");
+  const [results, setResults] = useState(null);
+  const [searching, setSearching] = useState(false);
+  const [item, setItem] = useState(null);
+
+  const [qty, setQty] = useState("");
+  const [serials, setSerials] = useState([]);
+  const [serialInput, setSerialInput] = useState("");
+  const [price, setPrice] = useState("");
+  const [supplier, setSupplier] = useState({ id: null, name: "", contact: "" });
+  const [paid, setPaid] = useState("");
+  const [reason, setReason] = useState("");
+  const [returned, setReturned] = useState("");
+  const [returnedAmount, setReturnedAmount] = useState("");
+  const [tradeReason, setTradeReason] = useState("");
+  const [party, setParty] = useState({ id: null, name: "", contact: "" });
+  const [targetBranch, setTargetBranch] = useState("");
+  const [note, setNote] = useState("");
+  const [code, setCode] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [formError, setFormError] = useState(null);
+
+  const productionOn = Boolean(
+    posSettingsOf(branch).sections?.production_management
+  );
+
+  useEffect(() => {
+    if (!open || !branch?.id) return;
+    setAction(null);
+    setCtx(null);
+    setItemSearch("");
+    setResults(null);
+    setItem(null);
+    setCode("");
+    setFormError(null);
+    setSubmitting(false);
+    api(`/branches/${branch.id}/stock/`, { token })
+      .then(setCtx)
+      .catch(() => setCtx(null));
+  }, [open, branch?.id, token]);
+
+  // Per-action reset — pick the default trade reason from the company
+  // feature flag like the staff Stock page does.
+  useEffect(() => {
+    if (!action) return;
+    setItem(null);
+    setItemSearch("");
+    setResults(null);
+    setQty("");
+    setSerials([]);
+    setSerialInput("");
+    setPrice("");
+    setSupplier({ id: null, name: "", contact: "" });
+    setPaid("");
+    setReason("");
+    setReturned("");
+    setReturnedAmount("");
+    setTradeReason(productionOn ? "PRODUCTION" : "OTHER");
+    setParty({ id: null, name: "", contact: "" });
+    setTargetBranch("");
+    setNote("");
+    setFormError(null);
+  }, [action, productionOn]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
+  // Live item search — the branch's counter catalog, debounced; an
+  // empty query browses the first rows.
+  useEffect(() => {
+    if (!open || !branch?.id || !action || item) return;
+    let cancelled = false;
+    setSearching(true);
+    const t = setTimeout(async () => {
+      try {
+        const data = await api(
+          `/branches/${branch.id}/stock/items/?q=${encodeURIComponent(
+            itemSearch.trim()
+          )}`,
+          { token }
+        );
+        if (!cancelled) setResults(data);
+      } catch {
+        if (!cancelled) setResults([]);
+      } finally {
+        if (!cancelled) setSearching(false);
+      }
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [itemSearch, action, item, open, branch?.id, token]);
+
+  const cfg = ctx?.config ?? DEFAULT_CONFIG;
+  const a = action ? ACTIONS[action] : null;
+  const isIn = action === "STOCK_IN";
+  const isOut = action === "STOCK_OUT" || action === "TRADE" || action === "TRANSFER";
+
+  const showSupplier = cfg.supplier !== "OFF";
+  const supplierRequired = cfg.supplier === "REQUIRED";
+  const showPrice = cfg.buying_price !== "OFF";
+  const priceRequired = cfg.buying_price === "REQUIRED";
+  const showReason = cfg.stock_out_reason !== "OFF";
+  const reasonRequired = cfg.stock_out_reason === "REQUIRED";
+  const showParty = cfg.trade_party !== "OFF";
+  const partyRequired =
+    cfg.trade_party === "REQUIRED" ||
+    (showParty && tradeReason === "OTHER");
+
+  const pickItem = (it) => {
+    setItem(it);
+    setPrice(
+      it.last_buying_price != null ? String(it.last_buying_price) : ""
+    );
+    setSerials([]);
+    setSerialInput("");
+    setQty("");
+    setFormError(null);
+  };
+
+  const lineFor = () =>
+    item.track_serials
+      ? { item: item.id, serials }
+      : { item: item.id, qty: Number(qty) };
+
+  const submit = async (e) => {
+    e.preventDefault();
+    setFormError(null);
+    if (!item) return;
+    if (item.track_serials ? serials.length === 0 : !(Number(qty) > 0)) {
+      setFormError(
+        item.track_serials
+          ? "Scan or pick at least one serial number."
+          : "Enter a quantity."
+      );
+      return;
+    }
+    if (
+      !item.track_serials &&
+      isOut &&
+      item.track_stock &&
+      Number(qty) > Number(item.stock_qty ?? 0)
+    ) {
+      setFormError(
+        `Not enough stock — only ${fmtNum(item.stock_qty ?? 0)} available.`
+      );
+      return;
+    }
+    if (code.length !== 6) {
+      setFormError("Enter your 6-digit code to sign the entry.");
+      return;
+    }
+
+    let body = { code, lines: [lineFor()] };
+    let url = `/branches/${branch.id}/stock-movements/`;
+    if (action === "STOCK_IN") {
+      if (supplierRequired && !supplier.name.trim()) {
+        setFormError("Enter the supplier's name.");
+        return;
+      }
+      if (supplierRequired && !paid) {
+        setFormError("Select whether the supplier was paid.");
+        return;
+      }
+      if (priceRequired && (price === "" || !(Number(price) >= 0))) {
+        setFormError("Enter the buying price.");
+        return;
+      }
+      const l = lineFor();
+      if (showPrice && price !== "") l.buying_price = Number(price);
+      body = {
+        ...body,
+        kind: "STOCK_IN",
+        lines: [l],
+      };
+      if (showSupplier && supplier.name.trim()) {
+        if (
+          supplier.contact.trim() &&
+          !normalizePhone(supplier.contact)
+        ) {
+          setFormError(
+            "Enter a valid supplier phone, e.g. +254712345678."
+          );
+          return;
+        }
+        body.supplier = supplier.id
+          ? { id: supplier.id, contact: supplier.contact }
+          : { name: supplier.name, contact: supplier.contact };
+        if (paid) body.paid = paid === "YES";
+      }
+    } else if (action === "STOCK_OUT") {
+      if (reasonRequired && !reason.trim()) {
+        setFormError("Enter the reason for the stock out.");
+        return;
+      }
+      if (!returned) {
+        setFormError("Select whether the money was returned.");
+        return;
+      }
+      if (returned === "YES" && !(Number(returnedAmount) > 0)) {
+        setFormError("Enter the amount that was returned.");
+        return;
+      }
+      body = {
+        ...body,
+        kind: "STOCK_OUT",
+        reason,
+        money_returned: returned === "YES",
+        returned_amount:
+          returned === "YES" ? Number(returnedAmount) : null,
+      };
+    } else if (action === "TRADE") {
+      if (!tradeReason) {
+        setFormError("Select the reason for the trade.");
+        return;
+      }
+      if (partyRequired && !party.name.trim()) {
+        setFormError(
+          tradeReason === "OTHER"
+            ? "Enter the trader's name."
+            : "Enter the details of the person who picked the items."
+        );
+        return;
+      }
+      if (
+        tradeReason === "OTHER" &&
+        showParty &&
+        !normalizePhone(party.contact)
+      ) {
+        setFormError(
+          "Enter a valid trader's phone number, e.g. +254712345678."
+        );
+        return;
+      }
+      if (
+        tradeReason === "PRODUCTION" &&
+        showParty &&
+        party.contact.trim() &&
+        !normalizePhone(party.contact)
+      ) {
+        setFormError(
+          "Enter a valid phone number, e.g. +254712345678."
+        );
+        return;
+      }
+      body = {
+        ...body,
+        kind: "TRADE_OUT",
+        trade_reason: tradeReason,
+        trade_party:
+          showParty && party.name.trim()
+            ? party.id
+              ? { id: party.id, contact: party.contact }
+              : { name: party.name, contact: party.contact }
+            : null,
+      };
+    } else {
+      if (!targetBranch) {
+        setFormError("Pick the destination branch.");
+        return;
+      }
+      url = `/branches/${branch.id}/stock-transfers/`;
+      body = {
+        code,
+        target_branch: Number(targetBranch),
+        note,
+        lines: [lineFor()],
+      };
+    }
+
+    setSubmitting(true);
+    try {
+      await api(url, { method: "POST", token, body });
+      onSaved?.();
+      onClose();
+    } catch (err) {
+      setFormError(firstErr(err.data) ?? err.message);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  if (!open || !branch?.id) return null;
+
+  return createPortal(
+    <div className="fixed inset-x-0 top-0 z-50 flex h-dvh items-center justify-center p-4">
+      <div
+        className="absolute inset-0 bg-slate-950/50 backdrop-blur-sm"
+        onClick={onClose}
+      />
+      <div className="scroll-slim relative max-h-[90dvh] w-full max-w-lg animate-menu-pop overflow-y-auto">
+        <Card>
+          <div className="flex items-center justify-between border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
+            <div className="flex items-center gap-2.5">
+              {a ? (
+                <a.icon className={`h-4.5 w-4.5 ${a.iconCls}`} />
+              ) : (
+                <Boxes className="h-4.5 w-4.5 text-indigo-600 dark:text-indigo-400" />
+              )}
+              <h3 className="font-display font-semibold">
+                {a ? a.label : "Stock"}
+              </h3>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-white/10"
+              aria-label="Close"
+            >
+              <X className="h-4.5 w-4.5" />
+            </button>
+          </div>
+
+          {!action ? (
+            <div className="space-y-3 p-5">
+              <p className="text-xs font-bold uppercase tracking-wide text-slate-400">
+                What are you doing?
+              </p>
+              <div className="grid grid-cols-2 gap-2.5">
+                {Object.entries(ACTIONS).map(([key, act]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setAction(key)}
+                    className={`flex flex-col items-start gap-2 rounded-xl border border-slate-200 p-3.5 text-left transition-colors dark:border-white/10 ${act.tile}`}
+                  >
+                    <act.icon className={`h-5 w-5 ${act.iconCls}`} />
+                    <span className="text-sm font-bold">{act.label}</span>
+                    <span className="text-[11px] leading-snug text-slate-400">
+                      {act.blurb}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <form onSubmit={submit} className="space-y-4 p-5">
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setAction(null)}
+                  className="inline-flex items-center gap-1 text-xs font-bold text-slate-400 transition-colors hover:text-slate-600 dark:hover:text-slate-300"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  Activities
+                </button>
+                <span
+                  className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ${a.chip}`}
+                >
+                  {a.label}
+                </span>
+              </div>
+
+              {item ? (
+                <div className="flex items-center gap-3 rounded-xl border border-slate-200 px-3.5 py-2.5 dark:border-white/10">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-semibold">
+                      {item.name}
+                    </p>
+                    <p className="truncate text-xs text-slate-400">
+                      {item.category?.name ?? "Other"} ·{" "}
+                      {item.unit_of_measure} · {stockLabel(item)}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setItem(null);
+                      setFormError(null);
+                    }}
+                    className="shrink-0 text-xs font-bold text-indigo-600 hover:underline dark:text-indigo-400"
+                  >
+                    Change
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="stock-item-search"
+                    className="block text-sm font-semibold text-slate-700 dark:text-slate-300"
+                  >
+                    Item <span className="text-rose-500">*</span>
+                  </label>
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    <input
+                      id="stock-item-search"
+                      value={itemSearch}
+                      onChange={(e) =>
+                        setItemSearch(e.target.value.toUpperCase())
+                      }
+                      placeholder="SEARCH ITEMS"
+                      autoComplete="off"
+                      autoFocus
+                      className={`${inputCls} pl-10 uppercase`}
+                    />
+                    {searching && (
+                      <Loader2 className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-slate-400" />
+                    )}
+                  </div>
+                  <ul className="divide-y divide-slate-100 overflow-hidden rounded-xl border border-slate-200 dark:divide-white/5 dark:border-white/10">
+                    {results === null ? (
+                      <li className="px-4 py-6 text-center text-xs text-slate-400">
+                        Loading items…
+                      </li>
+                    ) : results.length === 0 ? (
+                      <li className="px-4 py-6 text-center text-xs text-slate-400">
+                        No items match.
+                      </li>
+                    ) : (
+                      results.map((it) => (
+                        <li key={it.id}>
+                          <button
+                            type="button"
+                            onClick={() => pickItem(it)}
+                            className="flex w-full items-center gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-slate-50 dark:hover:bg-white/5"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <p className="truncate text-sm font-semibold">
+                                {it.name}
+                              </p>
+                              <p className="truncate text-[11px] text-slate-400">
+                                {it.category?.name ?? "Other"} ·{" "}
+                                {it.unit_of_measure}
+                                {it.track_serials && " · SERIAL"}
+                              </p>
+                            </div>
+                            <span className="shrink-0 text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                              {stockLabel(it)}
+                            </span>
+                          </button>
+                        </li>
+                      ))
+                    )}
+                  </ul>
+                </div>
+              )}
+
+              {item && (
+                <>
+                  {item.track_serials ? (
+                    <div className="space-y-1.5">
+                      <FieldLabel required>Serial numbers</FieldLabel>
+                      <SerialPicker
+                        item={item}
+                        isIn={isIn}
+                        serials={serials}
+                        setSerials={setSerials}
+                        input={serialInput}
+                        setInput={setSerialInput}
+                      />
+                    </div>
+                  ) : (
+                    <Input
+                      label={
+                        isIn
+                          ? "Quantity in"
+                          : action === "TRANSFER"
+                            ? "Quantity to send"
+                            : "Quantity"
+                      }
+                      name="qty"
+                      type="number"
+                      min="0.000001"
+                      step="any"
+                      inputMode="decimal"
+                      value={qty}
+                      onChange={(e) => setQty(e.target.value)}
+                      placeholder="0"
+                      required
+                    />
+                  )}
+
+                  {action === "STOCK_IN" && (
+                    <>
+                      {showPrice && (
+                        <Input
+                          label="Buying price (each)"
+                          name="buying_price"
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          inputMode="decimal"
+                          value={price}
+                          onChange={(e) => setPrice(e.target.value)}
+                          placeholder="0.00"
+                          required={priceRequired}
+                        />
+                      )}
+                      {showSupplier && (
+                        <>
+                          <LiveSuggestInput
+                            id="stock-supplier"
+                            label="Supplier"
+                            required={supplierRequired}
+                            value={supplier.name}
+                            onChange={(v) =>
+                              setSupplier({ id: null, name: v, contact: supplier.contact })
+                            }
+                            onPick={(s) =>
+                              setSupplier({
+                                id: s.id,
+                                name: s.name,
+                                contact: phoneDraft(s.contact || ""),
+                              })
+                            }
+                            endpoint={`/branches/${branch.id}/suppliers/`}
+                            token={token}
+                            placeholder="SUPPLIER NAME"
+                            inputCls={`${inputCls} uppercase`}
+                            error={fieldError(formError, "supplier")}
+                          />
+                          <PhoneInput
+                            label="Supplier contact"
+                            name="supplier_contact"
+                            value={supplier.contact}
+                            onChange={(e) =>
+                              setSupplier({
+                                ...supplier,
+                                contact: e.target.value,
+                              })
+                            }
+                          />
+                          <div className="space-y-1.5">
+                            <FieldLabel required={supplierRequired}>
+                              Supplier paid?
+                            </FieldLabel>
+                            <select
+                              value={paid}
+                              onChange={(e) => setPaid(e.target.value)}
+                              className={selectCls}
+                            >
+                              <option value="">Select…</option>
+                              <option value="YES">Paid</option>
+                              <option value="NO">On credit</option>
+                            </select>
+                          </div>
+                        </>
+                      )}
+                    </>
+                  )}
+
+                  {action === "STOCK_OUT" && (
+                    <>
+                      {showReason && (
+                        <Input
+                          label="Reason"
+                          name="reason"
+                          value={reason}
+                          onChange={(e) =>
+                            setReason(e.target.value.toUpperCase())
+                          }
+                          placeholder="WHY IS THE STOCK LEAVING?"
+                          required={reasonRequired}
+                        />
+                      )}
+                      <div className="space-y-1.5">
+                        <FieldLabel required>Money returned?</FieldLabel>
+                        <select
+                          value={returned}
+                          onChange={(e) => setReturned(e.target.value)}
+                          className={selectCls}
+                        >
+                          <option value="">Select…</option>
+                          <option value="YES">Yes — money came back</option>
+                          <option value="NO">No</option>
+                        </select>
+                      </div>
+                      {returned === "YES" && (
+                        <Input
+                          label="Amount returned"
+                          name="returned_amount"
+                          type="number"
+                          min="0.01"
+                          step="0.01"
+                          inputMode="decimal"
+                          value={returnedAmount}
+                          onChange={(e) =>
+                            setReturnedAmount(e.target.value)
+                          }
+                          placeholder="0.00"
+                          required
+                        />
+                      )}
+                    </>
+                  )}
+
+                  {action === "TRADE" && (
+                    <>
+                      <div className="space-y-1.5">
+                        <FieldLabel required>Trade reason</FieldLabel>
+                        <select
+                          value={tradeReason}
+                          onChange={(e) => setTradeReason(e.target.value)}
+                          className={selectCls}
+                        >
+                          {productionOn && (
+                            <option value="PRODUCTION">Production</option>
+                          )}
+                          <option value="OTHER">Other</option>
+                        </select>
+                      </div>
+                      {showParty && (
+                        <>
+                          <LiveSuggestInput
+                            id="stock-party"
+                            label={
+                              tradeReason === "PRODUCTION"
+                                ? "Picked by"
+                                : "Trader"
+                            }
+                            required={partyRequired}
+                            value={party.name}
+                            onChange={(v) =>
+                              setParty({ id: null, name: v, contact: party.contact })
+                            }
+                            onPick={(s) =>
+                              setParty({
+                                id: s.id,
+                                name: s.name,
+                                contact: phoneDraft(s.contact || ""),
+                              })
+                            }
+                            endpoint={`/branches/${branch.id}/trade-parties/`}
+                            token={token}
+                            placeholder={
+                              tradeReason === "PRODUCTION"
+                                ? "WHO PICKED THE ITEMS?"
+                                : "TRADER NAME"
+                            }
+                            inputCls={`${inputCls} uppercase`}
+                          />
+                          <PhoneInput
+                            label="Phone"
+                            name="party_contact"
+                            value={party.contact}
+                            onChange={(e) =>
+                              setParty({
+                                ...party,
+                                contact: e.target.value,
+                              })
+                            }
+                            required={tradeReason === "OTHER"}
+                          />
+                        </>
+                      )}
+                    </>
+                  )}
+
+                  {action === "TRANSFER" && (
+                    <>
+                      <div className="space-y-1.5">
+                        <FieldLabel required>To branch</FieldLabel>
+                        <select
+                          value={targetBranch}
+                          onChange={(e) =>
+                            setTargetBranch(e.target.value)
+                          }
+                          className={selectCls}
+                        >
+                          <option value="">Select…</option>
+                          {(ctx?.branches ?? []).map((b) => (
+                            <option key={b.id} value={b.id}>
+                              {b.name}
+                              {b.location ? ` — ${b.location}` : ""}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <Input
+                        label="Note"
+                        name="note"
+                        value={note}
+                        onChange={(e) =>
+                          setNote(e.target.value.toUpperCase())
+                        }
+                        placeholder="OPTIONAL DISPATCH NOTE"
+                      />
+                    </>
+                  )}
+
+                  <CodeInput
+                    label="Your 6-digit code (signature)"
+                    masked
+                    value={code}
+                    onChange={setCode}
+                    autoComplete="off"
+                    required
+                  />
+                </>
+              )}
+
+              {formError && (
+                <p className="text-sm text-rose-500">
+                  {typeof formError === "string"
+                    ? formError
+                    : (firstErr(formError?.data) ?? formError.message)}
+                </p>
+              )}
+
+              <Button
+                type="submit"
+                loading={submitting}
+                className="w-full"
+                disabled={!item}
+              >
+                {action === "STOCK_IN"
+                  ? "Stock in"
+                  : action === "STOCK_OUT"
+                    ? "Stock out"
+                    : action === "TRADE"
+                      ? "Trade out"
+                      : "Dispatch transfer"}
+              </Button>
+            </form>
+          )}
+        </Card>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+function FieldLabel({ children, required }) {
+  return (
+    <span className="block text-sm font-semibold text-slate-700 dark:text-slate-300">
+      {children}
+      {required && <span className="text-rose-500"> *</span>}
+    </span>
+  );
+}

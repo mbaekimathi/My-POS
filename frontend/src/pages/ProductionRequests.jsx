@@ -18,6 +18,7 @@ import { useToast } from "../context/ToastContext";
 import StockActionSelect from "../components/StockActionSelect";
 import StockBranchPicker from "../components/StockBranchPicker";
 import { api, roleBase } from "../lib/api";
+import { cleanQty } from "../lib/num";
 import { useStockBranch, withStockBranch } from "../lib/stockBranch";
 import { useFeatureSections } from "../lib/sections";
 import { productionNav, productionStoreActions } from "../lib/storeNav";
@@ -273,20 +274,13 @@ export default function ProductionRequests() {
                         {requestable ? (
                           <div className="w-20 shrink-0">
                             <input
-                              type="number"
-                              min="0"
-                              max={
-                                item.track_stock
-                                  ? Number(item.stock_qty ?? 0)
-                                  : undefined
-                              }
-                              step="any"
+                              type="text"
                               inputMode="decimal"
                               value={qty[item.id] ?? ""}
                               onChange={(e) =>
                                 setQty((prev) => ({
                                   ...prev,
-                                  [item.id]: e.target.value,
+                                  [item.id]: cleanQty(e.target.value),
                                 }))
                               }
                               placeholder="0"
@@ -357,20 +351,13 @@ export default function ProductionRequests() {
                             {requestable ? (
                               <>
                                 <input
-                                  type="number"
-                                  min="0"
-                                  max={
-                                    item.track_stock
-                                      ? Number(item.stock_qty ?? 0)
-                                      : undefined
-                                  }
-                                  step="any"
+                                  type="text"
                                   inputMode="decimal"
                                   value={qty[item.id] ?? ""}
                                   onChange={(e) =>
                                     setQty((prev) => ({
                                       ...prev,
-                                      [item.id]: e.target.value,
+                                      [item.id]: cleanQty(e.target.value),
                                     }))
                                   }
                                   placeholder="0"

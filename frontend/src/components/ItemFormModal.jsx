@@ -11,7 +11,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useAuth } from "../context/AuthContext";
 import { api, BRANCH_ROLES } from "../lib/api";
-import { qtyInput } from "../lib/num";
+import { cleanQty, qtyInput } from "../lib/num";
 import { withStockBranch } from "../lib/stockBranch";
 import { Button, Card, Input } from "./ui";
 
@@ -378,16 +378,14 @@ export default function ItemFormModal({
                     </label>
                     <input
                       id={`branch-low-${b.id}`}
-                      type="number"
-                      min="0"
-                      step="any"
+                      type="text"
                       inputMode="decimal"
                       aria-label={`${b.name} low stock level`}
                       value={lowByBranch[b.id] ?? lowStockLevel}
                       onChange={(e) =>
                         setLowByBranch((prev) => ({
                           ...prev,
-                          [b.id]: e.target.value,
+                          [b.id]: cleanQty(e.target.value),
                         }))
                       }
                       placeholder={lowStockLevel || "0"}
@@ -584,12 +582,12 @@ export default function ItemFormModal({
                     <Input
                       label="Low stock level"
                       name="low_stock_level"
-                      type="number"
-                      min="0"
-                      step="any"
+                      type="text"
                       inputMode="decimal"
                       value={lowStockLevel}
-                      onChange={(e) => setLowStockLevel(e.target.value)}
+                      onChange={(e) =>
+                        setLowStockLevel(cleanQty(e.target.value))
+                      }
                       placeholder="0"
                       hint="Alert when quantity falls to this level or lower"
                       error={fieldError(formError, "low_stock_level")}

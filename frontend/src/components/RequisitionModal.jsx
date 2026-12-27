@@ -13,7 +13,7 @@ import {
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../lib/api";
-import { qtyInput } from "../lib/num";
+import { cleanQty, qtyInput } from "../lib/num";
 import { withStockBranch } from "../lib/stockBranch";
 import ItemFormModal, { UNIT_SUGGESTIONS } from "./ItemFormModal";
 import { Badge, Button, Card, Spinner } from "./ui";
@@ -717,12 +717,13 @@ export default function RequisitionModal({
                               aria-label={`Unit of measure for ${line.name}`}
                             />
                             <input
-                              type="number"
-                              min="0.000001"
-                              step="any"
+                              type="text"
+                              inputMode="decimal"
                               value={line.qty}
                               onChange={(e) =>
-                                setLine(idx, { qty: e.target.value })
+                                setLine(idx, {
+                                  qty: cleanQty(e.target.value),
+                                })
                               }
                               required
                               className={`${selectCls} w-16 px-1.5 py-1.5 text-right text-xs`}
@@ -829,12 +830,13 @@ export default function RequisitionModal({
                           </div>
                           <div className="min-w-0">
                             <input
-                              type="number"
-                              min="0.000001"
-                              step="any"
+                              type="text"
+                              inputMode="decimal"
                               value={line.qty}
                               onChange={(e) =>
-                                setLine(idx, { qty: e.target.value })
+                                setLine(idx, {
+                                  qty: cleanQty(e.target.value),
+                                })
                               }
                               required
                               className={`${selectCls} px-2 py-1.5 text-right`}

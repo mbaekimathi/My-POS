@@ -2,7 +2,7 @@ import { Pencil, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../lib/api";
-import { qtyInput } from "../lib/num";
+import { cleanQty, qtyInput } from "../lib/num";
 import {
   normalizePhone,
   phoneDraft,
@@ -318,12 +318,10 @@ export default function MovementEditModal({
             <Input
               label={`Quantity (${movement.unit_of_measure})`}
               name="qty"
-              type="number"
-              min="0.000001"
-              step="any"
+              type="text"
               inputMode="decimal"
               value={qty}
-              onChange={(e) => setQty(e.target.value)}
+              onChange={(e) => setQty(cleanQty(e.target.value))}
               placeholder="0"
               hint="Changing the quantity adjusts the recorded stock by the difference."
               error={fieldError(formError, "qty")}

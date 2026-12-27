@@ -12,6 +12,7 @@
 
 import { RECEIPT_COPIES, receiptCopiesOf } from "./posSettings";
 import { printReceiptPdf } from "./receiptPdf";
+import { receiptTitle } from "../components/receiptMeta";
 
 const COPY_LABELS = Object.fromEntries(RECEIPT_COPIES);
 
@@ -181,13 +182,6 @@ const num = (v) => Number(v).toLocaleString("en-US", { maximumFractionDigits: 6 
 const row = (l, r, cols) =>
   (l + " ".repeat(Math.max(1, cols - l.length - r.length)) + r).slice(0, cols);
 
-const KIND_TITLES = {
-  SALE: "SALES RECEIPT",
-  CREDIT: "CREDIT SALE",
-  QUOTATION: "QUOTATION",
-  GIFT: "GIFT VOUCHER",
-};
-
 // GS ( k — native ESC/POS QR printing (model 2, ECC level L).
 const qrChunks = (data, size = 6) => {
   const d = ENC.encode(data);
@@ -222,79 +216,105 @@ export function buildTicket(
   const center = () => cmd(ESC, 0x61, 1);
   const left = () => cmd(ESC, 0x61, 0);
   const bold = (on) => cmd(ESC, 0x45, on ? 1 : 0);
-  const divider = () => line("-".repeat(cols));
+
+  // The whole ticket body sits inside a "+"-cornered "| … |" frame so
+  // every detail is visibly bounded by the paper edges.
+  const iw = cols - 4; // content width inside "| " … " |"
+  const padR = (s, w) => {
+    const t = String(s);
+    return t.length >= w ? t.slice(0, w) : t + " ".repeat(w - t.length);
+  };
+  const padC = (s, w) => {
+    const t = String(s).slice(0, w);
+    const lead = Math.floor((w - t.length) / 2);
+    return " ".repeat(lead) + t + " ".repeat(w - lead - t.length);
+  };
+  const rule = () => line("+" + "-".repeat(cols - 2) + "+");
+  // Frame lines: fl() left-fits content, fc() centres it; `w` is the
+  // line's char capacity (half on double-width text like TOTAL).
+  const fl = (s = "", w = iw) => line("| " + padR(s, w) + " |");
+  const fc = (s = "", w = iw) => line("| " + padC(s, w) + " |");
 
   cmd(ESC, 0x40); // init
   // Emphasis on for the whole ticket — default-weight thermal output
   // prints faint, so every line is struck bold for readability.
   bold(true);
+  rule();
   center();
   cmd(GS, 0x21, 0x01); // double-height header text
-  line(ascii(branch?.name ?? "BRANCH").toUpperCase());
+  fc(ascii(branch?.name ?? "BRANCH").toUpperCase());
   cmd(GS, 0x21, 0x00);
   if (branch?.location && rc.show_location !== false)
-    line(ascii(branch.location).toUpperCase());
-  if (branch?.contact && rc.show_contact !== false) line(ascii(branch.contact));
-  if (branch?.email && rc.show_email !== false) line(ascii(branch.email));
-  divider();
+    fc(ascii(branch.location).toUpperCase());
+  if (branch?.contact && rc.show_contact !== false) fc(ascii(branch.contact));
+  if (branch?.email && rc.show_email !== false) fc(ascii(branch.email));
+  rule();
   cmd(GS, 0x21, 0x01);
-  line(KIND_TITLES[sale.kind] ?? "RECEIPT");
+  fc(receiptTitle(sale));
   cmd(GS, 0x21, 0x00);
-  if (label) line(`-- ${label} --`);
-  divider();
+  if (label) fc(`-- ${label} --`);
+  rule();
   left();
   if (!(rc.barcode_enabled && sale.verification_code)) {
-    line(row("No:", ascii(sale.receipt_no), cols));
-    line(row("Date:", new Date(sale.created_at).toLocaleString(), cols));
+    fl(row("No:", ascii(sale.receipt_no), iw));
+    fl(row("Date:", new Date(sale.created_at).toLocaleString(), iw));
   }
-  if (sale.client_name) line(row("Client:", ascii(sale.client_name), cols));
-  if (sale.client_phone) line(row("Phone:", ascii(sale.client_phone), cols));
+  if (sale.client_name) fl(row("Client:", ascii(sale.client_name), iw));
+  if (sale.client_phone) fl(row("Phone:", ascii(sale.client_phone), iw));
   if (sale.is_cancelled) {
-    line(row("Cancelled:", new Date(sale.cancelled_at).toLocaleString(), cols));
-    line(row("Cancelled by:", ascii(sale.cancelled_by_name ?? "-"), cols));
+    fl(row("Cancelled:", new Date(sale.cancelled_at).toLocaleString(), iw));
+    fl(row("Cancelled by:", ascii(sale.cancelled_by_name ?? "-"), iw));
   }
-  divider();
+  rule();
   for (const l of sale.lines ?? []) {
     if (minimal) {
-      line(
+      fl(
         row(
           ascii(l.item_name),
           `${num(l.qty)} ${ascii(l.unit_of_measure)}`,
-          cols
+          iw
         )
       );
     } else {
-      line(ascii(l.item_name));
-      line(
+      fl(ascii(l.item_name));
+      fl(
         row(
           `  ${num(l.qty)} ${ascii(l.unit_of_measure)} x ${money(l.unit_price)}`,
           money(l.line_total),
-          cols
+          iw
         )
       );
     }
-    if (l.serials?.length) line(`  S/N: ${l.serials.map(ascii).join(", ")}`);
+    if (l.serials?.length) fl(`  S/N: ${l.serials.map(ascii).join(", ")}`);
   }
-  divider();
+  rule();
   const paid = Number(sale.amount_paid ?? 0);
   if (!minimal) {
-    cmd(GS, 0x21, 0x11); // double width+height
-    line(row("TOTAL", money(sale.total), Math.floor(cols / 2)));
-    cmd(GS, 0x21, 0x00);
-    if (paid > 0) {
-      line(row("PAID", money(sale.amount_paid), cols));
-      line(row("BALANCE", money(sale.balance), cols));
+    // TOTAL is struck double-size inside tight "|…|" bars — only
+    // floor(cols/2) - 2 chars fit, so an amount too long for that
+    // falls back to a normal-width frame line instead of truncating.
+    const tw = Math.floor(cols / 2) - 2;
+    if (`TOTAL ${money(sale.total)}`.length <= tw) {
+      cmd(GS, 0x21, 0x11); // double width+height
+      line("|" + row("TOTAL", money(sale.total), tw) + "|");
+      cmd(GS, 0x21, 0x00);
+    } else {
+      fl(row("TOTAL", money(sale.total), iw));
     }
-    divider();
+    if (paid > 0) {
+      fl(row("PAID", money(sale.amount_paid), iw));
+      fl(row("BALANCE", money(sale.balance), iw));
+    }
+    rule();
   }
   center();
   if (sale.served_by_name && rc.show_served_by !== false)
-    line(`Served by: ${ascii(sale.served_by_name)}`);
+    fc(`Served by: ${ascii(sale.served_by_name)}`);
   if (!minimal) {
-    if (sale.pending_sync) line("* PENDING SYNC - uploads later *");
-    if (sale.kind === "QUOTATION") line("* Quotation, not an invoice *");
+    if (sale.pending_sync) fc("* PENDING SYNC - uploads later *");
+    if (sale.kind === "QUOTATION") fc("* Quotation, not an invoice *");
     if (sale.kind === "CREDIT" && !sale.is_cancelled)
-      line(
+      fc(
         Number(sale.balance) > 0
           ? "* Goods on credit - payment pending *"
           : "* Credit paid in full *"
@@ -306,12 +326,12 @@ export function buildTicket(
     ) {
       const lines = payThrough.filter(Boolean);
       if (lines.length) {
-        line(
+        fc(
           Number(sale.balance ?? sale.total) > 0
             ? "Pay through:"
             : "Payment methods:"
         );
-        for (const p of lines) line(ascii(p));
+        for (const p of lines) fc(ascii(p));
       }
     }
     if (rc.qr_enabled && rc.website) chunks.push(...qrChunks(rc.website, 6));
@@ -326,7 +346,8 @@ export function buildTicket(
       )
     );
   }
-  if (rc.footer) line(ascii(rc.footer));
+  if (rc.footer) fc(ascii(rc.footer));
+  rule();
   // Cut with almost no blank tail: a small manual feed clears the
   // print head, then GS V 65 feeds to the printer's own cutting
   // position (+3 motion units) and full-cuts — the slip ends right
@@ -360,56 +381,73 @@ export function buildDeliveryTicket(sale, delivery, branch, cols = 48) {
   const center = () => cmd(ESC, 0x61, 1);
   const left = () => cmd(ESC, 0x61, 0);
   const bold = (on) => cmd(ESC, 0x45, on ? 1 : 0);
-  const divider = () => line("-".repeat(cols));
+
+  // Same "| … |" frame as the receipt — every detail is visibly
+  // bounded by the paper edges.
+  const iw = cols - 4;
+  const padR = (s, w) => {
+    const t = String(s);
+    return t.length >= w ? t.slice(0, w) : t + " ".repeat(w - t.length);
+  };
+  const padC = (s, w) => {
+    const t = String(s).slice(0, w);
+    const lead = Math.floor((w - t.length) / 2);
+    return " ".repeat(lead) + t + " ".repeat(w - lead - t.length);
+  };
+  const rule = () => line("+" + "-".repeat(cols - 2) + "+");
+  const fl = (s = "", w = iw) => line("| " + padR(s, w) + " |");
+  const fc = (s = "", w = iw) => line("| " + padC(s, w) + " |");
 
   cmd(ESC, 0x40); // init
   // Emphasis on for the whole ticket — thermal default weight prints
   // faint, so every line is struck bold for readability.
   bold(true);
+  rule();
   center();
   cmd(GS, 0x21, 0x01); // double-height header text
-  line(ascii(branch?.name ?? "BRANCH").toUpperCase());
+  fc(ascii(branch?.name ?? "BRANCH").toUpperCase());
   cmd(GS, 0x21, 0x00);
-  if (branch?.location) line(ascii(branch.location).toUpperCase());
-  if (branch?.contact) line(ascii(branch.contact));
-  divider();
+  if (branch?.location) fc(ascii(branch.location).toUpperCase());
+  if (branch?.contact) fc(ascii(branch.contact));
+  rule();
   cmd(GS, 0x21, 0x01);
-  line("DELIVERY NOTE");
+  fc("DELIVERY NOTE");
   cmd(GS, 0x21, 0x00);
-  divider();
+  rule();
   left();
-  line(row("No:", ascii(sale.receipt_no), cols));
-  line(row("Date:", new Date(sale.created_at).toLocaleString(), cols));
-  if (sale.client_name) line(row("Client:", ascii(sale.client_name), cols));
-  if (sale.client_phone) line(row("Phone:", ascii(sale.client_phone), cols));
-  line(row("Rider:", ascii(delivery.rider_name ?? "Any rider (open)"), cols));
-  line("Deliver to:");
-  line(ascii(delivery.address));
-  if (delivery.note) line(ascii(delivery.note));
-  divider();
+  fl(row("No:", ascii(sale.receipt_no), iw));
+  fl(row("Date:", new Date(sale.created_at).toLocaleString(), iw));
+  if (sale.client_name) fl(row("Client:", ascii(sale.client_name), iw));
+  if (sale.client_phone) fl(row("Phone:", ascii(sale.client_phone), iw));
+  fl(row("Rider:", ascii(delivery.rider_name ?? "Any rider (open)"), iw));
+  fl("Deliver to:");
+  fl(ascii(delivery.address));
+  if (delivery.note) fl(ascii(delivery.note));
+  rule();
   for (const l of sale.lines ?? []) {
-    line(
+    fl(
       row(
         ascii(l.item_name),
         `${num(l.qty)} ${ascii(l.unit_of_measure)}`,
-        cols
+        iw
       )
     );
-    if (l.serials?.length) line(`  S/N: ${l.serials.map(ascii).join(", ")}`);
+    if (l.serials?.length) fl(`  S/N: ${l.serials.map(ascii).join(", ")}`);
   }
-  divider();
-  line(row("TOTAL", money(sale.total), cols));
+  rule();
+  fl(row("TOTAL", money(sale.total), iw));
   const paid = Number(sale.amount_paid ?? 0);
   const balance = Number(sale.balance ?? sale.total);
-  if (paid > 0) line(row("PAID", money(sale.amount_paid), cols));
+  if (paid > 0) fl(row("PAID", money(sale.amount_paid), iw));
   if (balance > 0) {
-    line(row("COLLECT:", money(balance), cols));
+    fl(row("COLLECT:", money(balance), iw));
   }
-  divider();
+  rule();
   center();
-  line("");
-  line("Received by: _____________________");
-  line("Sign: ____________ Date: __________");
+  fc("");
+  fc("Received by: _____________________");
+  fc("Sign: ____________ Date: __________");
+  rule();
   line("\n");
   cmd(GS, 0x56, 65, 3); // feed to cutting position, full cut
   cmd(GS, 0x56, 0); // full cut fallback
