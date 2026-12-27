@@ -635,7 +635,7 @@ export default function ReceiptDetailModal({
                   </div>
                 )}
 
-                <p className="text-center text-[10px] font-extrabold tracking-[0.35em] text-slate-400">
+                <p className="text-center text-[12px] font-extrabold tracking-[0.35em] text-slate-600">
                   REPRINTED
                 </p>
                 <div className="mt-1 text-center">
@@ -656,7 +656,7 @@ export default function ReceiptDetailModal({
                   ]
                     .filter(Boolean)
                     .join(" · ") && (
-                    <p className="mt-0.5 text-[11px] font-semibold uppercase leading-snug">
+                    <p className="mt-0.5 text-[12px] font-bold uppercase leading-snug">
                       {[
                         branch?.location && rc.show_location
                           ? branch.location
@@ -681,11 +681,11 @@ export default function ReceiptDetailModal({
                     <Badge tone="violet">Generated sample</Badge>
                   </p>
                 )}
-                <div className="mt-2 space-y-px text-[11px]">
+                <div className="mt-2 space-y-px text-[12px]">
                   {!sale.verification_code && (
                     <>
                       <div className="flex items-baseline justify-between gap-2">
-                        <span className="shrink-0 font-bold uppercase text-slate-500">
+                        <span className="shrink-0 font-bold uppercase text-slate-700">
                           No
                         </span>
                         <span className="font-extrabold">
@@ -693,10 +693,10 @@ export default function ReceiptDetailModal({
                         </span>
                       </div>
                       <div className="flex items-baseline justify-between gap-2">
-                        <span className="shrink-0 font-bold uppercase text-slate-500">
+                        <span className="shrink-0 font-bold uppercase text-slate-700">
                           Date
                         </span>
-                        <span className="font-semibold">
+                        <span className="font-bold">
                           {fmtDT(sale.created_at)}
                         </span>
                       </div>
@@ -704,30 +704,30 @@ export default function ReceiptDetailModal({
                   )}
                   {sale.client_name && (
                     <div className="flex items-baseline justify-between gap-2">
-                      <span className="shrink-0 font-bold uppercase text-slate-500">
+                      <span className="shrink-0 font-bold uppercase text-slate-700">
                         Client
                       </span>
-                      <span className="font-semibold">
+                      <span className="font-bold">
                         {sale.client_name}
                       </span>
                     </div>
                   )}
                   {sale.client_phone && (
                     <div className="flex items-baseline justify-between gap-2">
-                      <span className="shrink-0 font-bold uppercase text-slate-500">
+                      <span className="shrink-0 font-bold uppercase text-slate-700">
                         Phone
                       </span>
-                      <span className="font-semibold">
+                      <span className="font-bold">
                         {sale.client_phone}
                       </span>
                     </div>
                   )}
                   {sale.served_by_name && rc.show_served_by && (
                     <div className="flex items-baseline justify-between gap-2">
-                      <span className="shrink-0 font-bold uppercase text-slate-500">
+                      <span className="shrink-0 font-bold uppercase text-slate-700">
                         Served by
                       </span>
-                      <span className="font-semibold">
+                      <span className="font-bold">
                         {sale.served_by_name}
                       </span>
                     </div>
@@ -746,7 +746,7 @@ export default function ReceiptDetailModal({
                     </div>
                   )}
                 </div>
-                <table className="mt-2 w-full text-[11px]">
+                <table className="mt-2 w-full text-[12px]">
                   <thead>
                     <tr className="border-b-2 border-slate-900 text-left uppercase">
                       <th className="py-0.5 font-extrabold">Item</th>
@@ -762,23 +762,23 @@ export default function ReceiptDetailModal({
                     {sale.lines.map((l) => (
                       <tr
                         key={l.id}
-                        className="border-b border-slate-200 align-top"
+                        className="border-b border-slate-400 align-top"
                       >
                         <td className="py-1 pr-1.5">
                           <p className="font-bold leading-tight">
                             {l.item_name}
                           </p>
-                          <p className="font-medium text-slate-600">
+                          <p className="font-bold text-slate-800">
                             {fmtNum(l.qty)} {l.unit_of_measure} x{" "}
                             {fmtMoney(l.unit_price)}
                           </p>
                           {l.serials?.length > 0 && (
-                            <p className="font-medium text-slate-600">
+                            <p className="font-bold text-slate-800">
                               S/N: {l.serials.join(", ")}
                             </p>
                           )}
                         </td>
-                        <td className="py-1 text-right font-semibold tabular-nums">
+                        <td className="py-1 text-right font-bold tabular-nums">
                           {fmtNum(l.qty)}
                         </td>
                         <td className="py-1 text-right font-bold tabular-nums">
@@ -798,9 +798,9 @@ export default function ReceiptDetailModal({
                     </span>
                   </div>
                   {sale.tax_applied && Number(sale.tax_rate) > 0 && (
-                    <div className="mt-0.5 space-y-px text-[11px]">
+                    <div className="mt-0.5 space-y-px text-[12px]">
                       <div className="flex items-baseline justify-between">
-                        <span className="font-bold uppercase text-slate-500">
+                        <span className="font-bold uppercase text-slate-700">
                           Taxable
                         </span>
                         <span className="font-bold tabular-nums">
@@ -810,7 +810,7 @@ export default function ReceiptDetailModal({
                         </span>
                       </div>
                       <div className="flex items-baseline justify-between">
-                        <span className="font-bold uppercase text-slate-500">
+                        <span className="font-bold uppercase text-slate-700">
                           VAT {fmtNum(sale.tax_rate)}%
                         </span>
                         <span className="font-bold tabular-nums">
@@ -820,9 +820,9 @@ export default function ReceiptDetailModal({
                     </div>
                   )}
                   {payable && (
-                    <div className="mt-0.5 space-y-px text-[11px]">
+                    <div className="mt-0.5 space-y-px text-[12px]">
                       <div className="flex items-baseline justify-between">
-                        <span className="font-bold uppercase text-slate-500">
+                        <span className="font-bold uppercase text-slate-700">
                           Paid
                         </span>
                         <span className="font-bold tabular-nums">
@@ -830,7 +830,7 @@ export default function ReceiptDetailModal({
                         </span>
                       </div>
                       <div className="flex items-baseline justify-between">
-                        <span className="font-bold uppercase text-slate-500">
+                        <span className="font-bold uppercase text-slate-700">
                           Balance
                         </span>
                         <span className="font-bold tabular-nums">
@@ -842,10 +842,10 @@ export default function ReceiptDetailModal({
                 </div>
                 {sale.payments?.length > 0 && (
                   <div className="mt-1.5 border-t border-dashed border-slate-400 pt-1.5">
-                    <p className="mb-0.5 text-[10px] font-extrabold uppercase tracking-widest text-slate-500">
+                    <p className="mb-0.5 text-[12px] font-extrabold uppercase tracking-widest text-slate-700">
                       Payments
                     </p>
-                    <div className="space-y-0.5 text-[11px]">
+                    <div className="space-y-0.5 text-[12px]">
                       {sale.payments.map((p) => {
                         const refund = Number(p.amount) < 0;
                         return (
@@ -854,14 +854,14 @@ export default function ReceiptDetailModal({
                             className="flex items-baseline justify-between gap-2"
                           >
                             <span
-                              className={`min-w-0 font-semibold ${
+                              className={`min-w-0 font-bold ${
                                 refund ? "text-rose-600" : ""
                               }`}
                             >
                               {refund ? "Refund · " : ""}
                               {MODE_LABELS[p.mode] ?? p.mode}
                               {p.mpesa_code && (
-                                <span className="font-medium text-slate-500">
+                                <span className="font-bold text-slate-700">
                                   {" "}
                                   · {p.mpesa_code}
                                 </span>
@@ -882,14 +882,14 @@ export default function ReceiptDetailModal({
                 )}
                 {sale.is_cancelled && (
                   <div className="mt-1.5 border-t border-dashed border-slate-400 pt-1.5">
-                    <p className="text-center text-[11px] font-extrabold text-rose-600">
+                    <p className="text-center text-[12px] font-extrabold text-rose-600">
                       * CANCELLED {fmtDT(sale.cancelled_at)}
                       {sale.cancelled_by_name
                         ? ` · ${sale.cancelled_by_name}`
                         : ""}{" "}
                       *
                     </p>
-                    <p className="text-center text-[10px] font-medium text-slate-500">
+                    <p className="text-center text-[12px] font-bold text-slate-700">
                       Stock restored
                       {Number(sale.amount_paid) > 0 &&
                         ` · ${fmtNum(sale.amount_paid)} returned`}
@@ -903,7 +903,7 @@ export default function ReceiptDetailModal({
                       size={64}
                       className="mx-auto block"
                     />
-                    <p className="mt-1 break-all text-center text-[10px] font-medium text-slate-500">
+                    <p className="mt-1 break-all text-center text-[12px] font-bold text-slate-700">
                       {rc.website}
                     </p>
                   </div>
@@ -919,7 +919,7 @@ export default function ReceiptDetailModal({
                     <Barcode value={sale.receipt_no} height={34} />
                   )}
                 </div>
-                <div className="mt-1.5 space-y-0.5 text-center text-[11px]">
+                <div className="mt-1.5 space-y-0.5 text-center text-[12px]">
                   {sale.kind === "QUOTATION" && (
                     <p className="font-bold">
                       * This is a quotation, not an invoice *
@@ -945,7 +945,7 @@ export default function ReceiptDetailModal({
                             : "Payment methods:"}
                         </p>
                         {payThrough.map((line) => (
-                          <p key={line} className="font-medium">
+                          <p key={line} className="font-bold">
                             {line}
                           </p>
                         ))}

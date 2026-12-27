@@ -225,18 +225,21 @@ export function buildTicket(
   const divider = () => line("-".repeat(cols));
 
   cmd(ESC, 0x40); // init
-  center();
+  // Emphasis on for the whole ticket — default-weight thermal output
+  // prints faint, so every line is struck bold for readability.
   bold(true);
+  center();
+  cmd(GS, 0x21, 0x01); // double-height header text
   line(ascii(branch?.name ?? "BRANCH").toUpperCase());
-  bold(false);
+  cmd(GS, 0x21, 0x00);
   if (branch?.location && rc.show_location !== false)
     line(ascii(branch.location).toUpperCase());
   if (branch?.contact && rc.show_contact !== false) line(ascii(branch.contact));
   if (branch?.email && rc.show_email !== false) line(ascii(branch.email));
   divider();
-  bold(true);
+  cmd(GS, 0x21, 0x01);
   line(KIND_TITLES[sale.kind] ?? "RECEIPT");
-  bold(false);
+  cmd(GS, 0x21, 0x00);
   if (label) line(`-- ${label} --`);
   divider();
   left();
@@ -276,9 +279,7 @@ export function buildTicket(
   const paid = Number(sale.amount_paid ?? 0);
   if (!minimal) {
     cmd(GS, 0x21, 0x11); // double width+height
-    bold(true);
     line(row("TOTAL", money(sale.total), Math.floor(cols / 2)));
-    bold(false);
     cmd(GS, 0x21, 0x00);
     if (paid > 0) {
       line(row("PAID", money(sale.amount_paid), cols));
@@ -305,13 +306,11 @@ export function buildTicket(
     ) {
       const lines = payThrough.filter(Boolean);
       if (lines.length) {
-        bold(true);
         line(
           Number(sale.balance ?? sale.total) > 0
             ? "Pay through:"
             : "Payment methods:"
         );
-        bold(false);
         for (const p of lines) line(ascii(p));
       }
     }
@@ -364,16 +363,19 @@ export function buildDeliveryTicket(sale, delivery, branch, cols = 48) {
   const divider = () => line("-".repeat(cols));
 
   cmd(ESC, 0x40); // init
-  center();
+  // Emphasis on for the whole ticket — thermal default weight prints
+  // faint, so every line is struck bold for readability.
   bold(true);
+  center();
+  cmd(GS, 0x21, 0x01); // double-height header text
   line(ascii(branch?.name ?? "BRANCH").toUpperCase());
-  bold(false);
+  cmd(GS, 0x21, 0x00);
   if (branch?.location) line(ascii(branch.location).toUpperCase());
   if (branch?.contact) line(ascii(branch.contact));
   divider();
-  bold(true);
+  cmd(GS, 0x21, 0x01);
   line("DELIVERY NOTE");
-  bold(false);
+  cmd(GS, 0x21, 0x00);
   divider();
   left();
   line(row("No:", ascii(sale.receipt_no), cols));
@@ -381,9 +383,7 @@ export function buildDeliveryTicket(sale, delivery, branch, cols = 48) {
   if (sale.client_name) line(row("Client:", ascii(sale.client_name), cols));
   if (sale.client_phone) line(row("Phone:", ascii(sale.client_phone), cols));
   line(row("Rider:", ascii(delivery.rider_name ?? "Any rider (open)"), cols));
-  bold(true);
   line("Deliver to:");
-  bold(false);
   line(ascii(delivery.address));
   if (delivery.note) line(ascii(delivery.note));
   divider();
@@ -403,9 +403,7 @@ export function buildDeliveryTicket(sale, delivery, branch, cols = 48) {
   const balance = Number(sale.balance ?? sale.total);
   if (paid > 0) line(row("PAID", money(sale.amount_paid), cols));
   if (balance > 0) {
-    bold(true);
     line(row("COLLECT:", money(balance), cols));
-    bold(false);
   }
   divider();
   center();

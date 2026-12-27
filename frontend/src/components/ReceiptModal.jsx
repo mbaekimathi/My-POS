@@ -44,7 +44,7 @@ function ReceiptCopy({ sale, branch, rc, copy, label, reprinted, payThrough }) {
     branch?.contact && rc.show_contact ? branch.contact : null,
     branch?.email && rc.show_email ? branch.email : null,
   ].filter(Boolean);
-  const metaLabel = "shrink-0 font-bold uppercase text-slate-500";
+  const metaLabel = "shrink-0 font-bold uppercase text-slate-700";
   const metaRow = "flex items-baseline justify-between gap-2";
   return (
     <div style={minimal ? { zoom: 0.8 } : undefined}>
@@ -54,7 +54,7 @@ function ReceiptCopy({ sale, branch, rc, copy, label, reprinted, payThrough }) {
         </p>
       )}
       {label && (
-        <p className="pb-1.5 text-center text-[11px] font-extrabold tracking-[0.3em]">
+        <p className="pb-1.5 text-center text-[12px] font-extrabold tracking-[0.3em]">
           — {label} —
         </p>
       )}
@@ -73,7 +73,7 @@ function ReceiptCopy({ sale, branch, rc, copy, label, reprinted, payThrough }) {
           {branch?.name ?? "Branch"}
         </p>
         {contact.length > 0 && (
-          <p className="mt-0.5 text-[11px] font-semibold uppercase leading-snug">
+          <p className="mt-0.5 text-[12px] font-bold uppercase leading-snug">
             {contact.join(" · ")}
           </p>
         )}
@@ -81,7 +81,7 @@ function ReceiptCopy({ sale, branch, rc, copy, label, reprinted, payThrough }) {
       <p className="mt-2 bg-slate-900 py-1 text-center text-[12px] font-extrabold uppercase tracking-[0.25em] text-white">
         {KIND_TITLES[sale.kind] ?? "RECEIPT"}
       </p>
-      <div className="mt-2 space-y-px text-[11px]">
+      <div className="mt-2 space-y-px text-[12px]">
         {!hideMeta && (
           <>
             <div className={metaRow}>
@@ -90,7 +90,7 @@ function ReceiptCopy({ sale, branch, rc, copy, label, reprinted, payThrough }) {
             </div>
             <div className={metaRow}>
               <span className={metaLabel}>Date</span>
-              <span className="font-semibold">
+              <span className="font-bold">
                 {new Date(sale.created_at).toLocaleString()}
               </span>
             </div>
@@ -99,13 +99,13 @@ function ReceiptCopy({ sale, branch, rc, copy, label, reprinted, payThrough }) {
         {sale.client_name && (
           <div className={metaRow}>
             <span className={metaLabel}>Client</span>
-            <span className="font-semibold">{sale.client_name}</span>
+            <span className="font-bold">{sale.client_name}</span>
           </div>
         )}
         {sale.client_phone && (
           <div className={metaRow}>
             <span className={metaLabel}>Phone</span>
-            <span className="font-semibold">{sale.client_phone}</span>
+            <span className="font-bold">{sale.client_phone}</span>
           </div>
         )}
         {sale.is_cancelled && (
@@ -140,7 +140,7 @@ function ReceiptCopy({ sale, branch, rc, copy, label, reprinted, payThrough }) {
           </div>
         )}
       </div>
-      <table className="mt-2 w-full text-[11px]">
+      <table className="mt-2 w-full text-[12px]">
         <thead>
           <tr className="border-b-2 border-slate-900 text-left uppercase">
             <th className="py-0.5 font-extrabold">Item</th>
@@ -154,23 +154,23 @@ function ReceiptCopy({ sale, branch, rc, copy, label, reprinted, payThrough }) {
           {(sale.lines ?? []).map((l) => (
             <tr
               key={l.id}
-              className="border-b border-slate-200 align-top"
+              className="border-b border-slate-400 align-top"
             >
               <td className="py-1 pr-1.5">
                 <p className="font-bold leading-tight">{l.item_name}</p>
                 {!minimal && (
-                  <p className="font-medium text-slate-600">
+                  <p className="font-bold text-slate-800">
                     {fmtNum(l.qty)} {l.unit_of_measure} x{" "}
                     {fmtMoney(l.unit_price)}
                   </p>
                 )}
                 {l.serials?.length > 0 && (
-                  <p className="font-medium text-slate-600">
+                  <p className="font-bold text-slate-800">
                     S/N: {l.serials.join(", ")}
                   </p>
                 )}
               </td>
-              <td className="py-1 text-right font-semibold tabular-nums">
+              <td className="py-1 text-right font-bold tabular-nums">
                 {fmtNum(l.qty)} {minimal ? l.unit_of_measure : ""}
               </td>
               {!minimal && (
@@ -193,9 +193,9 @@ function ReceiptCopy({ sale, branch, rc, copy, label, reprinted, payThrough }) {
             </span>
           </div>
           {sale.tax_applied && taxRate > 0 && (
-            <div className="mt-0.5 space-y-px text-[11px]">
+            <div className="mt-0.5 space-y-px text-[12px]">
               <div className="flex items-baseline justify-between">
-                <span className="font-bold uppercase text-slate-500">
+                <span className="font-bold uppercase text-slate-700">
                   Taxable
                 </span>
                 <span className="font-bold tabular-nums">
@@ -203,7 +203,7 @@ function ReceiptCopy({ sale, branch, rc, copy, label, reprinted, payThrough }) {
                 </span>
               </div>
               <div className="flex items-baseline justify-between">
-                <span className="font-bold uppercase text-slate-500">
+                <span className="font-bold uppercase text-slate-700">
                   VAT {fmtNum(taxRate)}%
                 </span>
                 <span className="font-bold tabular-nums">
@@ -213,9 +213,9 @@ function ReceiptCopy({ sale, branch, rc, copy, label, reprinted, payThrough }) {
             </div>
           )}
           {paid > 0 && (
-            <div className="mt-0.5 space-y-px text-[11px]">
+            <div className="mt-0.5 space-y-px text-[12px]">
               <div className="flex items-baseline justify-between">
-                <span className="font-bold uppercase text-slate-500">
+                <span className="font-bold uppercase text-slate-700">
                   Paid
                 </span>
                 <span className="font-bold tabular-nums">
@@ -223,7 +223,7 @@ function ReceiptCopy({ sale, branch, rc, copy, label, reprinted, payThrough }) {
                 </span>
               </div>
               <div className="flex items-baseline justify-between">
-                <span className="font-bold uppercase text-slate-500">
+                <span className="font-bold uppercase text-slate-700">
                   Balance
                 </span>
                 <span className="font-bold tabular-nums">
@@ -236,9 +236,9 @@ function ReceiptCopy({ sale, branch, rc, copy, label, reprinted, payThrough }) {
       ) : (
         <div className="my-2 border-t border-dashed border-slate-400" />
       )}
-      <div className="mt-2 space-y-0.5 text-center text-[11px]">
+      <div className="mt-2 space-y-0.5 text-center text-[12px]">
         {sale.served_by_name && rc.show_served_by && (
-          <p className="font-medium">
+          <p className="font-bold">
             Served by: {sale.served_by_name}
           </p>
         )}
@@ -265,7 +265,7 @@ function ReceiptCopy({ sale, branch, rc, copy, label, reprinted, payThrough }) {
                 {balance > 0 ? "Pay through:" : "Payment methods:"}
               </p>
               {payThrough.map((line) => (
-                <p key={line} className="font-medium">
+                <p key={line} className="font-bold">
                   {line}
                 </p>
               ))}
@@ -278,7 +278,7 @@ function ReceiptCopy({ sale, branch, rc, copy, label, reprinted, payThrough }) {
               size={64}
               className="mx-auto block"
             />
-            <p className="mt-1 break-all text-[10px] font-medium text-slate-500">
+            <p className="mt-1 break-all text-[12px] font-bold text-slate-700">
               {rc.website}
             </p>
           </div>
@@ -310,7 +310,7 @@ function DeliveryCopy({ sale, delivery, branch, rc }) {
     branch?.contact && rc.show_contact ? branch.contact : null,
     branch?.email && rc.show_email ? branch.email : null,
   ].filter(Boolean);
-  const metaLabel = "shrink-0 font-bold uppercase text-slate-500";
+  const metaLabel = "shrink-0 font-bold uppercase text-slate-700";
   const metaRow = "flex items-baseline justify-between gap-2";
   return (
     <div>
@@ -319,7 +319,7 @@ function DeliveryCopy({ sale, delivery, branch, rc }) {
           {branch?.name ?? "Branch"}
         </p>
         {contact.length > 0 && (
-          <p className="mt-0.5 text-[11px] font-semibold uppercase leading-snug">
+          <p className="mt-0.5 text-[12px] font-bold uppercase leading-snug">
             {contact.join(" · ")}
           </p>
         )}
@@ -327,44 +327,44 @@ function DeliveryCopy({ sale, delivery, branch, rc }) {
       <p className="mt-2 bg-slate-900 py-1 text-center text-[12px] font-extrabold uppercase tracking-[0.25em] text-white">
         Delivery note
       </p>
-      <div className="mt-2 space-y-px text-[11px]">
+      <div className="mt-2 space-y-px text-[12px]">
         <div className={metaRow}>
           <span className={metaLabel}>No</span>
           <span className="font-extrabold">{sale.receipt_no}</span>
         </div>
         <div className={metaRow}>
           <span className={metaLabel}>Date</span>
-          <span className="font-semibold">
+          <span className="font-bold">
             {new Date(sale.created_at).toLocaleString()}
           </span>
         </div>
         {sale.client_name && (
           <div className={metaRow}>
             <span className={metaLabel}>Client</span>
-            <span className="font-semibold">{sale.client_name}</span>
+            <span className="font-bold">{sale.client_name}</span>
           </div>
         )}
         {sale.client_phone && (
           <div className={metaRow}>
             <span className={metaLabel}>Phone</span>
-            <span className="font-semibold">{sale.client_phone}</span>
+            <span className="font-bold">{sale.client_phone}</span>
           </div>
         )}
         <div className={metaRow}>
           <span className={metaLabel}>Rider</span>
-          <span className="font-semibold">
+          <span className="font-bold">
             {delivery.rider_name ?? "Any rider (open ticket)"}
           </span>
         </div>
       </div>
-      <div className="mt-1.5 rounded-md border border-slate-300 px-2 py-1.5 text-[11px]">
-        <p className="font-bold uppercase text-slate-500">Deliver to</p>
+      <div className="mt-1.5 rounded-md border border-slate-400 px-2 py-1.5 text-[12px]">
+        <p className="font-bold uppercase text-slate-700">Deliver to</p>
         <p className="font-bold leading-snug">{delivery.address}</p>
         {delivery.note && (
-          <p className="mt-0.5 font-medium text-slate-600">{delivery.note}</p>
+          <p className="mt-0.5 font-bold text-slate-800">{delivery.note}</p>
         )}
       </div>
-      <table className="mt-2 w-full text-[11px]">
+      <table className="mt-2 w-full text-[12px]">
         <thead>
           <tr className="border-b-2 border-slate-900 text-left uppercase">
             <th className="py-0.5 font-extrabold">Item</th>
@@ -375,33 +375,33 @@ function DeliveryCopy({ sale, delivery, branch, rc }) {
           {(sale.lines ?? []).map((l) => (
             <tr
               key={l.id}
-              className="border-b border-slate-200 align-top"
+              className="border-b border-slate-400 align-top"
             >
               <td className="py-1 pr-1.5">
                 <p className="font-bold leading-tight">{l.item_name}</p>
                 {l.serials?.length > 0 && (
-                  <p className="font-medium text-slate-600">
+                  <p className="font-bold text-slate-800">
                     S/N: {l.serials.join(", ")}
                   </p>
                 )}
               </td>
-              <td className="py-1 text-right font-semibold tabular-nums">
+              <td className="py-1 text-right font-bold tabular-nums">
                 {fmtNum(l.qty)} {l.unit_of_measure}
               </td>
             </tr>
           ))}
         </tbody>
       </table>
-      <div className="mt-1.5 border-t-2 border-slate-900 pt-1 text-[11px]">
+      <div className="mt-1.5 border-t-2 border-slate-900 pt-1 text-[12px]">
         <div className="flex items-baseline justify-between">
-          <span className="font-extrabold uppercase text-slate-500">Total</span>
+          <span className="font-extrabold uppercase text-slate-700">Total</span>
           <span className="font-extrabold tabular-nums">
             {fmtMoney(sale.total)}
           </span>
         </div>
         {paid > 0 && (
           <div className="flex items-baseline justify-between">
-            <span className="font-bold uppercase text-slate-500">Paid</span>
+            <span className="font-bold uppercase text-slate-700">Paid</span>
             <span className="font-bold tabular-nums">
               {fmtMoney(sale.amount_paid)}
             </span>
@@ -418,7 +418,7 @@ function DeliveryCopy({ sale, delivery, branch, rc }) {
           </div>
         )}
       </div>
-      <div className="mt-4 space-y-2 text-[11px] font-semibold">
+      <div className="mt-4 space-y-2 text-[12px] font-bold">
         <p>Received by: ____________________________</p>
         <p>Sign: ______________ Date: ______________</p>
       </div>
