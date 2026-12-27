@@ -2346,28 +2346,26 @@ export default function BranchDashboard() {
         />
       )}
 
-      {expenseOpen && (
-        <BranchExpenseModal
-          open={expenseOpen}
-          onClose={() => setExpenseOpen(false)}
-          onSaved={() => toast.success("Expense recorded.")}
-          branch={branch}
-          token={token}
-        />
-      )}
+      {/* Stay mounted while closed so an accidental close keeps the
+          in-progress draft — the modals clear manually via Clear. */}
+      <BranchExpenseModal
+        open={expenseOpen}
+        onClose={() => setExpenseOpen(false)}
+        onSaved={() => toast.success("Expense recorded.")}
+        branch={branch}
+        token={token}
+      />
 
-      {stockOpen && (
-        <BranchStockModal
-          open={stockOpen}
-          onClose={() => setStockOpen(false)}
-          onSaved={() => {
-            toast.success("Stock updated.");
-            loadItems(session);
-          }}
-          branch={branch}
-          token={token}
-        />
-      )}
+      <BranchStockModal
+        open={stockOpen}
+        onClose={() => setStockOpen(false)}
+        onSaved={() => {
+          toast.success("Stock updated.");
+          loadItems(session);
+        }}
+        branch={branch}
+        token={token}
+      />
 
       {settingsOpen && (
         <PosSettingsModal

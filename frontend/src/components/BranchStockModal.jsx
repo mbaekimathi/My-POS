@@ -3,9 +3,12 @@ import {
   ArrowLeftRight,
   Barcode,
   Boxes,
+  ChevronDown,
   Loader2,
   PackageMinus,
   PackagePlus,
+  Plus,
+  RotateCcw,
   Search,
   Truck,
   X,
@@ -27,6 +30,7 @@ const selectCls = inputCls;
 const ACTIONS = {
   STOCK_IN: {
     label: "Stock In",
+    submit: "Stock in",
     icon: PackagePlus,
     blurb: "Receive stock from a supplier.",
     tile: "hover:border-emerald-300 hover:bg-emerald-50/60 dark:hover:border-emerald-500/40 dark:hover:bg-emerald-500/10",
@@ -35,6 +39,7 @@ const ACTIONS = {
   },
   STOCK_OUT: {
     label: "Stock Out",
+    submit: "Stock out",
     icon: PackageMinus,
     blurb: "Take stock out — damaged, returned or written-off.",
     tile: "hover:border-rose-300 hover:bg-rose-50/60 dark:hover:border-rose-500/40 dark:hover:bg-rose-500/10",
@@ -43,6 +48,7 @@ const ACTIONS = {
   },
   TRADE: {
     label: "Trade",
+    submit: "Trade out",
     icon: ArrowLeftRight,
     blurb: "Trade stock out for production or to another party.",
     tile: "hover:border-amber-300 hover:bg-amber-50/60 dark:hover:border-amber-500/40 dark:hover:bg-amber-500/10",
@@ -51,6 +57,7 @@ const ACTIONS = {
   },
   TRANSFER: {
     label: "Transfer",
+    submit: "Dispatch transfer",
     icon: Truck,
     blurb: "Move stock to another branch.",
     tile: "hover:border-indigo-300 hover:bg-indigo-50/60 dark:hover:border-indigo-500/40 dark:hover:bg-indigo-500/10",
@@ -171,10 +178,99 @@ function SerialPicker({ item, isIn, serials, setSerials, input, setInput }) {
   );
 }
 
+/* Collapsible supplier details — hidden until the user taps the icon
+   row; required configs keep the asterisk on the label so it can't be
+   forgotten. */
+function SupplierDetails({
+  open,
+  onToggle,
+  required,
+  supplier,
+  setSupplier,
+  paid,
+  setPaid,
+  endpoint,
+  token,
+  error,
+}) {
+  return (
+    <div className="space-y-3">
+      <button
+        type="button"
+        onClick={onToggle}
+        className="flex w-full items-center gap-2.5 rounded-xl border border-dashed border-slate-300 px-3.5 py-2.5 text-left text-sm font-semibold text-slate-600 transition-colors hover:border-indigo-300 hover:text-indigo-600 dark:border-white/15 dark:text-slate-300 dark:hover:border-indigo-400/50 dark:hover:text-indigo-300"
+      >
+        <Truck className="h-4 w-4 shrink-0" />
+        <span className="flex-1">
+          Supplier details
+          {required && <span className="text-rose-500"> *</span>}
+        </span>
+        {supplier.name.trim() && !open && (
+          <span className="max-w-40 truncate text-xs font-bold text-indigo-600 dark:text-indigo-400">
+            {supplier.name}
+          </span>
+        )}
+        <ChevronDown
+          className={`h-4 w-4 shrink-0 transition-transform ${open ? "rotate-180" : ""}`}
+        />
+      </button>
+      {open && (
+        <div className="space-y-3">
+          <LiveSuggestInput
+            id="stock-supplier"
+            label="Supplier"
+            required={required}
+            value={supplier.name}
+            onChange={(v) =>
+              setSupplier({ id: null, name: v, contact: supplier.contact })
+            }
+            onPick={(s) =>
+              setSupplier({
+                id: s.id,
+                name: s.name,
+                contact: phoneDraft(s.contact || ""),
+              })
+            }
+            endpoint={endpoint}
+            token={token}
+            placeholder="SUPPLIER NAME"
+            inputCls={`${inputCls} uppercase`}
+            error={error}
+          />
+          <PhoneInput
+            label="Supplier contact"
+            name="supplier_contact"
+            value={supplier.contact}
+            onChange={(e) =>
+              setSupplier({ ...supplier, contact: e.target.value })
+            }
+          />
+          {setPaid && (
+            <div className="space-y-1.5">
+              <FieldLabel required={required}>Supplier paid?</FieldLabel>
+              <select
+                value={paid}
+                onChange={(e) => setPaid(e.target.value)}
+                className={selectCls}
+              >
+                <option value="">Select…</option>
+                <option value="YES">Paid</option>
+                <option value="NO">On credit</option>
+              </select>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /* Till-side stock activity — the branch-token version of the Stock
-   pages. Pick an activity, live-search the branch's counter catalog,
-   then fill the activity's details; every entry is signed with an
-   employee's 6-digit code (created_by / sent_by server-side). */
+   pages. Pick an activity, live-search the branch's counter catalog and
+   stack up as many item lines as needed, then fill the activity's
+   shared details; every batch is signed with an employee's 6-digit code
+   (created_by / sent_by server-side). The modal stays mounted so an
+   accidental close keeps the draft — Clear wipes it manually. */
 export default function BranchStockModal({
   open,
   onClose,
@@ -187,13 +283,14 @@ export default function BranchStockModal({
   const [itemSearch, setItemSearch] = useState("");
   const [results, setResults] = useState(null);
   const [searching, setSearching] = useState(false);
-  const [item, setItem] = useState(null);
+  const [lines, setLines] = useState([]);
 
-  const [qty, setQty] = useState("");
-  const [serials, setSerials] = useState([]);
-  const [serialInput, setSerialInput] = useState("");
-  const [price, setPrice] = useState("");
-  const [supplier, setSupplier] = useState({ id: null, name: "", contact: "" });
+  const [supplier, setSupplier] = useState({
+    id: null,
+    name: "",
+    contact: "",
+  });
+  const [supplierOpen, setSupplierOpen] = useState(false);
   const [paid, setPaid] = useState("");
   const [reason, setReason] = useState("");
   const [returned, setReturned] = useState("");
@@ -210,33 +307,24 @@ export default function BranchStockModal({
     posSettingsOf(branch).sections?.production_management
   );
 
+  // Fresh context (transfer targets + field config) on each open —
+  // serial availability and branch list can change between opens.
   useEffect(() => {
     if (!open || !branch?.id) return;
-    setAction(null);
-    setCtx(null);
-    setItemSearch("");
-    setResults(null);
-    setItem(null);
-    setCode("");
-    setFormError(null);
-    setSubmitting(false);
     api(`/branches/${branch.id}/stock/`, { token })
       .then(setCtx)
       .catch(() => setCtx(null));
   }, [open, branch?.id, token]);
 
-  // Per-action reset — pick the default trade reason from the company
-  // feature flag like the staff Stock page does.
+  // Switching the activity resets the per-activity fields — lines don't
+  // carry between kinds.
   useEffect(() => {
     if (!action) return;
-    setItem(null);
+    setLines([]);
     setItemSearch("");
     setResults(null);
-    setQty("");
-    setSerials([]);
-    setSerialInput("");
-    setPrice("");
     setSupplier({ id: null, name: "", contact: "" });
+    setSupplierOpen(false);
     setPaid("");
     setReason("");
     setReturned("");
@@ -260,7 +348,7 @@ export default function BranchStockModal({
   // Live item search — the branch's counter catalog, debounced; an
   // empty query browses the first rows.
   useEffect(() => {
-    if (!open || !branch?.id || !action || item) return;
+    if (!open || !branch?.id || !action) return;
     let cancelled = false;
     setSearching(true);
     const t = setTimeout(async () => {
@@ -282,12 +370,13 @@ export default function BranchStockModal({
       cancelled = true;
       clearTimeout(t);
     };
-  }, [itemSearch, action, item, open, branch?.id, token]);
+  }, [itemSearch, action, open, branch?.id, token]);
 
   const cfg = ctx?.config ?? DEFAULT_CONFIG;
   const a = action ? ACTIONS[action] : null;
   const isIn = action === "STOCK_IN";
-  const isOut = action === "STOCK_OUT" || action === "TRADE" || action === "TRANSFER";
+  const isOut =
+    action === "STOCK_OUT" || action === "TRADE" || action === "TRANSFER";
 
   const showSupplier = cfg.supplier !== "OFF";
   const supplierRequired = cfg.supplier === "REQUIRED";
@@ -301,76 +390,129 @@ export default function BranchStockModal({
     (showParty && tradeReason === "OTHER");
 
   const pickItem = (it) => {
-    setItem(it);
-    setPrice(
-      it.last_buying_price != null ? String(it.last_buying_price) : ""
+    setLines((p) =>
+      p.some((l) => l.item.id === it.id)
+        ? p
+        : [
+            ...p,
+            {
+              item: it,
+              qty: "",
+              serials: [],
+              serialInput: "",
+              price:
+                it.last_buying_price != null
+                  ? String(it.last_buying_price)
+                  : "",
+            },
+          ]
     );
-    setSerials([]);
-    setSerialInput("");
-    setQty("");
     setFormError(null);
   };
 
-  const lineFor = () =>
-    item.track_serials
-      ? { item: item.id, serials }
-      : { item: item.id, qty: Number(qty) };
+  const updateLine = (id, patch) =>
+    setLines((p) =>
+      p.map((l) => (l.item.id === id ? { ...l, ...patch } : l))
+    );
+
+  const removeLine = (id) =>
+    setLines((p) => p.filter((l) => l.item.id !== id));
+
+  const resetDraft = () => {
+    setAction(null);
+    setItemSearch("");
+    setResults(null);
+    setLines([]);
+    setSupplier({ id: null, name: "", contact: "" });
+    setSupplierOpen(false);
+    setPaid("");
+    setReason("");
+    setReturned("");
+    setReturnedAmount("");
+    setTradeReason(productionOn ? "PRODUCTION" : "OTHER");
+    setParty({ id: null, name: "", contact: "" });
+    setTargetBranch("");
+    setNote("");
+    setCode("");
+    setFormError(null);
+  };
+
+  const lineFor = (l) =>
+    l.item.track_serials
+      ? { item: l.item.id, serials: l.serials }
+      : { item: l.item.id, qty: Number(l.qty) };
 
   const submit = async (e) => {
     e.preventDefault();
     setFormError(null);
-    if (!item) return;
-    if (item.track_serials ? serials.length === 0 : !(Number(qty) > 0)) {
-      setFormError(
-        item.track_serials
-          ? "Scan or pick at least one serial number."
-          : "Enter a quantity."
-      );
+    if (lines.length === 0) {
+      setFormError("Add at least one item.");
       return;
     }
-    if (
-      !item.track_serials &&
-      isOut &&
-      item.track_stock &&
-      Number(qty) > Number(item.stock_qty ?? 0)
-    ) {
-      setFormError(
-        `Not enough stock — only ${fmtNum(item.stock_qty ?? 0)} available.`
-      );
-      return;
+    for (const l of lines) {
+      if (l.item.track_serials) {
+        if (l.serials.length === 0) {
+          setFormError(
+            `Scan or pick the serial numbers for "${l.item.name}".`
+          );
+          return;
+        }
+      } else {
+        if (!(Number(l.qty) > 0)) {
+          setFormError(`Enter a quantity for "${l.item.name}".`);
+          return;
+        }
+        if (
+          isOut &&
+          l.item.track_stock &&
+          Number(l.qty) > Number(l.item.stock_qty ?? 0)
+        ) {
+          setFormError(
+            `Not enough "${l.item.name}" — only ${fmtNum(
+              l.item.stock_qty ?? 0
+            )} available.`
+          );
+          return;
+        }
+      }
+      if (
+        isIn &&
+        priceRequired &&
+        (l.price === "" || !(Number(l.price) >= 0))
+      ) {
+        setFormError(`Enter the buying price for "${l.item.name}".`);
+        return;
+      }
     }
     if (code.length !== 6) {
       setFormError("Enter your 6-digit code to sign the entry.");
       return;
     }
 
-    let body = { code, lines: [lineFor()] };
+    let body = { code, lines: lines.map(lineFor) };
     let url = `/branches/${branch.id}/stock-movements/`;
     if (action === "STOCK_IN") {
       if (supplierRequired && !supplier.name.trim()) {
-        setFormError("Enter the supplier's name.");
+        setSupplierOpen(true);
+        setFormError("Open supplier details and enter the supplier's name.");
         return;
       }
       if (supplierRequired && !paid) {
+        setSupplierOpen(true);
         setFormError("Select whether the supplier was paid.");
         return;
       }
-      if (priceRequired && (price === "" || !(Number(price) >= 0))) {
-        setFormError("Enter the buying price.");
-        return;
+      body = { ...body, kind: "STOCK_IN" };
+      if (showPrice) {
+        body.lines = lines.map((l) => {
+          const line = lineFor(l);
+          if (l.price !== "") line.buying_price = Number(l.price);
+          return line;
+        });
       }
-      const l = lineFor();
-      if (showPrice && price !== "") l.buying_price = Number(price);
-      body = {
-        ...body,
-        kind: "STOCK_IN",
-        lines: [l],
-      };
       if (showSupplier && supplier.name.trim()) {
-        if (
-          supplier.contact.trim() &&
-          !normalizePhone(supplier.contact)
-        ) {
+        if (supplier.contact.trim() && !normalizePhone(supplier.contact)) {
+          setSupplierOpen(true);
           setFormError(
             "Enter a valid supplier phone, e.g. +254712345678."
           );
@@ -457,13 +599,14 @@ export default function BranchStockModal({
         code,
         target_branch: Number(targetBranch),
         note,
-        lines: [lineFor()],
+        lines: lines.map(lineFor),
       };
     }
 
     setSubmitting(true);
     try {
       await api(url, { method: "POST", token, body });
+      resetDraft();
       onSaved?.();
       onClose();
     } catch (err) {
@@ -494,14 +637,25 @@ export default function BranchStockModal({
                 {a ? a.label : "Stock"}
               </h3>
             </div>
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-white/10"
-              aria-label="Close"
-            >
-              <X className="h-4.5 w-4.5" />
-            </button>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={resetDraft}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-white/10"
+                aria-label="Clear draft"
+                title="Clear draft"
+              >
+                <RotateCcw className="h-4.5 w-4.5" />
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-white/10"
+                aria-label="Close"
+              >
+                <X className="h-4.5 w-4.5" />
+              </button>
+            </div>
           </div>
 
           {!action ? (
@@ -544,344 +698,368 @@ export default function BranchStockModal({
                 </span>
               </div>
 
-              {item ? (
-                <div className="flex items-center gap-3 rounded-xl border border-slate-200 px-3.5 py-2.5 dark:border-white/10">
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-semibold">
-                      {item.name}
-                    </p>
-                    <p className="truncate text-xs text-slate-400">
-                      {item.category?.name ?? "Other"} ·{" "}
-                      {item.unit_of_measure} · {stockLabel(item)}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setItem(null);
-                      setFormError(null);
-                    }}
-                    className="shrink-0 text-xs font-bold text-indigo-600 hover:underline dark:text-indigo-400"
-                  >
-                    Change
-                  </button>
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="stock-item-search"
+                  className="block text-sm font-semibold text-slate-700 dark:text-slate-300"
+                >
+                  Add items <span className="text-rose-500">*</span>
+                </label>
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    id="stock-item-search"
+                    value={itemSearch}
+                    onChange={(e) =>
+                      setItemSearch(e.target.value.toUpperCase())
+                    }
+                    placeholder="SEARCH ITEMS"
+                    autoComplete="off"
+                    autoFocus
+                    className={`${inputCls} pl-10 uppercase`}
+                  />
+                  {searching && (
+                    <Loader2 className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-slate-400" />
+                  )}
                 </div>
-              ) : (
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="stock-item-search"
-                    className="block text-sm font-semibold text-slate-700 dark:text-slate-300"
-                  >
-                    Item <span className="text-rose-500">*</span>
-                  </label>
-                  <div className="relative">
-                    <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                    <input
-                      id="stock-item-search"
-                      value={itemSearch}
-                      onChange={(e) =>
-                        setItemSearch(e.target.value.toUpperCase())
-                      }
-                      placeholder="SEARCH ITEMS"
-                      autoComplete="off"
-                      autoFocus
-                      className={`${inputCls} pl-10 uppercase`}
-                    />
-                    {searching && (
-                      <Loader2 className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-slate-400" />
-                    )}
-                  </div>
-                  <ul className="divide-y divide-slate-100 overflow-hidden rounded-xl border border-slate-200 dark:divide-white/5 dark:border-white/10">
-                    {results === null ? (
-                      <li className="px-4 py-6 text-center text-xs text-slate-400">
-                        Loading items…
-                      </li>
-                    ) : results.length === 0 ? (
-                      <li className="px-4 py-6 text-center text-xs text-slate-400">
-                        No items match.
-                      </li>
-                    ) : (
-                      results.map((it) => (
-                        <li key={it.id}>
-                          <button
-                            type="button"
-                            onClick={() => pickItem(it)}
-                            className="flex w-full items-center gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-slate-50 dark:hover:bg-white/5"
-                          >
-                            <div className="min-w-0 flex-1">
-                              <p className="truncate text-sm font-semibold">
-                                {it.name}
-                              </p>
-                              <p className="truncate text-[11px] text-slate-400">
-                                {it.category?.name ?? "Other"} ·{" "}
-                                {it.unit_of_measure}
-                                {it.track_serials && " · SERIAL"}
-                              </p>
-                            </div>
-                            <span className="shrink-0 text-[11px] font-bold text-slate-500 dark:text-slate-400">
-                              {stockLabel(it)}
-                            </span>
-                          </button>
+                {(() => {
+                  const added = new Set(lines.map((l) => l.item.id));
+                  const list = (results ?? []).filter(
+                    (it) => !added.has(it.id)
+                  );
+                  return (
+                    <ul className="divide-y divide-slate-100 overflow-hidden rounded-xl border border-slate-200 dark:divide-white/5 dark:border-white/10">
+                      {results === null ? (
+                        <li className="px-4 py-6 text-center text-xs text-slate-400">
+                          Loading items…
                         </li>
-                      ))
-                    )}
-                  </ul>
+                      ) : list.length === 0 ? (
+                        <li className="px-4 py-6 text-center text-xs text-slate-400">
+                          {results.length > 0
+                            ? "All matches are already added."
+                            : "No items match."}
+                        </li>
+                      ) : (
+                        list.map((it) => (
+                          <li key={it.id}>
+                            <button
+                              type="button"
+                              onClick={() => pickItem(it)}
+                              className="flex w-full items-center gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-slate-50 dark:hover:bg-white/5"
+                            >
+                              <Plus className="h-4 w-4 shrink-0 text-slate-300" />
+                              <div className="min-w-0 flex-1">
+                                <p className="truncate text-sm font-semibold">
+                                  {it.name}
+                                </p>
+                                <p className="truncate text-[11px] text-slate-400">
+                                  {it.category?.name ?? "Other"} ·{" "}
+                                  {it.unit_of_measure}
+                                  {it.track_serials && " · SERIAL"}
+                                </p>
+                              </div>
+                              <span className="shrink-0 text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                                {stockLabel(it)}
+                              </span>
+                            </button>
+                          </li>
+                        ))
+                      )}
+                    </ul>
+                  );
+                })()}
+              </div>
+
+              {lines.length > 0 && (
+                <div className="space-y-2">
+                  <p className="text-xs font-bold uppercase tracking-wide text-slate-400">
+                    Items ({lines.length})
+                  </p>
+                  {lines.map((l) => (
+                    <div
+                      key={l.item.id}
+                      className="space-y-2.5 rounded-xl border border-slate-200 p-3.5 dark:border-white/10"
+                    >
+                      <div className="flex items-center gap-3">
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-sm font-semibold">
+                            {l.item.name}
+                          </p>
+                          <p className="truncate text-xs text-slate-400">
+                            {l.item.category?.name ?? "Other"} ·{" "}
+                            {l.item.unit_of_measure} · {stockLabel(l.item)}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => removeLine(l.item.id)}
+                          className="shrink-0 rounded-lg p-1 text-slate-300 transition-colors hover:bg-rose-50 hover:text-rose-500 dark:hover:bg-rose-500/10"
+                          aria-label={`Remove ${l.item.name}`}
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
+                      </div>
+
+                      {l.item.track_serials ? (
+                        <SerialPicker
+                          item={l.item}
+                          isIn={isIn}
+                          serials={l.serials}
+                          setSerials={(fn) =>
+                            updateLine(l.item.id, {
+                              serials:
+                                typeof fn === "function"
+                                  ? fn(l.serials)
+                                  : fn,
+                            })
+                          }
+                          input={l.serialInput}
+                          setInput={(v) =>
+                            updateLine(l.item.id, { serialInput: v })
+                          }
+                        />
+                      ) : (
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <div className="space-y-1.5">
+                            <FieldLabel required>
+                              {isIn
+                                ? "Quantity in"
+                                : action === "TRANSFER"
+                                  ? "Qty to send"
+                                  : "Quantity"}
+                            </FieldLabel>
+                            <input
+                              type="number"
+                              min="0.000001"
+                              step="any"
+                              inputMode="decimal"
+                              value={l.qty}
+                              onChange={(e) =>
+                                updateLine(l.item.id, {
+                                  qty: e.target.value,
+                                })
+                              }
+                              placeholder="0"
+                              className={inputCls}
+                            />
+                          </div>
+                          {isIn && showPrice ? (
+                            <div className="space-y-1.5">
+                              <FieldLabel required={priceRequired}>
+                                Buying price
+                              </FieldLabel>
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                inputMode="decimal"
+                                value={l.price}
+                                onChange={(e) =>
+                                  updateLine(l.item.id, {
+                                    price: e.target.value,
+                                  })
+                                }
+                                placeholder="0.00"
+                                className={inputCls}
+                              />
+                            </div>
+                          ) : (
+                            <div />
+                          )}
+                        </div>
+                      )}
+                      {l.item.track_serials && isIn && showPrice && (
+                        <div className="space-y-1.5">
+                          <FieldLabel required={priceRequired}>
+                            Buying price (each)
+                          </FieldLabel>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            inputMode="decimal"
+                            value={l.price}
+                            onChange={(e) =>
+                              updateLine(l.item.id, {
+                                price: e.target.value,
+                              })
+                            }
+                            placeholder="0.00"
+                            className={inputCls}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  ))}
                 </div>
               )}
 
-              {item && (
+              {action === "STOCK_IN" && showSupplier && (
+                <SupplierDetails
+                  open={supplierOpen}
+                  onToggle={() => setSupplierOpen((v) => !v)}
+                  required={supplierRequired}
+                  supplier={supplier}
+                  setSupplier={setSupplier}
+                  paid={paid}
+                  setPaid={setPaid}
+                  endpoint={`/branches/${branch.id}/suppliers/`}
+                  token={token}
+                  error={fieldError(formError, "supplier")}
+                />
+              )}
+
+              {action === "STOCK_OUT" && (
                 <>
-                  {item.track_serials ? (
-                    <div className="space-y-1.5">
-                      <FieldLabel required>Serial numbers</FieldLabel>
-                      <SerialPicker
-                        item={item}
-                        isIn={isIn}
-                        serials={serials}
-                        setSerials={setSerials}
-                        input={serialInput}
-                        setInput={setSerialInput}
-                      />
-                    </div>
-                  ) : (
+                  {showReason && (
                     <Input
-                      label={
-                        isIn
-                          ? "Quantity in"
-                          : action === "TRANSFER"
-                            ? "Quantity to send"
-                            : "Quantity"
+                      label="Reason"
+                      name="reason"
+                      value={reason}
+                      onChange={(e) =>
+                        setReason(e.target.value.toUpperCase())
                       }
-                      name="qty"
+                      placeholder="WHY IS THE STOCK LEAVING?"
+                      required={reasonRequired}
+                    />
+                  )}
+                  <div className="space-y-1.5">
+                    <FieldLabel required>Money returned?</FieldLabel>
+                    <select
+                      value={returned}
+                      onChange={(e) => setReturned(e.target.value)}
+                      className={selectCls}
+                    >
+                      <option value="">Select…</option>
+                      <option value="YES">Yes — money came back</option>
+                      <option value="NO">No</option>
+                    </select>
+                  </div>
+                  {returned === "YES" && (
+                    <Input
+                      label="Amount returned"
+                      name="returned_amount"
                       type="number"
-                      min="0.000001"
-                      step="any"
+                      min="0.01"
+                      step="0.01"
                       inputMode="decimal"
-                      value={qty}
-                      onChange={(e) => setQty(e.target.value)}
-                      placeholder="0"
+                      value={returnedAmount}
+                      onChange={(e) =>
+                        setReturnedAmount(e.target.value)
+                      }
+                      placeholder="0.00"
                       required
                     />
                   )}
+                </>
+              )}
 
-                  {action === "STOCK_IN" && (
+              {action === "TRADE" && (
+                <>
+                  <div className="space-y-1.5">
+                    <FieldLabel required>Trade reason</FieldLabel>
+                    <select
+                      value={tradeReason}
+                      onChange={(e) => setTradeReason(e.target.value)}
+                      className={selectCls}
+                    >
+                      {productionOn && (
+                        <option value="PRODUCTION">Production</option>
+                      )}
+                      <option value="OTHER">Other</option>
+                    </select>
+                  </div>
+                  {showParty && (
                     <>
-                      {showPrice && (
-                        <Input
-                          label="Buying price (each)"
-                          name="buying_price"
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          inputMode="decimal"
-                          value={price}
-                          onChange={(e) => setPrice(e.target.value)}
-                          placeholder="0.00"
-                          required={priceRequired}
-                        />
-                      )}
-                      {showSupplier && (
-                        <>
-                          <LiveSuggestInput
-                            id="stock-supplier"
-                            label="Supplier"
-                            required={supplierRequired}
-                            value={supplier.name}
-                            onChange={(v) =>
-                              setSupplier({ id: null, name: v, contact: supplier.contact })
-                            }
-                            onPick={(s) =>
-                              setSupplier({
-                                id: s.id,
-                                name: s.name,
-                                contact: phoneDraft(s.contact || ""),
-                              })
-                            }
-                            endpoint={`/branches/${branch.id}/suppliers/`}
-                            token={token}
-                            placeholder="SUPPLIER NAME"
-                            inputCls={`${inputCls} uppercase`}
-                            error={fieldError(formError, "supplier")}
-                          />
-                          <PhoneInput
-                            label="Supplier contact"
-                            name="supplier_contact"
-                            value={supplier.contact}
-                            onChange={(e) =>
-                              setSupplier({
-                                ...supplier,
-                                contact: e.target.value,
-                              })
-                            }
-                          />
-                          <div className="space-y-1.5">
-                            <FieldLabel required={supplierRequired}>
-                              Supplier paid?
-                            </FieldLabel>
-                            <select
-                              value={paid}
-                              onChange={(e) => setPaid(e.target.value)}
-                              className={selectCls}
-                            >
-                              <option value="">Select…</option>
-                              <option value="YES">Paid</option>
-                              <option value="NO">On credit</option>
-                            </select>
-                          </div>
-                        </>
-                      )}
-                    </>
-                  )}
-
-                  {action === "STOCK_OUT" && (
-                    <>
-                      {showReason && (
-                        <Input
-                          label="Reason"
-                          name="reason"
-                          value={reason}
-                          onChange={(e) =>
-                            setReason(e.target.value.toUpperCase())
-                          }
-                          placeholder="WHY IS THE STOCK LEAVING?"
-                          required={reasonRequired}
-                        />
-                      )}
-                      <div className="space-y-1.5">
-                        <FieldLabel required>Money returned?</FieldLabel>
-                        <select
-                          value={returned}
-                          onChange={(e) => setReturned(e.target.value)}
-                          className={selectCls}
-                        >
-                          <option value="">Select…</option>
-                          <option value="YES">Yes — money came back</option>
-                          <option value="NO">No</option>
-                        </select>
-                      </div>
-                      {returned === "YES" && (
-                        <Input
-                          label="Amount returned"
-                          name="returned_amount"
-                          type="number"
-                          min="0.01"
-                          step="0.01"
-                          inputMode="decimal"
-                          value={returnedAmount}
-                          onChange={(e) =>
-                            setReturnedAmount(e.target.value)
-                          }
-                          placeholder="0.00"
-                          required
-                        />
-                      )}
-                    </>
-                  )}
-
-                  {action === "TRADE" && (
-                    <>
-                      <div className="space-y-1.5">
-                        <FieldLabel required>Trade reason</FieldLabel>
-                        <select
-                          value={tradeReason}
-                          onChange={(e) => setTradeReason(e.target.value)}
-                          className={selectCls}
-                        >
-                          {productionOn && (
-                            <option value="PRODUCTION">Production</option>
-                          )}
-                          <option value="OTHER">Other</option>
-                        </select>
-                      </div>
-                      {showParty && (
-                        <>
-                          <LiveSuggestInput
-                            id="stock-party"
-                            label={
-                              tradeReason === "PRODUCTION"
-                                ? "Picked by"
-                                : "Trader"
-                            }
-                            required={partyRequired}
-                            value={party.name}
-                            onChange={(v) =>
-                              setParty({ id: null, name: v, contact: party.contact })
-                            }
-                            onPick={(s) =>
-                              setParty({
-                                id: s.id,
-                                name: s.name,
-                                contact: phoneDraft(s.contact || ""),
-                              })
-                            }
-                            endpoint={`/branches/${branch.id}/trade-parties/`}
-                            token={token}
-                            placeholder={
-                              tradeReason === "PRODUCTION"
-                                ? "WHO PICKED THE ITEMS?"
-                                : "TRADER NAME"
-                            }
-                            inputCls={`${inputCls} uppercase`}
-                          />
-                          <PhoneInput
-                            label="Phone"
-                            name="party_contact"
-                            value={party.contact}
-                            onChange={(e) =>
-                              setParty({
-                                ...party,
-                                contact: e.target.value,
-                              })
-                            }
-                            required={tradeReason === "OTHER"}
-                          />
-                        </>
-                      )}
-                    </>
-                  )}
-
-                  {action === "TRANSFER" && (
-                    <>
-                      <div className="space-y-1.5">
-                        <FieldLabel required>To branch</FieldLabel>
-                        <select
-                          value={targetBranch}
-                          onChange={(e) =>
-                            setTargetBranch(e.target.value)
-                          }
-                          className={selectCls}
-                        >
-                          <option value="">Select…</option>
-                          {(ctx?.branches ?? []).map((b) => (
-                            <option key={b.id} value={b.id}>
-                              {b.name}
-                              {b.location ? ` — ${b.location}` : ""}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <Input
-                        label="Note"
-                        name="note"
-                        value={note}
-                        onChange={(e) =>
-                          setNote(e.target.value.toUpperCase())
+                      <LiveSuggestInput
+                        id="stock-party"
+                        label={
+                          tradeReason === "PRODUCTION"
+                            ? "Picked by"
+                            : "Trader"
                         }
-                        placeholder="OPTIONAL DISPATCH NOTE"
+                        required={partyRequired}
+                        value={party.name}
+                        onChange={(v) =>
+                          setParty({
+                            id: null,
+                            name: v,
+                            contact: party.contact,
+                          })
+                        }
+                        onPick={(s) =>
+                          setParty({
+                            id: s.id,
+                            name: s.name,
+                            contact: phoneDraft(s.contact || ""),
+                          })
+                        }
+                        endpoint={`/branches/${branch.id}/trade-parties/`}
+                        token={token}
+                        placeholder={
+                          tradeReason === "PRODUCTION"
+                            ? "WHO PICKED THE ITEMS?"
+                            : "TRADER NAME"
+                        }
+                        inputCls={`${inputCls} uppercase`}
+                      />
+                      <PhoneInput
+                        label="Phone"
+                        name="party_contact"
+                        value={party.contact}
+                        onChange={(e) =>
+                          setParty({
+                            ...party,
+                            contact: e.target.value,
+                          })
+                        }
+                        required={tradeReason === "OTHER"}
                       />
                     </>
                   )}
+                </>
+              )}
 
-                  <CodeInput
-                    label="Your 6-digit code (signature)"
-                    masked
-                    value={code}
-                    onChange={setCode}
-                    autoComplete="off"
-                    required
+              {action === "TRANSFER" && (
+                <>
+                  <div className="space-y-1.5">
+                    <FieldLabel required>To branch</FieldLabel>
+                    <select
+                      value={targetBranch}
+                      onChange={(e) =>
+                        setTargetBranch(e.target.value)
+                      }
+                      className={selectCls}
+                    >
+                      <option value="">Select…</option>
+                      {(ctx?.branches ?? []).map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                          {b.location ? ` — ${b.location}` : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <Input
+                    label="Note"
+                    name="note"
+                    value={note}
+                    onChange={(e) =>
+                      setNote(e.target.value.toUpperCase())
+                    }
+                    placeholder="OPTIONAL DISPATCH NOTE"
                   />
                 </>
               )}
+
+              <CodeInput
+                label="Your 6-digit code (signature)"
+                masked
+                value={code}
+                onChange={setCode}
+                autoComplete="off"
+                required
+              />
 
               {formError && (
                 <p className="text-sm text-rose-500">
@@ -895,15 +1073,10 @@ export default function BranchStockModal({
                 type="submit"
                 loading={submitting}
                 className="w-full"
-                disabled={!item}
+                disabled={lines.length === 0}
               >
-                {action === "STOCK_IN"
-                  ? "Stock in"
-                  : action === "STOCK_OUT"
-                    ? "Stock out"
-                    : action === "TRADE"
-                      ? "Trade out"
-                      : "Dispatch transfer"}
+                {a.submit}
+                {lines.length > 1 ? ` ${lines.length} items` : ""}
               </Button>
             </form>
           )}

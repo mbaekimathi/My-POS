@@ -439,6 +439,8 @@ class Expense(models.Model):
     supplier = models.ForeignKey(
         "inventory.Supplier",
         on_delete=models.PROTECT,
+        null=True,
+        blank=True,
         related_name="expenses",
     )
     branch = models.ForeignKey(
@@ -472,7 +474,8 @@ class Expense(models.Model):
         ]
 
     def __str__(self):
-        return f"{self.supplier.name} · {self.amount}"
+        party = self.supplier.name if self.supplier_id else "EXPENSE"
+        return f"{party} · {self.amount}"
 
 
 class FixedExpense(models.Model):

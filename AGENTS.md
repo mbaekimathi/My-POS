@@ -788,11 +788,15 @@ report measures attainment on. `expected_pct` is
 - `POST expenses/` — the POS sidebar's "Register Expense" link (nav
   button, `nav.expense` toggle, real branch token required — hidden on
   the locked screen and offline mode) opens
-  `components/BranchExpenseModal.jsx`: supplier (live-suggested via
-  `GET suppliers/`), contact, amount, paid-via (the branch's
-  `payment_methods`), description and a masked 6-digit signature code.
-  Body `{supplier:{id?|name,contact}, description, amount, mode, code}`
-  — `code` resolves through `user_from_code` (the `verify_code`
+  `components/BranchExpenseModal.jsx`: a list of expense rows
+  (description + amount each — the modal posts them sequentially under
+  one signature; a mid-batch failure drops the saved rows from the
+  draft), an optional supplier block collapsed behind the
+  "Supplier details" toggle (live-suggested via `GET suppliers/` —
+  `Expense.supplier` is nullable since branches/0033), paid-via (the
+  branch's `payment_methods`) and a masked 6-digit signature code.
+  Body `{supplier?:{id?|name,contact}, description, amount, mode,
+  code}` — `code` resolves through `user_from_code` (the `verify_code`
   throttle scope rate-limits guesses) and lands as the expense's
   `created_by` (`ExpenseCreateSerializer.create` honours a
   `recorded_by` context override, falling back to the authenticated
@@ -821,9 +825,14 @@ report measures attainment on. `expected_pct` is
   `sent_by` (the `recorded_by` context, also stamped on the
   TRANSFER-OUT `StockMovement`).
   `components/BranchStockModal.jsx` drives all four: activity tiles →
-  debounced live item search → qty/serial picker + the per-action
-  detail fields the config marks REQUIRED/OPTIONAL (OFF hides), then
-  the signature code.
+  always-visible debounced live item search that stacks line cards
+  (qty or serial picker per item, per-line buying price for stock-in —
+  one batch POST carries every line) → the per-action shared fields
+  the config marks REQUIRED/OPTIONAL (OFF hides; the stock-in supplier
+  block collapses behind a "Supplier details" toggle) → the signature
+  code. Both modals stay mounted in `BranchDashboard` — closing them
+  (X/backdrop/Escape) keeps the draft; the header's Clear button is
+  the manual reset, and a successful save wipes it.
 
 **POS settings**: `Branch.pos_settings` JSONField (exposed as `settings` on
 `BranchSerializer`; migration `0010_branch_settings`) holds per-branch POS

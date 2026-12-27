@@ -328,7 +328,7 @@ class ExpenseSerializer(serializers.ModelSerializer):
 
 
 class ExpenseCreateSerializer(serializers.Serializer):
-    supplier = PartyInputSerializer()
+    supplier = PartyInputSerializer(required=False, allow_null=True)
     branch = serializers.PrimaryKeyRelatedField(
         queryset=Branch.objects.all(), required=False, allow_null=True
     )
@@ -363,11 +363,9 @@ class ExpenseCreateSerializer(serializers.Serializer):
         return attrs
 
     def create(self, validated_data):
-        supplier = _resolve_party(Supplier, validated_data["supplier"])
-        if supplier is None:
-            raise serializers.ValidationError(
-                {"supplier": "Enter the supplier's details."}
-            )
+        supplier = _resolve_party(
+            Supplier, validated_data.get("supplier")
+        )
         # Till-side posts (branch token) pass the signature-code user as
         # `recorded_by`; staff posts fall back to request.user, which is
         # anonymous on the branch-token endpoint.

@@ -3847,7 +3847,7 @@ def _session_flow(
             {
                 "type": "EXPENSE",
                 "label": "Expense paid",
-                "ref": e.supplier.name,
+                "ref": e.supplier.name if e.supplier_id else "EXPENSE",
                 "detail": e.description,
                 "mode": e.mode,
                 "amount": e.amount,
@@ -8499,7 +8499,8 @@ class KraComplianceView(APIView):
                     e.created_at,
                     [
                         dstr(e.created_at),
-                        e.description or e.supplier.name,
+                        e.description
+                        or (e.supplier.name if e.supplier_id else "EXPENSE"),
                         "Daily expense",
                         e.amount,
                     ],
@@ -9508,7 +9509,7 @@ class KraSampleView(APIView):
                 {
                     "at": timezone.localtime(e.created_at).isoformat(),
                     "ref": f"EXP-{e.pk:05d}",
-                    "party": e.supplier.name,
+                    "party": e.supplier.name if e.supplier_id else "—",
                     "branch": e.branch.name if e.branch_id else "General",
                     "detail": e.description or e.get_mode_display(),
                     "amount": e.amount,
