@@ -1,4 +1,7 @@
 import {
+  BadgeCheck,
+  Banknote,
+  ChevronRight,
   CloudOff,
   CreditCard,
   FileText,
@@ -12,8 +15,9 @@ import {
   Search,
   ShoppingBag,
   Store,
+  Wallet,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import BranchHeader from "../components/BranchHeader";
 import DashboardLayout from "../components/DashboardLayout";
@@ -81,6 +85,34 @@ const KIND_META = {
   QUOTATION: { label: "Quotation", icon: FileText },
   GIFT: { label: "Gift", icon: Gift },
 };
+
+const KIND_ICON_CLS = {
+  SALE: "bg-indigo-50 text-indigo-500 dark:bg-indigo-500/10 dark:text-indigo-400",
+  CREDIT:
+    "bg-amber-50 text-amber-600 dark:bg-amber-500/10 dark:text-amber-400",
+  QUOTATION:
+    "bg-slate-100 text-slate-500 dark:bg-white/5 dark:text-slate-400",
+  GIFT: "bg-violet-50 text-violet-500 dark:bg-violet-500/10 dark:text-violet-400",
+};
+
+// One summary cell in the strip over the list — icon + label + figure.
+function StatCell({ icon: Icon, label, value, accent = "" }) {
+  return (
+    <div className="flex min-w-[7.5rem] flex-1 flex-col justify-center gap-0.5 px-4 py-3">
+      <span className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:text-slate-500">
+        <Icon className="h-3 w-3" />
+        {label}
+      </span>
+      <span
+        className={`font-display text-base font-bold tabular-nums ${
+          accent || "text-slate-900 dark:text-slate-100"
+        }`}
+      >
+        {value}
+      </span>
+    </div>
+  );
+}
 
 // Range bounds are either YYYY-MM-DD dates (the DateFilter — whole-day
 // semantics) or ISO datetimes (a till session's coverage window —
@@ -371,6 +403,36 @@ export default function BranchReceipts() {
     setLoadingMore(false);
   };
 
+  // Summary strip over the list — face value of the loaded rows, the
+  // money actually collected on them and what's still owed. Cancelled
+  // receipts count apart; payable kinds alone carry a balance.
+  const stats = useMemo(() => {
+    if (!sales) return null;
+    const s = {
+      count: sales.length,
+      total: 0,
+      collected: 0,
+      outstanding: 0,
+      confirmed: 0,
+      queued: 0,
+      cancelled: 0,
+    };
+    for (const sale of sales) {
+      if (sale.is_cancelled) {
+        s.cancelled += 1;
+        continue;
+      }
+      s.total += Number(sale.total || 0);
+      s.collected += Number(sale.amount_paid || 0);
+      if (sale.kind === "SALE" || sale.kind === "CREDIT")
+        s.outstanding += Math.max(Number(sale.balance ?? 0), 0);
+      if (sale.is_confirmed || sale.payment_status === "CONFIRMED")
+        s.confirmed += 1;
+      if (sale.__queued) s.queued += 1;
+    }
+    return s;
+  }, [sales]);
+
   // Rows are slim summaries — the full receipt (lines, payments,
   // verification code) is fetched when a row is opened. Queued offline
   // sales already carry their provisional receipt — open it directly.
@@ -417,23 +479,6 @@ export default function BranchReceipts() {
         Number(updated.amount_paid) > 0
           ? `${updated.receipt_no} cancelled — ${fmtMoney(updated.amount_paid)} returned.`
           : `${updated.receipt_no} cancelled.`
-      );
-    },
-    [toast]
-  );
-
-  const applyConfirmed = useCallback(
-    (updated) => {
-      setSales((prev) =>
-        (prev ?? []).map((s) => (s.id === updated.id ? updated : s))
-      );
-      setViewing(updated);
-      toast.success(
-        `${updated.receipt_no} confirmed${
-          updated.confirmed_by_name
-            ? ` by ${updated.confirmed_by_name}`
-            : ""
-        }.`
       );
     },
     [toast]
@@ -518,19 +563,17 @@ export default function BranchReceipts() {
       <div className="space-y-5">
         {/* filters */}
         <Card className="space-y-3 p-4">
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-            <div className="relative min-w-0 flex-1">
-              <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-              <input
-                value={search}
-                onChange={(e) => setSearch(e.target.value.toUpperCase())}
-                placeholder="SEARCH RECEIPT NO, CLIENT NAME OR PHONE"
-                autoComplete="off"
-                className={`${inputCls} pl-10 uppercase`}
-              />
-            </div>
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value.toUpperCase())}
+              placeholder="SEARCH RECEIPT NO, CLIENT NAME OR PHONE"
+              autoComplete="off"
+              className={`${inputCls} pl-10 uppercase`}
+            />
           </div>
-          <div className="border-t border-slate-100 pt-3 dark:border-white/5">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2.5 border-t border-slate-100 pt-3 dark:border-white/5">
             {sessionFilter && (!sessionsReady || sessions.length > 0) ? (
               <TillSessionSelect
                 sessions={sessions}
@@ -540,30 +583,83 @@ export default function BranchReceipts() {
             ) : (
               <DateFilter onChange={onRange} defaultMode="day" />
             )}
-            <SessionCoverageNote session={till} flat />
+            <div className="flex flex-wrap gap-1.5 sm:ml-auto">
+              {["", ...Object.keys(KIND_META)].map((k) => {
+                const meta = KIND_META[k];
+                const active = kind === k;
+                return (
+                  <button
+                    key={k || "ALL"}
+                    type="button"
+                    onClick={() => setKind(k)}
+                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold transition-all ${
+                      active
+                        ? "bg-gradient-to-b from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/25"
+                        : "bg-slate-100 text-slate-500 hover:bg-slate-200 dark:bg-white/5 dark:text-slate-400 dark:hover:bg-white/10"
+                    }`}
+                  >
+                    {meta ? <meta.icon className="h-3.5 w-3.5" /> : null}
+                    {meta?.label ?? "All"}
+                  </button>
+                );
+              })}
+            </div>
           </div>
-          <div className="flex flex-wrap gap-1.5 border-t border-slate-100 pt-3 dark:border-white/5">
-            {["", ...Object.keys(KIND_META)].map((k) => {
-              const meta = KIND_META[k];
-              const active = kind === k;
-              return (
-                <button
-                  key={k || "ALL"}
-                  type="button"
-                  onClick={() => setKind(k)}
-                  className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold transition-all ${
-                    active
-                      ? "bg-gradient-to-b from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/25"
-                      : "bg-slate-100 text-slate-500 hover:bg-slate-200 dark:bg-white/5 dark:text-slate-400 dark:hover:bg-white/10"
-                  }`}
-                >
-                  {meta ? <meta.icon className="h-3.5 w-3.5" /> : null}
-                  {meta?.label ?? "All"}
-                </button>
-              );
-            })}
-          </div>
+          <SessionCoverageNote session={till} flat />
         </Card>
+
+        {/* summary strip */}
+        {stats && stats.count > 0 && (
+          <Card className="overflow-hidden p-0">
+            <div className="flex items-stretch overflow-x-auto scroll-slim">
+              <div className="flex shrink-0 flex-col justify-center gap-0.5 bg-gradient-to-br from-indigo-600 to-violet-600 px-5 py-3.5 text-white">
+                <span className="text-[10px] font-bold uppercase tracking-widest text-indigo-200">
+                  Receipts
+                </span>
+                <span className="font-display text-xl font-bold leading-tight tabular-nums">
+                  {fmtMoney(stats.total)}
+                </span>
+                <span className="mt-0.5 max-w-44 text-[10px] font-medium leading-snug text-indigo-100">
+                  {stats.count} in this window
+                  {stats.cancelled > 0
+                    ? ` · ${stats.cancelled} cancelled`
+                    : ""}
+                </span>
+              </div>
+              <div className="flex flex-1 items-stretch divide-x divide-slate-100 dark:divide-white/5">
+                <StatCell
+                  icon={Banknote}
+                  label="Collected"
+                  value={fmtMoney(stats.collected)}
+                  accent="text-emerald-600 dark:text-emerald-400"
+                />
+                <StatCell
+                  icon={Wallet}
+                  label="Outstanding"
+                  value={fmtMoney(stats.outstanding)}
+                  accent={
+                    stats.outstanding > 0
+                      ? "text-amber-600 dark:text-amber-400"
+                      : ""
+                  }
+                />
+                <StatCell
+                  icon={BadgeCheck}
+                  label="Confirmed"
+                  value={String(stats.confirmed)}
+                />
+                {stats.queued > 0 && (
+                  <StatCell
+                    icon={CloudOff}
+                    label="Queued offline"
+                    value={String(stats.queued)}
+                    accent="text-amber-600 dark:text-amber-400"
+                  />
+                )}
+              </div>
+            </div>
+          </Card>
+        )}
 
         {/* list */}
         {sales === null ? (
@@ -594,18 +690,128 @@ export default function BranchReceipts() {
           </Card>
         ) : (
           <Card className="overflow-hidden p-0">
-            <div className="overflow-x-auto scroll-slim">
-              <table className="w-full min-w-[62rem] text-sm">
+            {/* Mobile: compact cards — fits the screen, no sideways scroll */}
+            <ul className="divide-y divide-slate-100 sm:hidden dark:divide-white/5">
+              {sales.map((s) => {
+                const meta = KIND_META[s.kind] ?? KIND_META.SALE;
+                const balance = Number(s.balance ?? 0);
+                return (
+                  <li
+                    key={s.id}
+                    onClick={() => openSale(s)}
+                    className={`cursor-pointer px-4 py-3.5 transition-colors ${
+                      s.is_cancelled
+                        ? "bg-rose-50/40 hover:bg-rose-50/70 dark:bg-rose-500/[0.04] dark:hover:bg-rose-500/[0.07]"
+                        : "hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2">
+                      <p className="font-display text-sm font-bold">
+                        {s.receipt_no}
+                      </p>
+                      <Badge tone={KIND_TONES[s.kind] ?? "slate"}>
+                        {meta.label}
+                      </Badge>
+                      <span className="ml-auto font-semibold tabular-nums">
+                        {fmtMoney(s.total)}
+                      </span>
+                      {s.sync_status === "failed" ? (
+                        <button
+                          type="button"
+                          title={`Retry sync — ${s.sync_error ?? ""}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            retrySale(s.client_ref);
+                          }}
+                          className="rounded-lg p-1 text-rose-500 transition-colors hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/10"
+                        >
+                          <RefreshCw className="h-4 w-4" />
+                        </button>
+                      ) : openingId === s.id ? (
+                        <Loader2 className="h-4 w-4 animate-spin text-indigo-400" />
+                      ) : (
+                        <ChevronRight className="h-4 w-4 shrink-0 text-slate-300 dark:text-slate-600" />
+                      )}
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-slate-400">
+                      <span>{fmtDT(s.created_at)}</span>
+                      {s.client_name && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="truncate">{s.client_name}</span>
+                        </>
+                      )}
+                      {s.served_by_name && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="truncate">
+                            {s.served_by_name}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                      {s.__queued ? (
+                        <span
+                          className="inline-block"
+                          title={s.sync_error ?? undefined}
+                        >
+                          <Badge
+                            tone={
+                              s.sync_status === "failed" ? "rose" : "amber"
+                            }
+                          >
+                            {s.sync_status === "failed"
+                              ? "Sync failed"
+                              : "Queued"}
+                          </Badge>
+                        </span>
+                      ) : (
+                        <PaymentStatusBadge
+                          kind={s.kind}
+                          status={s.payment_status}
+                          cancelled={s.is_cancelled}
+                        />
+                      )}
+                      {balance > 0 && !s.is_cancelled && (
+                        <span className="text-[11px] font-semibold tabular-nums text-amber-500">
+                          Bal {fmtMoney(balance)}
+                        </span>
+                      )}
+                      {s.__synced_from && (
+                        <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                          was {s.__synced_from}
+                        </span>
+                      )}
+                    </div>
+                    {s.is_confirmed && (
+                      <div className="mt-1 flex items-center gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                        <BadgeCheck className="h-3.5 w-3.5 shrink-0" />
+                        <span className="truncate">
+                          Confirmed {fmtDT(s.confirmed_at)}
+                          {s.confirmed_by_name
+                            ? ` · ${s.confirmed_by_name}`
+                            : ""}
+                        </span>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+
+            {/* Tablet / desktop: table */}
+            <div className="hidden overflow-x-auto scroll-slim sm:block">
+              <table className="w-full min-w-[64rem] text-sm">
                 <thead>
                   <tr className="border-b border-slate-200/80 bg-slate-50/60 text-left text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
                     <th className="px-5 py-3">Receipt</th>
-                    <th className="px-4 py-3">Type</th>
-                    <th className="px-4 py-3">Date &amp; Time</th>
                     <th className="px-4 py-3">Client</th>
                     <th className="px-4 py-3">Items</th>
-                    <th className="px-4 py-3">Employee</th>
+                    <th className="px-4 py-3">Served by</th>
                     <th className="px-4 py-3 text-right">Amount</th>
                     <th className="px-4 py-3">Status</th>
+                    <th className="px-4 py-3">Confirmed by</th>
                     <th className="w-10 px-3 py-3" />
                   </tr>
                 </thead>
@@ -618,30 +824,43 @@ export default function BranchReceipts() {
                       <tr
                         key={s.id}
                         onClick={() => openSale(s)}
-                        className="cursor-pointer transition-colors hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
+                        className={`cursor-pointer transition-colors ${
+                          s.is_cancelled
+                            ? "bg-rose-50/40 hover:bg-rose-50/70 dark:bg-rose-500/[0.04] dark:hover:bg-rose-500/[0.07]"
+                            : "hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
+                        }`}
                       >
                         <td className="px-5 py-3.5">
-                          <div className="flex items-center gap-2.5">
-                            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-indigo-500 dark:bg-indigo-500/10 dark:text-indigo-400">
+                          <div className="flex items-center gap-3">
+                            <span
+                              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                                KIND_ICON_CLS[s.kind] ?? KIND_ICON_CLS.SALE
+                              }`}
+                            >
                               <Icon className="h-4 w-4" />
                             </span>
-                            <span className="font-display font-bold">
-                              {s.receipt_no}
-                              {s.__synced_from && (
-                                <span className="block text-[10px] font-semibold text-amber-600 dark:text-amber-400">
-                                  was {s.__synced_from}
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2">
+                                <span className="font-display font-bold">
+                                  {s.receipt_no}
                                 </span>
-                              )}
-                            </span>
+                                <Badge
+                                  tone={KIND_TONES[s.kind] ?? "slate"}
+                                >
+                                  {meta.label}
+                                </Badge>
+                              </div>
+                              <p className="mt-0.5 whitespace-nowrap text-xs text-slate-400 dark:text-slate-500">
+                                {fmtDT(s.created_at)}
+                                {s.__synced_from && (
+                                  <span className="font-semibold text-amber-600 dark:text-amber-400">
+                                    {" "}
+                                    · was {s.__synced_from}
+                                  </span>
+                                )}
+                              </p>
+                            </div>
                           </div>
-                        </td>
-                        <td className="px-4 py-3.5">
-                          <Badge tone={KIND_TONES[s.kind] ?? "slate"}>
-                            {meta.label}
-                          </Badge>
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-3.5 text-slate-500 dark:text-slate-400">
-                          {fmtDT(s.created_at)}
                         </td>
                         <td className="px-4 py-3.5">
                           {s.client_name ? (
@@ -705,6 +924,25 @@ export default function BranchReceipts() {
                               status={s.payment_status}
                               cancelled={s.is_cancelled}
                             />
+                          )}
+                        </td>
+                        <td className="px-4 py-3.5">
+                          {s.is_confirmed ? (
+                            <div className="flex items-start gap-1.5">
+                              <BadgeCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />
+                              <div className="min-w-0">
+                                <p className="truncate font-medium text-slate-700 dark:text-slate-200">
+                                  {s.confirmed_by_name ?? "Confirmed"}
+                                </p>
+                                <p className="whitespace-nowrap text-[11px] text-slate-400 dark:text-slate-500">
+                                  {fmtDT(s.confirmed_at)}
+                                </p>
+                              </div>
+                            </div>
+                          ) : (
+                            <span className="text-slate-300 dark:text-slate-600">
+                              —
+                            </span>
                           )}
                         </td>
                         <td className="px-3 py-3.5 text-slate-300 dark:text-slate-600">
@@ -781,16 +1019,6 @@ export default function BranchReceipts() {
             viewing.pending_sync ? undefined : applyCancelled
           }
           cancelToken={
-            viewing.pending_sync || session === "offline"
-              ? undefined
-              : session
-          }
-          onConfirmed={
-            viewing.pending_sync || viewing.__queued
-              ? undefined
-              : applyConfirmed
-          }
-          confirmToken={
             viewing.pending_sync || session === "offline"
               ? undefined
               : session

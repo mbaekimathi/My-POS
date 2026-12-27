@@ -1,4 +1,4 @@
-import { Ban, CheckCircle2, Printer, Vault } from "lucide-react";
+import { Ban, Printer, Vault } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
@@ -480,8 +480,6 @@ export default function ReceiptModal({
   closeLabel = "New sale",
   onCancelled = null,
   cancelToken,
-  onConfirmed = null,
-  confirmToken,
   onPaid = null,
   payToken,
   onRefresh = null,
@@ -493,7 +491,6 @@ export default function ReceiptModal({
   paper = "80",
 }) {
   const [confirmCancel, setConfirmCancel] = useState(false);
-  const [confirming, setConfirming] = useState(false);
   const [pendingPayments, setPendingPayments] = useState(null);
   const [authPrint, setAuthPrint] = useState(false);
   const rc = { ...DEFAULT_POS_SETTINGS.receipt, ...(settings ?? {}) };
@@ -525,7 +522,6 @@ export default function ReceiptModal({
 
   useEffect(() => {
     setConfirmCancel(false);
-    setConfirming(false);
     setPendingPayments(null);
     setAuthPrint(false);
   }, [sale?.id]);
@@ -538,15 +534,6 @@ export default function ReceiptModal({
 
   const paid = Number(sale.amount_paid ?? 0);
   const balance = Number(sale.balance ?? 0);
-  // Receipt-status PENDING — nothing stamped and no money recorded.
-  // Confirming stamps the receipt via the authorising employee's code;
-  // the branch till must be open (checked live by the endpoint too).
-  const confirmable =
-    onConfirmed &&
-    !sale.is_cancelled &&
-    !sale.is_confirmed &&
-    paid <= 0 &&
-    sale.kind !== "QUOTATION";
   const payCard =
     onPaid &&
     PAYABLE_KINDS.has(sale.kind) &&
@@ -620,22 +607,6 @@ export default function ReceiptModal({
             />
           </div>
           <div className="mt-3 shrink-0 space-y-2.5">
-            {confirmable &&
-              (sale.till_open === false ? (
-                <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50/80 px-3.5 py-2.5 text-xs font-semibold text-amber-700 dark:border-amber-500/20 dark:bg-amber-500/5 dark:text-amber-300">
-                  <Vault className="h-3.5 w-3.5 shrink-0" />
-                  Till closed — open it before confirming this receipt.
-                </div>
-              ) : (
-                <Button
-                  variant="success"
-                  className="w-full"
-                  onClick={() => setConfirming(true)}
-                >
-                  <CheckCircle2 className="h-4 w-4" />
-                  Confirm receipt
-                </Button>
-              ))}
             <div className="flex gap-2.5">
               <Button className="flex-1" onClick={requestPrint}>
                 <Printer className="h-4 w-4" />
@@ -689,19 +660,6 @@ export default function ReceiptModal({
         onDone={(updated) => {
           setPendingPayments(null);
           onPaid?.(updated);
-        }}
-      />
-      <CodePromptModal
-        open={confirming}
-        title="Confirm receipt"
-        hint={`This stamps ${sale.receipt_no} confirmed by the authorising employee. Enter the 6-digit code of an employee allowed to change receipt types.`}
-        endpoint={`/branches/${sale.branch}/sales/${sale.id}/confirm/`}
-        token={confirmToken}
-        submitLabel="Confirm receipt"
-        onClose={() => setConfirming(false)}
-        onDone={(updated) => {
-          setConfirming(false);
-          onConfirmed?.(updated);
         }}
       />
       <CodePromptModal

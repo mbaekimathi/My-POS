@@ -565,11 +565,7 @@ out per user:
   re-bucket under the new kind in reports. Every change writes a
   `SaleKindChange` audit row (`changed_by` + `approved_by`), exposed
   as `kind_changes` on `SaleSerializer` (prefetched by
-  `receipt_queryset`). The same flag authorises the POS-side confirm —
-  `BranchSaleConfirmView`
-  (`POST /api/branches/<id>/sales/<sale_id>/confirm/`, branch token),
-  which delegates to the accounts status-change machinery.
-  Same seed roles as reprints. Frontend:
+  `receipt_queryset`). Same seed roles as reprints. Frontend:
   `ReceiptDetailModal` "Change receipt" card → kind pick + optional
   client fields → `CodePromptModal` for the authorising code, and a
   "Type changes" history card when `kind_changes` exist.
@@ -768,7 +764,7 @@ local digits).
   analytics, "Credit notes (voided)" line + audit-trail rows in the
   KRA books). The branch sale-detail GET annotates `till_open` the same
   way as `ReceiptDetailView._data` — the POS receipts page reads it to
-  gate its payment form and confirm prompt.
+  gate its payment form.
 - `POST sales/<sale_id>/` — the POS wrapper for
   `ReceiptDetailView.post`: the same `SalePaymentCreateSerializer`
   (till open, payable kind, payments may not top the balance — covering
@@ -778,15 +774,6 @@ local digits).
   enforces) authorises it and lands on the payments' `created_by` and
   `confirmed_by` via the serializer's `actor` context override.
   Response is the serialized sale + `till_open`, status 201.
-- `POST sales/<sale_id>/confirm/` — the POS wrapper for the staff
-  CONFIRMED status change (`ReceiptStatusChangeView`): the same
-  `ReceiptStatusUpdateSerializer` gates (till open, not cancelled, not
-  a QUOTATION, not already confirmed) and the same
-  `_change_sale_status()` stamp + `SaleStatusChange` audit row — a
-  branch session has no staff user, so the 6-digit code owner
-  (`can_authorize("can_change_receipt_kind")`, same flag as the staff
-  target) fills `confirmed_by` and both audit fields. Response is the
-  serialized sale + `till_open`.
 - `GET target/` — live progress toward today's till target for the POS's
   floating widget: `{has_target, target, issued, pct, expected_pct,
   prev_same_time_pct, prev_days, mood, employees[]}`. `issued` is the
@@ -1227,13 +1214,7 @@ auto-prints). The receipt also renders PAID/BALANCE when the sale has
 when `sale.is_cancelled`. Passing `onCancelled` + `cancelToken` (branch
 token) adds a "Cancel receipt" action that opens `CodePromptModal` (6-digit
 code → `sales/<id>/cancel/`); `BranchReceipts` wires it, `BranchDashboard`'s
-post-sale receipt does not. `onConfirmed` + `confirmToken` (branch
-token) adds a "Confirm receipt" button on PENDING receipts (unstamped,
-unpaid, non-quotation — `sales/<id>/confirm/` via `CodePromptModal`,
-the branch-token wrapper over the accounts status-change logic); it
-shows a "Till closed" note instead when the detail payload's
-`till_open` is false, and `BranchReceipts` leaves the prop off for
-queued/pending-sync rows and offline sessions. `onPaid` + `payToken`
+post-sale receipt does not. `onPaid` + `payToken`
 adds the same "Confirm payment" card the accounts modal renders (the
 shared `components/PaymentForm.jsx` — mode grid, payment-details hint,
 single/split amounts, client-side M-Pesa-code validation) above the
