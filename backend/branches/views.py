@@ -1157,6 +1157,7 @@ class BranchSalesView(BranchScopedView):
                 "served_by",
                 "cancelled_by",
                 "confirmed_by",
+                "delivery__rider",
             )
             .annotate(
                 paid=Coalesce(
@@ -2511,7 +2512,7 @@ class ExpenseOverviewView(APIView):
         sales_qs = (
             Sale.objects.select_related(
                 "branch", "client", "served_by",
-                "cancelled_by", "confirmed_by",
+                "cancelled_by", "confirmed_by", "delivery__rider",
             )
             .annotate(
                 paid=Coalesce(
@@ -2649,7 +2650,7 @@ class ReceiptListView(APIView):
         if request.query_params.get("summary") in ("1", "true"):
             qs = Sale.objects.select_related(
                 "branch", "client", "served_by", "cancelled_by",
-                "confirmed_by",
+                "confirmed_by", "delivery__rider",
             ).annotate(
                 paid=Coalesce(
                     Sum("payments__amount"),
@@ -6420,6 +6421,62 @@ class AnalyticsView(APIView):
             "daily": collected_daily,
         }
 
+        # ---- Expense analytics ------------------------------------------------
+        # The same windowed + scoped expense set the revenue block books
+        # (branch employees get an empty qs — expenses aren't theirs) —
+        # split by channel, branch, supplier and description, plus a
+        # per-day series carrying each day's channel split so the raw
+        # table can unhide it.
+        exp_daily_map = {}
+        for r in (
+            exp_qs.annotate(day=TruncDate("created_at"))
+            .values("day", "mode")
+            .annotate(count=Count("id"), total=Sum("amount"))
+            .order_by("day")
+        ):
+            d = exp_daily_map.setdefault(
+                str(r["day"]),
+                {
+                    "date": str(r["day"]),
+                    "count": 0,
+                    "total": Decimal("0"),
+                    "modes": {},
+                },
+            )
+            d["count"] += r["count"]
+            d["total"] += r["total"]
+            d["modes"][r["mode"]] = d["modes"].get(
+                r["mode"], Decimal("0")
+            ) + r["total"]
+
+        expenses_block = {
+            "count": exp_qs.count(),
+            "total": expenses,
+            "by_mode": {
+                r["mode"]: r["total"]
+                for r in exp_qs.values("mode").annotate(total=Sum("amount"))
+            },
+            "by_branch": list(
+                exp_qs.values("branch_id", "branch__name")
+                .annotate(count=Count("id"), total=Sum("amount"))
+                .order_by("-total", "branch__name")
+            ),
+            "by_supplier": list(
+                exp_qs.values("supplier_id", "supplier__name")
+                .annotate(count=Count("id"), total=Sum("amount"))
+                .order_by("-total", "supplier__name")[:15]
+            ),
+            "by_description": list(
+                exp_qs.exclude(description="")
+                .values("description")
+                .annotate(count=Count("id"), total=Sum("amount"))
+                .order_by("-total", "description")[:15]
+            ),
+            "daily": sorted(
+                exp_daily_map.values(), key=lambda d: d["date"]
+            ),
+        }
+
         # ---- Item analytics --------------------------------------------------
         # Every receipt counts here — confirmed/partial/pending sales,
         # credits AND gifts (a gift still moves stock out; only
@@ -6911,6 +6968,7 @@ class AnalyticsView(APIView):
             "sales": sales_block,
             "revenue": revenue_block,
             "credits": credits_block,
+            "expenses": expenses_block,
             "items": items_block,
             "employees": employees,
             "time": time_block,
@@ -9444,7 +9502,7 @@ class KraSampleView(APIView):
                     Sale.objects.filter(pk__in=picked_ids)
                     .select_related(
                         "branch", "client", "served_by",
-                        "cancelled_by", "confirmed_by",
+                        "cancelled_by", "confirmed_by", "delivery__rider",
                     )
                     .annotate(
                         paid=Coalesce(
@@ -9510,7 +9568,7 @@ class KraSampleView(APIView):
                     )
                     .select_related(
                         "branch", "client", "served_by",
-                        "cancelled_by", "confirmed_by",
+                        "cancelled_by", "confirmed_by", "delivery__rider",
                     )
                     .annotate(
                         paid=Coalesce(

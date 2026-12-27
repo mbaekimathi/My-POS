@@ -1,5 +1,6 @@
 import {
   ArrowLeftRight,
+  CalendarDays,
   CreditCard,
   HandCoins,
   PiggyBank,
@@ -13,7 +14,12 @@ import {
 
 export function accountsNav(base) {
   return [
-    { icon: Vault, label: "Till/Reports", to: `${base}/accounts/till` },
+    { icon: Vault, label: "Till", to: `${base}/accounts/till` },
+    {
+      icon: CalendarDays,
+      label: "Reports",
+      to: `${base}/accounts/reports`,
+    },
     {
       icon: ReceiptText,
       label: "Receipts",

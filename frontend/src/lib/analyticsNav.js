@@ -6,6 +6,7 @@ import {
   PackageOpen,
   ShoppingCart,
   UsersRound,
+  Wallet,
 } from "lucide-react";
 import { ITEMS_ONLY_ANALYTICS } from "./api";
 
@@ -27,6 +28,17 @@ export function analyticsNav(base, user) {
     { icon: ShoppingCart, label: "Sales", to: `${base}/analytics/sales` },
     { icon: HandCoins, label: "Revenue", to: `${base}/analytics/revenue` },
     { icon: CreditCard, label: "Credits", to: `${base}/analytics/credits` },
+    // Branch employees have no expense visibility — the backend books
+    // an empty set for them, so the link stays off their sidebar.
+    ...(user?.role === "BRANCH_EMPLOYEE"
+      ? []
+      : [
+          {
+            icon: Wallet,
+            label: "Expenses",
+            to: `${base}/analytics/expenses`,
+          },
+        ]),
     { icon: PackageOpen, label: "Items", to: `${base}/analytics/items` },
     {
       icon: UsersRound,

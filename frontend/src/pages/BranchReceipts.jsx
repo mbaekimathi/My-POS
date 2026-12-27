@@ -15,6 +15,7 @@ import {
   Search,
   ShoppingBag,
   Store,
+  Truck,
   Wallet,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -57,7 +58,11 @@ import {
   printSaleTicket,
 } from "../lib/printer";
 import { warmReceiptPdfLibs } from "../lib/receiptPdf";
-import { KIND_TONES, PaymentStatusBadge } from "../components/receiptMeta";
+import {
+  DeliveryBadge,
+  KIND_TONES,
+  PaymentStatusBadge,
+} from "../components/receiptMeta";
 
 const PAGE = 100;
 
@@ -783,7 +788,22 @@ export default function BranchReceipts() {
                           was {s.__synced_from}
                         </span>
                       )}
+                      <DeliveryBadge delivery={s.delivery} />
                     </div>
+                    {s.delivery?.status === "DELIVERED" && (
+                      <div className="mt-1 flex items-center gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                        <Truck className="h-3.5 w-3.5 shrink-0" />
+                        <span className="truncate">
+                          Delivered
+                          {s.delivery.delivered_at
+                            ? ` ${fmtDT(s.delivery.delivered_at)}`
+                            : ""}
+                          {s.delivery.rider_name
+                            ? ` · ${s.delivery.rider_name}`
+                            : ""}
+                        </span>
+                      </div>
+                    )}
                     {s.is_confirmed && (
                       <div className="mt-1 flex items-center gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
                         <BadgeCheck className="h-3.5 w-3.5 shrink-0" />
@@ -901,29 +921,42 @@ export default function BranchReceipts() {
                           )}
                         </td>
                         <td className="px-4 py-3.5">
-                          {s.__queued ? (
-                            <span
-                              className="inline-block"
-                              title={s.sync_error ?? undefined}
-                            >
-                              <Badge
-                                tone={
-                                  s.sync_status === "failed"
-                                    ? "rose"
-                                    : "amber"
-                                }
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {s.__queued ? (
+                              <span
+                                className="inline-block"
+                                title={s.sync_error ?? undefined}
                               >
-                                {s.sync_status === "failed"
-                                  ? "Sync failed"
-                                  : "Queued"}
-                              </Badge>
-                            </span>
-                          ) : (
-                            <PaymentStatusBadge
-                              kind={s.kind}
-                              status={s.payment_status}
-                              cancelled={s.is_cancelled}
-                            />
+                                <Badge
+                                  tone={
+                                    s.sync_status === "failed"
+                                      ? "rose"
+                                      : "amber"
+                                  }
+                                >
+                                  {s.sync_status === "failed"
+                                    ? "Sync failed"
+                                    : "Queued"}
+                                </Badge>
+                              </span>
+                            ) : (
+                              <PaymentStatusBadge
+                                kind={s.kind}
+                                status={s.payment_status}
+                                cancelled={s.is_cancelled}
+                              />
+                            )}
+                            <DeliveryBadge delivery={s.delivery} />
+                          </div>
+                          {s.delivery?.status === "DELIVERED" && (
+                            <p className="mt-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                              {s.delivery.delivered_at
+                                ? fmtDT(s.delivery.delivered_at)
+                                : ""}
+                              {s.delivery.rider_name
+                                ? ` · ${s.delivery.rider_name}`
+                                : ""}
+                            </p>
                           )}
                         </td>
                         <td className="px-4 py-3.5">

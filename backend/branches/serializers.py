@@ -622,7 +622,7 @@ class DeliverySlipSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Delivery
-        fields = ["status", "address", "note", "rider_name"]
+        fields = ["status", "address", "note", "rider_name", "delivered_at"]
 
 
 class SaleSerializer(serializers.ModelSerializer):
@@ -747,6 +747,9 @@ class SaleSummarySerializer(serializers.ModelSerializer):
         source="confirmed_by.full_name", read_only=True, default=None
     )
     line_count = serializers.SerializerMethodField()
+    # Dispatch slip — lets the receipts lists badge a delivered order
+    # without loading the full sale payload.
+    delivery = DeliverySlipSerializer(read_only=True)
     # KRA eTIMS receipt signature — set once the sale has been
     # invoiced via `/receipts/<id>/etims-invoice/`; null otherwise.
     etims_rcpt_sign = serializers.SerializerMethodField()
@@ -796,6 +799,7 @@ class SaleSummarySerializer(serializers.ModelSerializer):
             "line_count",
             "client_ref",
             "stock_conflict",
+            "delivery",
             "etims_rcpt_sign",
             "tax_applied",
             "tax_rate",

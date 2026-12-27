@@ -35,6 +35,7 @@ import PageHero from "../components/PageHero";
 import ReceiptDetailModal from "../components/ReceiptDetailModal";
 import ScanConfirmModal from "../components/ScanConfirmModal";
 import {
+  DeliveryBadge,
   KIND_TONES,
   PAYABLE_KINDS,
   PaymentStatusBadge,
@@ -212,6 +213,7 @@ function MoneyInCard({ payTotals, session }) {
 }
 
 export {
+  DeliveryBadge,
   KIND_TONES,
   PAYABLE_KINDS,
   PaymentStatusBadge,
@@ -587,6 +589,7 @@ export default function Receipts({
                       status={r.payment_status}
                       cancelled={r.is_cancelled}
                     />
+                    <DeliveryBadge delivery={r.delivery} />
                     {r.stock_conflict && (
                       <Badge tone="amber">Review stock</Badge>
                     )}
@@ -661,12 +664,13 @@ export default function Receipts({
                         {fmtNum(r.total)}
                       </td>
                       <td className="px-4 py-3.5">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <PaymentStatusBadge
                             kind={r.kind}
                             status={r.payment_status}
                             cancelled={r.is_cancelled}
                           />
+                          <DeliveryBadge delivery={r.delivery} />
                           {r.stock_conflict && (
                             <Badge tone="amber">Review stock</Badge>
                           )}

@@ -1085,7 +1085,12 @@ delivery (inside `_cancel_sale`).
 
 A dispatched sale prints an **extra delivery note** after the receipt
 copies: `sale.delivery` (`DeliverySlipSerializer` — status/address/
-note/rider_name — on `SaleSerializer`; `finish()` in
+note/rider_name/delivered_at — on `SaleSerializer`, and on
+`SaleSummarySerializer` too so the receipts lists can badge dispatched
+orders without loading the full payload — the status chip renders via
+`DeliveryBadge` in `components/receiptMeta.jsx`, same tones as the
+Deliveries board, on both `BranchReceipts` and the accounts
+`Receipts`; `finish()` in
 `BranchDashboard.jsx` synthesises the same block for offline-queued
 sales) drives both a `DeliveryCopy` `.receipt-copy` inside
 `ReceiptCopies` (modal + hidden `#pos-receipt` — the PDF/`@page` paths
@@ -2276,12 +2281,13 @@ frontend-side).
 
 Frontend: `/{role}/accounts` is a hub — its hero carries a "Record
 prepayment" button that opens `PrepaymentModal` (no open till required —
-unlike expenses) — "Till/Reports" →
+unlike expenses) — the sidebar splits the section into "Till" →
 `/{role}/accounts/till` (`AccountsTill` — two tabs: "Till sessions"
 and "Daily reports", switched via `?tab=reports`; the reports tab
 embeds `components/ReportsList.jsx`, the shared day list also used by
-the standalone `/{role}/accounts/reports` page, kept as a thin
-`AccountsReports` wrapper) → `/{role}/accounts/reports/:date` (money-flow
+the standalone reports page) and "Reports" →
+`/{role}/accounts/reports` (a thin `AccountsReports` wrapper around
+the same `ReportsList`) → `/{role}/accounts/reports/:date` (money-flow
 matrix + itemized sections). The matrix carries a rightmost **Total**
 column per flow row plus **Total money in** / **Total money out**
 subtotal rows after each group and a grand-total cell on **Expected in
@@ -2419,7 +2425,7 @@ Everywhere else uses `accountsNav(base)` — navigation links only.
 
 `GET /api/analytics/` (staff JWT; `?from=`/`?to=YYYY-MM-DD`, `?branch=` —
 `to` defaults to today, omitting `from` means all time; `BRANCH_*` users
-are scoped to their allocated branches) returns six blocks —
+are scoped to their allocated branches) returns seven blocks —
 `sales` (receipts/total/avg basket/items qty, by-kind, cancelled —
 windowed on `cancelled_at`, so a receipt issued before the range
 still counts when it was voided inside it —
@@ -2487,7 +2493,12 @@ each in-window debt payment booked to its covering till via
 `_covering_till` — `credits` = payments on CREDIT receipts, `pending`
 = payments on earlier-day SALE receipts, the same buckets as
 `revenue.daily`'s `credits`/`previous` so the rows sum to those totals;
-money no till covers yet collects under an `id: null` "floating" row)
+money no till covers yet collects under an `id: null` "floating" row),
+`expenses` (money-out analytics on the same windowed + scoped
+`Expense` set the revenue block books — `count`/`total`, `by_mode`,
+`by_branch`, `by_supplier` and `by_description` top-15s, and `daily`
+rows `{date, count, total, modes}` carrying each day's channel split;
+empty for BRANCH_EMPLOYEE)
 — plus `branches` for the filter dropdown. Each `revenue.daily` row also carries
 `expenses`/`prepayments`/`returns` (returns dated by the receipt's
 cancellation day) plus a `revenue` bottom line = `total` collected +
@@ -2532,9 +2543,15 @@ persisted selection, so drill-down links land already filtered (and the
 receipts page seeds branch/kind/status the same way). Frontend: `/{role}/analytics` (`Analytics.jsx`)
 is a hub (cards, like `/accounts`); each block is its own page —
 `analytics/sales`, `analytics/revenue`, `analytics/credits`,
-`analytics/items`, `analytics/employees`, `analytics/time`
-(`Analytics{Sales,Revenue,Credits,Items,Employees,Time}.jsx`) — sidebar
-links come from `analyticsNav(base)` in `lib/analyticsNav.js`. The
+`analytics/expenses`, `analytics/items`, `analytics/employees`,
+`analytics/time`
+(`Analytics{Sales,Revenue,Credits,Expenses,Items,Employees,Time}.jsx`) — sidebar
+links come from `analyticsNav(base)` in `lib/analyticsNav.js` (the
+Expenses link is skipped for BRANCH_EMPLOYEE — expenses are hidden
+from their analytics). The expenses page renders spent/records/avg/
+top-day cards, a daily ColChart and channel/branch/supplier/
+description splits; its raw tab is the per-day table (eye → channel
+split) plus one records·spent table per split. The
 credits page tracks debts: a per-day table (credit sales issued with a
 paid/part-paid/unpaid split, pending issued = unpaid + part-paid-owed
 sale value, credits paid, pending receipts paid — both collected
