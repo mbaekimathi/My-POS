@@ -1418,57 +1418,67 @@ class SaleCreateSerializer(serializers.Serializer):
         # another till could have drained stock/serials in between and
         # oversold. `order_by("pk")` keeps lock acquisition consistent
         # between transactions, avoiding deadlocks on multi-line sales.
+        # The locks and every write share one transaction —
+        # select_for_update is an error in autocommit mode (MySQL).
         locked = {}
         stock_conflict = False
-        if moves_stock:
-            locked = {
-                i.pk: i
-                for i in StoreItem.objects.select_for_update()
-                .filter(pk__in={l["item"].pk for l in validated_data["lines"]})
-                .order_by("pk")
-            }
-            shortage = []
-            for line in validated_data["lines"]:
-                item = locked.get(line["item"].pk)
-                if item is None:
-                    continue
-                if item.track_serials:
-                    available = set(
-                        item.serials.filter(in_transit=False).values_list(
-                            "serial_number", flat=True
-                        )
-                    )
-                    missing = [
-                        s
-                        for s in (line.get("serials") or [])
-                        if s not in available
-                    ]
-                    if missing:
-                        if is_sync:
-                            # The serials were sold elsewhere while this
-                            # till was offline — record the sale and flag
-                            # it for review instead of failing the upload.
-                            stock_conflict = True
-                        else:
-                            shortage.append(
-                                f'"{item.name}" serial(s) no longer available: '
-                                + ", ".join(missing)
-                            )
-                elif item.track_stock and line["qty"] > (item.stock_qty or 0):
-                    if is_sync:
-                        stock_conflict = True
-                    else:
-                        shortage.append(
-                            f'Not enough stock for "{item.name}" '
-                            f"(available {item.stock_qty or 0})."
-                        )
-            if shortage:
-                raise serializers.ValidationError({"lines": shortage})
-
         tax_cfg = merged_pos_settings(branch).get("tax") or {}
         tax_applied = bool(tax_cfg.get("enabled"))
         try:
             with transaction.atomic():
+                if moves_stock:
+                    locked = {
+                        i.pk: i
+                        for i in StoreItem.objects.select_for_update()
+                        .filter(
+                            pk__in={
+                                l["item"].pk
+                                for l in validated_data["lines"]
+                            }
+                        )
+                        .order_by("pk")
+                    }
+                    shortage = []
+                    for line in validated_data["lines"]:
+                        item = locked.get(line["item"].pk)
+                        if item is None:
+                            continue
+                        if item.track_serials:
+                            available = set(
+                                item.serials.filter(
+                                    in_transit=False
+                                ).values_list("serial_number", flat=True)
+                            )
+                            missing = [
+                                s
+                                for s in (line.get("serials") or [])
+                                if s not in available
+                            ]
+                            if missing:
+                                if is_sync:
+                                    # The serials were sold elsewhere while this
+                                    # till was offline — record the sale and flag
+                                    # it for review instead of failing the upload.
+                                    stock_conflict = True
+                                else:
+                                    shortage.append(
+                                        f'"{item.name}" serial(s) no longer available: '
+                                        + ", ".join(missing)
+                                    )
+                        elif item.track_stock and line["qty"] > (
+                            item.stock_qty or 0
+                        ):
+                            if is_sync:
+                                stock_conflict = True
+                            else:
+                                shortage.append(
+                                    f'Not enough stock for "{item.name}" '
+                                    f"(available {item.stock_qty or 0})."
+                                )
+                    if shortage:
+                        raise serializers.ValidationError(
+                            {"lines": shortage}
+                        )
                 sale = Sale.objects.create(
                     branch=branch,
                     kind=kind,
@@ -1481,6 +1491,134 @@ class SaleCreateSerializer(serializers.Serializer):
                     tax_applied=tax_applied,
                     tax_rate=tax_cfg.get("rate") if tax_applied else None,
                 )
+                movements = []
+                payments_made = []
+                total = Decimal("0")
+                for line in validated_data["lines"]:
+                    item = locked.get(line["item"].pk, line["item"])
+                    serials = line.get("serials") or []
+                    qty = line["qty"]
+                    price = item.min_selling_price or Decimal("0")
+                    total += qty * price
+                    components = list(item.components.select_related("item"))
+                    SaleLine.objects.create(
+                        sale=sale,
+                        item=item,
+                        item_name=item.name,
+                        unit_of_measure=item.unit_of_measure,
+                        qty=qty,
+                        unit_price=price,
+                        serials=serials,
+                        components=[
+                            {"item": c.item_id, "portions": str(c.portions)}
+                            for c in components
+                        ],
+                    )
+                    if not moves_stock:
+                        continue
+                    # Untracked items still move stock — track_stock only
+                    # gates the not-enough-stock check in validate(), so
+                    # balances here are allowed to go negative.
+                    if item.track_serials:
+                        ItemSerial.objects.filter(
+                            item=item,
+                            serial_number__in=serials,
+                            in_transit=False,
+                        ).delete()
+                        item.stock_qty = item.serials.count()
+                    else:
+                        item.stock_qty = (
+                            item.stock_qty or Decimal("0")
+                        ) - qty
+                    item.save(update_fields=["stock_qty"])
+                    movements.append(
+                        StockMovement.objects.create(
+                            item=item,
+                            kind=StockMovement.Kind.STOCK_OUT,
+                            qty=qty,
+                            reason=f"POS {kind} {sale.receipt_no}",
+                            created_by=served_by,
+                        )
+                    )
+                    for comp in components:
+                        component = comp.item
+                        if component.track_serials:
+                            continue
+                        deduct = (qty * comp.portions).quantize(
+                            Decimal("0.000001"), rounding=ROUND_HALF_UP
+                        )
+                        component.stock_qty = (
+                            component.stock_qty or Decimal("0")
+                        ) - deduct
+                        component.save(update_fields=["stock_qty"])
+                        movements.append(
+                            StockMovement.objects.create(
+                                item=component,
+                                kind=StockMovement.Kind.STOCK_OUT,
+                                qty=deduct,
+                                reason=(
+                                    f"POS {kind} {sale.receipt_no} "
+                                    f"({item.name})"
+                                ),
+                                created_by=served_by,
+                            )
+                        )
+                if sale.tax_applied and sale.tax_rate:
+                    total = total * (1 + sale.tax_rate / Decimal("100"))
+                sale.total = total.quantize(
+                    Decimal("0.01"), rounding=ROUND_HALF_UP
+                )
+                sale.save(update_fields=["total"])
+                for p in validated_data.get("payments") or []:
+                    payments_made.append(
+                        SalePayment.objects.create(
+                            sale=sale, created_by=served_by, **p
+                        )
+                    )
+                # A receipt paid in full at the till is confirmed by whoever
+                # served it — the receipts list credits them straight away.
+                if (
+                    served_by is not None
+                    and sale.confirmed_at is None
+                    and sale.total > 0
+                    and sale.amount_paid >= sale.total
+                ):
+                    sale.confirmed_at = sold_at or timezone.now()
+                    sale.confirmed_by = served_by
+                    sale.save(
+                        update_fields=["confirmed_at", "confirmed_by"]
+                    )
+                if sold_at is not None:
+                    # The sale happened earlier on the till — backdate the sale,
+                    # its payments and stock movements so daily reports, till
+                    # windows and stock reports keep the real timeline.
+                    sale.created_at = sold_at
+                    sale.save(update_fields=["created_at"])
+                    for p in payments_made:
+                        p.created_at = sold_at
+                        p.save(update_fields=["created_at"])
+                    for mv in movements:
+                        mv.created_at = sold_at
+                        mv.save(update_fields=["created_at"])
+                delivery_data = validated_data.get("delivery")
+                if delivery_data:
+                    rider = validated_data.get("delivery_rider")
+                    Delivery.objects.create(
+                        sale=sale,
+                        branch=branch,
+                        rider=rider,
+                        status=(
+                            Delivery.Status.ASSIGNED
+                            if rider
+                            else Delivery.Status.OPEN
+                        ),
+                        address=delivery_data["address"],
+                        lat=delivery_data.get("lat"),
+                        lng=delivery_data.get("lng"),
+                        place_id=delivery_data.get("place_id") or "",
+                        note=delivery_data.get("note") or "",
+                        created_by=served_by,
+                    )
         except IntegrityError:
             # A duplicate client_ref raced this request — the first
             # upload already recorded it; return that sale.
@@ -1492,127 +1630,6 @@ class SaleCreateSerializer(serializers.Serializer):
                         existing.save(update_fields=["offline_receipt_no"])
                     return existing
             raise
-        movements = []
-        payments_made = []
-        total = Decimal("0")
-        for line in validated_data["lines"]:
-            item = locked.get(line["item"].pk, line["item"])
-            serials = line.get("serials") or []
-            qty = line["qty"]
-            price = item.min_selling_price or Decimal("0")
-            total += qty * price
-            components = list(item.components.select_related("item"))
-            SaleLine.objects.create(
-                sale=sale,
-                item=item,
-                item_name=item.name,
-                unit_of_measure=item.unit_of_measure,
-                qty=qty,
-                unit_price=price,
-                serials=serials,
-                components=[
-                    {"item": c.item_id, "portions": str(c.portions)}
-                    for c in components
-                ],
-            )
-            if not moves_stock:
-                continue
-            # Untracked items still move stock — track_stock only gates
-            # the not-enough-stock check in validate(), so balances here
-            # are allowed to go negative.
-            if item.track_serials:
-                ItemSerial.objects.filter(
-                    item=item,
-                    serial_number__in=serials,
-                    in_transit=False,
-                ).delete()
-                item.stock_qty = item.serials.count()
-            else:
-                item.stock_qty = (item.stock_qty or Decimal("0")) - qty
-            item.save(update_fields=["stock_qty"])
-            movements.append(
-                StockMovement.objects.create(
-                    item=item,
-                    kind=StockMovement.Kind.STOCK_OUT,
-                    qty=qty,
-                    reason=f"POS {kind} {sale.receipt_no}",
-                    created_by=served_by,
-                )
-            )
-            for comp in components:
-                component = comp.item
-                if component.track_serials:
-                    continue
-                deduct = (qty * comp.portions).quantize(
-                    Decimal("0.000001"), rounding=ROUND_HALF_UP
-                )
-                component.stock_qty = (
-                    component.stock_qty or Decimal("0")
-                ) - deduct
-                component.save(update_fields=["stock_qty"])
-                movements.append(
-                    StockMovement.objects.create(
-                        item=component,
-                        kind=StockMovement.Kind.STOCK_OUT,
-                        qty=deduct,
-                        reason=f"POS {kind} {sale.receipt_no} ({item.name})",
-                        created_by=served_by,
-                    )
-                )
-        if sale.tax_applied and sale.tax_rate:
-            total = total * (1 + sale.tax_rate / Decimal("100"))
-        sale.total = total.quantize(
-            Decimal("0.01"), rounding=ROUND_HALF_UP
-        )
-        sale.save(update_fields=["total"])
-        for p in validated_data.get("payments") or []:
-            payments_made.append(
-                SalePayment.objects.create(
-                    sale=sale, created_by=served_by, **p
-                )
-            )
-        # A receipt paid in full at the till is confirmed by whoever
-        # served it — the receipts list credits them straight away.
-        if (
-            served_by is not None
-            and sale.confirmed_at is None
-            and sale.total > 0
-            and sale.amount_paid >= sale.total
-        ):
-            sale.confirmed_at = sold_at or timezone.now()
-            sale.confirmed_by = served_by
-            sale.save(update_fields=["confirmed_at", "confirmed_by"])
-        if sold_at is not None:
-            # The sale happened earlier on the till — backdate the sale,
-            # its payments and stock movements so daily reports, till
-            # windows and stock reports keep the real timeline.
-            sale.created_at = sold_at
-            sale.save(update_fields=["created_at"])
-            for p in payments_made:
-                p.created_at = sold_at
-                p.save(update_fields=["created_at"])
-            for mv in movements:
-                mv.created_at = sold_at
-                mv.save(update_fields=["created_at"])
-        delivery_data = validated_data.get("delivery")
-        if delivery_data:
-            rider = validated_data.get("delivery_rider")
-            Delivery.objects.create(
-                sale=sale,
-                branch=branch,
-                rider=rider,
-                status=(
-                    Delivery.Status.ASSIGNED
-                    if rider
-                    else Delivery.Status.OPEN
-                ),
-                address=delivery_data["address"],
-                lat=delivery_data.get("lat"),
-                lng=delivery_data.get("lng"),
-                place_id=delivery_data.get("place_id") or "",
-                note=delivery_data.get("note") or "",
-                created_by=served_by,
-            )
         return sale
 
 
