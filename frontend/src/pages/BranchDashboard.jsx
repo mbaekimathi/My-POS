@@ -735,11 +735,37 @@ export default function BranchDashboard() {
   const removeLine = (line) =>
     setCart((prev) => prev.filter((l) => l !== line));
 
+  // A line's effective unit price — the discount override when the
+  // branch allows price edits, else the item's selling price.
+  const linePrice = (l) =>
+    cfg.pos.discounts && l.price != null && l.price !== ""
+      ? Number(l.price)
+      : priceOf(l.item);
+
+  // Discounts only lower the price — clamped between 0 and the item's
+  // selling price; an empty box reverts to the list price.
+  const setPrice = (line, value) =>
+    setCart((prev) =>
+      prev.map((l) => {
+        if (l !== line) return l;
+        if (value === "") return { ...l, price: "" };
+        const n = Number(value);
+        return {
+          ...l,
+          price: String(
+            Number.isFinite(n)
+              ? Math.min(Math.max(0, n), priceOf(l.item))
+              : 0
+          ),
+        };
+      })
+    );
+
   const subTotal = cart.reduce(
     (sum, l) =>
       sum +
       (l.item.track_serials ? l.serials.length : Number(l.qty || 0)) *
-        priceOf(l.item),
+        linePrice(l),
     0
   );
   const taxRate = cfg.tax?.enabled ? Number(cfg.tax.rate) || 0 : 0;
@@ -986,6 +1012,9 @@ export default function BranchDashboard() {
         item: l.item.id,
         qty: l.item.track_serials ? l.serials.length : Number(l.qty),
         serials: l.serials,
+        ...(cfg.pos.discounts && l.price != null && l.price !== ""
+          ? { price: Number(l.price) }
+          : {}),
       })),
       payments: payable && payments ? payments : [],
       // Sent on the live call too — if this request times out and the
@@ -1662,10 +1691,33 @@ export default function BranchDashboard() {
                           <p className="truncate text-sm font-semibold">
                             {l.item.name}
                           </p>
-                          <p className="text-xs text-slate-400 tabular-nums">
-                            {fmtMoney(priceOf(l.item))} ·{" "}
-                            {l.item.unit_of_measure}
-                          </p>
+                          {cfg.pos.discounts ? (
+                            <div className="flex items-center gap-1.5 text-xs text-slate-400 tabular-nums">
+                              <input
+                                type="number"
+                                min="0"
+                                step="any"
+                                value={l.price ?? ""}
+                                placeholder={String(priceOf(l.item))}
+                                onChange={(e) =>
+                                  setPrice(l, e.target.value)
+                                }
+                                aria-label={`Price for ${l.item.name}`}
+                                className="w-16 rounded-md border border-slate-200 px-1.5 py-0.5 text-xs tabular-nums transition-colors focus:border-indigo-400 focus:outline-none dark:border-white/10 dark:bg-transparent dark:focus:border-indigo-400 [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                              />
+                              <span>· {l.item.unit_of_measure}</span>
+                              {l.price != null && l.price !== "" && (
+                                <span className="line-through">
+                                  {fmtMoney(priceOf(l.item))}
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            <p className="text-xs text-slate-400 tabular-nums">
+                              {fmtMoney(priceOf(l.item))} ·{" "}
+                              {l.item.unit_of_measure}
+                            </p>
+                          )}
                           {l.item.track_serials && (
                             <div className="mt-1.5 flex flex-wrap items-center gap-1">
                               {l.serials.map((s) => (
@@ -1736,7 +1788,7 @@ export default function BranchDashboard() {
                         {fmtMoney(
                           (l.item.track_serials
                             ? l.serials.length
-                            : Number(l.qty || 0)) * priceOf(l.item)
+                            : Number(l.qty || 0)) * linePrice(l)
                         )}
                       </p>
                     </li>

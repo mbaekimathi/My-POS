@@ -258,6 +258,14 @@ class SaleLineInputSerializer(serializers.Serializer):
         child=serializers.CharField(max_length=100, allow_blank=True),
         required=False,
     )
+    # Discounted unit price — only honoured when the branch's POS
+    # settings allow discounts; checked in SaleCreateSerializer.validate.
+    price = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        required=False,
+        min_value=Decimal("0"),
+    )
 
     def validate_serials(self, values):
         return [
@@ -1153,6 +1161,14 @@ def _resolve_rider(rider_id, branch):
     return rider
 
 
+def _line_price(line):
+    """Effective unit price — the discount override when the till sent
+    one, else the item's selling price."""
+    if line.get("price") is not None:
+        return line["price"]
+    return line["item"].min_selling_price or Decimal("0")
+
+
 class SaleCreateSerializer(serializers.Serializer):
     kind = serializers.ChoiceField(choices=Sale.Kind.choices)
     client = ClientInputSerializer(required=False, allow_null=True)
@@ -1238,6 +1254,37 @@ class SaleCreateSerializer(serializers.Serializer):
             )
         attrs["served_by"] = served_by
 
+        # Per-line price overrides are the till's discounts — only when
+        # the branch's POS settings enable them, and a discount can only
+        # ever lower the selling price.
+        discounted = [l for l in lines if l.get("price") is not None]
+        if discounted:
+            pos_cfg = (
+                merged_pos_settings(self.context["branch"]).get("pos")
+                or {}
+            )
+            if not pos_cfg.get("discounts"):
+                raise serializers.ValidationError(
+                    {
+                        "lines": (
+                            "Price discounts are disabled in this "
+                            "branch's POS settings."
+                        )
+                    }
+                )
+            for l in discounted:
+                list_price = l["item"].min_selling_price or Decimal("0")
+                if l["price"] > list_price:
+                    raise serializers.ValidationError(
+                        {
+                            "lines": (
+                                f'"{l["item"].name}": a discount cannot '
+                                f"exceed the selling price of "
+                                f"{list_price}."
+                            )
+                        }
+                    )
+
         # Offline-synced sales already happened physically — stock and
         # availability checks are skipped (a shortage is re-detected under
         # the row lock in create() and flagged as stock_conflict instead
@@ -1312,9 +1359,7 @@ class SaleCreateSerializer(serializers.Serializer):
             raise serializers.ValidationError({"lines": errors})
         if payments:
             expected = sum(
-                line["qty"]
-                * (line["item"].min_selling_price or Decimal("0"))
-                for line in lines
+                line["qty"] * _line_price(line) for line in lines
             )
             tax_cfg = merged_pos_settings(self.context["branch"]).get("tax") or {}
             if tax_cfg.get("enabled") and tax_cfg.get("rate"):
@@ -1498,7 +1543,7 @@ class SaleCreateSerializer(serializers.Serializer):
                     item = locked.get(line["item"].pk, line["item"])
                     serials = line.get("serials") or []
                     qty = line["qty"]
-                    price = item.min_selling_price or Decimal("0")
+                    price = _line_price(line)
                     total += qty * price
                     components = list(item.components.select_related("item"))
                     SaleLine.objects.create(

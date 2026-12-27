@@ -441,7 +441,10 @@ export async function buildOfflineReceipt({
   const now = new Date().toISOString();
   const lines = cart.map((l, i) => {
     const qty = l.item.track_serials ? l.serials.length : Number(l.qty);
-    const unit_price = Number(l.item.min_selling_price ?? 0);
+    const unit_price =
+      payload.lines?.[i]?.price != null
+        ? Number(payload.lines[i].price)
+        : Number(l.item.min_selling_price ?? 0);
     return {
       id: `off-${i}`,
       item: l.item.id,

@@ -33,7 +33,14 @@ export const DEFAULT_POS_SETTINGS = {
     "MPESA_PHONE",
     "VISA",
   ],
-  pos: { default_view: "cards", default_kind: "SALE", auto_print: true },
+  pos: {
+    default_view: "cards",
+    default_kind: "SALE",
+    auto_print: true,
+    // Per-line discounts — let staff lower an item's selling price at
+    // checkout. The sale endpoint rejects price overrides while off.
+    discounts: false,
+  },
   receipt: {
     footer: "Thank you!",
     show_location: true,

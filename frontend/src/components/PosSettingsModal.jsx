@@ -835,6 +835,14 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved, defa
                       setGroup("pos", "auto_print", !cfg.pos.auto_print)
                     }
                   />
+                  <ToggleRow
+                    label="Item discounts"
+                    hint="Let staff lower an item's selling price at checkout — the cart price becomes editable."
+                    checked={!!cfg.pos.discounts}
+                    onChange={() =>
+                      setGroup("pos", "discounts", !cfg.pos.discounts)
+                    }
+                  />
                 </>
               )}
 

@@ -1,4 +1,12 @@
-import { ImagePlus, PackagePlus, Pencil, X } from "lucide-react";
+import {
+  BellRing,
+  ImagePlus,
+  PackagePlus,
+  Pencil,
+  Store,
+  Tag,
+  X,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useAuth } from "../context/AuthContext";
@@ -277,6 +285,123 @@ export default function ItemFormModal({
 
   const thumbnail = preview || (!clearImage ? editing?.image : null);
 
+  const showBranchPrice = forSale;
+  const showBranchLow = trackStock && lowStockAlert;
+  const branchSettingsCard = isMainScope &&
+    branches.length > 0 &&
+    (showBranchPrice || showBranchLow) && (
+      <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 dark:border-white/10 dark:bg-white/[0.03]">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
+              Branch settings
+            </p>
+            <p className="mt-0.5 text-xs leading-relaxed text-slate-400 dark:text-slate-500">
+              {showBranchPrice && showBranchLow
+                ? "Each shop's sell price and low-stock alert — fields left on the default use the values above."
+                : showBranchPrice
+                  ? "The price this item sells at in each shop — defaults to the minimum selling price."
+                  : "The alert level in each shop — defaults to the low stock level above."}
+            </p>
+          </div>
+          <span className="shrink-0 rounded-full bg-indigo-50 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-indigo-600 dark:bg-indigo-500/10 dark:text-indigo-400">
+            {branches.length} {branches.length === 1 ? "shop" : "shops"}
+          </span>
+        </div>
+        <div className="space-y-2">
+          {branches.map((b) => (
+            <div
+              key={b.id}
+              className="rounded-xl bg-white p-3 shadow-sm ring-1 ring-slate-200/80 dark:bg-white/[0.05] dark:shadow-none dark:ring-white/10"
+            >
+              <div className="flex items-center gap-2">
+                <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-indigo-50 text-indigo-600 dark:bg-indigo-500/10 dark:text-indigo-400">
+                  <Store className="h-3.5 w-3.5" />
+                </span>
+                <p className="min-w-0 flex-1 truncate text-xs font-bold uppercase tracking-wide text-slate-700 dark:text-slate-200">
+                  {b.name}
+                </p>
+                {branchItems[b.id]?.has_item === false && (
+                  <span className="shrink-0 rounded-full bg-emerald-50 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-emerald-600 ring-1 ring-emerald-600/15 dark:bg-emerald-500/10 dark:text-emerald-400 dark:ring-emerald-400/20">
+                    New
+                  </span>
+                )}
+              </div>
+              <div
+                className={`mt-2.5 grid gap-2 ${
+                  showBranchPrice && showBranchLow
+                    ? "grid-cols-2"
+                    : "grid-cols-1"
+                }`}
+              >
+                {showBranchPrice && (
+                  <div>
+                    <label
+                      htmlFor={`branch-price-${b.id}`}
+                      className="mb-1 flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500"
+                    >
+                      <Tag className="h-3 w-3" />
+                      Sell price
+                    </label>
+                    <div className="relative">
+                      <span className="pointer-events-none absolute inset-y-0 left-2.5 flex items-center text-[10px] font-bold tracking-wider text-slate-400 dark:text-slate-500">
+                        KES
+                      </span>
+                      <input
+                        id={`branch-price-${b.id}`}
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        inputMode="decimal"
+                        aria-label={`${b.name} price`}
+                        value={priceByBranch[b.id] ?? minPrice}
+                        onChange={(e) =>
+                          setPriceByBranch((prev) => ({
+                            ...prev,
+                            [b.id]: e.target.value,
+                          }))
+                        }
+                        placeholder={minPrice || "0.00"}
+                        className="w-full rounded-lg border border-slate-200 bg-white py-2 pl-9 pr-2.5 text-right text-sm text-slate-900 shadow-sm transition-all placeholder:text-slate-400 hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-4 focus:ring-indigo-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:hover:border-white/20 dark:focus:border-indigo-400"
+                      />
+                    </div>
+                  </div>
+                )}
+                {showBranchLow && (
+                  <div>
+                    <label
+                      htmlFor={`branch-low-${b.id}`}
+                      className="mb-1 flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500"
+                    >
+                      <BellRing className="h-3 w-3" />
+                      Low alert
+                    </label>
+                    <input
+                      id={`branch-low-${b.id}`}
+                      type="number"
+                      min="0"
+                      step="any"
+                      inputMode="decimal"
+                      aria-label={`${b.name} low stock level`}
+                      value={lowByBranch[b.id] ?? lowStockLevel}
+                      onChange={(e) =>
+                        setLowByBranch((prev) => ({
+                          ...prev,
+                          [b.id]: e.target.value,
+                        }))
+                      }
+                      placeholder={lowStockLevel || "0"}
+                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-right text-sm text-slate-900 shadow-sm transition-all placeholder:text-slate-400 hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-4 focus:ring-indigo-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:hover:border-white/20 dark:focus:border-indigo-400"
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+
   if (!open) return null;
 
   return createPortal(
@@ -425,49 +550,7 @@ export default function ItemFormModal({
                   error={fieldError(formError, "min_selling_price")}
                   required
                 />
-                {isMainScope && branches.length > 0 && (
-                  <div className="space-y-2.5 rounded-xl border border-slate-200 px-4 py-3 dark:border-white/10">
-                    <div>
-                      <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
-                        Branch prices
-                      </p>
-                      <p className="mt-0.5 text-xs text-slate-400 dark:text-slate-500">
-                        The price this item sells at in each branch —
-                        defaults to the minimum selling price.
-                      </p>
-                    </div>
-                    <div className="space-y-2">
-                      {branches.map((b) => (
-                        <div key={b.id} className="flex items-center gap-3">
-                          <span className="min-w-0 flex-1 truncate text-xs font-semibold uppercase text-slate-600 dark:text-slate-300">
-                            {b.name}
-                            {branchItems[b.id]?.has_item === false && (
-                              <span className="ml-1.5 rounded bg-indigo-50 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wide text-indigo-500 dark:bg-indigo-500/10 dark:text-indigo-400">
-                                new
-                              </span>
-                            )}
-                          </span>
-                          <input
-                            type="number"
-                            min="0"
-                            step="0.01"
-                            inputMode="decimal"
-                            aria-label={`${b.name} price`}
-                            value={priceByBranch[b.id] ?? minPrice}
-                            onChange={(e) =>
-                              setPriceByBranch((prev) => ({
-                                ...prev,
-                                [b.id]: e.target.value,
-                              }))
-                            }
-                            placeholder={minPrice || "0.00"}
-                            className={`${selectCls} w-28 px-2.5 py-1.5 text-right`}
-                          />
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
+                {!showBranchLow && branchSettingsCard}
               </>
             )}
 
@@ -512,52 +595,7 @@ export default function ItemFormModal({
                       error={fieldError(formError, "low_stock_level")}
                       required
                     />
-                    {isMainScope && branches.length > 0 && (
-                      <div className="space-y-2.5 rounded-xl border border-slate-200 px-4 py-3 dark:border-white/10">
-                        <div>
-                          <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
-                            Branch low stock levels
-                          </p>
-                          <p className="mt-0.5 text-xs text-slate-400 dark:text-slate-500">
-                            The alert level in each branch — defaults to
-                            the low stock level above.
-                          </p>
-                        </div>
-                        <div className="space-y-2">
-                          {branches.map((b) => (
-                            <div
-                              key={b.id}
-                              className="flex items-center gap-3"
-                            >
-                              <span className="min-w-0 flex-1 truncate text-xs font-semibold uppercase text-slate-600 dark:text-slate-300">
-                                {b.name}
-                                {branchItems[b.id]?.has_item === false && (
-                                  <span className="ml-1.5 rounded bg-indigo-50 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wide text-indigo-500 dark:bg-indigo-500/10 dark:text-indigo-400">
-                                    new
-                                  </span>
-                                )}
-                              </span>
-                              <input
-                                type="number"
-                                min="0"
-                                step="any"
-                                inputMode="decimal"
-                                aria-label={`${b.name} low stock level`}
-                                value={lowByBranch[b.id] ?? lowStockLevel}
-                                onChange={(e) =>
-                                  setLowByBranch((prev) => ({
-                                    ...prev,
-                                    [b.id]: e.target.value,
-                                  }))
-                                }
-                                placeholder={lowStockLevel || "0"}
-                                className={`${selectCls} w-28 px-2.5 py-1.5 text-right`}
-                              />
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
+                    {branchSettingsCard}
                   </>
                 )}
                 {fieldError(formError, "low_stock_alert") && (

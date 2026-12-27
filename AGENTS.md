@@ -408,10 +408,12 @@ own column is deduped.
 
 **Per-branch item settings from the main catalog** — when the item
 form (`ItemFormModal.jsx`) is used on the main-store scope (company
-roles, `stockBranch` empty/"main"), "For sale" reveals a **Branch
-prices** grid and "Low stock notification" a **Branch low stock
-levels** grid — one row per branch, each defaulting to the item's
-minimum selling price / low stock level. Saving appends a
+roles, `stockBranch` empty/"main"), a single **Branch settings**
+card lists one sub-card per shop — sell price and low-stock alert
+inputs side by side (whichever applies), each defaulting to the
+item's minimum selling price / low stock level. The card renders
+under the low stock level when alerts are on, else under the min
+price. Saving appends a
 `branch_settings` JSON list to the multipart payload;
 `StoreItemSerializer` pushes each entry onto that branch's own copy
 (`_apply_branch_settings` — matched by name+section like
@@ -424,9 +426,9 @@ non-decimal or negative values 400 under `branch_settings`.
 `GET /api/items/<pk>/branch-settings/`
 (`StoreItemBranchSettingsView`, `SectionAccess("store")`, main-store
 items only) reports every branch with `has_item` + the copy's current
-price/alert/level — the modal prefills the grids from it; branches
+price/alert/level — the modal prefills the card from it; branches
 lacking the item show a "new" chip. On a picked branch catalog the
-grids stay hidden — the plain price/level fields already edit that
+card stays hidden — the plain price/level fields already edit that
 branch's copy.
 
 ### Company feature switches (lib/sections.js)
@@ -806,7 +808,12 @@ helper in `posSettings.js`, shown at payment entry and as
 receipt when `receipt.show_payment_methods` is on — all activated
 channels listed via `payThroughLines(cfg)`, not just unpaid receipts;
 incl. ESC/POS tickets via `printSaleTicket`'s `payThrough` arg), `pos`
-(`default_view`/`default_kind`/`auto_print`), `receipt` (`footer` +
+(`default_view`/`default_kind`/`auto_print`/`discounts` — per-line
+price overrides at checkout: the cart price becomes editable, clamped
+0–list price; `SaleCreateSerializer` rejects `lines[].price` while off
+and caps it at the item's selling price so a discount can only ever
+lower it; the payment cap and stored `Sale.total`/`unit_price` follow
+the override), `receipt` (`footer` +
 show_location/contact/email/served_by + `copies` {customer/cashier/
 staff — staff copy is smaller, items-only, no amounts} + `qr_enabled` +
 `website` (QR on the receipt opens the company website) +
