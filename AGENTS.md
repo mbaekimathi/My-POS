@@ -928,6 +928,14 @@ printers — always falls back to `window.print()`).
 `printSaleTicket()` builds the ESC/POS ticket (`buildTicket`, honours
 `receipt.*` show flags + paper width) and sends it — anything that
 fails returns false so callers fall back to `window.print()`.
+While `printer.enabled` is on, the POS **gates selling on a reachable
+printer**: `probePrinter()` (same file — USB re-opens the paired
+device, Bluetooth re-connects GATT, Wi-Fi counts name+host as
+connected since it can't be probed) is run on mount, every 10s and on
+window focus; an amber banner sits at the top of the POS while it's
+unreachable (Retry + POS Settings shortcuts) and the 6-digit
+signature code input stays `disabled` — `checkoutReady`/`complete()`
+also check `printerBlocked` so a sale can't slip through.
 `ReceiptModal` takes an `onPrint` prop for this (default
 `window.print`); `BranchDashboard` + `BranchReceipts` wire it.
 

@@ -16,11 +16,14 @@ import {
   LayoutGrid,
   List,
   Loader2,
+  Lock,
   LogIn,
   LogOut,
   Minus,
   Plus,
+  Printer,
   ReceiptText,
+  RefreshCw,
   Search,
   Settings2,
   ShieldAlert,
@@ -84,6 +87,7 @@ import {
   autoConnectPrinters,
   printReceipt,
   printSaleTicket,
+  probePrinter,
 } from "../lib/printer";
 import { mapsKey } from "../lib/gmaps";
 import {
@@ -363,10 +367,18 @@ export default function BranchDashboard() {
   const [dest, setDest] = useState(null);
   const [riderId, setRiderId] = useState("");
   const [riders, setRiders] = useState([]);
+  // Printer gate — "idle" until the first probe resolves, then
+  // "ok" / "blocked" (reason) / "off" (printer printing disabled).
+  const [printerState, setPrinterState] = useState({ status: "idle" });
+  const [printerTick, setPrinterTick] = useState(0);
 
   const cfg = posSettingsOf(branch);
   const t = posThemeOf(branch);
   const mapsApiKey = mapsKey(cfg);
+  // While "Connect to printer" is on, the signature code stays locked
+  // until the configured default printer is actually reachable.
+  const printerBlocked =
+    cfg.printer.enabled && printerState.status !== "ok";
 
   const signOutBranch = useCallback(() => {
     sessionStorage.removeItem(tokenKey);
@@ -543,14 +555,48 @@ export default function BranchDashboard() {
   }, [cfg.time.show_clock, cfg.time.format, cfg.time.utc_offset]);
 
   // Reconnect the saved default printer (USB / Bluetooth) when the POS
-  // opens or the printer settings change — best effort, silent. Also
-  // preload the PDF-print libraries so the printReceipt fallback doesn't
-  // stall its first print on the lazy ~400KB chunk.
+  // opens or the printer settings change, then keep probing it: while
+  // "Connect to printer" is on, an unreachable printer locks the sale
+  // signature code. Re-probed every 10s and on window focus so a
+  // mid-session disconnect relocks and a reconnected printer unlocks
+  // itself. Also preload the PDF-print libraries so the printReceipt
+  // fallback doesn't stall its first print on the lazy ~400KB chunk.
   useEffect(() => {
-    const p = posSettingsOf(branch).printer;
-    if (p.enabled && p.auto_connect) autoConnectPrinters(p);
     warmReceiptPdfLibs();
-  }, [branch]);
+    const p = posSettingsOf(branch).printer;
+    if (!p.enabled) {
+      setPrinterState({ status: "off" });
+      return;
+    }
+    let cancelled = false;
+    let inFlight = false;
+    const probe = async () => {
+      if (inFlight || cancelled) return;
+      inFlight = true;
+      try {
+        if (p.auto_connect) await autoConnectPrinters(p);
+        const r = await probePrinter(p);
+        if (!cancelled) {
+          setPrinterState(
+            r.ok
+              ? { status: "ok", name: r.name ?? null }
+              : { status: "blocked", reason: r.reason }
+          );
+        }
+      } finally {
+        inFlight = false;
+      }
+    };
+    probe();
+    const id = setInterval(probe, 10000);
+    const onFocus = () => probe();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [branch, printerTick]);
 
   // The cart is a slide-over drawer below the lg breakpoint — dismiss it
   // on Escape.
@@ -1003,9 +1049,11 @@ export default function BranchDashboard() {
     deliveryReady &&
     !payBlocked &&
     !saleBlocked &&
+    !printerBlocked &&
     !completing;
 
   const complete = async () => {
+    if (printerBlocked) return;
     setCheckoutError(null);
     setCompleting(true);
     const clientRef =
@@ -1457,6 +1505,47 @@ export default function BranchDashboard() {
       }
     >
       <div className="space-y-5 pb-[calc(5.5rem_+_env(safe-area-inset-bottom))] lg:pb-0">
+        {/* printer gate — selling stays locked until the configured
+            default printer is actually reachable */}
+        {printerBlocked && (
+          <div className="flex items-start gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3.5 dark:border-amber-500/30 dark:bg-amber-500/10">
+            <Printer className="mt-0.5 h-5 w-5 shrink-0 text-amber-600 dark:text-amber-400" />
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-bold text-amber-800 dark:text-amber-300">
+                {printerState.status === "blocked"
+                  ? "Receipt printer not connected — selling is locked"
+                  : "Checking the receipt printer…"}
+              </p>
+              <p className="mt-0.5 text-xs font-medium text-amber-700/90 dark:text-amber-300/80">
+                {printerState.status === "blocked"
+                  ? `${printerState.reason ?? "The default printer is unreachable."} Sales unlock as soon as it's connected.`
+                  : "Sales unlock once the default printer is reachable."}
+              </p>
+            </div>
+            {printerState.status === "blocked" ? (
+              <div className="flex shrink-0 items-center gap-2">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setPrinterTick((n) => n + 1)}
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Retry
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={openSettings}
+                >
+                  <Settings2 className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">POS Settings</span>
+                </Button>
+              </div>
+            ) : (
+              <Loader2 className="h-4 w-4 shrink-0 animate-spin text-amber-500" />
+            )}
+          </div>
+        )}
         <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(19rem,23rem)]">
           {/* ---------- items ---------- */}
           <div className="space-y-4">
@@ -2240,7 +2329,8 @@ export default function BranchDashboard() {
                     }
                     placeholder="••••••"
                     autoComplete="off"
-                    className={`${inputCls} pl-10 text-center text-lg font-bold tracking-[0.4em] ${
+                    disabled={printerBlocked}
+                    className={`${inputCls} pl-10 text-center text-lg font-bold tracking-[0.4em] disabled:cursor-not-allowed disabled:opacity-60 ${
                       codeState.status === "ok" && !saleBlocked
                         ? "border-emerald-400 focus:border-emerald-500 focus:ring-emerald-500/15 dark:border-emerald-500"
                         : codeState.status === "bad" || saleBlocked
@@ -2248,18 +2338,32 @@ export default function BranchDashboard() {
                           : ""
                     }`}
                   />
-                  {codeState.status === "checking" && (
-                    <Loader2 className="absolute right-3.5 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-slate-400" />
+                  {printerBlocked ? (
+                    <Lock className="absolute right-3.5 top-1/2 h-4.5 w-4.5 -translate-y-1/2 text-amber-500" />
+                  ) : (
+                    <>
+                      {codeState.status === "checking" && (
+                        <Loader2 className="absolute right-3.5 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-slate-400" />
+                      )}
+                      {codeState.status === "ok" &&
+                        (saleBlocked ? (
+                          <ShieldAlert className="absolute right-3.5 top-1/2 h-4.5 w-4.5 -translate-y-1/2 text-rose-500" />
+                        ) : (
+                          <BadgeCheck className="absolute right-3.5 top-1/2 h-4.5 w-4.5 -translate-y-1/2 text-emerald-500" />
+                        ))}
+                    </>
                   )}
-                  {codeState.status === "ok" &&
-                    (saleBlocked ? (
-                      <ShieldAlert className="absolute right-3.5 top-1/2 h-4.5 w-4.5 -translate-y-1/2 text-rose-500" />
-                    ) : (
-                      <BadgeCheck className="absolute right-3.5 top-1/2 h-4.5 w-4.5 -translate-y-1/2 text-emerald-500" />
-                    ))}
                 </div>
                 <div className="mt-1.5 text-xs font-semibold">
-                  {completing ? (
+                  {printerBlocked ? (
+                    <span className="flex items-center gap-1.5 text-amber-600 dark:text-amber-400">
+                      <Lock className="h-3.5 w-3.5 shrink-0" />
+                      {printerState.status === "blocked"
+                        ? (printerState.reason ??
+                            "Connect the receipt printer to unlock selling.")
+                        : "Checking the receipt printer…"}
+                    </span>
+                  ) : completing ? (
                     <span className="flex items-center gap-1.5 text-slate-400">
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       {cfg.pos.auto_print

@@ -120,7 +120,9 @@ async function sendUsb(saved, bytes) {
 
 // First writable characteristic across the common BLE printer services.
 async function bleWriteChar(dev) {
-  if (live.ble === dev && live.bleChar) return live.bleChar;
+  if (live.ble === dev && live.bleChar && dev.gatt?.connected) {
+    return live.bleChar;
+  }
   const server = await dev.gatt.connect();
   for (const uuid of BT_SERVICE_UUIDS) {
     let svc;
@@ -520,6 +522,94 @@ const withTimeout = (p, ms = 8000) =>
       setTimeout(() => rej(new Error("Printer timed out")), ms)
     ),
   ]);
+
+// Reachability check for the configured default printer — while
+// "Connect to printer" is on the POS locks the signature code until
+// this resolves ok. Returns {ok, name?, reason?}; USB/Bluetooth also
+// attach the live handle so a following printTicket starts warm.
+// Wi-Fi printers can't be reached from a browser (jobs go through the
+// print dialog anyway), so "connected" for them just means a name +
+// host is configured.
+export async function probePrinter(printerCfg) {
+  if (!printerCfg?.enabled) return { ok: true };
+  const conn = printerCfg.connection;
+  const saved = printerCfg.printers?.[conn];
+  if (conn === "wifi") {
+    return saved?.name && saved?.address
+      ? { ok: true, name: saved.name }
+      : {
+          ok: false,
+          reason:
+            "Set the Wi-Fi printer's name and host in POS Settings.",
+        };
+  }
+  if (!saved?.name) {
+    return {
+      ok: false,
+      reason: "No default printer picked — pair one in POS Settings.",
+    };
+  }
+  try {
+    if (conn === "usb") {
+      if (!usbSupported()) {
+        return {
+          ok: false,
+          reason: "USB printing needs a Chrome-based browser.",
+        };
+      }
+      if (
+        usbMatch(live.usb, saved) &&
+        live.usb.opened &&
+        live.usbEp != null
+      ) {
+        return { ok: true, name: saved.name };
+      }
+      const dev = (await navigator.usb.getDevices()).find((d) =>
+        usbMatch(d, saved)
+      );
+      if (!dev) {
+        return {
+          ok: false,
+          reason: `${saved.name} isn't connected — plug it in and retry.`,
+        };
+      }
+      const ep = await prepareUsb(dev);
+      live.usb = dev;
+      live.usbEp = ep;
+      return { ok: true, name: saved.name };
+    }
+    if (conn === "bluetooth") {
+      if (!bluetoothSupported()) {
+        return {
+          ok: false,
+          reason: "Bluetooth printing needs a Chrome-based browser.",
+        };
+      }
+      let dev =
+        live.ble &&
+        (live.ble.id === saved.id || live.ble.name === saved.name)
+          ? live.ble
+          : null;
+      if (dev?.gatt?.connected) return { ok: true, name: saved.name };
+      if (!dev && navigator.bluetooth.getDevices) {
+        dev = (await navigator.bluetooth.getDevices()).find(
+          (d) => d.id === saved.id || d.name === saved.name
+        );
+      }
+      if (!dev) {
+        return {
+          ok: false,
+          reason: `${saved.name} isn't paired on this device — pick it in POS Settings.`,
+        };
+      }
+      await withTimeout(bleWriteChar(dev), 10000);
+      return { ok: true, name: saved.name };
+    }
+  } catch (err) {
+    return { ok: false, reason: err?.message || "Printer not reachable." };
+  }
+  return { ok: false, reason: "Unsupported printer connection." };
+}
 
 // Send raw ticket bytes to the configured default printer.
 // Returns true when delivered directly; false → caller should
