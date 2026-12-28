@@ -37,6 +37,13 @@ const COLS = { 58: 32, 80: 48 };
 
 const live = { usb: null, usbEp: null, ble: null, bleChar: null };
 
+// BluetoothDevice handles handed over by requestDevice() this session.
+// Desktop Chrome re-lists granted devices via getDevices(), but Android
+// Chrome lacks that API — there the picked handle is the only way back
+// to a printer chosen through the picker, so keep them for the lookups
+// below to fall back on.
+const pickedBle = new Set();
+
 // Subscribers pinged the moment a live transport drops mid-session
 // (BLE link loss, USB unplug) — the POS relocks and reconnects on the
 // ping instead of waiting for the next probe tick.
@@ -140,6 +147,7 @@ export async function pickBluetoothPrinter() {
       acceptAllDevices: true,
       optionalServices: BT_SERVICE_UUIDS,
     });
+    pickedBle.add(d);
     return { name: d.name || "Bluetooth printer", id: d.id };
   } catch (err) {
     if (err.name === "NotFoundError") return null; // picker cancelled
@@ -155,6 +163,27 @@ const usbMatch = (d, saved) =>
   d.vendorId === saved.vendorId &&
   d.productId === saved.productId &&
   (!saved.serialNumber || d.serialNumber === saved.serialNumber);
+
+const bleMatch = (d, saved) =>
+  d && saved && (d.id === saved.id || (saved.name && d.name === saved.name));
+
+// Find a handle for the saved Bluetooth printer: the live device first,
+// then handles picked through requestDevice() this session (the only
+// source on Android, which has no getDevices()), then the browser's
+// remembered list on platforms that have it.
+async function findBleDevice(saved) {
+  if (bleMatch(live.ble, saved)) return live.ble;
+  for (const d of pickedBle) {
+    if (bleMatch(d, saved)) return d;
+  }
+  if (navigator.bluetooth?.getDevices) {
+    const dev = (await navigator.bluetooth.getDevices()).find((d) =>
+      bleMatch(d, saved)
+    );
+    if (dev) return dev;
+  }
+  return null;
+}
 
 // Open a USB device and claim the interface that has a bulk-OUT
 // endpoint. Returns the endpoint number; the device is cached live.
@@ -260,14 +289,7 @@ async function bleWriteChar(dev) {
 
 async function sendBle(saved, bytes) {
   if (!bluetoothSupported()) throw new Error("Web Bluetooth unavailable");
-  let dev = live.ble && (live.ble.id === saved.id || live.ble.name === saved.name)
-    ? live.ble
-    : null;
-  if (!dev && navigator.bluetooth.getDevices) {
-    dev = (await navigator.bluetooth.getDevices()).find(
-      (d) => d.id === saved.id || d.name === saved.name
-    );
-  }
+  const dev = await findBleDevice(saved);
   if (!dev) throw new Error("Bluetooth printer not found");
   const c = await bleWriteChar(dev);
   const CHUNK = 160;
@@ -643,18 +665,8 @@ export async function savedPrinterAvailable(printerCfg) {
       );
     }
     if (conn === "bluetooth") {
-      if (!bluetoothSupported() || !navigator.bluetooth.getDevices) {
-        return false;
-      }
-      if (
-        live.ble?.gatt?.connected &&
-        (live.ble.id === saved.id || live.ble.name === saved.name)
-      ) {
-        return true;
-      }
-      return (await navigator.bluetooth.getDevices()).some(
-        (d) => d.id === saved.id || d.name === saved.name
-      );
+      if (!bluetoothSupported()) return false;
+      return Boolean(await findBleDevice(saved));
     }
     if (conn === "wifi") return Boolean(saved.address);
   } catch {
@@ -683,10 +695,8 @@ export async function autoConnectPrinters(printerCfg) {
         live.usb = dev;
         live.usbEp = ep;
       }
-    } else if (conn === "bluetooth" && navigator.bluetooth?.getDevices) {
-      const dev = (await navigator.bluetooth.getDevices()).find(
-        (d) => d.id === saved.id || d.name === saved.name
-      );
+    } else if (conn === "bluetooth" && bluetoothSupported()) {
+      const dev = await findBleDevice(saved);
       if (dev) await withTimeout(bleWriteChar(dev), 20000);
     }
   } catch {
@@ -767,23 +777,14 @@ export async function probePrinter(printerCfg) {
           reason: "Bluetooth printing needs a Chrome-based browser.",
         };
       }
-      let dev =
-        live.ble &&
-        (live.ble.id === saved.id || live.ble.name === saved.name)
-          ? live.ble
-          : null;
-      if (dev?.gatt?.connected) return { ok: true, name: saved.name };
-      if (!dev && navigator.bluetooth.getDevices) {
-        dev = (await navigator.bluetooth.getDevices()).find(
-          (d) => d.id === saved.id || d.name === saved.name
-        );
-      }
+      const dev = await findBleDevice(saved);
       if (!dev) {
         return {
           ok: false,
           reason: `${saved.name} isn't paired on this device — pick it in POS Settings.`,
         };
       }
+      if (dev.gatt?.connected) return { ok: true, name: saved.name };
       await withTimeout(bleWriteChar(dev), 20000);
       return { ok: true, name: saved.name };
     }

@@ -976,6 +976,15 @@ printers — always falls back to `window.print()`).
 `autoConnectPrinters()` silently re-opens the saved device via
 `navigator.usb/bluetooth.getDevices()` on POS/receipts-page mount
 (timeout-bounded so a stalled connect can't wedge the probe loop);
+Android Chrome has no `bluetooth.getDevices()`, so
+`pickBluetoothPrinter()` also stashes each `requestDevice()` handle in a
+session `pickedBle` set and every BLE lookup goes through
+`findBleDevice()` (live handle → session picks → getDevices) — on Android
+the printer must be re-picked once per session, then connect/print work
+normally. Web Bluetooth also needs a secure context: on a till phone
+`http://<LAN-IP>:5173` hides `navigator.bluetooth` entirely (the picker
+button stays disabled) — use the HTTPS domain or Chrome's
+`unsafely-treat-insecure-origin-as-secure` flag for that origin;
 `printSaleTicket()` builds the ESC/POS ticket (`buildTicket`, honours
 `receipt.*` show flags + paper width) and sends it — anything that
 fails returns false so callers fall back to `window.print()`.
