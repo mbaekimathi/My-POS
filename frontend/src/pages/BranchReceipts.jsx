@@ -2,13 +2,14 @@ import {
   BadgeCheck,
   Banknote,
   Building2,
+  Check,
+  ChevronDown,
   ChevronRight,
   CloudOff,
   CreditCard,
   FileText,
   Gift,
   KeyRound,
-  ListChecks,
   Loader2,
   Lock,
   Phone,
@@ -22,13 +23,19 @@ import {
   Truck,
   Wallet,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  createElement,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import BranchHeader from "../components/BranchHeader";
 import DashboardLayout from "../components/DashboardLayout";
 import DateFilter from "../components/DateFilter";
 import {
-  SessionCoverageNote,
   TillSessionSelect,
   useTillSessionRange,
 } from "../components/TillSessionFilter";
@@ -184,6 +191,95 @@ const matchPayMode = (s, mode) => {
 
 const codeInputCls =
   "w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-center text-lg font-bold tracking-[0.4em] text-slate-900 shadow-sm transition-all hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-4 focus:ring-indigo-500/15 disabled:opacity-60 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:hover:border-white/20 dark:focus:border-indigo-400";
+
+// "Paid via" filter as a dropdown — one pill per enabled method took a
+// whole row on busy branches; the menu keeps the per-channel icons and
+// marks the active pick. An applied filter tints the trigger indigo.
+function PayModeMenu({ modes, value, onChange }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef(null);
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e) => {
+      if (!ref.current?.contains(e.target)) setOpen(false);
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+  return (
+    <div ref={ref} className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label="Filter by payment method"
+        className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-sm font-semibold shadow-sm transition-all focus:outline-none focus:ring-4 focus:ring-indigo-500/15 ${
+          value
+            ? "border-indigo-300 bg-indigo-50/70 text-indigo-700 hover:border-indigo-400 focus:border-indigo-500 dark:border-indigo-400/40 dark:bg-indigo-500/10 dark:text-indigo-300 dark:hover:border-indigo-400/60 dark:focus:border-indigo-400"
+            : "border-slate-200 bg-white text-slate-600 hover:border-slate-300 focus:border-indigo-500 dark:border-white/10 dark:bg-white/5 dark:text-slate-300 dark:hover:border-white/20 dark:focus:border-indigo-400"
+        }`}
+      >
+        {createElement(value ? modeIcon(value) : CreditCard, {
+          className: `h-4 w-4 shrink-0 ${
+            value ? "" : "text-slate-400 dark:text-slate-500"
+          }`,
+        })}
+        Paid via{value ? ` · ${MODE_LABELS[value]}` : ""}
+        <ChevronDown
+          className={`h-4 w-4 shrink-0 text-slate-400 transition-transform duration-200 ${
+            open ? "rotate-180" : ""
+          }`}
+        />
+      </button>
+      {open && (
+        <div
+          role="listbox"
+          className="absolute left-0 top-full z-50 mt-2 w-56 origin-top-left animate-menu-pop overflow-hidden rounded-2xl border border-slate-200/80 bg-white p-1.5 shadow-xl shadow-slate-900/10 dark:border-white/10 dark:bg-[#0d1424] dark:shadow-black/50"
+        >
+          <p className="px-3 pb-1.5 pt-2 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+            Paid via
+          </p>
+          {["", ...modes].map((m) => {
+            const active = value === m;
+            return (
+              <button
+                key={m || "ALL"}
+                type="button"
+                role="option"
+                aria-selected={active}
+                onClick={() => {
+                  onChange(m);
+                  setOpen(false);
+                }}
+                className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-white/5 dark:hover:text-white"
+              >
+                {createElement(m ? modeIcon(m) : CreditCard, {
+                  className: `h-4 w-4 shrink-0 ${
+                    m ? (MODE_TONES[m] ?? "") : "text-slate-400"
+                  }`,
+                })}
+                <span className="flex-1 text-left">
+                  {m ? MODE_LABELS[m] : "All methods"}
+                </span>
+                {active && (
+                  <Check className="h-4 w-4 shrink-0 text-indigo-500" />
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
 
 // Bulk cash-confirm prompt — one 6-digit employee code authorises every
 // ticked receipt (each gets a CASH payment for its full balance). Cash
@@ -353,7 +449,6 @@ export default function BranchReceipts() {
       canAccessSection(user, "production-management"));
   const {
     sessions,
-    session: till,
     sessionId,
     pickSession,
     ready: sessionsReady,
@@ -878,6 +973,17 @@ export default function BranchReceipts() {
             ) : (
               <DateFilter onChange={onRange} defaultMode="day" />
             )}
+            {/* payment-method filter — scopes confirmed receipts by the
+                mode they were paid with; unpaid payables stay under
+                "All methods" and can be ticked there to confirm
+                together as cash (reference modes stay one-at-a-time) */}
+            {payModes.length > 0 && (
+              <PayModeMenu
+                modes={payModes}
+                value={payMode}
+                onChange={setPayMode}
+              />
+            )}
             <div className="flex flex-wrap gap-1.5 sm:ml-auto">
               {["", ...Object.keys(KIND_META)].map((k) => {
                 const meta = KIND_META[k];
@@ -900,52 +1006,6 @@ export default function BranchReceipts() {
               })}
             </div>
           </div>
-          {/* payment-method filter — scopes confirmed receipts by the
-              mode they were paid with; unpaid payables stay under
-              "All" and can be ticked there to confirm together as
-              cash (reference modes stay one-at-a-time) */}
-          {payModes.length > 0 && (
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-2.5 border-t border-slate-100 pt-3 dark:border-white/5">
-              <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:text-slate-500">
-                <CreditCard className="h-3 w-3" />
-                Paid via
-              </span>
-              <div className="flex flex-wrap gap-0.5 rounded-2xl bg-slate-100/70 p-1 ring-1 ring-slate-200/60 dark:bg-white/[0.04] dark:ring-white/10">
-                {["", ...payModes].map((m) => {
-                  const Icon = m ? modeIcon(m) : null;
-                  const active = payMode === m;
-                  return (
-                    <button
-                      key={m || "ALL"}
-                      type="button"
-                      onClick={() => setPayMode(m)}
-                      className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold transition-all ${
-                        active
-                          ? "bg-gradient-to-b from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/25"
-                          : "text-slate-500 hover:bg-white hover:text-slate-700 hover:shadow-sm dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-slate-200"
-                      }`}
-                    >
-                      {Icon ? (
-                        <Icon
-                          className={`h-3.5 w-3.5 ${
-                            active ? "" : MODE_TONES[m] ?? ""
-                          }`}
-                        />
-                      ) : null}
-                      {m ? MODE_LABELS[m] : "All"}
-                    </button>
-                  );
-                })}
-              </div>
-              {session !== "offline" && (
-                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
-                  <ListChecks className="h-3.5 w-3.5" />
-                  Tick unpaid receipts to confirm them together
-                </span>
-              )}
-            </div>
-          )}
-          <SessionCoverageNote session={till} flat />
         </Card>
 
         {/* summary strip */}

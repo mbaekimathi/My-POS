@@ -1054,7 +1054,11 @@ whole app page; `printReceiptHtml` itself also bails when
 `#pos-receipt` is missing. The POS sale fires on the 6th digit (the sale endpoint
 verifies the code server-side — `verify-code` still runs in parallel
 for the UI); it only waits for verification when a payment is pending
-(accountant check). The slower but fidelity-safer path (`printReceipt`)
+(accountant check). The code must be **keyed/pasted into the field** —
+`codeKeyed` (set by `onKeyDown`/`onPaste`) gates the auto-submit so a
+browser/password-manager autofill can never complete a sale; the input
+also uses `autoComplete="new-password"` + password-manager ignore
+attrs, and focusing it clears any un-keyed (autofilled) value. The slower but fidelity-safer path (`printReceipt`)
 renders the receipt to a **PDF** (`lib/receiptPdf.js`, lazy
 `jspdf`+`html-to-image`, in the `receipt-print` vite chunk — kept out
 of `manualChunks`' vendor lump; the web-font embed CSS is computed once

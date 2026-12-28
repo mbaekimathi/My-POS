@@ -184,11 +184,13 @@ export function TillSessionSelect({ sessions, value, onChange }) {
 
 /** One-line coverage note shown under the filter bar while a session
  *  is picked — makes the window + branch scope explicit. `flat`
- *  drops the card border for bare filter rows. */
-export function SessionCoverageNote({ session, flat = false }) {
-  if (!session) return null;
-  const from = sessionCoverageFrom(session);
-  const open = !session.closed_at;
+ *  drops the card border for bare filter rows. `children` append to
+ *  the same line (e.g. a contextual hint) and render even without a
+ *  picked session. */
+export function SessionCoverageNote({ session, flat = false, children }) {
+  if (!session && !children) return null;
+  const from = session ? sessionCoverageFrom(session) : "";
+  const open = session ? !session.closed_at : false;
   return (
     <div
       className={
@@ -198,34 +200,45 @@ export function SessionCoverageNote({ session, flat = false }) {
       }
     >
       <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-400 dark:text-slate-500">
-        <Clock className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
-        <span className="text-[10px] font-bold uppercase tracking-wide">
-          Session coverage
-        </span>
-        <span className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-2 py-0.5 font-semibold tabular-nums text-slate-600 ring-1 ring-slate-200/70 dark:bg-white/5 dark:text-slate-300 dark:ring-white/10">
-          {from ? fmtSessionDT(from) : "the start"}
-          <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">
-            →
-          </span>
-          {open ? (
-            <span className="inline-flex items-center gap-1 font-bold uppercase tracking-wide text-emerald-600 dark:text-emerald-400">
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
-              Open
+        {session && (
+          <>
+            <Clock className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
+            <span className="text-[10px] font-bold uppercase tracking-wide">
+              Session coverage
             </span>
-          ) : (
-            fmtSessionDT(session.closed_at)
-          )}
-        </span>
-        <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">
-          ·
-        </span>
-        <span>
-          sales counted for{" "}
-          <span className="font-semibold text-slate-600 dark:text-slate-300">
-            {session.branch_name ?? "all branches"}
-          </span>{" "}
-          only
-        </span>
+            <span className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-2 py-0.5 font-semibold tabular-nums text-slate-600 ring-1 ring-slate-200/70 dark:bg-white/5 dark:text-slate-300 dark:ring-white/10">
+              {from ? fmtSessionDT(from) : "the start"}
+              <span
+                aria-hidden="true"
+                className="text-slate-300 dark:text-slate-600"
+              >
+                →
+              </span>
+              {open ? (
+                <span className="inline-flex items-center gap-1 font-bold uppercase tracking-wide text-emerald-600 dark:text-emerald-400">
+                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+                  Open
+                </span>
+              ) : (
+                fmtSessionDT(session.closed_at)
+              )}
+            </span>
+            <span
+              aria-hidden="true"
+              className="text-slate-300 dark:text-slate-600"
+            >
+              ·
+            </span>
+            <span>
+              sales counted for{" "}
+              <span className="font-semibold text-slate-600 dark:text-slate-300">
+                {session.branch_name ?? "all branches"}
+              </span>{" "}
+              only
+            </span>
+          </>
+        )}
+        {children}
       </p>
     </div>
   );

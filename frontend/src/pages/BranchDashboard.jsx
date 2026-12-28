@@ -1280,6 +1280,7 @@ export default function BranchDashboard() {
       setClient({ id: null, name: "", phone: "" });
       pickedPhone.current = "";
       setCode("");
+      codeKeyed.current = false;
       setPayOpen(false);
       setDeliver(false);
       setDestText("");
@@ -1392,12 +1393,16 @@ export default function BranchDashboard() {
   // verify-code — except when a payment is pending (payments need the
   // verified accountant flag) or the code already failed. Offline the
   // code may stay unverified — the sale queues and the server checks
-  // it at sync.
+  // it at sync. The code must have been keyed/pasted in this field:
+  // password managers autofill the password-type input, and an
+  // autofilled code must never complete a sale on its own.
   const autoSubmitted = useRef(false);
+  const codeKeyed = useRef(false);
   useEffect(() => {
     if (codeState.status === "checking") autoSubmitted.current = false;
     const ready =
       code.length === 6 &&
+      codeKeyed.current &&
       checkoutReady &&
       codeState.status !== "bad" &&
       (codeState.status === "ok" ||
@@ -2535,14 +2540,30 @@ export default function BranchDashboard() {
                     type="password"
                     inputMode="numeric"
                     maxLength={6}
+                    name="pos_signature"
                     value={code}
                     onChange={(e) =>
-                      setCode(e.target.value.replace(/\D/g, ""))
+                      setCode(
+                        e.target.value.replace(/\D/g, "").slice(0, 6)
+                      )
                     }
+                    onKeyDown={() => {
+                      codeKeyed.current = true;
+                    }}
+                    onPaste={() => {
+                      codeKeyed.current = true;
+                    }}
+                    onFocus={() => {
+                      // Drop a code the user never typed (autofill) so
+                      // the field is fresh for real entry.
+                      if (!codeKeyed.current) setCode("");
+                    }}
                     placeholder="••••••"
-                    autoComplete="one-time-code"
+                    autoComplete="new-password"
                     data-1p-ignore="true"
                     data-lpignore="true"
+                    data-bwignore="true"
+                    data-form-type="other"
                     disabled={printerBlocked}
                     className={`${inputCls} pl-10 text-center text-lg font-bold tracking-[0.4em] disabled:cursor-not-allowed disabled:opacity-60 ${
                       codeState.status === "ok" && !saleBlocked
