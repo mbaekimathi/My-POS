@@ -694,7 +694,7 @@ the edit modal PATCHes name/location/email/contact (+ optional new
 
 ### Point of sale
 
-The branch dashboard is a POS: item grid + cart → transaction type
+The branch dashboard is a POS: item picker + cart → transaction type
 (SALE / CREDIT / QUOTATION / GIFT) → client details → 6-digit code →
 printable receipt. The item grid live-updates — `BranchDashboard` polls
 `GET /api/branches/<id>/items/` every 10 s (skipped while the tab is
@@ -719,6 +719,14 @@ used by `StoreItemListCreateView.list()` (the store-management page's
 feeds `StoreItemSerializer` must `select_related("updated_by")`** —
 `updated_by_name` lazy-fetches per row otherwise (was 200 queries per
 items list).
+The item picker has a two-level view switcher: a top-level **Cards |
+List** group toggle, then a per-group layout toggle — cards render as a
+**block** grid or **horizontal** snap-scroll rows (one strip per
+category), the list as a single column or **split** into two. `view`
+holds the concrete style (`cards`/`horizontal`/`list`/`split`,
+persisted as `ma_pos_view`, default from `pos.default_view`);
+`layouts` remembers each group's last pick so toggling groups restores
+it. The card tile is shared (`cardTile`) between block and horizontal.
 Branch-token endpoints (all under
 `/api/branches/<id>/`, same `IsBranchToken` auth as items):
 
@@ -924,7 +932,8 @@ printers are picked with WebUSB / Web Bluetooth
 printers are name+IP bookkeeping only (browsers can't reach network
 printers — always falls back to `window.print()`).
 `autoConnectPrinters()` silently re-opens the saved device via
-`navigator.usb/bluetooth.getDevices()` on POS/receipts-page mount;
+`navigator.usb/bluetooth.getDevices()` on POS/receipts-page mount
+(timeout-bounded so a stalled connect can't wedge the probe loop);
 `printSaleTicket()` builds the ESC/POS ticket (`buildTicket`, honours
 `receipt.*` show flags + paper width) and sends it — anything that
 fails returns false so callers fall back to `window.print()`.
@@ -933,13 +942,24 @@ printer**: `probePrinter()` (same file — USB re-opens the paired
 device, Bluetooth re-connects GATT, Wi-Fi counts name+host as
 connected since it can't be probed) is run on mount, every 10s and on
 window focus; an amber banner sits at the top of the POS while it's
-unreachable (Retry + Scan + POS Settings shortcuts — Scan opens a
-USB/Bluetooth menu running `pickUsbPrinter`/`pickBluetoothPrinter`
-and saves the pick as the branch's default printer through
-`PATCH /branches/<id>/settings/`; offline/signed-out sessions keep
-it locally only) and the 6-digit
-signature code input stays `disabled` — `checkoutReady`/`complete()`
-also check `printerBlocked` so a sale can't slip through.
+unreachable and the 6-digit signature code input stays `disabled` —
+`checkoutReady`/`complete()` also check `printerBlocked` so a sale
+can't slip through. The banner's single action is **"Connect to
+<saved name>"**: when the saved device is still permitted
+(`savedPrinterAvailable()` — a `getDevices()` match) it reattaches
+silently like a forced probe; otherwise the browser picker opens for
+the saved connection type (`pickUsbPrinter`/`pickBluetoothPrinter` —
+the picker IS the scan) and the pick is saved as the branch's default
+through `PATCH /branches/<id>/settings/` (offline/signed-out sessions
+keep it locally only). Wi-Fi configs just re-probe since browsers
+can't reach network printers anyway.
+A drop mid-session (`gattserverdisconnected` / USB `disconnect` events,
+fanned out via `onPrinterDrop()`) relocks instantly and fires the
+probe as a forced reconnect — the connect button does the same even
+when `auto_connect` is off (`forcePrinterConnect` ref). Leaving/reloading
+the page while a transport is live triggers the browser's
+beforeunload confirm (custom text is ignored by browsers) and
+`pagehide` runs `disconnectPrinters()` to release the link.
 `ReceiptModal` takes an `onPrint` prop for this (default
 `window.print`); `BranchDashboard` + `BranchReceipts` wire it.
 

@@ -12,6 +12,7 @@ import {
   Columns2,
   CreditCard,
   FileText,
+  GalleryHorizontal,
   Gift,
   KeyRound,
   LayoutGrid,
@@ -24,8 +25,6 @@ import {
   Plus,
   Printer,
   ReceiptText,
-  RefreshCw,
-  ScanSearch,
   Search,
   Settings2,
   ShieldAlert,
@@ -36,6 +35,7 @@ import {
   Trash2,
   Usb,
   Wallet,
+  Wifi,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -88,13 +88,13 @@ import {
 } from "../lib/posSettings";
 import {
   autoConnectPrinters,
-  bluetoothSupported,
+  onPrinterDrop,
   pickBluetoothPrinter,
   pickUsbPrinter,
   printReceipt,
   printSaleTicket,
   probePrinter,
-  usbSupported,
+  savedPrinterAvailable,
 } from "../lib/printer";
 import { mapsKey } from "../lib/gmaps";
 import {
@@ -144,6 +144,12 @@ const PAY_METHODS = [
 const PAY_LABELS = Object.fromEntries(
   PAY_METHODS.map((m) => [m.id, m.label])
 );
+
+// Item picker layouts — two top-level groups: cards (a block grid or
+// horizontal scroll rows) and list (one column or split into two).
+// `view` holds the concrete style; CARD_VIEWS maps it to its group.
+const POS_ITEM_VIEWS = ["cards", "horizontal", "list", "split"];
+const CARD_VIEWS = ["cards", "horizontal"];
 
 const MPESA_MODES = MOBILE_MODES;
 
@@ -340,11 +346,28 @@ export default function BranchDashboard() {
     sessionStorage.setItem(cartKey, JSON.stringify(cart));
   }, [cart, cartKey]);
   const [search, setSearch] = useState("");
-  const [view, setView] = useState(
-    () =>
+  const [view, setView] = useState(() => {
+    const v =
       localStorage.getItem("ma_pos_view") ??
-      posSettingsOf(branch).pos.default_view
-  );
+      posSettingsOf(branch).pos.default_view;
+    return POS_ITEM_VIEWS.includes(v) ? v : "cards";
+  });
+  const viewGroup = CARD_VIEWS.includes(view) ? "cards" : "list";
+  // Last style picked per group — switching groups restores it.
+  const [layouts, setLayouts] = useState(() => ({
+    cards: "cards",
+    list: "list",
+    [viewGroup]: view,
+  }));
+  const pickView = (v) => {
+    setView(v);
+    setLayouts((l) => ({
+      ...l,
+      [CARD_VIEWS.includes(v) ? "cards" : "list"]: v,
+    }));
+    localStorage.setItem("ma_pos_view", v);
+  };
+  const pickGroup = (g) => pickView(layouts[g]);
   const [kind, setKind] = useState(() => {
     const s = posSettingsOf(branch);
     return s.cart.kinds.includes(s.pos.default_kind)
@@ -379,7 +402,9 @@ export default function BranchDashboard() {
   const [printerState, setPrinterState] = useState({ status: "idle" });
   const [printerTick, setPrinterTick] = useState(0);
   const [printerScanning, setPrinterScanning] = useState(false);
-  const [scanMenu, setScanMenu] = useState(false);
+  // A manual Retry asks for a reconnect even when the auto-connect
+  // setting is off — the next probe honours the flag once.
+  const forcePrinterConnect = useRef(false);
 
   const cfg = posSettingsOf(branch);
   const t = posThemeOf(branch);
@@ -579,11 +604,14 @@ export default function BranchDashboard() {
     }
     let cancelled = false;
     let inFlight = false;
-    const probe = async () => {
+    const probe = async (force = false) => {
       if (inFlight || cancelled) return;
       inFlight = true;
       try {
-        if (p.auto_connect) await autoConnectPrinters(p);
+        if (force || forcePrinterConnect.current || p.auto_connect) {
+          forcePrinterConnect.current = false;
+          await autoConnectPrinters(p);
+        }
         const r = await probePrinter(p);
         if (!cancelled) {
           setPrinterState(
@@ -597,13 +625,23 @@ export default function BranchDashboard() {
       }
     };
     probe();
-    const id = setInterval(probe, 10000);
+    const id = setInterval(() => probe(), 10000);
     const onFocus = () => probe();
+    // The transport dropping mid-session (BLE out of range, USB
+    // unplugged) relocks the signature code at once, then the probe —
+    // which doubles as the reconnect attempt — runs immediately
+    // instead of up to 10s later.
+    const offDrop = onPrinterDrop(() => {
+      if (cancelled) return;
+      setPrinterState({ status: "idle" });
+      probe(true);
+    });
     window.addEventListener("focus", onFocus);
     return () => {
       cancelled = true;
       clearInterval(id);
       window.removeEventListener("focus", onFocus);
+      offDrop();
     };
   }, [branch, printerTick]);
 
@@ -665,8 +703,11 @@ export default function BranchDashboard() {
     setBranch(updated);
     sessionStorage.setItem(infoKey, JSON.stringify(updated));
     if (c.pos.default_view !== prev.pos.default_view) {
-      setView(c.pos.default_view);
-      localStorage.setItem("ma_pos_view", c.pos.default_view);
+      pickView(
+        POS_ITEM_VIEWS.includes(c.pos.default_view)
+          ? c.pos.default_view
+          : "cards"
+      );
     }
     if (
       c.pos.default_kind !== prev.pos.default_kind &&
@@ -685,7 +726,6 @@ export default function BranchDashboard() {
   // in, kept on this device only when it isn't — then the probe re-runs
   // (branch change) so selling unlocks straight away.
   const scanForPrinter = async (conn) => {
-    setScanMenu(false);
     setPrinterScanning(true);
     try {
       const picked =
@@ -732,6 +772,29 @@ export default function BranchDashboard() {
     } finally {
       setPrinterScanning(false);
     }
+  };
+
+  // Banner "Connect to <saved name>" — reattaches the saved default
+  // silently when it's still paired on this browser; when it isn't
+  // (never picked here, permission revoked) the browser picker opens
+  // for the saved connection type — that picker IS the scan.
+  const connectSavedPrinter = async () => {
+    const conn = cfg.printer.connection;
+    if (conn === "wifi") {
+      setPrinterTick((n) => n + 1);
+      return;
+    }
+    try {
+      if (await savedPrinterAvailable(cfg.printer)) {
+        forcePrinterConnect.current = true;
+        setPrinterState({ status: "idle" });
+        setPrinterTick((n) => n + 1);
+        return;
+      }
+    } catch {
+      /* fall through to the picker */
+    }
+    scanForPrinter(conn);
   };
 
   const unlock = async (e) => {
@@ -1543,6 +1606,76 @@ export default function BranchDashboard() {
       );
     });
 
+  // One item card — shared by the block grid (fills its cell) and the
+  // horizontal view (fixed-width tile inside the scroll strip).
+  const cardTile = (it, cls = "w-full") => {
+    const remaining = remainingStock(it);
+    const inCart = it.track_serials
+      ? (cartLine(it.id)?.serials.length ?? 0)
+      : Number(cartLine(it.id)?.qty || 0);
+    const out = remaining === 0;
+    return (
+      <button
+        key={it.id}
+        type="button"
+        onClick={() => addItem(it)}
+        disabled={out}
+        className={`group relative flex flex-col overflow-hidden rounded-xl border border-slate-200/80 bg-white text-left shadow-sm transition-all hover:-translate-y-0.5 hover:shadow-md disabled:cursor-not-allowed disabled:opacity-55 disabled:hover:translate-y-0 dark:border-white/10 dark:bg-white/[0.04] ${t.hover} ${cls}`}
+      >
+        <div className="relative flex aspect-[4/3] items-center justify-center overflow-hidden bg-slate-100 p-1.5 dark:bg-white/5">
+          {it.image ? (
+            <img
+              src={it.image}
+              alt={it.name}
+              loading="lazy"
+              className="h-full w-full object-contain transition-transform duration-300 group-hover:scale-105"
+            />
+          ) : (
+            <ShoppingBasket className="h-5 w-5 text-slate-300 transition-transform duration-300 group-hover:scale-110 dark:text-slate-600" />
+          )}
+          {it.track_serials && (
+            <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-0.5 rounded bg-slate-900/70 px-1 py-0.5 text-[8px] font-bold text-white backdrop-blur">
+              <Barcode className="h-2.5 w-2.5" />
+              SERIAL
+            </span>
+          )}
+          {inCart > 0 && (
+            <span className={`absolute right-1.5 top-1.5 flex h-5 min-w-5 items-center justify-center rounded-full ${t.badge} px-1 text-[10px] font-bold text-white shadow-md`}>
+              {fmtNum(inCart)}
+            </span>
+          )}
+        </div>
+        <div className="flex flex-1 flex-col gap-0.5 p-2">
+          <p className="truncate text-xs font-semibold leading-tight">
+            {it.name}
+          </p>
+          <div className="mt-auto flex items-center justify-between gap-1 pt-0.5">
+            <p className={`truncate text-xs font-bold tabular-nums ${t.text}`}>
+              {it.min_selling_price != null
+                ? fmtMoney(it.min_selling_price)
+                : "—"}
+            </p>
+            {out ? (
+              <span className="text-[9px] font-bold uppercase text-rose-500">
+                Out
+              </span>
+            ) : cfg.cart.show_stock ? (
+              remaining === null ? (
+                <span className="text-[9px] font-semibold uppercase text-slate-400">
+                  ∞
+                </span>
+              ) : (
+                <span className="text-[9px] font-bold uppercase text-emerald-600 dark:text-emerald-400">
+                  {fmtNum(remaining)}
+                </span>
+              )
+            ) : null}
+          </div>
+        </div>
+      </button>
+    );
+  };
+
   return (
     <DashboardLayout
       nav={nav}
@@ -1588,87 +1721,26 @@ export default function BranchDashboard() {
               </p>
             </div>
             {printerState.status === "blocked" ? (
-              <div className="flex shrink-0 items-center gap-2">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setPrinterTick((n) => n + 1)}
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  Retry
-                </Button>
-                {(usbSupported() || bluetoothSupported()) && (
-                  <div className="relative">
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      disabled={printerScanning}
-                      onClick={() => {
-                        const conns = [
-                          usbSupported() && "usb",
-                          bluetoothSupported() && "bluetooth",
-                        ].filter(Boolean);
-                        // One transport on this browser → straight to its
-                        // picker; otherwise the menu chooses the radio.
-                        if (conns.length === 1) scanForPrinter(conns[0]);
-                        else setScanMenu((o) => !o);
-                      }}
-                    >
-                      {printerScanning ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <ScanSearch className="h-3.5 w-3.5" />
-                      )}
-                      <span className="hidden sm:inline">Scan</span>
-                    </Button>
-                    {scanMenu && (
-                      <>
-                        <div
-                          className="fixed inset-0 z-40"
-                          onClick={() => setScanMenu(false)}
-                        />
-                        <div className="absolute right-0 top-full z-50 mt-1.5 w-48 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-xl dark:border-white/10 dark:bg-slate-900">
-                          <p className="px-3 pb-1 pt-2 text-[10px] font-bold uppercase tracking-wide text-slate-400">
-                            Scan for a printer
-                          </p>
-                          {usbSupported() && (
-                            <button
-                              type="button"
-                              onClick={() => scanForPrinter("usb")}
-                              className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-semibold text-slate-600 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-white/5"
-                            >
-                              <Usb className="h-3.5 w-3.5" />
-                              USB printer
-                            </button>
-                          )}
-                          {bluetoothSupported() && (
-                            <button
-                              type="button"
-                              onClick={() => scanForPrinter("bluetooth")}
-                              className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-semibold text-slate-600 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-white/5"
-                            >
-                              <Bluetooth className="h-3.5 w-3.5" />
-                              Bluetooth printer
-                            </button>
-                          )}
-                          <p className="border-t border-slate-100 px-3 py-2 text-[10px] leading-snug text-slate-400 dark:border-white/5">
-                            Wi-Fi printers can't be scanned — set the host in
-                            POS Settings.
-                          </p>
-                        </div>
-                      </>
-                    )}
-                  </div>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={printerScanning}
+                onClick={connectSavedPrinter}
+                className="shrink-0"
+              >
+                {printerScanning ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : cfg.printer.connection === "bluetooth" ? (
+                  <Bluetooth className="h-3.5 w-3.5" />
+                ) : cfg.printer.connection === "wifi" ? (
+                  <Wifi className="h-3.5 w-3.5" />
+                ) : (
+                  <Usb className="h-3.5 w-3.5" />
                 )}
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={openSettings}
-                >
-                  <Settings2 className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">POS Settings</span>
-                </Button>
-              </div>
+                Connect to{" "}
+                {cfg.printer.printers?.[cfg.printer.connection]?.name ??
+                  "printer"}
+              </Button>
             ) : (
               <Loader2 className="h-4 w-4 shrink-0 animate-spin text-amber-500" />
             )}
@@ -1688,30 +1760,58 @@ export default function BranchDashboard() {
                   className={`${inputCls} pl-10 uppercase`}
                 />
               </div>
-              <div className="flex shrink-0 overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-white/10 dark:bg-white/5">
-                {[
-                  ["cards", LayoutGrid, "Card view"],
-                  ["list", List, "List view"],
-                  ["split", Columns2, "Split view"],
-                ].map(([v, Icon, label]) => (
-                  <button
-                    key={v}
-                    type="button"
-                    title={label}
-                    aria-label={label}
-                    onClick={() => {
-                      setView(v);
-                      localStorage.setItem("ma_pos_view", v);
-                    }}
-                    className={`p-2.5 transition-colors ${
-                      view === v
-                        ? `bg-gradient-to-b ${t.grad} text-white`
-                        : "text-slate-400 hover:bg-slate-50 hover:text-slate-600 dark:hover:bg-white/10 dark:hover:text-slate-200"
-                    }`}
-                  >
-                    <Icon className="h-4 w-4" />
-                  </button>
-                ))}
+              <div className="flex shrink-0 items-center gap-1.5">
+                {/* top level — card view or list view */}
+                <div className="flex overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-white/10 dark:bg-white/5">
+                  {[
+                    ["cards", LayoutGrid, "Cards"],
+                    ["list", List, "List"],
+                  ].map(([g, Icon, label]) => (
+                    <button
+                      key={g}
+                      type="button"
+                      title={`${label} view`}
+                      aria-label={`${label} view`}
+                      onClick={() => pickGroup(g)}
+                      className={`flex items-center gap-1.5 px-2.5 py-2.5 text-xs font-bold transition-colors ${
+                        viewGroup === g
+                          ? `bg-gradient-to-b ${t.grad} text-white`
+                          : "text-slate-400 hover:bg-slate-50 hover:text-slate-600 dark:hover:bg-white/10 dark:hover:text-slate-200"
+                      }`}
+                    >
+                      <Icon className="h-4 w-4" />
+                      <span className="hidden sm:inline">{label}</span>
+                    </button>
+                  ))}
+                </div>
+                {/* layout inside the selected group */}
+                <div className="flex overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-white/10 dark:bg-white/5">
+                  {(viewGroup === "cards"
+                    ? [
+                        ["cards", LayoutGrid, "Block view"],
+                        ["horizontal", GalleryHorizontal, "Horizontal view"],
+                      ]
+                    : [
+                        ["list", List, "List view"],
+                        ["split", Columns2, "Split view"],
+                      ]
+                  ).map(([v, Icon, label]) => (
+                    <button
+                      key={v}
+                      type="button"
+                      title={label}
+                      aria-label={label}
+                      onClick={() => pickView(v)}
+                      className={`p-2.5 transition-colors ${
+                        view === v
+                          ? `bg-gradient-to-b ${t.grad} text-white`
+                          : "text-slate-400 hover:bg-slate-50 hover:text-slate-600 dark:hover:bg-white/10 dark:hover:text-slate-200"
+                      }`}
+                    >
+                      <Icon className="h-4 w-4" />
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
 
@@ -1781,6 +1881,26 @@ export default function BranchDashboard() {
                   </div>
                 ))}
               </div>
+            ) : view === "horizontal" ? (
+              <div className="space-y-5">
+                {groups.map(([cat, list]) => (
+                  <section key={cat}>
+                    <div className="mb-1.5 flex items-baseline gap-2 px-0.5">
+                      <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        {cat}
+                      </h4>
+                      <span className="text-[10px] font-bold text-slate-300 dark:text-slate-600">
+                        {list.length}
+                      </span>
+                    </div>
+                    <div className="scroll-slim flex snap-x gap-2 overflow-x-auto pb-1">
+                      {list.map((it) =>
+                        cardTile(it, "w-36 shrink-0 snap-start sm:w-40")
+                      )}
+                    </div>
+                  </section>
+                ))}
+              </div>
             ) : (
               <div className="space-y-5">
                 {groups.map(([cat, list]) => (
@@ -1795,73 +1915,7 @@ export default function BranchDashboard() {
                     </div>
                     {view === "cards" ? (
                       <div className="grid grid-cols-[repeat(auto-fill,minmax(7rem,1fr))] gap-2 sm:grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))]">
-                        {list.map((it) => {
-                          const remaining = remainingStock(it);
-                          const inCart = it.track_serials
-                            ? (cartLine(it.id)?.serials.length ?? 0)
-                            : Number(cartLine(it.id)?.qty || 0);
-                          const out = remaining === 0;
-                          return (
-                            <button
-                              key={it.id}
-                              type="button"
-                              onClick={() => addItem(it)}
-                              disabled={out}
-                              className={`group relative flex w-full flex-col overflow-hidden rounded-xl border border-slate-200/80 bg-white text-left shadow-sm transition-all hover:-translate-y-0.5 hover:shadow-md disabled:cursor-not-allowed disabled:opacity-55 disabled:hover:translate-y-0 dark:border-white/10 dark:bg-white/[0.04] ${t.hover}`}
-                            >
-                              <div className="relative flex aspect-[4/3] items-center justify-center overflow-hidden bg-slate-100 p-1.5 dark:bg-white/5">
-                                {it.image ? (
-                                  <img
-                                    src={it.image}
-                                    alt={it.name}
-                                    loading="lazy"
-                                    className="h-full w-full object-contain transition-transform duration-300 group-hover:scale-105"
-                                  />
-                                ) : (
-                                  <ShoppingBasket className="h-5 w-5 text-slate-300 transition-transform duration-300 group-hover:scale-110 dark:text-slate-600" />
-                                )}
-                                {it.track_serials && (
-                                  <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-0.5 rounded bg-slate-900/70 px-1 py-0.5 text-[8px] font-bold text-white backdrop-blur">
-                                    <Barcode className="h-2.5 w-2.5" />
-                                    SERIAL
-                                  </span>
-                                )}
-                                {inCart > 0 && (
-                                  <span className={`absolute right-1.5 top-1.5 flex h-5 min-w-5 items-center justify-center rounded-full ${t.badge} px-1 text-[10px] font-bold text-white shadow-md`}>
-                                    {fmtNum(inCart)}
-                                  </span>
-                                )}
-                              </div>
-                              <div className="flex flex-1 flex-col gap-0.5 p-2">
-                                <p className="truncate text-xs font-semibold leading-tight">
-                                  {it.name}
-                                </p>
-                                <div className="mt-auto flex items-center justify-between gap-1 pt-0.5">
-                                  <p className={`truncate text-xs font-bold tabular-nums ${t.text}`}>
-                                    {it.min_selling_price != null
-                                      ? fmtMoney(it.min_selling_price)
-                                      : "—"}
-                                  </p>
-                                  {out ? (
-                                    <span className="text-[9px] font-bold uppercase text-rose-500">
-                                      Out
-                                    </span>
-                                  ) : cfg.cart.show_stock ? (
-                                    remaining === null ? (
-                                      <span className="text-[9px] font-semibold uppercase text-slate-400">
-                                        ∞
-                                      </span>
-                                    ) : (
-                                      <span className="text-[9px] font-bold uppercase text-emerald-600 dark:text-emerald-400">
-                                        {fmtNum(remaining)}
-                                      </span>
-                                    )
-                                  ) : null}
-                                </div>
-                              </div>
-                            </button>
-                          );
-                        })}
+                        {list.map((it) => cardTile(it))}
                       </div>
                     ) : (
                       <Card className="overflow-hidden">

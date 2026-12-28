@@ -811,9 +811,10 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved, defa
                         }
                         className={inputCls}
                       >
-                        <option value="cards">Cards</option>
+                        <option value="cards">Cards — block</option>
+                        <option value="horizontal">Cards — horizontal</option>
                         <option value="list">List</option>
-                        <option value="split">Split</option>
+                        <option value="split">List — split</option>
                       </select>
                     </div>
                     <div className="space-y-1.5">

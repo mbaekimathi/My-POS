@@ -27,8 +27,47 @@ const COLS = { 58: 32, 80: 48 };
 
 const live = { usb: null, usbEp: null, ble: null, bleChar: null };
 
+// Subscribers pinged the moment a live transport drops mid-session
+// (BLE link loss, USB unplug) — the POS relocks and reconnects on the
+// ping instead of waiting for the next probe tick.
+const dropSubs = new Set();
+export const onPrinterDrop = (cb) => {
+  dropSubs.add(cb);
+  return () => dropSubs.delete(cb);
+};
+const notifyDrop = () => {
+  for (const cb of dropSubs) {
+    try {
+      cb();
+    } catch {
+      /* a broken listener can't break the drop notice */
+    }
+  }
+};
+
+// Watch the BLE link once per device — on drop the cached
+// characteristic is stale, so clear it and ping subscribers.
+const hookedBleDevs = new WeakSet();
+const hookBleDrop = (dev) => {
+  if (hookedBleDevs.has(dev)) return;
+  hookedBleDevs.add(dev);
+  dev.addEventListener("gattserverdisconnected", () => {
+    live.bleChar = null;
+    notifyDrop();
+  });
+};
+
 export const usbSupported = () => Boolean(navigator.usb);
 export const bluetoothSupported = () => Boolean(navigator.bluetooth);
+
+if (usbSupported()) {
+  navigator.usb.addEventListener("disconnect", (e) => {
+    if (live.usb && e.device === live.usb) {
+      live.usbEp = null;
+      notifyDrop();
+    }
+  });
+}
 
 const hex = (n) => Number(n).toString(16).padStart(4, "0");
 
@@ -124,6 +163,7 @@ async function bleWriteChar(dev) {
     return live.bleChar;
   }
   const server = await dev.gatt.connect();
+  hookBleDrop(dev);
   for (const uuid of BT_SERVICE_UUIDS) {
     let svc;
     try {
@@ -481,6 +521,72 @@ export function buildTestTicket(details = {}, cols = 48) {
   );
 }
 
+// True while a direct USB/Bluetooth transport is actually live — drives
+// the "leaving disconnects the printer" exit warning.
+export function printerConnected() {
+  return Boolean((live.usb && live.usb.opened) || live.ble?.gatt?.connected);
+}
+
+// Release the live transports on the way out — the BLE link and the
+// claimed USB interface are handed back to the OS/other apps instead
+// of lingering until the tab is reaped.
+export function disconnectPrinters() {
+  // Called on the way out — the disconnect events this raises shouldn't
+  // ping subscribers into a reconnect attempt mid-unload.
+  dropSubs.clear();
+  try {
+    if (live.ble?.gatt?.connected) live.ble.gatt.disconnect();
+  } catch {
+    /* closing anyway */
+  }
+  try {
+    if (live.usb?.opened) live.usb.close();
+  } catch {
+    /* closing anyway */
+  }
+  live.usb = null;
+  live.usbEp = null;
+  live.bleChar = null;
+}
+
+// Whether the saved default printer is still permitted/known on this
+// browser — true means a silent reattach can work, false means the
+// user has to re-pick it through the device picker (the "scan").
+// Wi-Fi printers aren't browser-reachable; "available" for them is
+// just having a name + host configured.
+export async function savedPrinterAvailable(printerCfg) {
+  const conn = printerCfg?.connection;
+  const saved = printerCfg?.printers?.[conn];
+  if (!saved?.name) return false;
+  try {
+    if (conn === "usb") {
+      if (!usbSupported()) return false;
+      if (usbMatch(live.usb, saved) && live.usb.opened) return true;
+      return (await navigator.usb.getDevices()).some((d) =>
+        usbMatch(d, saved)
+      );
+    }
+    if (conn === "bluetooth") {
+      if (!bluetoothSupported() || !navigator.bluetooth.getDevices) {
+        return false;
+      }
+      if (
+        live.ble?.gatt?.connected &&
+        (live.ble.id === saved.id || live.ble.name === saved.name)
+      ) {
+        return true;
+      }
+      return (await navigator.bluetooth.getDevices()).some(
+        (d) => d.id === saved.id || d.name === saved.name
+      );
+    }
+    if (conn === "wifi") return Boolean(saved.address);
+  } catch {
+    /* treat as unavailable — the picker/scan path handles it */
+  }
+  return false;
+}
+
 /* ---------- session connect + print ---------- */
 
 // Silently re-attach the saved default printer (browsers keep the
@@ -497,7 +603,7 @@ export async function autoConnectPrinters(printerCfg) {
         usbMatch(d, saved)
       );
       if (dev) {
-        const ep = await prepareUsb(dev);
+        const ep = await withTimeout(prepareUsb(dev), 8000);
         live.usb = dev;
         live.usbEp = ep;
       }
@@ -505,7 +611,7 @@ export async function autoConnectPrinters(printerCfg) {
       const dev = (await navigator.bluetooth.getDevices()).find(
         (d) => d.id === saved.id || d.name === saved.name
       );
-      if (dev) await bleWriteChar(dev);
+      if (dev) await withTimeout(bleWriteChar(dev), 10000);
     }
   } catch {
     /* printer off, busy, or revoked — printing falls back */
@@ -772,3 +878,14 @@ export function printReceiptHtml() {
   // window.print() lives inside the guard: with no #pos-receipt it
   // would print the whole app page (the print CSS hides nothing).
 }
+
+// Leaving or reloading the page drops the live printer link — warn
+// while one is connected so the till doesn't lose its printer by
+// accident. Browsers render their own generic confirm text (custom
+// messages are ignored); pagehide then releases the transports.
+window.addEventListener("beforeunload", (e) => {
+  if (!printerConnected()) return;
+  e.preventDefault();
+  e.returnValue = "";
+});
+window.addEventListener("pagehide", disconnectPrinters);
