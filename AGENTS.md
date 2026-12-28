@@ -1295,6 +1295,23 @@ Endpoints (`branches/urls.py`, all under `/api/`):
   allowed) plus `pay_later` if a balance remains, or just
   `{pay_later: true}` to leave the whole balance outstanding. When the
   rider records payments the run lands at PENDING, not DELIVERED.
+- `POST /deliveries/<id>/amend/` (`DeliveryAmendView`) — correct the
+  collection on a PENDING delivery before the branch signs it off
+  (rider owner or deliveries staff, branch-scoped). Delivery-collected
+  `SalePayment` rows are tagged with a `delivery` FK
+  (`branches/0037_salepayment_delivery`) so the amend can reverse
+  exactly this run's rows — compensating negatives per channel,
+  payments are never deleted — then re-validates the corrected
+  `payments`/`pay_later` against the restored balance. A rider's
+  corrected collection stays PENDING; dropping the collection
+  (pay-later) or a staff correction closes the run DELIVERED.
+  Till-recorded payments are untouched, and a correction that drops
+  full coverage pulls back the receipt's `confirmed_at` stamp (only
+  when the rider/an amender stamped it). `DeliverySerializer` exposes
+  the awaiting-sign-off set as `pending_payments` (tagged rows netted
+  per mode+ref — the staff confirm modal and the rider's edit-modal
+  prefill both read it) and `paid_modes` is net-per-mode so reversed
+  channels drop off.
 - `POST /deliveries/<id>/confirm/` `{code}` — staff
   (`SectionAccess("deliveries")`, branch-scoped) confirm a PENDING
   delivery's rider-collected payment; `code` is the confirming
@@ -1323,7 +1340,12 @@ line). PENDING rows show the amount the rider collected and a "Confirm
 payment" button that opens a modal for the confirming employee's
 6-digit code; confirmed deliveries carry a "Confirmed by <name> ·
 <time>" line. The rider's `/delivered` history badges pending runs
-"awaiting confirmation" and confirmed ones with the confirmer's name.
+"awaiting confirmation" and confirmed ones with the confirmer's name —
+pending rows also list the recorded collection (`pending_payments`)
+and a **"Correct details"** button opening `AmendModal` (same payment
+UI as `CompleteModal`, prefilled from the tagged rows) that POSTs
+`/amend/` so the rider can fix the mode/amount/M-Pesa ref — or flip
+the run to pay-later — before the branch signs it off.
 `RoleDashboard` renders a
 Deliveries link card when `canAccessSection(user, "deliveries")`, and
 `mainNav.js` adds the sidebar link.

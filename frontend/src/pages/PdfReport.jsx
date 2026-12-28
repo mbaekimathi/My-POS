@@ -89,6 +89,9 @@ export default function PdfReport({
   defaultDateMode = "all",
   groupByDay = false,
   groupSummary = null,
+  selectable = null,
+  selectAllLabel = "Select all",
+  selectionActions = null,
 }) {
   const { user } = useAuth();
   const toast = useToast();
@@ -107,6 +110,53 @@ export default function PdfReport({
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(Boolean(listEndpoint));
   const [loadError, setLoadError] = useState(null);
+  const [selected, setSelected] = useState(() => new Set()); // rowKey values
+
+  // Row selection — pages opt in per row via `selectable(row)`; picks
+  // auto-prune when a reload drops or un-qualifies a row (derived at
+  // render — `selKeys` is the live subset of `selected`).
+  const selectableRows = useMemo(
+    () => (selectable ? rows.filter(selectable) : []),
+    [rows, selectable]
+  );
+  const selKeys = useMemo(() => {
+    if (!selectable) return selected;
+    const live = new Set(selectableRows.map((r) => rowKey(r)));
+    const next = new Set([...selected].filter((k) => live.has(k)));
+    return next.size === selected.size ? selected : next;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectable, selectableRows, selected]);
+
+  const selectedRows = useMemo(
+    () => rows.filter((r) => selKeys.has(rowKey(r))),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [rows, selKeys]
+  );
+  const allSelected =
+    selectableRows.length > 0 &&
+    selectableRows.every((r) => selKeys.has(rowKey(r)));
+  const toggleRow = (r) =>
+    setSelected((prev) => {
+      const next = new Set(prev);
+      const k = rowKey(r);
+      if (next.has(k)) next.delete(k);
+      else next.add(k);
+      return next;
+    });
+  const toggleAll = () =>
+    setSelected(
+      allSelected ? new Set() : new Set(selectableRows.map((r) => rowKey(r)))
+    );
+  const rowCheck = (r, cls = "h-3.5 w-3.5 accent-indigo-600") => (
+    <input
+      type="checkbox"
+      checked={selKeys.has(rowKey(r))}
+      onChange={() => toggleRow(r)}
+      onClick={(e) => e.stopPropagation()}
+      aria-label="Select row"
+      className={cls}
+    />
+  );
 
   const load = useCallback(async () => {
     if (!listEndpoint) return;
@@ -318,6 +368,21 @@ export default function PdfReport({
           <DateFilter onChange={onRange} defaultMode={defaultDateMode} />
         </div>
 
+        {selectable && selectableRows.length > 0 && (
+          <div className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2">
+            <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-600 shadow-sm dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300">
+              <input
+                type="checkbox"
+                checked={allSelected}
+                onChange={toggleAll}
+                className="h-3.5 w-3.5 accent-indigo-600"
+              />
+              {selectAllLabel}
+            </label>
+            {selectionActions?.(selectedRows)}
+          </div>
+        )}
+
         {loading ? (
           <div className="flex justify-center py-16">
             <Spinner />
@@ -389,6 +454,9 @@ export default function PdfReport({
                     }`}
                   >
                     <div className="flex items-center gap-2">
+                      {selectable?.(row) && (
+                        <span className="shrink-0">{rowCheck(row, "h-4 w-4 accent-indigo-600")}</span>
+                      )}
                       <div className="min-w-0 flex-1">
                         {(titleCol || badgeCol) && (
                           <div className="flex items-center justify-between gap-2">
@@ -454,6 +522,19 @@ export default function PdfReport({
               <table className="w-full min-w-[56rem] text-sm">
                 <thead>
                   <tr className="border-b border-slate-200/80 bg-slate-50/60 text-left text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
+                    {selectable && (
+                      <th className="w-8 py-3 pl-5 pr-0">
+                        {selectableRows.length > 0 && (
+                          <input
+                            type="checkbox"
+                            checked={allSelected}
+                            onChange={toggleAll}
+                            aria-label="Select all"
+                            className="h-3.5 w-3.5 accent-indigo-600"
+                          />
+                        )}
+                      </th>
+                    )}
                     {columns.map((c, i) => (
                       <th
                         key={c.label}
@@ -479,7 +560,10 @@ export default function PdfReport({
                           : ""
                       }`}
                     >
-                      <td colSpan={columns.length} className="px-5 py-2.5">
+                      <td
+                        colSpan={columns.length + (selectable ? 1 : 0)}
+                        className="px-5 py-2.5"
+                      >
                         {renderGroupHeader(g)}
                       </td>
                     </tr>
@@ -498,6 +582,11 @@ export default function PdfReport({
                         clickable ? "cursor-pointer" : ""
                       }`}
                     >
+                      {selectable && (
+                        <td className="py-3 pl-5 pr-0">
+                          {selectable(row) && rowCheck(row)}
+                        </td>
+                      )}
                       {columns.map((c, ci) => (
                         <td
                           key={c.label}
@@ -516,6 +605,7 @@ export default function PdfReport({
                 {footerCells && (
                   <tfoot>
                     <tr className="border-t-2 border-slate-200 bg-slate-50/60 font-display font-bold dark:border-white/10 dark:bg-white/[0.03]">
+                      {selectable && <td className="px-4 py-3" />}
                       {(() => {
                         let col = 0;
                         return footerCells.map((cell, i) => {

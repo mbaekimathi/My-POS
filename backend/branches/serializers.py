@@ -942,9 +942,15 @@ class SalePaymentCreateSerializer(serializers.Serializer):
         # Branch sessions have no request.user — the view passes the
         # authorising code's user as `actor` instead.
         user = self.context.get("actor") or self.context["request"].user
+        # Delivery endpoints tag their rows with the delivery so a
+        # pending collection can be amended (reversed + re-recorded)
+        # without touching payments recorded at the till.
+        delivery = self.context.get("delivery")
         new_total = Decimal("0")
         for p in validated_data["payments"]:
-            SalePayment.objects.create(sale=sale, created_by=user, **p)
+            SalePayment.objects.create(
+                sale=sale, created_by=user, delivery=delivery, **p
+            )
             new_total += p["amount"]
         # `sale.balance` still reads the payments prefetched before the
         # creates — covering it fully confirms the receipt, so credit
@@ -1112,6 +1118,7 @@ class DeliverySerializer(serializers.ModelSerializer):
     maps_url = serializers.SerializerMethodField()
     payment_methods = serializers.SerializerMethodField()
     paid_modes = serializers.SerializerMethodField()
+    pending_payments = serializers.SerializerMethodField()
     # Full payment rows (mode + amount + M-Pesa ref) — the staff
     # confirm popup shows exactly how the rider collected the money.
     payments = SalePaymentSerializer(
@@ -1119,8 +1126,37 @@ class DeliverySerializer(serializers.ModelSerializer):
     )
 
     def get_paid_modes(self, d):
-        used = {p.mode for p in d.sale.payments.all()}
-        return [m for m in SalePayment.Mode.values if m in used]
+        # Net per channel — reversal rows (refunds, amended delivery
+        # collections) cancel their originals out.
+        net = {}
+        for p in d.sale.payments.all():
+            net[p.mode] = net.get(p.mode, Decimal("0")) + p.amount
+        return [
+            m for m in SalePayment.Mode.values if net.get(m, 0) > 0
+        ]
+
+    def get_pending_payments(self, d):
+        """The rider collection still awaiting branch sign-off — the
+        payment rows tagged to this delivery netted per (mode, ref), so
+        an amendment's reversal rows cancel their originals. Empty once
+        the delivery leaves PENDING."""
+        if d.status != Delivery.Status.PENDING:
+            return []
+        net = {}
+        order = []
+        for p in d.sale.payments.all():
+            if p.delivery_id != d.id:
+                continue
+            key = (p.mode, p.mpesa_code)
+            if key not in net:
+                net[key] = Decimal("0")
+                order.append(key)
+            net[key] += p.amount
+        return [
+            {"mode": m, "mpesa_code": c, "amount": str(net[(m, c)])}
+            for (m, c) in order
+            if net[(m, c)] > 0
+        ]
 
     def get_payment_methods(self, d):
         # Branch.payment_modes merges POS defaults + the branch's own
@@ -1164,6 +1200,7 @@ class DeliverySerializer(serializers.ModelSerializer):
             "payment_status",
             "payment_methods",
             "paid_modes",
+            "pending_payments",
             "payments",
             "branch",
             "branch_name",

@@ -37,6 +37,7 @@ from .views import (
     DailyReportListView,
     DailyReportPdfView,
     DeliveryAcceptView,
+    DeliveryAmendView,
     DeliveryAssignView,
     DeliveryCancelView,
     DeliveryConfirmView,
@@ -176,6 +177,11 @@ urlpatterns = [
         "deliveries/<int:pk>/deliver/",
         DeliveryDeliverView.as_view(),
         name="delivery_deliver",
+    ),
+    path(
+        "deliveries/<int:pk>/amend/",
+        DeliveryAmendView.as_view(),
+        name="delivery_amend",
     ),
     path(
         "deliveries/<int:pk>/confirm/",

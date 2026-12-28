@@ -158,7 +158,12 @@ function ConfirmModal({ delivery, onClose, onDone }) {
                 Collected by rider
               </span>
               <span className="font-display text-xl font-bold tabular-nums text-violet-600 dark:text-violet-400">
-                {fmtMoney(delivery.amount_paid)}
+                {fmtMoney(
+                  (delivery.pending_payments ?? []).reduce(
+                    (s, p) => s + Number(p.amount),
+                    0
+                  )
+                )}
               </span>
             </div>
             {delivery.pay_later && Number(delivery.balance) > 0 && (
@@ -173,15 +178,15 @@ function ConfirmModal({ delivery, onClose, onDone }) {
             )}
           </div>
 
-          {(delivery.payments ?? []).length > 0 && (
+          {(delivery.pending_payments ?? []).length > 0 && (
             <div className="rounded-2xl bg-slate-50 px-4 py-3 dark:bg-white/[0.03]">
               <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-slate-400">
                 Payment received via
               </p>
               <div className="mt-2 space-y-2.5">
-                {(delivery.payments ?? []).map((p) => (
+                {(delivery.pending_payments ?? []).map((p, i) => (
                   <div
-                    key={p.id}
+                    key={`${p.mode}-${p.mpesa_code}-${i}`}
                     className="flex items-start justify-between gap-3"
                   >
                     <div className="min-w-0">

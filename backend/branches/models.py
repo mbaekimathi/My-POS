@@ -495,6 +495,16 @@ class SalePayment(models.Model):
     mode = models.CharField(max_length=16, choices=Mode.choices)
     amount = models.DecimalField(max_digits=14, decimal_places=2)
     mpesa_code = models.CharField(max_length=50, blank=True, default="")
+    # Money collected on a delivery run — set by the delivery endpoints
+    # (including their reversal rows) so a pending collection can be
+    # corrected without touching payments recorded at the till.
+    delivery = models.ForeignKey(
+        "Delivery",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="collected_payments",
+    )
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,

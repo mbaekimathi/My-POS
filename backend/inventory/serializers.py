@@ -1150,16 +1150,20 @@ class StockMovementBatchSerializer(serializers.Serializer):
             if attrs.get("paid_from_till"):
                 attrs["paid"] = True
             if attrs.get("paid"):
-                if not attrs.get("payment_mode"):
-                    raise serializers.ValidationError(
-                        {
-                            "payment_mode": (
-                                "Select the payment method the "
-                                "supplier was paid through."
-                            )
-                        }
-                    )
+                # The payment channel is only meaningful for till
+                # money (it lands on the Expense row) — a supplier paid
+                # outside the till is shared out via WhatsApp instead
+                # of recording a mode/amount.
                 if attrs.get("paid_from_till"):
+                    if not attrs.get("payment_mode"):
+                        raise serializers.ValidationError(
+                            {
+                                "payment_mode": (
+                                    "Select the payment method the "
+                                    "supplier was paid through."
+                                )
+                            }
+                        )
                     # Till money only moves through an open till — same
                     # rule the expense endpoint enforces (a branch with
                     # till usage switched off is exempt).

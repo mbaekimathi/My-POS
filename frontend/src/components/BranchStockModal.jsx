@@ -10,6 +10,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Share2,
   Truck,
   X,
 } from "lucide-react";
@@ -32,7 +33,10 @@ import { Button, Card, Input, PhoneInput } from "./ui";
 const inputCls =
   "w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 shadow-sm transition-all hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-4 focus:ring-indigo-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:hover:border-white/20 dark:focus:border-indigo-400";
 
-const selectCls = inputCls;
+// Tighter variant for item rows + paired detail fields — same border/
+// ring language at a smaller footprint so more fits on screen.
+const compactCls =
+  "w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm text-slate-900 shadow-sm transition-all hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:hover:border-white/20 dark:focus:border-indigo-400";
 
 const ACTIONS = {
   STOCK_IN: {
@@ -204,6 +208,7 @@ function SupplierDetails({
   setPayAmount,
   methods,
   linesTotal,
+  onShare,
   endpoint,
   token,
   error,
@@ -230,105 +235,137 @@ function SupplierDetails({
         />
       </button>
       {open && (
-        <div className="space-y-3">
-          <LiveSuggestInput
-            id="stock-supplier"
-            label="Supplier"
-            required={required}
-            value={supplier.name}
-            onChange={(v) =>
-              setSupplier({ id: null, name: v, contact: supplier.contact })
-            }
-            onPick={(s) =>
-              setSupplier({
-                id: s.id,
-                name: s.name,
-                contact: phoneDraft(s.contact || ""),
-              })
-            }
-            endpoint={endpoint}
-            token={token}
-            placeholder="SUPPLIER NAME"
-            inputCls={`${inputCls} uppercase`}
-            error={error}
-          />
-          <PhoneInput
-            label="Supplier contact"
-            name="supplier_contact"
-            value={supplier.contact}
-            onChange={(e) =>
-              setSupplier({ ...supplier, contact: e.target.value })
-            }
-          />
+        <div className="space-y-2.5">
+          <div className="grid grid-cols-2 gap-2.5">
+            <LiveSuggestInput
+              id="stock-supplier"
+              label="Supplier"
+              required={required}
+              value={supplier.name}
+              onChange={(v) =>
+                setSupplier({ id: null, name: v, contact: supplier.contact })
+              }
+              onPick={(s) =>
+                setSupplier({
+                  id: s.id,
+                  name: s.name,
+                  contact: phoneDraft(s.contact || ""),
+                })
+              }
+              endpoint={endpoint}
+              token={token}
+              placeholder="SUPPLIER NAME"
+              inputCls={`${inputCls} uppercase`}
+              error={error}
+            />
+            <PhoneInput
+              label="Supplier contact"
+              name="supplier_contact"
+              value={supplier.contact}
+              onChange={(e) =>
+                setSupplier({ ...supplier, contact: e.target.value })
+              }
+            />
+          </div>
           {setPaid && (
-            <div className="space-y-1.5">
-              <FieldLabel required={required}>Supplier paid?</FieldLabel>
-              <select
-                value={paid}
-                onChange={(e) => setPaid(e.target.value)}
-                className={selectCls}
-              >
-                <option value="">Select…</option>
-                <option value="YES">Paid</option>
-                <option value="NO">On credit</option>
-              </select>
+            <div className="grid grid-cols-2 gap-2.5">
+              <div className="space-y-1">
+                <FieldLabel small required={required}>
+                  Supplier paid?
+                </FieldLabel>
+                <select
+                  value={paid}
+                  onChange={(e) => setPaid(e.target.value)}
+                  className={compactCls}
+                >
+                  <option value="">Select…</option>
+                  <option value="YES">Paid</option>
+                  <option value="NO">On credit</option>
+                </select>
+              </div>
+              {paid === "YES" && setPaymentMode ? (
+                <div className="space-y-1">
+                  <FieldLabel small required>
+                    Paid from the till?
+                  </FieldLabel>
+                  <select
+                    value={fromTill}
+                    onChange={(e) => setFromTill(e.target.value)}
+                    className={compactCls}
+                  >
+                    <option value="">Select…</option>
+                    <option value="YES">Yes — from the till</option>
+                    <option value="NO">No — paid another way</option>
+                  </select>
+                </div>
+              ) : (
+                <div />
+              )}
             </div>
           )}
-          {paid === "YES" && setPaymentMode && (
+          {paid === "YES" && fromTill === "YES" && (
+            <p className="text-[11px] leading-snug text-amber-600 dark:text-amber-400">
+              Recorded as an expense — it leaves the open till's expected
+              balance.
+            </p>
+          )}
+          {paid === "YES" && setPaymentMode && fromTill === "YES" && (
             <>
-              <div className="space-y-1.5">
-                <FieldLabel required>Paid from the till?</FieldLabel>
-                <select
-                  value={fromTill}
-                  onChange={(e) => setFromTill(e.target.value)}
-                  className={selectCls}
-                >
-                  <option value="">Select…</option>
-                  <option value="YES">Yes — deduct from the till</option>
-                  <option value="NO">No — paid another way</option>
-                </select>
-                {fromTill === "YES" && (
-                  <p className="text-xs text-amber-600 dark:text-amber-400">
-                    Recorded as an expense — it leaves the open till's
-                    expected balance.
-                  </p>
-                )}
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="space-y-1">
+                  <FieldLabel small required>
+                    Paid via
+                  </FieldLabel>
+                  <select
+                    value={paymentMode}
+                    onChange={(e) => setPaymentMode(e.target.value)}
+                    className={compactCls}
+                  >
+                    <option value="">Select…</option>
+                    {PAYMENT_METHOD_MODES.filter(([m]) =>
+                      (methods ?? []).includes(m)
+                    ).map(([v, label]) => (
+                      <option key={v} value={v}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <FieldLabel small required={!(linesTotal > 0)}>
+                    Amount paid
+                  </FieldLabel>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    inputMode="decimal"
+                    value={payAmount}
+                    onChange={(e) => setPayAmount(e.target.value)}
+                    placeholder={fmtNum(linesTotal)}
+                    className={compactCls}
+                  />
+                </div>
               </div>
-              <div className="space-y-1.5">
-                <FieldLabel required>Paid via</FieldLabel>
-                <select
-                  value={paymentMode}
-                  onChange={(e) => setPaymentMode(e.target.value)}
-                  className={selectCls}
-                >
-                  <option value="">Select…</option>
-                  {PAYMENT_METHOD_MODES.filter(([m]) =>
-                    (methods ?? []).includes(m)
-                  ).map(([v, label]) => (
-                    <option key={v} value={v}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="space-y-1.5">
-                <FieldLabel required={!(linesTotal > 0)}>
-                  Amount paid
-                </FieldLabel>
-                <input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  inputMode="decimal"
-                  value={payAmount}
-                  onChange={(e) => setPayAmount(e.target.value)}
-                  placeholder={fmtNum(linesTotal)}
-                  className={inputCls}
-                />
-                <p className="text-xs text-slate-400">
-                  Defaults to the stock-in value.
-                </p>
-              </div>
+              <p className="text-[11px] leading-snug text-slate-400">
+                Amount paid defaults to the stock-in value.
+              </p>
+            </>
+          )}
+          {paid === "YES" && fromTill === "NO" && onShare && (
+            <>
+              <button
+                type="button"
+                onClick={onShare}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#25d366] px-3.5 py-2.5 text-sm font-bold text-white shadow-sm transition-colors hover:bg-[#1fb959] focus:outline-none focus:ring-4 focus:ring-[#25d366]/30"
+              >
+                <Share2 className="h-4 w-4 shrink-0" />
+                Share via WhatsApp
+              </button>
+              <p className="text-[11px] leading-snug text-slate-400">
+                Sends the stock-in details and items to a WhatsApp
+                contact of your choice.
+              </p>
             </>
           )}
         </div>
@@ -568,6 +605,56 @@ export default function BranchStockModal({
     0
   );
 
+  // Opens WhatsApp's share sheet with the stock-in laid out as a
+  // message — the sender picks the contact inside WhatsApp (supplier,
+  // manager, …). Offered when the supplier was paid outside the till,
+  // where no payment channel/amount is recorded.
+  const shareStockIn = () => {
+    const stamp = new Date().toLocaleString(undefined, {
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    });
+    const itemLines = lines.map((l, i) => {
+      const qty = l.item.track_serials
+        ? l.serials.length
+        : Number(l.qty || 0);
+      const price =
+        l.price !== "" && l.price != null ? Number(l.price) : null;
+      let s = `${i + 1}. ${l.item.name} — ${fmtNum(qty)} ${
+        l.item.unit_of_measure ?? ""
+      }`.trimEnd();
+      if (price != null)
+        s += ` @ ${fmtNum(price)} = ${fmtNum(qty * price)}`;
+      if (l.item.track_serials && l.serials.length)
+        s += `\n   Serials: ${l.serials.join(", ")}`;
+      return s;
+    });
+    const msg = [
+      `*STOCK IN — ${branch.name ?? "BRANCH"}*`,
+      stamp,
+      "",
+      supplier.name.trim() && `*Supplier:* ${supplier.name.trim()}`,
+      supplier.contact.trim() &&
+        `*Contact:* ${supplier.contact.trim()}`,
+      "*Paid:* Yes — paid another way",
+      "",
+      `*Items (${lines.length}):*`,
+      ...itemLines,
+      "",
+      `*Total: ${fmtNum(linesTotal)}*`,
+    ]
+      .filter((x) => x !== false && x != null)
+      .join("\n");
+    window.open(
+      `https://wa.me/?text=${encodeURIComponent(msg)}`,
+      "_blank",
+      "noopener,noreferrer"
+    );
+  };
+
   const submit = async (e) => {
     e.preventDefault();
     setFormError(null);
@@ -649,13 +736,6 @@ export default function BranchStockModal({
           : { name: supplier.name, contact: supplier.contact };
         if (paid) body.paid = paid === "YES";
         if (paid === "YES") {
-          if (!paymentMode) {
-            setSupplierOpen(true);
-            setFormError(
-              "Select the payment method the supplier was paid through."
-            );
-            return;
-          }
           if (!fromTill) {
             setSupplierOpen(true);
             setFormError(
@@ -663,16 +743,25 @@ export default function BranchStockModal({
             );
             return;
           }
-          const amount =
-            payAmount !== "" ? Number(payAmount) : linesTotal;
-          if (!(amount > 0)) {
-            setSupplierOpen(true);
-            setFormError("Enter the amount paid to the supplier.");
-            return;
-          }
-          body.payment_mode = paymentMode;
           body.paid_from_till = fromTill === "YES";
-          body.payment_amount = amount;
+          if (fromTill === "YES") {
+            if (!paymentMode) {
+              setSupplierOpen(true);
+              setFormError(
+                "Select the payment method the supplier was paid through."
+              );
+              return;
+            }
+            const amount =
+              payAmount !== "" ? Number(payAmount) : linesTotal;
+            if (!(amount > 0)) {
+              setSupplierOpen(true);
+              setFormError("Enter the amount paid to the supplier.");
+              return;
+            }
+            body.payment_mode = paymentMode;
+            body.payment_amount = amount;
+          }
         }
       }
     } else if (action === "STOCK_OUT") {
@@ -866,9 +955,9 @@ export default function BranchStockModal({
         className="absolute inset-0 bg-slate-950/50 backdrop-blur-sm"
         onClick={onClose}
       />
-      <div className="relative w-full max-w-lg animate-menu-pop">
-        <Card className="flex max-h-[90dvh] flex-col overflow-hidden">
-          <div className="flex shrink-0 items-center justify-between border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
+      <div className="relative w-full max-w-xl animate-menu-pop">
+        <Card className="flex max-h-[92dvh] flex-col overflow-hidden">
+          <div className="flex shrink-0 items-center justify-between border-b border-slate-200/80 px-5 py-3 dark:border-white/5">
             <div className="flex items-center gap-2.5">
               {a ? (
                 <a.icon className={`h-4.5 w-4.5 ${a.iconCls}`} />
@@ -923,11 +1012,13 @@ export default function BranchStockModal({
               </div>
             </div>
           ) : (
+            <>
             <form
+              id="stock-activity-form"
               onSubmit={submit}
-              className="flex min-h-0 flex-1 flex-col"
+              className="scroll-slim flex min-h-0 flex-1 flex-col overflow-y-auto"
             >
-              <div className="shrink-0 space-y-4 px-5 pt-5">
+              <div className="shrink-0 space-y-3 px-5 pt-4">
                 <div className="flex items-center justify-between gap-2">
                   <button
                     type="button"
@@ -975,24 +1066,25 @@ export default function BranchStockModal({
                 </div>
               </div>
 
-              {/* The picked items keep their own scroll region so the
-                  details below can never push them out of view. */}
+              {/* The picked items keep their own scroll region — it
+                  claims the leftover height so a long batch stays
+                  manageable and the details below can't push it away. */}
               {lines.length > 0 && (
-                <div className="scroll-slim mx-5 mt-4 min-h-[4rem] flex-1 space-y-2 overflow-y-auto">
+                <div className="scroll-slim mx-5 mt-3 min-h-[5.5rem] flex-1 space-y-1.5 overflow-y-auto">
                   <p className="text-xs font-bold uppercase tracking-wide text-slate-400">
                     Items ({lines.length})
                   </p>
                   {lines.map((l) => (
                     <div
                       key={l.item.id}
-                      className="space-y-2.5 rounded-xl border border-slate-200 p-3.5 dark:border-white/10"
+                      className="rounded-lg border border-slate-200 px-3 py-2 dark:border-white/10"
                     >
-                      <div className="flex items-center gap-3">
+                      <div className="flex items-center gap-2">
                         <div className="min-w-0 flex-1">
-                          <p className="truncate text-sm font-semibold">
+                          <p className="truncate text-[13px] font-semibold leading-tight">
                             {l.item.name}
                           </p>
-                          <p className="truncate text-xs text-slate-400">
+                          <p className="truncate text-[11px] leading-tight text-slate-400">
                             {l.item.category?.name ?? "Other"} ·{" "}
                             {l.item.unit_of_measure} · {stockLabel(l.item)}
                           </p>
@@ -1008,27 +1100,35 @@ export default function BranchStockModal({
                       </div>
 
                       {l.item.track_serials ? (
-                        <SerialPicker
-                          item={l.item}
-                          isIn={isIn}
-                          serials={l.serials}
-                          setSerials={(fn) =>
-                            updateLine(l.item.id, {
-                              serials:
-                                typeof fn === "function"
-                                  ? fn(l.serials)
-                                  : fn,
-                            })
-                          }
-                          input={l.serialInput}
-                          setInput={(v) =>
-                            updateLine(l.item.id, { serialInput: v })
-                          }
-                        />
+                        <div className="mt-1.5">
+                          <SerialPicker
+                            item={l.item}
+                            isIn={isIn}
+                            serials={l.serials}
+                            setSerials={(fn) =>
+                              updateLine(l.item.id, {
+                                serials:
+                                  typeof fn === "function"
+                                    ? fn(l.serials)
+                                    : fn,
+                              })
+                            }
+                            input={l.serialInput}
+                            setInput={(v) =>
+                              updateLine(l.item.id, { serialInput: v })
+                            }
+                          />
+                        </div>
                       ) : (
-                        <div className="grid grid-cols-2 gap-2.5">
-                          <div className="space-y-1.5">
-                            <FieldLabel required>
+                        <div
+                          className={`mt-1.5 grid gap-2 ${
+                            isIn && showPrice
+                              ? "grid-cols-2"
+                              : "grid-cols-1"
+                          }`}
+                        >
+                          <div className="space-y-0.5">
+                            <FieldLabel small required>
                               {isIn
                                 ? "Quantity in"
                                 : action === "TRANSFER"
@@ -1047,12 +1147,12 @@ export default function BranchStockModal({
                                 })
                               }
                               placeholder="0"
-                              className={inputCls}
+                              className={compactCls}
                             />
                           </div>
-                          {isIn && showPrice ? (
-                            <div className="space-y-1.5">
-                              <FieldLabel required={priceRequired}>
+                          {isIn && showPrice && (
+                            <div className="space-y-0.5">
+                              <FieldLabel small required={priceRequired}>
                                 Buying price
                               </FieldLabel>
                               <input
@@ -1067,17 +1167,15 @@ export default function BranchStockModal({
                                   })
                                 }
                                 placeholder="0.00"
-                                className={inputCls}
+                                className={compactCls}
                               />
                             </div>
-                          ) : (
-                            <div />
                           )}
                         </div>
                       )}
                       {l.item.track_serials && isIn && showPrice && (
-                        <div className="space-y-1.5">
-                          <FieldLabel required={priceRequired}>
+                        <div className="mt-1.5 space-y-0.5">
+                          <FieldLabel small required={priceRequired}>
                             Buying price (each)
                           </FieldLabel>
                           <input
@@ -1092,7 +1190,7 @@ export default function BranchStockModal({
                               })
                             }
                             placeholder="0.00"
-                            className={inputCls}
+                            className={compactCls}
                           />
                         </div>
                       )}
@@ -1101,14 +1199,14 @@ export default function BranchStockModal({
                 </div>
               )}
 
-              {/* Details + signature sit in a capped region that scrolls
-                  on its own — with items picked it can grow (supplier
-                  paid-by fields) without taking over the modal. */}
+              {/* Details sit in a capped region that scrolls on its
+                  own — with items picked it can grow (supplier paid-by
+                  fields) without taking over the modal. */}
               <div
                 className={
                   lines.length > 0
-                    ? "scroll-slim mt-4 max-h-[55dvh] min-h-0 shrink space-y-4 overflow-y-auto px-5 pb-5"
-                    : "scroll-slim mt-4 min-h-0 flex-1 space-y-4 overflow-y-auto px-5 pb-5"
+                    ? "scroll-slim mt-3 max-h-[42dvh] min-h-14 shrink space-y-3 overflow-y-auto px-5 pb-4"
+                    : "scroll-slim mt-3 min-h-0 flex-1 space-y-3 overflow-y-auto px-5 pb-4"
                 }
               >
               {action === "STOCK_IN" && showSupplier && (
@@ -1128,6 +1226,7 @@ export default function BranchStockModal({
                   setPayAmount={setPayAmount}
                   methods={payMethods}
                   linesTotal={linesTotal}
+                  onShare={shareStockIn}
                   endpoint={`/branches/${branch.id}/suppliers/`}
                   token={token}
                   error={fieldError(formError, "supplier")}
@@ -1148,86 +1247,62 @@ export default function BranchStockModal({
                       required={reasonRequired}
                     />
                   )}
-                  <div className="space-y-1.5">
-                    <FieldLabel required>Money returned?</FieldLabel>
-                    <select
-                      value={returned}
-                      onChange={(e) => setReturned(e.target.value)}
-                      className={selectCls}
-                    >
-                      <option value="">Select…</option>
-                      <option value="YES">Yes — money came back</option>
-                      <option value="NO">No</option>
-                    </select>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="space-y-1">
+                      <FieldLabel small required>
+                        Money returned?
+                      </FieldLabel>
+                      <select
+                        value={returned}
+                        onChange={(e) => setReturned(e.target.value)}
+                        className={compactCls}
+                      >
+                        <option value="">Select…</option>
+                        <option value="YES">Yes — money came back</option>
+                        <option value="NO">No</option>
+                      </select>
+                    </div>
+                    {returned === "YES" ? (
+                      <Input
+                        label="Amount returned"
+                        name="returned_amount"
+                        type="number"
+                        min="0.01"
+                        step="0.01"
+                        inputMode="decimal"
+                        value={returnedAmount}
+                        onChange={(e) =>
+                          setReturnedAmount(e.target.value)
+                        }
+                        placeholder="0.00"
+                        required
+                      />
+                    ) : (
+                      <div />
+                    )}
                   </div>
-                  {returned === "YES" && (
-                    <Input
-                      label="Amount returned"
-                      name="returned_amount"
-                      type="number"
-                      min="0.01"
-                      step="0.01"
-                      inputMode="decimal"
-                      value={returnedAmount}
-                      onChange={(e) =>
-                        setReturnedAmount(e.target.value)
-                      }
-                      placeholder="0.00"
-                      required
-                    />
-                  )}
                 </>
               )}
 
               {action === "TRADE" && (
                 <>
-                  <div className="space-y-1.5">
-                    <FieldLabel required>Trade reason</FieldLabel>
-                    <select
-                      value={tradeReason}
-                      onChange={(e) => setTradeReason(e.target.value)}
-                      className={selectCls}
-                    >
-                      {productionOn && (
-                        <option value="PRODUCTION">Production</option>
-                      )}
-                      <option value="OTHER">Other</option>
-                    </select>
-                  </div>
-                  {showParty && (
-                    <>
-                      <LiveSuggestInput
-                        id="stock-party"
-                        label={
-                          tradeReason === "PRODUCTION"
-                            ? "Picked by"
-                            : "Trader"
-                        }
-                        required={partyRequired}
-                        value={party.name}
-                        onChange={(v) =>
-                          setParty({
-                            id: null,
-                            name: v,
-                            contact: party.contact,
-                          })
-                        }
-                        onPick={(s) =>
-                          setParty({
-                            id: s.id,
-                            name: s.name,
-                            contact: phoneDraft(s.contact || ""),
-                          })
-                        }
-                        endpoint={`/branches/${branch.id}/trade-parties/`}
-                        token={token}
-                        placeholder={
-                          tradeReason === "PRODUCTION"
-                            ? "WHO PICKED THE ITEMS?"
-                            : "TRADER NAME"
-                        }
-                        inputCls={`${inputCls} uppercase`}
-                      />
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="space-y-1">
+                      <FieldLabel small required>
+                        Trade reason
+                      </FieldLabel>
+                      <select
+                        value={tradeReason}
+                        onChange={(e) => setTradeReason(e.target.value)}
+                        className={compactCls}
+                      >
+                        {productionOn && (
+                          <option value="PRODUCTION">Production</option>
+                        )}
+                        <option value="OTHER">Other</option>
+                      </select>
+                    </div>
+                    {showParty ? (
                       <PhoneInput
                         label="Phone"
                         name="party_contact"
@@ -1240,21 +1315,59 @@ export default function BranchStockModal({
                         }
                         required={tradeReason === "OTHER"}
                       />
-                    </>
+                    ) : (
+                      <div />
+                    )}
+                  </div>
+                  {showParty && (
+                    <LiveSuggestInput
+                      id="stock-party"
+                      label={
+                        tradeReason === "PRODUCTION"
+                          ? "Picked by"
+                          : "Trader"
+                      }
+                      required={partyRequired}
+                      value={party.name}
+                      onChange={(v) =>
+                        setParty({
+                          id: null,
+                          name: v,
+                          contact: party.contact,
+                        })
+                      }
+                      onPick={(s) =>
+                        setParty({
+                          id: s.id,
+                          name: s.name,
+                          contact: phoneDraft(s.contact || ""),
+                        })
+                      }
+                      endpoint={`/branches/${branch.id}/trade-parties/`}
+                      token={token}
+                      placeholder={
+                        tradeReason === "PRODUCTION"
+                          ? "WHO PICKED THE ITEMS?"
+                          : "TRADER NAME"
+                      }
+                      inputCls={`${inputCls} uppercase`}
+                    />
                   )}
                 </>
               )}
 
               {action === "TRANSFER" && (
-                <>
-                  <div className="space-y-1.5">
-                    <FieldLabel required>To branch</FieldLabel>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="space-y-1">
+                    <FieldLabel small required>
+                      To branch
+                    </FieldLabel>
                     <select
                       value={targetBranch}
                       onChange={(e) =>
                         setTargetBranch(e.target.value)
                       }
-                      className={selectCls}
+                      className={compactCls}
                     >
                       <option value="">Select…</option>
                       {(ctx?.branches ?? []).map((b) => (
@@ -1274,37 +1387,46 @@ export default function BranchStockModal({
                     }
                     placeholder="OPTIONAL DISPATCH NOTE"
                   />
-                </>
+                </div>
               )}
+              </div>
+            </form>
 
-              <CodeInput
-                label="Your 6-digit code (signature)"
-                masked
-                value={code}
-                onChange={setCode}
-                autoComplete="off"
-                required
-              />
-
+            {/* Signature + submit sit outside the scrolling form —
+                pinned to the modal's foot no matter how tall the items
+                or details grow. */}
+            <div className="shrink-0 border-t border-slate-200/80 px-5 py-3 dark:border-white/5">
               {formError && (
-                <p className="text-sm text-rose-500">
+                <p className="mb-2 text-sm text-rose-500">
                   {typeof formError === "string"
                     ? formError
                     : (firstErr(formError?.data) ?? formError.message)}
                 </p>
               )}
-
-              <Button
-                type="submit"
-                loading={submitting}
-                className="w-full"
-                disabled={lines.length === 0}
-              >
-                {a.submit}
-                {lines.length > 1 ? ` ${lines.length} items` : ""}
-              </Button>
+              <div className="flex items-end gap-3">
+                <div className="min-w-0 flex-1">
+                  <CodeInput
+                    label="Your 6-digit code (signature)"
+                    masked
+                    value={code}
+                    onChange={setCode}
+                    autoComplete="off"
+                    required
+                  />
+                </div>
+                <Button
+                  type="submit"
+                  form="stock-activity-form"
+                  loading={submitting}
+                  className="shrink-0 whitespace-nowrap"
+                  disabled={lines.length === 0}
+                >
+                  {a.submit}
+                  {lines.length > 1 ? ` ${lines.length} items` : ""}
+                </Button>
               </div>
-            </form>
+            </div>
+            </>
           )}
             </Card>
           </div>
@@ -1322,9 +1444,13 @@ export default function BranchStockModal({
   );
 }
 
-function FieldLabel({ children, required }) {
+function FieldLabel({ children, required, small }) {
   return (
-    <span className="block text-sm font-semibold text-slate-700 dark:text-slate-300">
+    <span
+      className={`block font-semibold text-slate-700 dark:text-slate-300 ${
+        small ? "text-[11px] uppercase tracking-wide" : "text-sm"
+      }`}
+    >
       {children}
       {required && <span className="text-rose-500"> *</span>}
     </span>

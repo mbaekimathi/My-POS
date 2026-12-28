@@ -1846,7 +1846,11 @@ class DeliveryDeliverView(APIView):
             # the branch till must be open, sums may not top the balance.
             serializer = SalePaymentCreateSerializer(
                 data={"payments": payments},
-                context={"sale": sale, "request": request},
+                context={
+                    "sale": sale,
+                    "request": request,
+                    "delivery": delivery,
+                },
             )
             serializer.is_valid(raise_exception=True)
             left = balance - sum(
@@ -1900,6 +1904,164 @@ class DeliveryDeliverView(APIView):
                         "pay_later",
                     ]
                 )
+
+        retry_on_db_lock(persist)
+        return Response(
+            DeliverySerializer(_delivery_queryset().get(pk=pk)).data
+        )
+
+
+class DeliveryAmendView(APIView):
+    """Correct the collection on a PENDING delivery — the assigned
+    rider (or a deliveries-section staff member) re-keys what was
+    recorded before the branch signs the money off.
+
+    The payments tagged to this run are reversed with compensating
+    negative rows (payment rows are never deleted — the books net out,
+    the same mechanism reverting a receipt to pending uses) and the
+    corrected `payments`/`pay_later` validated against the restored
+    balance with the shared payment-line rules. Only delivery-tagged
+    rows move — money recorded at the till before dispatch is
+    untouched. A rider's corrected collection still waits at PENDING;
+    dropping the collection (pay later) or a staff correction closes
+    the run like a payment-free completion."""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        user = request.user
+        try:
+            delivery = _delivery_queryset().get(pk=pk)
+        except Delivery.DoesNotExist:
+            raise Http404
+        if user.role == "BRANCH_RIDER":
+            if delivery.rider_id != user.pk:
+                raise PermissionDenied("This delivery isn't yours.")
+        elif section_allowed(user, "deliveries"):
+            _check_delivery_scope(user, delivery)
+        else:
+            raise PermissionDenied(
+                "Your role does not have access to this section."
+            )
+        if delivery.status != Delivery.Status.PENDING:
+            return Response(
+                {
+                    "detail": "Only a delivery awaiting confirmation "
+                    "can be corrected."
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        payments = request.data.get("payments") or []
+        pay_later = bool(request.data.get("pay_later"))
+
+        def persist():
+            with transaction.atomic():
+                # Re-check under the row lock — a confirm that raced
+                # the request has already won by now.
+                locked = Delivery.objects.select_for_update().get(pk=pk)
+                if locked.status != Delivery.Status.PENDING:
+                    raise ValidationError(
+                        "This delivery was already confirmed."
+                    )
+                sale = Sale.objects.select_for_update().get(
+                    pk=locked.sale_id
+                )
+                # Reverse the pending collection net per channel —
+                # earlier amendments already left negative rows, so
+                # only the still-positive balances pay back.
+                net = {}
+                order = []
+                for p in sale.payments.filter(delivery=locked):
+                    if p.mode not in net:
+                        net[p.mode] = Decimal("0")
+                        order.append(p.mode)
+                    net[p.mode] += p.amount
+                for mode in order:
+                    if net[mode] > 0:
+                        SalePayment.objects.create(
+                            sale=sale,
+                            mode=mode,
+                            amount=-net[mode],
+                            created_by=user,
+                            delivery=locked,
+                        )
+                # Snapshot the post-reversal payments — the payment
+                # serializer's balance checks and full-coverage stamp
+                # run off the prefetched rows, exactly like the
+                # deliver endpoint's prefetched sale.
+                sale = Sale.objects.prefetch_related("payments").get(
+                    pk=sale.pk
+                )
+                balance = sale.balance
+                serializer = None
+                left = balance
+                if payments:
+                    serializer = SalePaymentCreateSerializer(
+                        data={"payments": payments},
+                        context={
+                            "sale": sale,
+                            "request": request,
+                            "delivery": locked,
+                        },
+                    )
+                    serializer.is_valid(raise_exception=True)
+                    left = balance - sum(
+                        p["amount"]
+                        for p in serializer.validated_data["payments"]
+                    )
+                    if left > 0 and not pay_later:
+                        raise ValidationError(
+                            {
+                                "payments": (
+                                    f"A balance of {left} remains — "
+                                    "record the rest or choose pay "
+                                    "later."
+                                )
+                            }
+                        )
+                elif balance > 0 and not pay_later:
+                    raise ValidationError(
+                        {
+                            "payments": (
+                                f"This receipt still owes {balance} "
+                                "— record a payment or choose pay "
+                                "later."
+                            )
+                        }
+                    )
+                if serializer is not None:
+                    serializer.save()
+                # A correction that drops full coverage pulls back the
+                # receipt's confirmation stamp — only a stamp this
+                # collection made (the rider's or a previous
+                # correction's); a till-side stamp predating the run
+                # stands.
+                paid = (
+                    SalePayment.objects.filter(sale_id=sale.pk)
+                    .aggregate(t=Sum("amount"))["t"]
+                    or Decimal("0")
+                )
+                if paid < sale.total and sale.confirmed_by_id in (
+                    locked.rider_id,
+                    user.pk,
+                ):
+                    sale.confirmed_at = None
+                    sale.confirmed_by = None
+                    sale.save(
+                        update_fields=["confirmed_at", "confirmed_by"]
+                    )
+                deferred = pay_later and left > 0
+                locked.pay_later = deferred
+                update_fields = ["pay_later"]
+                if not (
+                    user.role == "BRANCH_RIDER" and serializer is not None
+                ):
+                    # Nothing left for the branch to confirm — the run
+                    # closes like a payment-free (or staff-recorded)
+                    # completion.
+                    locked.status = Delivery.Status.DELIVERED
+                    update_fields.append("status")
+                locked.save(update_fields=update_fields)
 
         retry_on_db_lock(persist)
         return Response(

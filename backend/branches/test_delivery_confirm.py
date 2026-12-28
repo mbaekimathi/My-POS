@@ -83,6 +83,14 @@ class DeliveryConfirmTest(TestCase):
             format="json",
         )
 
+    def amend(self, user=None, body=None, delivery=None):
+        self.client.force_authenticate(user or self.rider)
+        return self.client.post(
+            f"/api/deliveries/{(delivery or self.delivery).pk}/amend/",
+            body if body is not None else {"pay_later": True},
+            format="json",
+        )
+
     # ---------- completing the run ----------
 
     def test_rider_payment_waits_for_confirmation(self):
@@ -281,3 +289,213 @@ class DeliveryConfirmTest(TestCase):
         self.assertEqual(
             self.delivery.status, Delivery.Status.PENDING
         )
+
+    # ---------- amending a pending collection ----------
+
+    def test_amend_swaps_mode_and_ref_stays_pending(self):
+        self.make_pending()
+        r = self.amend(
+            body={
+                "payments": [
+                    {
+                        "mode": "MPESA",
+                        "amount": "100",
+                        "mpesa_code": "QWE123",
+                    }
+                ]
+            }
+        )
+        self.assertEqual(r.status_code, 200)
+        self.delivery.refresh_from_db()
+        self.assertEqual(
+            self.delivery.status, Delivery.Status.PENDING
+        )
+        # Cash reversed out, M-Pesa recorded — net 100 stands.
+        self.assertEqual(self.sale.amount_paid, 100)
+        net = {}
+        for p in self.sale.payments.all():
+            net[p.mode] = net.get(p.mode, 0) + p.amount
+        self.assertEqual(net["CASH"], 0)
+        self.assertEqual(net["MPESA"], 100)
+        self.assertEqual(
+            r.data["pending_payments"],
+            [{"mode": "MPESA", "mpesa_code": "QWE123", "amount": "100.00"}],
+        )
+        self.assertEqual(r.data["paid_modes"], ["MPESA"])
+
+    def test_amend_to_pay_later_closes_run(self):
+        self.make_pending()
+        r = self.amend()
+        self.assertEqual(r.status_code, 200)
+        self.delivery.refresh_from_db()
+        self.assertEqual(
+            self.delivery.status, Delivery.Status.DELIVERED
+        )
+        self.assertTrue(self.delivery.pay_later)
+        self.assertEqual(self.sale.amount_paid, 0)
+
+    def test_amend_partial_plus_pay_later_stays_pending(self):
+        self.make_pending()
+        r = self.amend(
+            body={
+                "payments": [{"mode": "CASH", "amount": "40"}],
+                "pay_later": True,
+            }
+        )
+        self.assertEqual(r.status_code, 200)
+        self.delivery.refresh_from_db()
+        self.assertEqual(
+            self.delivery.status, Delivery.Status.PENDING
+        )
+        self.assertTrue(self.delivery.pay_later)
+        self.assertEqual(self.sale.amount_paid, 40)
+
+    def test_amend_partial_without_pay_later_rejected(self):
+        self.make_pending()
+        r = self.amend(
+            body={"payments": [{"mode": "CASH", "amount": "40"}]}
+        )
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(self.sale.amount_paid, 100)
+
+    def test_amend_overpayment_rejected(self):
+        self.make_pending()
+        r = self.amend(
+            body={"payments": [{"mode": "CASH", "amount": "150"}]}
+        )
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(self.sale.amount_paid, 100)
+
+    def test_amend_nothing_recorded_rejected(self):
+        self.make_pending()
+        r = self.amend(body={})
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(self.sale.amount_paid, 100)
+
+    def test_amend_drops_receipt_stamp_when_uncovered(self):
+        # A fully-paid collection stamps the receipt confirmed —
+        # correcting it to pay-later must pull the stamp back.
+        self.make_pending()
+        self.sale.refresh_from_db()
+        self.assertEqual(self.sale.confirmed_by, self.rider)
+        r = self.amend()
+        self.assertEqual(r.status_code, 200)
+        self.sale.refresh_from_db()
+        self.assertIsNone(self.sale.confirmed_at)
+        self.assertIsNone(self.sale.confirmed_by)
+
+    def test_amend_leaves_till_payments_untouched(self):
+        SalePayment.objects.create(
+            sale=self.sale,
+            mode="CASH",
+            amount="60",
+            created_by=self.staff,
+        )
+        self.deliver(
+            body={"payments": [{"mode": "CASH", "amount": "40"}]}
+        )
+        self.delivery.refresh_from_db()
+        r = self.amend(
+            body={
+                "payments": [
+                    {
+                        "mode": "MPESA",
+                        "amount": "40",
+                        "mpesa_code": "ABC789",
+                    }
+                ]
+            }
+        )
+        self.assertEqual(r.status_code, 200)
+        net = {}
+        for p in self.sale.payments.all():
+            net[p.mode] = net.get(p.mode, 0) + p.amount
+        self.assertEqual(net["CASH"], 60)  # till payment stands
+        self.assertEqual(net["MPESA"], 40)
+        self.assertEqual(self.sale.amount_paid, 100)
+
+    def test_amend_second_correction_only_reverses_balance(self):
+        self.make_pending()
+        self.amend(
+            body={
+                "payments": [
+                    {"mode": "MPESA", "amount": "100", "mpesa_code": "A1"}
+                ]
+            }
+        )
+        self.amend(
+            body={"payments": [{"mode": "VISA", "amount": "100"}]}
+        )
+        net = {}
+        for p in self.sale.payments.all():
+            net[p.mode] = net.get(p.mode, 0) + p.amount
+        self.assertEqual(net.get("CASH", 0), 0)
+        self.assertEqual(net.get("MPESA", 0), 0)
+        self.assertEqual(net["VISA"], 100)
+        self.assertEqual(self.sale.amount_paid, 100)
+
+    def test_amend_after_confirm_rejected(self):
+        self.make_pending()
+        self.assertEqual(self.confirm().status_code, 200)
+        r = self.amend(
+            body={"payments": [{"mode": "CASH", "amount": "100"}]}
+        )
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(self.sale.amount_paid, 100)
+
+    def test_amend_non_pending_rejected(self):
+        r = self.amend()
+        self.assertEqual(r.status_code, 400)
+
+    def test_amend_other_rider_rejected(self):
+        other = User.objects.create_user(
+            login_code="000007",
+            password="pass",
+            first_name="Ot",
+            last_name="Her",
+            email="ot@x.com",
+            role=User.Role.BRANCH_RIDER,
+            status=User.Status.APPROVED,
+        )
+        other.branches.add(self.branch)
+        self.make_pending()
+        r = self.amend(user=other)
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(self.sale.amount_paid, 100)
+
+    def test_staff_amend_closes_run(self):
+        self.make_pending()
+        r = self.amend(
+            user=self.staff,
+            body={"payments": [{"mode": "CASH", "amount": "100"}]},
+        )
+        self.assertEqual(r.status_code, 200)
+        self.delivery.refresh_from_db()
+        self.assertEqual(
+            self.delivery.status, Delivery.Status.DELIVERED
+        )
+        self.assertEqual(self.sale.amount_paid, 100)
+
+    def test_pending_payments_listed_then_cleared_on_confirm(self):
+        self.deliver(
+            body={
+                "payments": [
+                    {
+                        "mode": "MPESA",
+                        "amount": "100",
+                        "mpesa_code": "ZZZ999",
+                    }
+                ]
+            }
+        )
+        self.client.force_authenticate(self.staff)
+        data = self.client.get("/api/deliveries/").data
+        row = next(d for d in data["deliveries"] if d["id"] == self.delivery.pk)
+        self.assertEqual(
+            row["pending_payments"],
+            [{"mode": "MPESA", "mpesa_code": "ZZZ999", "amount": "100.00"}],
+        )
+        self.confirm()
+        data = self.client.get("/api/deliveries/").data
+        row = next(d for d in data["deliveries"] if d["id"] == self.delivery.pk)
+        self.assertEqual(row["pending_payments"], [])

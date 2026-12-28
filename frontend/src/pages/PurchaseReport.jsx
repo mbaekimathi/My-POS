@@ -1,5 +1,10 @@
-import { ReceiptText } from "lucide-react";
-import { Badge } from "../components/ui";
+import { Banknote, ReceiptText, Share2 } from "lucide-react";
+import { Fragment, useState } from "react";
+import CodePromptModal from "../components/CodePromptModal";
+import { Badge, Button } from "../components/ui";
+import { useAuth } from "../context/AuthContext";
+import { useToast } from "../context/ToastContext";
+import { stockBranchToken, withStockBranch } from "../lib/stockBranch";
 import PdfReport from "./PdfReport";
 
 const fmtNum = (v) =>
@@ -17,8 +22,17 @@ const fmtT = (v) =>
     minute: "2-digit",
   });
 
+const fmtD = (v) =>
+  new Date(v).toLocaleDateString("en-GB", {
+    day: "numeric",
+    month: "short",
+  });
+
 const lineAmount = (m) =>
   m.buying_price == null ? null : Number(m.qty) * Number(m.buying_price);
+
+// Only unpaid supplier deliveries can be picked for payment.
+const payable = (m) => m.paid !== true && m.supplier != null;
 
 const COLUMNS = [
   {
@@ -65,7 +79,19 @@ const COLUMNS = [
   },
   {
     label: "Supplier",
-    render: (m) => m.supplier_name || "—",
+    render: (m) =>
+      m.supplier_name ? (
+        <span>
+          {m.supplier_name}
+          {m.supplier_contact && (
+            <span className="block text-[11px] font-normal text-slate-400 dark:text-slate-500">
+              {m.supplier_contact}
+            </span>
+          )}
+        </span>
+      ) : (
+        "—"
+      ),
     card: { span: 2, order: 4 },
   },
   {
@@ -101,27 +127,143 @@ const totals = (rows) => {
   ];
 };
 
+// WhatsApp share — the picked deliveries grouped per supplier (name +
+// phone up top), each line priced, a per-supplier subtotal and the
+// grand total to pay.
+const sharePurchases = (rows) => {
+  const bySupplier = new Map();
+  for (const m of rows) {
+    const key = m.supplier ?? "none";
+    if (!bySupplier.has(key)) {
+      bySupplier.set(key, {
+        name: m.supplier_name || "NO SUPPLIER",
+        contact: (m.supplier_contact || "").trim(),
+        rows: [],
+      });
+    }
+    bySupplier.get(key).rows.push(m);
+  }
+  const stamp = new Date().toLocaleString("en-GB", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+  const parts = ["*PURCHASES TO PAY*", stamp, ""];
+  let n = 0;
+  let grand = 0;
+  for (const s of bySupplier.values()) {
+    parts.push(`*${s.name}*${s.contact ? ` — ${s.contact}` : ""}`);
+    let sub = 0;
+    for (const m of s.rows) {
+      n += 1;
+      const amount = lineAmount(m);
+      sub += amount ?? 0;
+      let line = `${n}. ${m.item_name} — ${fmtNum(m.qty)} ${
+        m.unit_of_measure ?? ""
+      }`;
+      if (amount != null)
+        line += ` @ ${fmtMoney(m.buying_price)} = ${fmtMoney(amount)}`;
+      line += `  (${fmtD(m.created_at)})`;
+      parts.push(line);
+    }
+    grand += sub;
+    parts.push(`Subtotal: ${fmtMoney(sub)}`, "");
+  }
+  parts.push(`*Total to pay: ${fmtMoney(grand)}*`);
+  window.open(
+    `https://wa.me/?text=${encodeURIComponent(parts.join("\n"))}`,
+    "_blank",
+    "noopener,noreferrer"
+  );
+};
+
 export default function PurchaseReport() {
+  const { user } = useAuth();
+  const toast = useToast();
+  const [payIds, setPayIds] = useState(null); // ids being paid via modal
+  const [refreshKey, setRefreshKey] = useState(0);
+
+  const onPaid = (updated) => {
+    setPayIds(null);
+    setRefreshKey((k) => k + 1);
+    toast.success(
+      `${Array.isArray(updated) ? updated.length : payIds?.length ?? 0} ` +
+        "deliveries marked paid."
+    );
+  };
+
   return (
-    <PdfReport
-      title="Purchase Report"
-      icon={ReceiptText}
-      blurb="All stock purchased from suppliers, categorised by day — quantities, buying prices and payment status."
-      endpoint="/reports/purchases/pdf/"
-      filename="purchase-report.pdf"
-      listEndpoint="/stock-movements/?kind=STOCK_IN"
-      columns={COLUMNS}
-      totals={totals}
-      defaultDateMode="day"
-      groupByDay
-      groupSummary={(rows) => {
-        const amount = rows.reduce(
-          (s, m) => s + (lineAmount(m) ?? 0),
-          0
-        );
-        return `Total ${fmtMoney(amount)}`;
-      }}
-      emptyLabel="No purchases recorded yet."
-    />
+    <Fragment>
+      <PdfReport
+        title="Purchase Report"
+        icon={ReceiptText}
+        blurb="All stock purchased from suppliers, categorised by day — quantities, buying prices and payment status."
+        endpoint="/reports/purchases/pdf/"
+        filename="purchase-report.pdf"
+        listEndpoint="/stock-movements/?kind=STOCK_IN"
+        columns={COLUMNS}
+        totals={totals}
+        defaultDateMode="day"
+        groupByDay
+        refreshKey={refreshKey}
+        selectable={payable}
+        selectAllLabel="Select all unpaid"
+        selectionActions={(sel) => (
+          <Fragment>
+            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+              <b className="text-slate-800 dark:text-slate-100">
+                {sel.length}
+              </b>{" "}
+              selected ·{" "}
+              {fmtMoney(sel.reduce((s, m) => s + (lineAmount(m) ?? 0), 0))}
+            </span>
+            <Button
+              size="sm"
+              disabled={sel.length === 0}
+              onClick={() => setPayIds(sel.map((m) => m.id))}
+            >
+              <Banknote className="h-3.5 w-3.5" />
+              Mark paid
+            </Button>
+            <button
+              type="button"
+              disabled={sel.length === 0}
+              onClick={() => sharePurchases(sel)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#25d366] px-3 py-1.5 text-xs font-bold text-white shadow-sm transition-colors hover:bg-[#1fb959] disabled:opacity-50"
+            >
+              <Share2 className="h-3.5 w-3.5" />
+              WhatsApp
+            </button>
+          </Fragment>
+        )}
+        groupSummary={(rows) => {
+          const amount = rows.reduce(
+            (s, m) => s + (lineAmount(m) ?? 0),
+            0
+          );
+          return `Total ${fmtMoney(amount)}`;
+        }}
+        emptyLabel="No purchases recorded yet."
+      />
+      <CodePromptModal
+        open={payIds !== null}
+        title={
+          payIds && payIds.length > 1
+            ? `Pay ${payIds.length} deliveries`
+            : "Pay delivery"
+        }
+        hint="Enter your 6-digit code to record payment to the supplier."
+        endpoint={withStockBranch(
+          "/stock-movements/pay/",
+          stockBranchToken(user)
+        )}
+        extraBody={{ ids: payIds ?? [] }}
+        submitLabel="Mark as paid"
+        onClose={() => setPayIds(null)}
+        onDone={onPaid}
+      />
+    </Fragment>
   );
 }
