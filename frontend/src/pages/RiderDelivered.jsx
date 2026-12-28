@@ -129,17 +129,20 @@ export default function RiderDelivered() {
                               </Badge>
                             )
                           )}
-                          {modes.length ? (
-                            modes.map((m) => (
-                              <Badge key={m} tone="indigo">
-                                {MODE_LABEL[m] ?? m}
-                              </Badge>
-                            ))
-                          ) : d.payment_status === "PENDING" ? (
-                            <Badge tone="amber">pays later</Badge>
-                          ) : (
-                            <Badge tone="slate">unpaid</Badge>
-                          )}
+                          {modes.map((m) => (
+                            <Badge key={m} tone="indigo">
+                              {MODE_LABEL[m] ?? m}
+                            </Badge>
+                          ))}
+                          {d.pay_later ? (
+                            <Badge tone="amber">To be paid later</Badge>
+                          ) : modes.length === 0 ? (
+                            d.payment_status === "PENDING" ? (
+                              <Badge tone="amber">pays later</Badge>
+                            ) : (
+                              <Badge tone="slate">unpaid</Badge>
+                            )
+                          ) : null}
                           {Number(d.amount_paid) > 0 && (
                             <span className="text-xs font-bold tabular-nums text-slate-500 dark:text-slate-400">
                               KES {Number(d.amount_paid).toLocaleString()}

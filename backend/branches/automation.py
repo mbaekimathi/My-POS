@@ -15,7 +15,11 @@ Each run fills the day's *due* slots — quota receipts whose stamped
 time has already passed — so receipts accumulate through the day's
 hours whether the runner is cron, the "Run now" button, or the lazy
 catch-up in `KraSampleView`. Rows land on `GeneratedReceipt` — real
-`Sale` rows are never written, so the actual books stay clean.
+`Sale` rows are never written, so the actual books stay clean. Each
+receipt clones a real sale from the branch's history — actual items
+the client bought, real prices, client and till staff — so the
+generated figures mirror real trading. Receipt numbers are `KR-…`,
+assigned first → latest within the filtered period.
 """
 
 import datetime
@@ -35,6 +39,7 @@ from .models import (
     Client,
     GeneratedReceipt,
     PosDefaultSettings,
+    Sale,
     SalePayment,
     merged_pos_settings,
     pos_defaults,
@@ -169,15 +174,17 @@ def _split_amount(target, n, seed):
 
 def _slot_times(n, window_start, window_end, day):
     """Deterministic stamped time per slot — a random instant inside
-    the window, seeded by (day, slot) so repeated runs agree."""
+    the window, seeded by (day, slot) so repeated runs agree. Sorted
+    so slot order matches stamped-time order: a day fills first →
+    latest and (gen_date, slot) is already chronological."""
     span = max((window_end - window_start).total_seconds(), 0)
-    return [
+    return sorted(
         window_start
         + datetime.timedelta(
             seconds=random.Random(f"{day}:{i}").random() * span
         )
         for i in range(n)
-    ]
+    )
 
 
 def _branch_items(branch):
@@ -205,6 +212,106 @@ def _client_names():
     return list(
         Client.objects.order_by("-id").values_list("name", flat=True)[:200]
     )
+
+
+def _branch_sales(branch):
+    """Recent real, uncancelled sales for the branch — the pool
+    generated receipts clone. Each entry carries the actual lines,
+    client, till staff, tax stamp and payments of a sale that really
+    happened, so generated data reads like the branch's own trading
+    history rather than invented figures."""
+    out = []
+    for s in (
+        Sale.objects.filter(
+            branch=branch, cancelled_at__isnull=True, total__gt=0
+        )
+        .exclude(kind=Sale.Kind.QUOTATION)
+        .select_related("client", "served_by")
+        .prefetch_related("lines", "payments")
+        .order_by("-created_at")[:400]
+    ):
+        lines = [
+            {
+                "item_name": l.item_name,
+                "unit_of_measure": l.unit_of_measure,
+                "qty": str(l.qty),
+                "unit_price": str(l.unit_price),
+                "serials": l.serials or [],
+                "line_total": str(
+                    (l.qty * l.unit_price).quantize(Decimal("0.01"))
+                ),
+            }
+            for l in s.lines.all()
+        ]
+        if not lines:
+            continue
+        out.append(
+            {
+                "kind": s.kind,
+                "total": s.total,
+                "client_id": s.client_id,
+                "client_name": s.client.name if s.client_id else "",
+                "client_phone": s.client.phone if s.client_id else "",
+                "served_by": (
+                    s.served_by.full_name if s.served_by_id else ""
+                ),
+                "tax_applied": s.tax_applied,
+                "tax_rate": s.tax_rate,
+                "lines": lines,
+                "payments": [
+                    {"mode": p.mode, "amount": str(p.amount)}
+                    for p in s.payments.all()
+                ],
+            }
+        )
+    return out
+
+
+def _pick_source(pool, kind, amount, walk_in, rng):
+    """Choose the real sale a generated receipt clones.
+
+    Candidates prefer the generated kind, then plain sales, then
+    anything in the pool. For a walk-in, a client-less sale is used
+    when available; otherwise a real client is picked first and the
+    generated receipt reproduces the actual items that client bought.
+    The slot's share of the daily target picks *which* of the
+    client's sales — the one whose total comes closest."""
+    if not pool:
+        return None
+    cands = [c for c in pool if c["kind"] == kind]
+    if not cands:
+        cands = [c for c in pool if c["kind"] == Sale.Kind.SALE]
+    if not cands:
+        cands = pool
+    if walk_in:
+        walk = [c for c in cands if not c["client_id"]]
+        if walk:
+            cands = walk
+    else:
+        with_client = [c for c in cands if c["client_id"]]
+        if with_client:
+            by_client = {}
+            for c in with_client:
+                by_client.setdefault(c["client_id"], []).append(c)
+            cands = by_client[rng.choice(list(by_client))]
+    return min(cands, key=lambda c: abs(c["total"] - amount))
+
+
+def _copy_payments(payments, rng):
+    """Real payment rows with fresh M-Pesa codes — actual transaction
+    refs are never reused on a generated receipt."""
+    return [
+        {
+            "mode": p["mode"],
+            "amount": p["amount"],
+            "mpesa_code": (
+                _mpesa_code(rng)
+                if p["mode"] in SalePayment.MOBILE_MODES
+                else ""
+            ),
+        }
+        for p in payments
+    ]
 
 
 def _mpesa_code(rng):
@@ -322,51 +429,112 @@ def run_automation(now=None, day=None):
         return {"enabled": True, "created": 0, "day": str(day), "due": 0}
 
     totals = _split_amount(_daily_target(), n, f"{day}:amt")
-    item_cache, user_cache = {}, {}
+    item_cache, user_cache, sale_cache = {}, {}, {}
     client_names = _client_names()
     created = 0
     for i in due:
         rng = random.Random(f"{day}:{i}")
         branch = branches[i % len(branches)]
         kind = _weighted(rng, KIND_WEIGHTS)
-        items = item_cache.setdefault(branch.pk, _branch_items(branch))
-        total = totals[i]
-        if kind == GeneratedReceipt.Kind.SALE:
-            mode = _weighted(rng, MODE_WEIGHTS)
-            payments = [
-                {
-                    "mode": mode,
-                    "amount": str(total),
-                    "mpesa_code": (
-                        _mpesa_code(rng)
-                        if mode in SalePayment.MOBILE_MODES
-                        else ""
-                    ),
-                }
-            ]
+        target = totals[i]
+        walk_in = (
+            kind == GeneratedReceipt.Kind.SALE and rng.random() < 0.55
+        )
+        src = _pick_source(
+            sale_cache.setdefault(branch.pk, _branch_sales(branch)),
+            kind,
+            target,
+            walk_in,
+            rng,
+        )
+        if src is not None:
+            # Clone a sale that really happened — actual items, prices,
+            # client, till staff and tax stamp.
+            total = src["total"]
+            lines = src["lines"]
+            client_id = src["client_id"]
+            client_name = src["client_name"]
+            client_phone = src["client_phone"]
+            served_by = src["served_by"]
+            tax_applied = src["tax_applied"]
+            tax_rate = src["tax_rate"]
+            if kind == GeneratedReceipt.Kind.GIFT:
+                payments = []
+            elif kind == GeneratedReceipt.Kind.CREDIT:
+                # Only a real credit sale carries collections — a
+                # credit cloned from a paid sale starts unpaid.
+                payments = (
+                    _copy_payments(src["payments"], rng)
+                    if src["kind"] == kind
+                    else []
+                )
+            else:
+                payments = _copy_payments(src["payments"], rng)
+            if kind == GeneratedReceipt.Kind.SALE and not payments:
+                mode = _weighted(rng, MODE_WEIGHTS)
+                payments = [
+                    {
+                        "mode": mode,
+                        "amount": str(total),
+                        "mpesa_code": (
+                            _mpesa_code(rng)
+                            if mode in SalePayment.MOBILE_MODES
+                            else ""
+                        ),
+                    }
+                ]
         else:
-            payments = []
-        users = user_cache.setdefault(branch.pk, _branch_users(branch))
-        if kind == GeneratedReceipt.Kind.SALE and rng.random() < 0.55:
-            client_name = "Walk-in"
-        else:
-            client_name = rng.choice(client_names) if client_names else "Walk-in"
-        tax_cfg = merged_pos_settings(branch).get("tax") or {}
-        tax_applied = bool(tax_cfg.get("enabled"))
-        try:
-            tax_rate = Decimal(str(tax_cfg.get("rate", 16)))
-        except (InvalidOperation, ValueError, TypeError):
-            tax_rate = Decimal("16")
+            # No sales history to clone — synthesise from counter items
+            # scaled to the slot's share of the daily target.
+            items = item_cache.setdefault(branch.pk, _branch_items(branch))
+            total = target
+            lines = _gen_lines(items, total, rng)
+            client_id = None
+            client_name = (
+                ""
+                if walk_in
+                else (rng.choice(client_names) if client_names else "")
+            )
+            client_phone = ""
+            served_by = ""
+            tax_cfg = merged_pos_settings(branch).get("tax") or {}
+            tax_applied = bool(tax_cfg.get("enabled"))
+            try:
+                tax_rate = Decimal(str(tax_cfg.get("rate", 16)))
+            except (InvalidOperation, ValueError, TypeError):
+                tax_rate = Decimal("16")
+            if kind == GeneratedReceipt.Kind.SALE:
+                mode = _weighted(rng, MODE_WEIGHTS)
+                payments = [
+                    {
+                        "mode": mode,
+                        "amount": str(total),
+                        "mpesa_code": (
+                            _mpesa_code(rng)
+                            if mode in SalePayment.MOBILE_MODES
+                            else ""
+                        ),
+                    }
+                ]
+            else:
+                payments = []
+        if not served_by:
+            users = user_cache.setdefault(
+                branch.pk, _branch_users(branch)
+            )
+            served_by = rng.choice(users) if users else "System"
         try:
             GeneratedReceipt.objects.create(
                 branch=branch,
                 gen_date=day,
                 slot=i,
                 kind=kind,
+                client_id=client_id,
                 client_name=client_name,
-                served_by_name=rng.choice(users) if users else "System",
+                client_phone=client_phone,
+                served_by_name=served_by,
                 total=total,
-                lines=_gen_lines(items, total, rng),
+                lines=lines,
                 payments=payments,
                 tax_applied=tax_applied,
                 tax_rate=tax_rate if tax_applied else None,
@@ -397,10 +565,12 @@ def _payment_status(gr):
     return "PARTIAL" if paid > 0 else "PENDING"
 
 
-def generated_summary_row(gr):
+def generated_summary_row(gr, seq=None):
     """A SaleSummarySerializer-shaped row — the generated views render
     the exact receipts-list UI from it. `generated: true` flags it so
-    the frontend opens the read-only generated detail."""
+    the frontend opens the read-only generated detail. `seq` is the
+    receipt's position first → latest inside the filtered period —
+    the displayed `KR-` number."""
     pay_status = _payment_status(gr)
     confirmed = pay_status == "CONFIRMED" or gr.kind == (
         GeneratedReceipt.Kind.GIFT
@@ -409,13 +579,15 @@ def generated_summary_row(gr):
     return {
         "id": gr.pk,
         "generated": True,
-        "receipt_no": gr.receipt_no,
+        "receipt_no": (
+            f"KR-{seq:05d}" if seq is not None else gr.receipt_no
+        ),
         "branch": gr.branch_id,
         "branch_name": gr.branch.name,
         "kind": gr.kind,
-        "client": None,
+        "client": gr.client_id,
         "client_name": gr.client_name or None,
-        "client_phone": None,
+        "client_phone": gr.client_phone or None,
         "served_by": None,
         "served_by_name": gr.served_by_name or None,
         "total": str(gr.total),
@@ -438,10 +610,10 @@ def generated_summary_row(gr):
     }
 
 
-def generated_detail_payload(gr):
+def generated_detail_payload(gr, seq=None):
     """A SaleSerializer-shaped payload — the receipts detail modal
     renders it unchanged; `generated: true` switches it read-only."""
-    summary = generated_summary_row(gr)
+    summary = generated_summary_row(gr, seq=seq)
     at = summary["created_at"]
     tax_amount = None
     if gr.tax_applied and gr.tax_rate:

@@ -919,6 +919,10 @@ class Delivery(models.Model):
         related_name="confirmed_deliveries",
     )
     confirmed_at = models.DateTimeField(null=True, blank=True)
+    # The run was closed with the balance deferred — "customer pays
+    # later" leaves the money on the receipt and clears the rider of
+    # collecting it.
+    pay_later = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -1001,7 +1005,18 @@ class GeneratedReceipt(models.Model):
     kind = models.CharField(
         max_length=10, choices=Kind.choices, default=Kind.SALE
     )
+    # The real client whose purchase history the receipt cloned —
+    # nullable for walk-ins; name/phone are snapshots so the row stays
+    # complete even if the client is removed.
+    client = models.ForeignKey(
+        Client,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
     client_name = models.CharField(max_length=150, blank=True, default="")
+    client_phone = models.CharField(max_length=30, blank=True, default="")
     served_by_name = models.CharField(max_length=150, blank=True, default="")
     total = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     # SaleLine/SalePayment-shaped rows kept as JSON — the detail payload
@@ -1032,7 +1047,7 @@ class GeneratedReceipt(models.Model):
 
     @property
     def receipt_no(self):
-        return f"GEN-{self.pk:05d}"
+        return f"KR-{self.pk:05d}"
 
     @property
     def amount_paid(self):

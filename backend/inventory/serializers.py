@@ -36,7 +36,13 @@ from .utils import (
     normalize_phone,
     optimize_item_image,
 )
-from branches.models import Branch
+from branches.models import (
+    Branch,
+    Expense,
+    SalePayment,
+    TillSession,
+    till_required,
+)
 
 
 class ItemCategorySerializer(serializers.ModelSerializer):
@@ -858,6 +864,10 @@ class StockMovementSerializer(serializers.ModelSerializer):
             "supplier_name",
             "supplier_contact",
             "paid",
+            "payment_mode",
+            "paid_from_till",
+            "payment_amount",
+            "expense",
             "reason",
             "money_returned",
             "returned_amount",
@@ -964,6 +974,17 @@ class StockMovementBatchSerializer(serializers.Serializer):
     lines = StockMovementLineSerializer(many=True)
     supplier = PartyInputSerializer(required=False)
     paid = serializers.BooleanField(required=False)
+    payment_mode = serializers.ChoiceField(
+        choices=SalePayment.Mode.choices, required=False
+    )
+    paid_from_till = serializers.BooleanField(required=False)
+    payment_amount = serializers.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        required=False,
+        allow_null=True,
+        min_value=Decimal("0.01"),
+    )
     reason = serializers.CharField(
         required=False, allow_blank=True, max_length=255
     )
@@ -1124,6 +1145,53 @@ class StockMovementBatchSerializer(serializers.Serializer):
                             )
                         }
                     )
+            # Paying from the till IS paying — coerce the flag so the
+            # two picks can't disagree.
+            if attrs.get("paid_from_till"):
+                attrs["paid"] = True
+            if attrs.get("paid"):
+                if not attrs.get("payment_mode"):
+                    raise serializers.ValidationError(
+                        {
+                            "payment_mode": (
+                                "Select the payment method the "
+                                "supplier was paid through."
+                            )
+                        }
+                    )
+                if attrs.get("paid_from_till"):
+                    # Till money only moves through an open till — same
+                    # rule the expense endpoint enforces (a branch with
+                    # till usage switched off is exempt).
+                    branch = self.context.get("stock_branch")
+                    if till_required(branch) and not TillSession.objects.filter(
+                        is_open=True, branch=branch
+                    ).exists():
+                        raise serializers.ValidationError(
+                            {
+                                "paid_from_till": (
+                                    "The till for this branch is "
+                                    "closed — open it before paying "
+                                    "the supplier from it."
+                                    if branch is not None
+                                    else "The general till is closed — "
+                                    "open it before paying the "
+                                    "supplier from it."
+                                )
+                            }
+                        )
+                    if not (
+                        attrs.get("payment_amount")
+                        or self._lines_cost(lines)
+                    ) > 0:
+                        raise serializers.ValidationError(
+                            {
+                                "payment_amount": (
+                                    "Enter the amount paid to the "
+                                    "supplier."
+                                )
+                            }
+                        )
             attrs["trade_reason"] = None
             attrs["trade_party"] = None
         elif kind == StockMovement.Kind.STOCK_OUT:
@@ -1149,6 +1217,9 @@ class StockMovementBatchSerializer(serializers.Serializer):
             else:
                 attrs["returned_amount"] = None
             attrs["supplier"] = None
+            attrs["payment_mode"] = None
+            attrs["paid_from_till"] = False
+            attrs["payment_amount"] = None
             attrs["trade_reason"] = None
             attrs["trade_party"] = None
         else:
@@ -1193,7 +1264,23 @@ class StockMovementBatchSerializer(serializers.Serializer):
                         }
                     )
             attrs["supplier"] = None
+            attrs["payment_mode"] = None
+            attrs["paid_from_till"] = False
+            attrs["payment_amount"] = None
         return attrs
+
+    @staticmethod
+    def _lines_cost(lines):
+        """The batch's purchase value — entered buying prices, falling
+        back to each item's last buying price when a line carries none
+        (same convention the FIFO ledger uses for unpriced stock-ins)."""
+        total = Decimal("0")
+        for line in lines:
+            price = line.get("buying_price")
+            if price is None:
+                price = line["item"].last_buying_price or Decimal("0")
+            total += line["qty"] * price
+        return total
 
     @transaction.atomic
     def create(self, validated_data):
@@ -1211,6 +1298,38 @@ class StockMovementBatchSerializer(serializers.Serializer):
         if actor is None:
             user = self.context["request"].user
             actor = user if getattr(user, "is_authenticated", False) else None
+        stock_branch = self.context.get("stock_branch")
+        paid = validated_data.get("paid") if is_in else None
+        payment_mode = (
+            validated_data.get("payment_mode") if is_in and paid else None
+        )
+        paid_from_till = bool(
+            is_in and paid and validated_data.get("paid_from_till")
+        )
+        # What the supplier actually left with — the entered figure,
+        # else the batch's purchase value. A till payment also writes an
+        # Expense row: it's what deducts the money from the open till's
+        # expected balance and lands the payment on the supplier's
+        # account and the expenses books.
+        payment_amount = None
+        if is_in and paid:
+            payment_amount = validated_data.get("payment_amount") or (
+                self._lines_cost(validated_data["lines"]) or None
+            )
+        expense = None
+        if paid_from_till:
+            names = [l["item"].name for l in validated_data["lines"]]
+            summary = ", ".join(names[:3])
+            if len(names) > 3:
+                summary += f" +{len(names) - 3} MORE"
+            expense = Expense.objects.create(
+                supplier=supplier,
+                branch=stock_branch,
+                description=f"STOCK PURCHASE — {summary}"[:255],
+                amount=payment_amount,
+                mode=payment_mode,
+                created_by=actor,
+            )
         movements = []
         for line in validated_data["lines"]:
             item = line["item"]
@@ -1266,6 +1385,10 @@ class StockMovementBatchSerializer(serializers.Serializer):
                     buying_price=line.get("buying_price") if is_in else None,
                     supplier=supplier,
                     paid=validated_data.get("paid") if is_in else None,
+                    payment_mode=payment_mode,
+                    paid_from_till=paid_from_till,
+                    payment_amount=payment_amount,
+                    expense=expense,
                     reason=(
                         validated_data.get("reason", "").strip().upper()
                         if kind == StockMovement.Kind.STOCK_OUT
@@ -1376,6 +1499,15 @@ class StockMovementUpdateSerializer(serializers.Serializer):
         cfg = stock_settings(item.section)
 
         if kind == StockMovement.Kind.STOCK_IN:
+            if mv.paid_from_till and "paid" in attrs and attrs["paid"] is not True:
+                raise serializers.ValidationError(
+                    {
+                        "paid": (
+                            "This delivery was paid from the till — "
+                            "it cannot be marked unpaid."
+                        )
+                    }
+                )
             if cfg["supplier"] == "REQUIRED":
                 if not attrs.get("supplier") and not mv.supplier_id:
                     raise serializers.ValidationError(

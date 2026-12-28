@@ -68,6 +68,70 @@ class LoginSerializer(serializers.Serializer):
         return attrs
 
 
+class MeUpdateSerializer(serializers.ModelSerializer):
+    """Self-service profile edit — personal details, sign-in code, photo
+    and password. A password change only goes through with the current
+    password; role/status/branches/permissions stay admin-managed."""
+
+    profile_photo = serializers.ImageField(required=False, allow_null=True)
+    remove_photo = serializers.BooleanField(
+        write_only=True, required=False, default=False
+    )
+    current_password = serializers.CharField(
+        write_only=True, required=False, allow_blank=True
+    )
+    password = serializers.CharField(
+        write_only=True, required=False, allow_blank=True
+    )
+    confirm_password = serializers.CharField(
+        write_only=True, required=False, allow_blank=True
+    )
+
+    class Meta:
+        model = User
+        fields = [
+            "first_name", "last_name", "email", "phone", "login_code",
+            "profile_photo", "remove_photo",
+            "current_password", "password", "confirm_password",
+        ]
+
+    def validate_login_code(self, value):
+        if not value.isdigit() or len(value) != 6:
+            raise serializers.ValidationError("Login code must be exactly 6 digits.")
+        return value
+
+    def validate_password(self, value):
+        if value and (not value.isdigit() or len(value) != 6):
+            raise serializers.ValidationError("Password must be exactly 6 digits.")
+        return value
+
+    def validate(self, attrs):
+        password = attrs.get("password")
+        if password:
+            if password != attrs.get("confirm_password"):
+                raise serializers.ValidationError(
+                    {"confirm_password": "Passwords do not match."}
+                )
+            if not self.instance.check_password(attrs.get("current_password") or ""):
+                raise serializers.ValidationError(
+                    {"current_password": "Current password is incorrect."}
+                )
+        return attrs
+
+    def update(self, instance, validated_data):
+        password = validated_data.pop("password", None) or None
+        validated_data.pop("confirm_password", None)
+        validated_data.pop("current_password", None)
+        remove_photo = validated_data.pop("remove_photo", False)
+        if remove_photo and "profile_photo" not in validated_data:
+            if instance.profile_photo:
+                instance.profile_photo.delete(save=False)
+            instance.profile_photo = None
+        if password:
+            instance.set_password(password)
+        return super().update(instance, validated_data)
+
+
 class UserSerializer(serializers.ModelSerializer):
     full_name = serializers.CharField(read_only=True)
     profile_photo = serializers.SerializerMethodField()

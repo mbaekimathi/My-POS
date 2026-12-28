@@ -22,6 +22,16 @@ export const STATUS_LABELS = {
 
 export const PAYABLE_KINDS = new Set(["SALE", "CREDIT"]);
 
+// Shared list order on the receipts pages: unpaid/partial first,
+// cancelled next, confirmed last. Callers keep their own secondary
+// order inside each group (newest first).
+export const receiptStatusGroup = (r) =>
+  r.is_cancelled
+    ? 1
+    : r.is_confirmed || r.payment_status === "CONFIRMED"
+      ? 2
+      : 0;
+
 export const KIND_TITLES = {
   SALE: "SALES RECEIPT",
   CREDIT: "CREDIT SALE",

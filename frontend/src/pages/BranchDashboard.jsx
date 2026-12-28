@@ -99,7 +99,12 @@ import {
   probePrinter,
   savedPrinterAvailable,
 } from "../lib/printer";
-import { mapsKey } from "../lib/gmaps";
+import {
+  currentPosition,
+  estimateRoute,
+  fmtDuration,
+  mapsKey,
+} from "../lib/gmaps";
 import {
   normalizePhone,
   phoneDraft,
@@ -423,6 +428,12 @@ export default function BranchDashboard() {
   const [dest, setDest] = useState(null);
   const [riderId, setRiderId] = useState("");
   const [riders, setRiders] = useState([]);
+  // Route estimate priced in the background once the destination pin
+  // lands — sent with the sale so the delivery carries its expected
+  // time/distance without depending on the rider's phone.
+  const [routeEst, setRouteEst] = useState(null);
+  const [routeBusy, setRouteBusy] = useState(false);
+  const routeJob = useRef(null);
   // Printer gate — "idle" until the first probe resolves, then
   // "ok" / "blocked" (reason) / "off" (printer printing disabled).
   const [printerState, setPrinterState] = useState({ status: "idle" });
@@ -1213,9 +1224,50 @@ export default function BranchDashboard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kind, cfg.cart.kinds]);
 
-  // Delivery needs a destination — the pin comes from the Maps pick
-  // when a key is configured, free text otherwise.
-  const deliveryReady = !deliver || destText.trim() !== "";
+  // Price the trip in the background — once the destination is pinned,
+  // estimate the ride from this till's position so the delivery starts
+  // with an expected time/distance before a rider even sees the ticket.
+  useEffect(() => {
+    if (!deliver || !mapsApiKey || dest?.lat == null) {
+      routeJob.current = null;
+      setRouteEst(null);
+      setRouteBusy(false);
+      return;
+    }
+    const lat = Number(dest.lat);
+    const lng = Number(dest.lng);
+    let cancelled = false;
+    setRouteEst(null);
+    setRouteBusy(true);
+    const job = {
+      pin: `${lat},${lng}`,
+      promise: (async () => {
+        const pos = await currentPosition();
+        if (!pos) return null;
+        return estimateRoute(mapsApiKey, pos, { lat, lng });
+      })(),
+    };
+    routeJob.current = job;
+    job.promise
+      .catch(() => null)
+      .then((r) => {
+        if (cancelled) return;
+        setRouteEst(
+          r && (r.seconds != null || r.meters != null) ? r : null
+        );
+        setRouteBusy(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [deliver, dest, mapsApiKey]);
+
+  // Delivery needs a destination — a pinned Maps pick when a key is
+  // configured (the coordinates are what the background route estimate
+  // and the rider's navigate link work from); free text only when
+  // there's no key to pin with.
+  const deliveryReady =
+    !deliver || (mapsApiKey ? dest?.lat != null : destText.trim() !== "");
 
   const checkoutReady =
     cartValid &&
@@ -1236,6 +1288,20 @@ export default function BranchDashboard() {
       `off-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const hasClient =
       client.name.trim() && normalizePhone(client.phone);
+    // The background route estimate usually resolved while the code
+    // was typed — if it's still in flight give it a beat so the
+    // delivery starts with its expected time/distance.
+    let route = null;
+    if (
+      deliver &&
+      dest?.lat != null &&
+      routeJob.current?.pin === `${Number(dest.lat)},${Number(dest.lng)}`
+    ) {
+      route = await Promise.race([
+        routeJob.current.promise.catch(() => null),
+        new Promise((resolve) => setTimeout(() => resolve(null), 4000)),
+      ]);
+    }
     const body = {
       kind,
       code,
@@ -1266,6 +1332,8 @@ export default function BranchDashboard() {
               lng: dest?.lng ?? null,
               place_id: dest?.placeId ?? "",
               rider: riderId ? Number(riderId) : null,
+              eta_seconds: route?.seconds ?? null,
+              distance_meters: route?.meters ?? null,
             },
           }
         : {}),
@@ -1303,6 +1371,9 @@ export default function BranchDashboard() {
       setDestText("");
       setDest(null);
       setRiderId("");
+      routeJob.current = null;
+      setRouteEst(null);
+      setRouteBusy(false);
       if (!offline) loadItems(session);
       toast.success(
         offline
@@ -2510,13 +2581,45 @@ export default function BranchDashboard() {
                         </p>
                       ) : mapsApiKey ? (
                         <p className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
-                          Pick a suggestion to pin the location — free
-                          text works but won't guide the rider.
+                          Required — pick a suggestion to pin the
+                          location so the trip can be priced.
                         </p>
                       ) : (
                         <p className="text-[11px] text-slate-400">
                           No Google Maps key — set one in POS Settings →
                           Delivery for live address search.
+                        </p>
+                      )}
+                      {mapsApiKey && dest?.lat != null && (
+                        <p
+                          className={`flex items-center gap-1.5 text-[11px] font-semibold ${
+                            routeBusy
+                              ? "text-slate-400"
+                              : routeEst
+                                ? "text-indigo-600 dark:text-indigo-400"
+                                : "text-amber-600 dark:text-amber-400"
+                          }`}
+                        >
+                          {routeBusy ? (
+                            <>
+                              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                              Estimating distance &amp; time…
+                            </>
+                          ) : routeEst ? (
+                            <>
+                              <Clock className="h-3.5 w-3.5 shrink-0" />
+                              ≈{" "}
+                              {routeEst.seconds != null
+                                ? fmtDuration(routeEst.seconds)
+                                : "—"}
+                              {routeEst.meters != null &&
+                                ` · ${(routeEst.meters / 1000).toFixed(1)} km`}
+                              {" "}— expected trip, compared with the
+                              rider's actual time
+                            </>
+                          ) : (
+                            "Couldn't price the trip — the rider's phone estimates it on accept."
+                          )}
                         </p>
                       )}
                       <div className="relative">

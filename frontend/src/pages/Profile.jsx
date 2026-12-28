@@ -1,38 +1,56 @@
 import {
   CalendarDays,
-  KeyRound,
-  Mail,
-  Phone,
+  CheckCircle2,
+  ImagePlus,
+  Lock,
+  PencilLine,
   ShieldCheck,
   UserRound,
+  X,
 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import CodeInput from "../components/CodeInput";
 import DashboardLayout from "../components/DashboardLayout";
-import { Avatar, Badge, Card } from "../components/ui";
+import { Avatar, Badge, Button, Card, Input } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
-import { ROLE_LABELS, ROLE_TONES, STATUS_TONES } from "../lib/api";
+import { useToast } from "../context/ToastContext";
+import { api, ROLE_LABELS, ROLE_TONES, STATUS_TONES } from "../lib/api";
 
-function DetailRow({ icon: Icon, label, children }) {
-  return (
-    <div className="flex items-center gap-3.5 rounded-xl px-4 py-3.5 transition-colors hover:bg-slate-50 dark:hover:bg-white/[0.03]">
-      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-500/10 to-violet-500/10 text-indigo-600 dark:from-indigo-500/15 dark:to-violet-500/15 dark:text-indigo-400">
-        <Icon className="h-4 w-4" />
-      </span>
-      <div className="min-w-0">
-        <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-          {label}
-        </p>
-        <div className="mt-0.5 truncate text-sm font-medium">{children}</div>
-      </div>
-    </div>
-  );
-}
+const emptyPw = { current_password: "", password: "", confirm_password: "" };
 
 export default function Profile() {
-  const { user } = useAuth();
+  const { user, refreshUser } = useAuth();
+  const toast = useToast();
+  const fileRef = useRef(null);
 
-  const nav = [
-    { icon: UserRound, label: "My Profile", active: true },
-  ];
+  const [form, setForm] = useState(null);
+  const [photo, setPhoto] = useState(null);
+  const [preview, setPreview] = useState(null);
+  const [removePhoto, setRemovePhoto] = useState(false);
+  const [errors, setErrors] = useState({});
+  const [saving, setSaving] = useState(false);
+
+  const [pwForm, setPwForm] = useState(emptyPw);
+  const [pwErrors, setPwErrors] = useState({});
+  const [pwSaving, setPwSaving] = useState(false);
+
+  // Seed the form once the session profile lands; keying on the id keeps
+  // in-progress edits when refreshUser swaps in a fresh copy.
+  useEffect(() => {
+    if (!user) return;
+    setForm({
+      first_name: user.first_name ?? "",
+      last_name: user.last_name ?? "",
+      email: user.email ?? "",
+      phone: user.phone ?? "",
+      login_code: user.login_code ?? "",
+    });
+    setPhoto(null);
+    setPreview(null);
+    setRemovePhoto(false);
+  }, [user?.id]);
+
+  const nav = [{ icon: UserRound, label: "My Profile", active: true }];
 
   const memberSince = user?.date_joined
     ? new Date(user.date_joined).toLocaleDateString("en-US", {
@@ -41,6 +59,93 @@ export default function Profile() {
         day: "numeric",
       })
     : "—";
+
+  const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
+  const setCode = (k) => (v) => setForm((f) => ({ ...f, [k]: v }));
+  const setPw = (k) => (v) => setPwForm((f) => ({ ...f, [k]: v }));
+
+  const fieldErr = (errs, k) =>
+    errs[k] ? (Array.isArray(errs[k]) ? errs[k][0] : errs[k]) : "";
+  const err = (k) => fieldErr(errors, k);
+  const pwErr = (k) => fieldErr(pwErrors, k);
+
+  const shownPhoto = preview ?? (removePhoto ? null : user?.profile_photo);
+
+  const pickPhoto = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setPhoto(file);
+    setPreview(URL.createObjectURL(file));
+    setRemovePhoto(false);
+  };
+
+  const clearPhoto = () => {
+    setPhoto(null);
+    setPreview(null);
+    setRemovePhoto(Boolean(user?.profile_photo));
+    if (fileRef.current) fileRef.current.value = "";
+  };
+
+  const valid =
+    form &&
+    form.first_name.trim() &&
+    form.last_name.trim() &&
+    form.email.trim() &&
+    /^\d{6}$/.test(form.login_code);
+
+  const pwValid =
+    pwForm.current_password.length === 6 &&
+    pwForm.password.length === 6 &&
+    pwForm.confirm_password.length === 6;
+
+  const saveDetails = async (e) => {
+    e.preventDefault();
+    if (!valid) return;
+    setErrors({});
+    const fd = new FormData();
+    fd.append("first_name", form.first_name.trim());
+    fd.append("last_name", form.last_name.trim());
+    fd.append("email", form.email.trim());
+    fd.append("phone", form.phone.trim());
+    fd.append("login_code", form.login_code);
+    if (photo) fd.append("profile_photo", photo);
+    else if (removePhoto) fd.append("remove_photo", "true");
+    setSaving(true);
+    try {
+      await api("/auth/me/", { method: "PATCH", body: fd });
+      await refreshUser();
+      setPhoto(null);
+      setPreview(null);
+      setRemovePhoto(false);
+      toast.success("Profile updated.");
+    } catch (e2) {
+      if (e2.data && typeof e2.data === "object") setErrors(e2.data);
+      else toast.error(e2.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const savePassword = async (e) => {
+    e.preventDefault();
+    if (!pwValid) return;
+    setPwErrors({});
+    if (pwForm.password !== pwForm.confirm_password) {
+      setPwErrors({ confirm_password: ["Passwords do not match."] });
+      return;
+    }
+    setPwSaving(true);
+    try {
+      await api("/auth/me/", { method: "PATCH", body: pwForm });
+      setPwForm(emptyPw);
+      toast.success("Password updated.");
+    } catch (e2) {
+      if (e2.data && typeof e2.data === "object") setPwErrors(e2.data);
+      else toast.error(e2.message);
+    } finally {
+      setPwSaving(false);
+    }
+  };
 
   return (
     <DashboardLayout nav={nav} title="My Profile">
@@ -55,7 +160,14 @@ export default function Profile() {
           <div className="relative flex flex-wrap items-end justify-between gap-4 px-6 pb-6">
             <div className="-mt-10 flex items-end gap-4 sm:-mt-12">
               <div className="rounded-full ring-4 ring-white dark:ring-[#0b1120]">
-                <Avatar user={user} size="lg" />
+                <Avatar
+                  user={
+                    shownPhoto !== user?.profile_photo
+                      ? { ...user, profile_photo: shownPhoto }
+                      : user
+                  }
+                  size="lg"
+                />
               </div>
               <div className="pb-1">
                 <h2 className="font-display text-xl font-bold sm:text-2xl">
@@ -71,46 +183,208 @@ export default function Profile() {
               <Badge tone={STATUS_TONES[user?.status] ?? "slate"}>
                 {user?.status}
               </Badge>
+              <Badge tone="slate">
+                <CalendarDays className="h-3.5 w-3.5" />
+                Since {memberSince}
+              </Badge>
             </div>
           </div>
         </Card>
 
-        {/* Details */}
+        {/* Editable details */}
         <Card>
-          <div className="border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
+          <div className="flex items-center gap-2.5 border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
+            <PencilLine className="h-4.5 w-4.5 text-indigo-600 dark:text-indigo-400" />
             <h3 className="font-display font-semibold">Account details</h3>
           </div>
-          <div className="grid grid-cols-1 gap-1 p-2 sm:grid-cols-2">
-            <DetailRow icon={Mail} label="Email">
-              {user?.email || "—"}
-            </DetailRow>
-            <DetailRow icon={Phone} label="Phone">
-              {user?.phone || "—"}
-            </DetailRow>
-            <DetailRow icon={KeyRound} label="Login code">
-              <span className="font-mono tracking-widest">{user?.login_code}</span>
-            </DetailRow>
-            <DetailRow icon={CalendarDays} label="Member since">
-              {memberSince}
-            </DetailRow>
-          </div>
+          {form && (
+            <form onSubmit={saveDetails} className="space-y-5 p-5">
+              {/* Photo */}
+              <div className="flex items-center gap-4">
+                <button
+                  type="button"
+                  onClick={() => fileRef.current?.click()}
+                  className="group relative flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 border-dashed border-slate-300 bg-slate-50 text-slate-400 transition-all hover:scale-105 hover:border-indigo-400 hover:text-indigo-500 dark:border-slate-700 dark:bg-slate-900"
+                >
+                  {shownPhoto ? (
+                    <img
+                      src={shownPhoto}
+                      alt="Profile"
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <ImagePlus className="h-6 w-6 transition-transform duration-300 group-hover:scale-110" />
+                  )}
+                </button>
+                <div>
+                  <p className="text-sm font-medium">
+                    Profile photo{" "}
+                    <span className="text-slate-400">(optional)</span>
+                  </p>
+                  <p className="text-xs text-slate-400">
+                    PNG or JPG, square works best
+                  </p>
+                  {shownPhoto && (
+                    <button
+                      type="button"
+                      onClick={clearPhoto}
+                      className="mt-1 inline-flex items-center gap-1 text-xs font-medium text-rose-500 hover:underline"
+                    >
+                      <X className="h-3.5 w-3.5" /> Remove
+                    </button>
+                  )}
+                  {err("profile_photo") && (
+                    <p className="mt-1 text-xs text-rose-500">
+                      {err("profile_photo")}
+                    </p>
+                  )}
+                </div>
+                <input
+                  ref={fileRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={pickPhoto}
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+                <Input
+                  label="First name"
+                  name="first_name"
+                  required
+                  value={form.first_name}
+                  onChange={set("first_name")}
+                  error={err("first_name")}
+                />
+                <Input
+                  label="Last name"
+                  name="last_name"
+                  required
+                  value={form.last_name}
+                  onChange={set("last_name")}
+                  error={err("last_name")}
+                />
+              </div>
+              <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+                <Input
+                  label="Email"
+                  name="email"
+                  type="email"
+                  required
+                  autoComplete="email"
+                  value={form.email}
+                  onChange={set("email")}
+                  error={err("email")}
+                />
+                <Input
+                  label="Phone number"
+                  name="phone"
+                  type="tel"
+                  autoComplete="tel"
+                  value={form.phone}
+                  onChange={set("phone")}
+                  error={err("phone")}
+                />
+              </div>
+
+              <CodeInput
+                label="6-digit login code"
+                name="login_code"
+                autoComplete="off"
+                required
+                value={form.login_code}
+                onChange={setCode("login_code")}
+                error={err("login_code")}
+                hint="Exactly 6 digits — this is what you sign in with."
+              />
+
+              {(err("non_field_errors") || err("detail")) && (
+                <p className="text-sm text-rose-500">
+                  {err("non_field_errors") || err("detail")}
+                </p>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200/80 pt-4 dark:border-white/10">
+                <p className="text-xs text-slate-400 dark:text-slate-500">
+                  Role, branches and permissions are managed by an
+                  administrator.
+                </p>
+                <Button type="submit" loading={saving} disabled={!valid}>
+                  Save changes
+                </Button>
+              </div>
+            </form>
+          )}
         </Card>
 
-        {/* Security note */}
-        <Card className="flex items-start gap-3.5 p-5">
-          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-md shadow-indigo-600/25">
-            <ShieldCheck className="h-5 w-5" />
-          </span>
-          <div>
-            <h3 className="font-display text-sm font-semibold">
-              Sign-in & security
-            </h3>
-            <p className="mt-1 text-sm leading-relaxed text-slate-500 dark:text-slate-400">
-              You sign in with your 6-digit code and password. To update your
-              details, photo or credentials, contact your administrator — profile
-              changes are reviewed for security.
-            </p>
+        {/* Password */}
+        <Card>
+          <div className="flex items-center gap-2.5 border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
+            <Lock className="h-4.5 w-4.5 text-indigo-600 dark:text-indigo-400" />
+            <h3 className="font-display font-semibold">Sign-in & security</h3>
           </div>
+          <form onSubmit={savePassword} className="space-y-5 p-5">
+            <CodeInput
+              label="Current password"
+              name="current_password"
+              masked
+              autoComplete="current-password"
+              required
+              value={pwForm.current_password}
+              onChange={setPw("current_password")}
+              error={pwErr("current_password")}
+              hint="Required to set a new password."
+            />
+            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+              <CodeInput
+                label="New password"
+                name="password"
+                masked
+                autoComplete="new-password"
+                required
+                value={pwForm.password}
+                onChange={setPw("password")}
+                error={pwErr("password")}
+              />
+              <CodeInput
+                label="Confirm new password"
+                name="confirm_password"
+                masked
+                autoComplete="new-password"
+                required
+                value={pwForm.confirm_password}
+                onChange={setPw("confirm_password")}
+                error={pwErr("confirm_password")}
+                hint={
+                  !pwErr("confirm_password") &&
+                  pwForm.confirm_password.length === 6 &&
+                  pwForm.confirm_password === pwForm.password ? (
+                    <span className="inline-flex items-center gap-1 font-medium text-emerald-600 dark:text-emerald-400">
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      Passwords match
+                    </span>
+                  ) : undefined
+                }
+              />
+            </div>
+
+            {(pwErr("non_field_errors") || pwErr("detail")) && (
+              <p className="text-sm text-rose-500">
+                {pwErr("non_field_errors") || pwErr("detail")}
+              </p>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200/80 pt-4 dark:border-white/10">
+              <p className="flex items-center gap-1.5 text-xs text-slate-400 dark:text-slate-500">
+                <ShieldCheck className="h-3.5 w-3.5" />
+                Passwords are exactly 6 digits, like your sign-in code.
+              </p>
+              <Button type="submit" loading={pwSaving} disabled={!pwValid}>
+                Update password
+              </Button>
+            </div>
+          </form>
         </Card>
       </div>
     </DashboardLayout>

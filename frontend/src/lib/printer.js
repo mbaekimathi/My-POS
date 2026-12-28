@@ -605,6 +605,123 @@ export function buildDeliveryTicket(sale, delivery, branch, cols = 48) {
   return out;
 }
 
+// Supplier document — the stock-in GRN/payment receipt for the till's
+// printer. `doc` is a buildSupplierDoc() result: a paid delivery
+// prints a SUPPLIER PAYMENT RECEIPT with the mode + till flag, an
+// unpaid one a GOODS RECEIVED NOTE stamped PAYMENT PENDING.
+export function buildSupplierTicket(doc, cols = 48) {
+  const chunks = [];
+  const cmd = (...b) => chunks.push(Uint8Array.from(b));
+  const line = (s = "") => chunks.push(ENC.encode(s + "\n"));
+  const ESC = 0x1b,
+    GS = 0x1d;
+  const center = () => cmd(ESC, 0x61, 1);
+  const left = () => cmd(ESC, 0x61, 0);
+  const bold = (on) => cmd(ESC, 0x45, on ? 1 : 0);
+
+  const iw = cols - 4;
+  const padR = (s, w) => {
+    const t = String(s);
+    return t.length >= w ? t.slice(0, w) : t + " ".repeat(w - t.length);
+  };
+  const padC = (s, w) => {
+    const t = String(s).slice(0, w);
+    const lead = Math.floor((w - t.length) / 2);
+    return " ".repeat(lead) + t + " ".repeat(w - lead - t.length);
+  };
+  const rule = () => line("+" + "-".repeat(cols - 2) + "+");
+  const fl = (s = "", w = iw) => line("| " + padR(s, w) + " |");
+  const fc = (s = "", w = iw) => line("| " + padC(s, w) + " |");
+
+  cmd(ESC, 0x40);
+  bold(true);
+  rule();
+  center();
+  cmd(GS, 0x21, 0x01);
+  fc(ascii(doc.header?.name ?? "MAIN STORE").toUpperCase());
+  cmd(GS, 0x21, 0x00);
+  for (const l of doc.header?.lines ?? []) {
+    if (l) fc(ascii(l).toUpperCase());
+  }
+  rule();
+  cmd(GS, 0x21, 0x01);
+  fc(doc.paid ? "SUPPLIER PAYMENT RECEIPT" : "GOODS RECEIVED NOTE");
+  cmd(GS, 0x21, 0x00);
+  if (!doc.paid) fc("** PAYMENT PENDING **");
+  rule();
+  left();
+  fl(row("No:", ascii(doc.no), iw));
+  fl(
+    row(
+      "Date:",
+      doc.createdAt ? new Date(doc.createdAt).toLocaleString() : "-",
+      iw
+    )
+  );
+  if (doc.supplier?.name) fl(row("Supplier:", ascii(doc.supplier.name), iw));
+  if (doc.supplier?.contact)
+    fl(row("Phone:", ascii(doc.supplier.contact), iw));
+  if (doc.store) fl(row("Store:", ascii(doc.store), iw));
+  if (doc.servedBy) fl(row("Received by:", ascii(doc.servedBy), iw));
+  rule();
+  for (const l of doc.items ?? []) {
+    fl(ascii(l.name));
+    if (doc.hasPrices) {
+      fl(
+        row(
+          `  ${num(l.qty)} ${ascii(l.uom)} x ${
+            l.price != null ? money(l.price) : "-"
+          }`,
+          l.lineTotal != null ? money(l.lineTotal) : "-",
+          iw
+        )
+      );
+    } else {
+      fl(row("", `${num(l.qty)} ${ascii(l.uom)}`, iw));
+    }
+  }
+  rule();
+  const tw = Math.floor(cols / 2) - 2;
+  if (`TOTAL ${money(doc.total)}`.length <= tw) {
+    cmd(GS, 0x21, 0x11);
+    line("|" + row("TOTAL", money(doc.total), tw) + "|");
+    cmd(GS, 0x21, 0x00);
+  } else {
+    fl(row("TOTAL", money(doc.total), iw));
+  }
+  if (doc.paid) {
+    fl(row(`PAID${doc.modeLabel ? ` - ${doc.modeLabel}` : ""}`, money(doc.paidAmt), iw));
+    if (doc.fromTill) fl("(Deducted from the till)");
+    if (doc.balance > 0) fl(row("BALANCE", money(doc.balance), iw));
+  } else {
+    fl(row("BALANCE DUE", money(doc.total), iw));
+  }
+  rule();
+  center();
+  fc("");
+  fc("Delivered by: ___________ Sign: ________");
+  fc("Received by: ___________ Sign: ________");
+  fc("");
+  fc(
+    doc.paid
+      ? "* Goods received & paid in full *"
+      : "* Goods received on credit - payment pending *"
+  );
+  rule();
+  line("\n");
+  cmd(GS, 0x56, 65, 3);
+  cmd(GS, 0x56, 0);
+
+  const total = chunks.reduce((n, c) => n + c.length, 0);
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    out.set(c, off);
+    off += c.length;
+  }
+  return out;
+}
+
 export function buildTestTicket(details = {}, cols = 48) {
   const sale = {
     kind: "SALE",
@@ -848,6 +965,17 @@ export async function printSaleTicket(
     bytes.set(p, off);
     off += p.length;
   }
+  return printTicket(printerCfg, bytes);
+}
+
+// Send a stock-in supplier document to the configured default printer.
+// Returns true when delivered directly; false → caller should print the
+// rendered #pos-receipt through the system dialog instead.
+export async function printSupplierTicket(printerCfg, doc) {
+  const bytes = buildSupplierTicket(
+    doc,
+    COLS[printerCfg?.paper] ?? COLS[80]
+  );
   return printTicket(printerCfg, bytes);
 }
 

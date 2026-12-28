@@ -17,9 +17,16 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../lib/api";
 import { normalizePhone, phoneDraft } from "../lib/phone";
-import { posSettingsOf } from "../lib/posSettings";
+import {
+  PAYMENT_METHOD_MODES,
+  posSettingsOf,
+} from "../lib/posSettings";
+import { printReceipt, printSupplierTicket } from "../lib/printer";
 import CodeInput from "./CodeInput";
 import LiveSuggestInput from "./LiveSuggestInput";
+import SupplierReceiptModal, {
+  buildSupplierDoc,
+} from "./SupplierReceiptModal";
 import { Button, Card, Input, PhoneInput } from "./ui";
 
 const inputCls =
@@ -189,6 +196,14 @@ function SupplierDetails({
   setSupplier,
   paid,
   setPaid,
+  paymentMode,
+  setPaymentMode,
+  fromTill,
+  setFromTill,
+  payAmount,
+  setPayAmount,
+  methods,
+  linesTotal,
   endpoint,
   token,
   error,
@@ -259,6 +274,63 @@ function SupplierDetails({
               </select>
             </div>
           )}
+          {paid === "YES" && setPaymentMode && (
+            <>
+              <div className="space-y-1.5">
+                <FieldLabel required>Paid from the till?</FieldLabel>
+                <select
+                  value={fromTill}
+                  onChange={(e) => setFromTill(e.target.value)}
+                  className={selectCls}
+                >
+                  <option value="">Select…</option>
+                  <option value="YES">Yes — deduct from the till</option>
+                  <option value="NO">No — paid another way</option>
+                </select>
+                {fromTill === "YES" && (
+                  <p className="text-xs text-amber-600 dark:text-amber-400">
+                    Recorded as an expense — it leaves the open till's
+                    expected balance.
+                  </p>
+                )}
+              </div>
+              <div className="space-y-1.5">
+                <FieldLabel required>Paid via</FieldLabel>
+                <select
+                  value={paymentMode}
+                  onChange={(e) => setPaymentMode(e.target.value)}
+                  className={selectCls}
+                >
+                  <option value="">Select…</option>
+                  {PAYMENT_METHOD_MODES.filter(([m]) =>
+                    (methods ?? []).includes(m)
+                  ).map(([v, label]) => (
+                    <option key={v} value={v}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-1.5">
+                <FieldLabel required={!(linesTotal > 0)}>
+                  Amount paid
+                </FieldLabel>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  inputMode="decimal"
+                  value={payAmount}
+                  onChange={(e) => setPayAmount(e.target.value)}
+                  placeholder={fmtNum(linesTotal)}
+                  className={inputCls}
+                />
+                <p className="text-xs text-slate-400">
+                  Defaults to the stock-in value.
+                </p>
+              </div>
+            </>
+          )}
         </div>
       )}
     </div>
@@ -295,6 +367,10 @@ export default function BranchStockModal({
   });
   const [supplierOpen, setSupplierOpen] = useState(false);
   const [paid, setPaid] = useState("");
+  const [paymentMode, setPaymentMode] = useState("");
+  const [fromTill, setFromTill] = useState("");
+  const [payAmount, setPayAmount] = useState("");
+  const [receiptDoc, setReceiptDoc] = useState(null);
   const [reason, setReason] = useState("");
   const [returned, setReturned] = useState("");
   const [returnedAmount, setReturnedAmount] = useState("");
@@ -306,9 +382,13 @@ export default function BranchStockModal({
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState(null);
 
+  const posCfg = posSettingsOf(branch);
   const productionOn = Boolean(
-    posSettingsOf(branch).sections?.production_management
+    posCfg.sections?.production_management
   );
+  // The branch's activated payment channels — the "Paid via" list and
+  // the till channels a till-paid stock-in can leave through.
+  const payMethods = posCfg.payment_methods ?? [];
 
   // Fresh context (transfer targets + field config) on each open —
   // serial availability and branch list can change between opens.
@@ -329,6 +409,9 @@ export default function BranchStockModal({
     setSupplier({ id: null, name: "", contact: "" });
     setSupplierOpen(false);
     setPaid("");
+    setPaymentMode("");
+    setFromTill("");
+    setPayAmount("");
     setReason("");
     setReturned("");
     setReturnedAmount("");
@@ -451,6 +534,9 @@ export default function BranchStockModal({
     setSupplier({ id: null, name: "", contact: "" });
     setSupplierOpen(false);
     setPaid("");
+    setPaymentMode("");
+    setFromTill("");
+    setPayAmount("");
     setReason("");
     setReturned("");
     setReturnedAmount("");
@@ -470,6 +556,16 @@ export default function BranchStockModal({
   const addedIds = new Set(lines.map((l) => l.item.id));
   const suggestions = (results ?? []).filter(
     (it) => !addedIds.has(it.id)
+  );
+
+  // The stock-in's purchase value — the default "Amount paid" for a
+  // paid delivery (serial-tracked lines count their picked serials).
+  const linesTotal = lines.reduce(
+    (s, l) =>
+      s +
+      (l.item.track_serials ? l.serials.length : Number(l.qty || 0)) *
+        (l.price !== "" && l.price != null ? Number(l.price) : 0),
+    0
   );
 
   const submit = async (e) => {
@@ -552,6 +648,32 @@ export default function BranchStockModal({
           ? { id: supplier.id, contact: supplier.contact }
           : { name: supplier.name, contact: supplier.contact };
         if (paid) body.paid = paid === "YES";
+        if (paid === "YES") {
+          if (!paymentMode) {
+            setSupplierOpen(true);
+            setFormError(
+              "Select the payment method the supplier was paid through."
+            );
+            return;
+          }
+          if (!fromTill) {
+            setSupplierOpen(true);
+            setFormError(
+              "Select whether the payment came from the till."
+            );
+            return;
+          }
+          const amount =
+            payAmount !== "" ? Number(payAmount) : linesTotal;
+          if (!(amount > 0)) {
+            setSupplierOpen(true);
+            setFormError("Enter the amount paid to the supplier.");
+            return;
+          }
+          body.payment_mode = paymentMode;
+          body.paid_from_till = fromTill === "YES";
+          body.payment_amount = amount;
+        }
       }
     } else if (action === "STOCK_OUT") {
       if (reasonRequired && !reason.trim()) {
@@ -635,15 +757,47 @@ export default function BranchStockModal({
 
     setSubmitting(true);
     try {
-      await api(url, { method: "POST", token, body });
-      resetDraft();
+      const created = await api(url, { method: "POST", token, body });
       onSaved?.();
-      onClose();
+      if (action === "STOCK_IN" && body.supplier && created?.length) {
+        // Keep the modal open behind the supplier's receipt — paid
+        // deliveries print a payment receipt, credit ones a pending
+        // goods-received note; Done then closes both.
+        setReceiptDoc(
+          buildSupplierDoc(created, {
+            header: {
+              name: branch.name,
+              lines: [branch.location, branch.contact, branch.email].filter(
+                Boolean
+              ),
+            },
+            store: branch.name,
+          })
+        );
+      } else {
+        resetDraft();
+        onClose();
+      }
     } catch (err) {
       setFormError(firstErr(err.data) ?? err.message);
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const printDoc = async () => {
+    if (!receiptDoc) return;
+    const sent = await printSupplierTicket(
+      posCfg.printer,
+      receiptDoc
+    ).catch(() => false);
+    if (!sent) await printReceipt();
+  };
+
+  const closeReceipt = () => {
+    setReceiptDoc(null);
+    resetDraft();
+    onClose();
   };
 
   if (!open || !branch?.id) return null;
@@ -949,6 +1103,14 @@ export default function BranchStockModal({
                   setSupplier={setSupplier}
                   paid={paid}
                   setPaid={setPaid}
+                  paymentMode={paymentMode}
+                  setPaymentMode={setPaymentMode}
+                  fromTill={fromTill}
+                  setFromTill={setFromTill}
+                  payAmount={payAmount}
+                  setPayAmount={setPayAmount}
+                  methods={payMethods}
+                  linesTotal={linesTotal}
                   endpoint={`/branches/${branch.id}/suppliers/`}
                   token={token}
                   error={fieldError(formError, "supplier")}
@@ -1132,6 +1294,12 @@ export default function BranchStockModal({
         document.body
       )}
       {suggestionsEl}
+      <SupplierReceiptModal
+        doc={receiptDoc}
+        paper={posCfg.printer?.paper}
+        onPrint={printDoc}
+        onClose={closeReceipt}
+      />
     </>
   );
 }

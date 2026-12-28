@@ -125,6 +125,7 @@ export default function ReceiptDetailModal({
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState(null);
   const [confirmCancel, setConfirmCancel] = useState(false);
+  const [returnSel, setReturnSel] = useState({});
   const [returnQty, setReturnQty] = useState({});
   const [cancelling, setCancelling] = useState(false);
   const [kindOpen, setKindOpen] = useState(false);
@@ -143,6 +144,7 @@ export default function ReceiptDetailModal({
     setSale(s);
     setFormError(null);
     setConfirmCancel(false);
+    setReturnSel({});
     setReturnQty({});
     setKindOpen(false);
     setTargetKind(null);
@@ -248,11 +250,13 @@ export default function ReceiptDetailModal({
     }
   };
 
-  // Per-line qty marked for return — defaults to each line's full qty,
-  // which keeps the plain "cancel the whole receipt" behaviour; lower
-  // one (or 0) to keep part of a line sold.
+  // Per-line pick + qty marked for return — every line is ticked at
+  // its full qty by default, which keeps the plain "cancel the whole
+  // receipt" behaviour; untick a line to keep it sold, or lower the
+  // qty to keep part of it.
   const returnItems = () =>
     (sale?.lines ?? [])
+      .filter((l) => returnSel[l.id] ?? true)
       .map((l) => ({
         line: l.id,
         qty: Number(returnQty[l.id] ?? l.qty),
@@ -261,7 +265,9 @@ export default function ReceiptDetailModal({
   const cancelAll =
     sale &&
     (sale.lines ?? []).every(
-      (l) => Number(returnQty[l.id] ?? l.qty) >= Number(l.qty)
+      (l) =>
+        (returnSel[l.id] ?? true) &&
+        Number(returnQty[l.id] ?? l.qty) >= Number(l.qty)
     );
 
   const cancel = async () => {
@@ -1078,47 +1084,76 @@ export default function ReceiptDetailModal({
                   (confirmCancel ? (
                     <Card className="border-rose-200 p-4 dark:border-rose-500/20">
                       <p className="text-sm font-semibold text-rose-700 dark:text-rose-400">
-                        Cancel this receipt?
+                        {cancelAll
+                          ? "Cancel this receipt?"
+                          : "Return these items?"}
                       </p>
                       <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                        {Number(sale.amount_paid) > 0
-                          ? `${fmtNum(sale.amount_paid)} already collected will be recorded as a return and deducted from the till. `
-                          : "No payment was collected, so nothing is deducted. "}
-                        Stock moved by this receipt is restored.
+                        {cancelAll
+                          ? Number(sale.amount_paid) > 0
+                            ? `${fmtNum(sale.amount_paid)} already collected will be recorded as a return and deducted from the till. `
+                            : "No payment was collected, so nothing is deducted. "
+                          : "The receipt stays alive with what remains sold — any over-payment is refunded. "}
+                        Stock moved by {cancelAll ? "this receipt" : "the picked items"} is restored.
                       </p>
                       {sale.lines?.length > 0 && (
                         <div className="mt-3">
                           <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400 dark:text-slate-500">
-                            Qty to take back — 0 keeps the line
+                            Items to cancel — untick to keep a line,
+                            lower a qty to keep part of it
                           </p>
                           <div className="mt-1.5 space-y-1.5">
-                            {sale.lines.map((l) => (
-                              <div
-                                key={l.id}
-                                className="flex items-center gap-2 text-xs"
-                              >
-                                <span className="min-w-0 flex-1 truncate font-semibold text-slate-700 dark:text-slate-300">
-                                  {l.item_name}
-                                </span>
-                                <span className="shrink-0 tabular-nums text-slate-400">
-                                  of {fmtNum(l.qty)}
-                                </span>
-                                <input
-                                  type="number"
-                                  min="0"
-                                  max={Number(l.qty)}
-                                  step="any"
-                                  value={returnQty[l.id] ?? String(l.qty)}
-                                  onChange={(e) =>
-                                    setReturnQty((m) => ({
-                                      ...m,
-                                      [l.id]: e.target.value,
-                                    }))
-                                  }
-                                  className="w-16 shrink-0 rounded-lg border border-slate-200 bg-white px-2 py-1 text-right text-xs font-bold tabular-nums text-slate-900 focus:border-rose-400 focus:outline-none dark:border-white/10 dark:bg-white/5 dark:text-slate-100"
-                                />
-                              </div>
-                            ))}
+                            {sale.lines.map((l) => {
+                              const on = returnSel[l.id] ?? true;
+                              return (
+                                <div
+                                  key={l.id}
+                                  className="flex items-center gap-2 text-xs"
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={on}
+                                    onChange={(e) =>
+                                      setReturnSel((m) => ({
+                                        ...m,
+                                        [l.id]: e.target.checked,
+                                      }))
+                                    }
+                                    aria-label={`Cancel ${l.item_name}`}
+                                    className="h-3.5 w-3.5 shrink-0 accent-rose-500"
+                                  />
+                                  <span
+                                    className={`min-w-0 flex-1 truncate font-semibold ${
+                                      on
+                                        ? "text-slate-700 dark:text-slate-300"
+                                        : "text-slate-400 line-through dark:text-slate-600"
+                                    }`}
+                                  >
+                                    {l.item_name}
+                                  </span>
+                                  <span className="shrink-0 tabular-nums text-slate-400">
+                                    of {fmtNum(l.qty)}
+                                  </span>
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    max={Number(l.qty)}
+                                    step="any"
+                                    disabled={!on}
+                                    value={
+                                      returnQty[l.id] ?? String(l.qty)
+                                    }
+                                    onChange={(e) =>
+                                      setReturnQty((m) => ({
+                                        ...m,
+                                        [l.id]: e.target.value,
+                                      }))
+                                    }
+                                    className="w-16 shrink-0 rounded-lg border border-slate-200 bg-white px-2 py-1 text-right text-xs font-bold tabular-nums text-slate-900 focus:border-rose-400 focus:outline-none disabled:opacity-40 dark:border-white/10 dark:bg-white/5 dark:text-slate-100"
+                                  />
+                                </div>
+                              );
+                            })}
                           </div>
                         </div>
                       )}

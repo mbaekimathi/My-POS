@@ -1737,7 +1737,9 @@ class DeliveryAcceptView(APIView):
     on a branch they ride for. Accepting starts the journey:
     accepted_at and started_at stamp together and the client may send
     the Google Maps ETA from the rider's position (eta_seconds +
-    distance_meters) — stored for the estimated-vs-actual comparison."""
+    distance_meters) — stored for the estimated-vs-actual comparison.
+    When the rider's phone can't price the route, the estimate the till
+    captured at dispatch stays on the ticket."""
 
     permission_classes = [IsAuthenticated]
 
@@ -1772,6 +1774,10 @@ class DeliveryAcceptView(APIView):
             return n if n >= 0 else None
 
         now = timezone.now()
+        # The rider's own estimate (from their position at accept) wins;
+        # the dispatch-time estimate the till priced stands otherwise.
+        eta = as_int(request.data.get("eta_seconds"))
+        dist = as_int(request.data.get("distance_meters"))
         # Conditional update — two riders claiming the same open ticket
         # can't both win.
         claimed = Delivery.objects.filter(
@@ -1783,8 +1789,10 @@ class DeliveryAcceptView(APIView):
             status=Delivery.Status.EN_ROUTE,
             accepted_at=now,
             started_at=now,
-            eta_seconds=as_int(request.data.get("eta_seconds")),
-            distance_meters=as_int(request.data.get("distance_meters")),
+            eta_seconds=eta if eta is not None else delivery.eta_seconds,
+            distance_meters=(
+                dist if dist is not None else delivery.distance_meters
+            ),
         )
         if not claimed:
             return Response(
@@ -1832,6 +1840,7 @@ class DeliveryDeliverView(APIView):
         pay_later = bool(request.data.get("pay_later"))
         balance = sale.balance
         serializer = None
+        left = balance
         if payments:
             # Reuses the receipts endpoint's rules — payable kinds only,
             # the branch till must be open, sums may not top the balance.
@@ -1869,6 +1878,9 @@ class DeliveryDeliverView(APIView):
         needs_confirm = (
             user.role == "BRANCH_RIDER" and serializer is not None
         )
+        # "Customer pays later" only counts when money is actually left
+        # on the receipt — a full collection can't also be deferred.
+        deferred = pay_later and left > 0
 
         def persist():
             with transaction.atomic():
@@ -1880,8 +1892,13 @@ class DeliveryDeliverView(APIView):
                     else Delivery.Status.DELIVERED
                 )
                 delivery.delivered_at = timezone.now()
+                delivery.pay_later = deferred
                 delivery.save(
-                    update_fields=["status", "delivered_at"]
+                    update_fields=[
+                        "status",
+                        "delivered_at",
+                        "pay_later",
+                    ]
                 )
 
         retry_on_db_lock(persist)
@@ -1979,13 +1996,14 @@ class DeliveryReleaseView(APIView):
                 {"detail": "This delivery can't be released."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        # The journey stamps reset, but the route estimate stays — it's
+        # the order's expected trip, priced at dispatch, and the next
+        # rider's accept re-prices it anyway.
         Delivery.objects.filter(pk=pk).update(
             rider=None,
             status=Delivery.Status.OPEN,
             accepted_at=None,
             started_at=None,
-            eta_seconds=None,
-            distance_meters=None,
         )
         return Response(
             DeliverySerializer(_delivery_queryset().get(pk=pk)).data
@@ -9900,7 +9918,10 @@ class KraSampleView(APIView):
         # Automation-generated receipts — when the filtered window
         # already holds generated records they ARE the sales/gifts
         # data (the whole generated set, not a _pick subset), so
-        # generated views show the scheduler's output.
+        # generated views show the scheduler's output. Rows run first
+        # → latest and are numbered KR-00001 upward for the period —
+        # the same sequence `KraGeneratedReceiptView` reproduces for
+        # the detail payload.
         gen_qs = GeneratedReceipt.objects.select_related("branch")
         if user.is_branch_role:
             gen_qs = gen_qs.filter(branch__in=branches)
@@ -9909,25 +9930,31 @@ class KraSampleView(APIView):
         gen_qs = (
             gen_qs.none()
             if self_only
-            else filter_date_range(gen_qs, start, end)
-        )
-        gen_rows = [
-            (
-                {
-                    "id": g.pk,
-                    "at": timezone.localtime(g.created_at).isoformat(),
-                    "ref": g.receipt_no,
-                    "party": g.client_name or "Walk-in",
-                    "branch": g.branch.name,
-                    "kind": g.kind,
-                    "detail": g.get_kind_display(),
-                    "amount": g.total,
-                    "receipt": generated_summary_row(g),
-                },
-                g.total,
+            else filter_date_range(
+                gen_qs.order_by("created_at", "pk"), start, end
             )
-            for g in gen_qs
-        ]
+        )
+        gen_rows = []
+        for seq, g in enumerate(gen_qs, start=1):
+            receipt = generated_summary_row(g, seq=seq)
+            gen_rows.append(
+                (
+                    {
+                        "id": g.pk,
+                        "at": timezone.localtime(
+                            g.created_at
+                        ).isoformat(),
+                        "ref": receipt["receipt_no"],
+                        "party": g.client_name or "Walk-in",
+                        "branch": g.branch.name,
+                        "kind": g.kind,
+                        "detail": g.get_kind_display(),
+                        "amount": g.total,
+                        "receipt": receipt,
+                    },
+                    g.total,
+                )
+            )
         gen_sale_rows = [
             r for r in gen_rows if r[0]["kind"] != GeneratedReceipt.Kind.GIFT
         ]
@@ -10376,4 +10403,23 @@ class KraGeneratedReceiptView(APIView):
                 "This receipt belongs to a branch you are not "
                 "allocated to."
             )
-        return Response(generated_detail_payload(gr))
+        # The displayed KR- number is the receipt's position first →
+        # latest inside the same filtered window the list used — the
+        # frontend passes the same ?from=&to=&branch= params so the
+        # modal shows the number the row carried.
+        start, end = date_range(request)
+        qs = GeneratedReceipt.objects.all()
+        if user.is_branch_role:
+            qs = qs.filter(branch__in=visible_branches(user))
+        branch_id = request.query_params.get("branch") or None
+        if branch_id:
+            qs = qs.filter(branch_id=branch_id)
+        qs = filter_date_range(qs, start, end)
+        seq = (
+            qs.filter(
+                Q(created_at__lt=gr.created_at)
+                | Q(created_at=gr.created_at, pk__lt=gr.pk)
+            ).count()
+            + 1
+        )
+        return Response(generated_detail_payload(gr, seq=seq))

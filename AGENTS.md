@@ -55,6 +55,14 @@ Pages: `dashboard`, `my-branches`, `hr-management`, `store-management`,
 `analytics`, `profile`.
 Nav links are built with `roleBase(user)` — always use it rather than
 hardcoding paths.
+The `profile` page is self-service: `PATCH /api/auth/me/` (`MeView` →
+`MeUpdateSerializer`, multipart when a photo is attached) edits
+first/last name, email, phone, the 6-digit `login_code` and
+`profile_photo` (`remove_photo` flag clears it), and changes the
+password when `current_password` + `password` + `confirm_password`
+are sent (passwords stay 6 digits, current one required). It answers
+with the full `UserSerializer` payload — role/status/branches/
+permissions remain admin-only.
 The KRA section's sidebar comes from `kraNav(user)` (`lib/kraNav.js`) —
 `kra/sales` + `kra/receipts` render the `AnalyticsSales` / `Receipts`
 pages with the KRA nav (both accept an optional `nav` prop;
@@ -211,28 +219,41 @@ while `automation.enabled` is on, `POST /api/kra/automation/run/`
 (`KraAutomationRunView`, `AllowAny`: the `?key=` cron key —
 `secrets`-compared — or a staff JWT with accounts section) fills the
 day's *due* slots: `receipts_per_day` `GeneratedReceipt` rows stamped
-at seeded-random times inside the window, slot due once its stamped
-time passes. Per-day amounts are a seeded split of the sales-category
-target (`sample.targets.sales` → `sample.target` → 10000), so the day
-tallies to the configured target; branches get slots round-robin;
-kinds weigh 78% SALE/15% CREDIT/7% GIFT, lines are real counter items
-scaled to the slot amount, payments get a till-realistic mode + M-Pesa
-code. `?day=YYYY-MM-DD` backfills a past day (whole window due).
+at seeded-random times inside the window (sorted, so slot order is
+chronological — a day fills first → latest), slot due once its
+stamped time passes. Each slot **clones a real, uncancelled sale**
+from the branch's recent history (`_branch_sales`, last ~400 sales):
+a real client is picked first and the receipt reproduces the actual
+items that client bought — verbatim lines, prices, total, client
+name/phone/FK, served-by and tax stamp — choosing the client sale
+whose total is closest to the slot's share of the seeded daily split
+(`sample.targets.sales` → `sample.target` → 10000 anchors the pick;
+the day no longer tallies exactly to the target when cloning).
+Payments are the source sale's real modes/amounts with fresh M-Pesa
+codes (a CREDIT cloned from a paid sale starts unpaid); branches get
+slots round-robin; kinds weigh 78% SALE/15% CREDIT/7% GIFT. A branch
+with no sales history falls back to counter items scaled to the slot
+amount. `?day=YYYY-MM-DD` backfills a past day (whole window due).
 Idempotent via the `(gen_date, slot)` unique constraint; there is no
 job queue — schedule the cron URL (shown on the card once enabled;
 the key is minted lazily by `PosDefaultsView.get`) hourly, and
 `KraSampleView.get` lazily calls `run_automation()` too so a missed
 run still fills the day. "Run now" on the card POSTs the same
 endpoint with the staff JWT. `GeneratedReceipt` (branches migration
-0031) is KRA-pages-only — rows never touch the real `Sale` books;
-when the filtered window holds generated rows the sample view's
-sales/gifts categories ARE the generated set (all of it, not a
-`_pick` subset), each row's `receipt`/`detail` payload shaped like
-`SaleSummarySerializer`/`SaleSerializer` plus `generated: true`.
+0031, client fields 0036) is KRA-pages-only — rows never touch the
+real `Sale` books; when the filtered window holds generated rows the
+sample view's sales/gifts categories ARE the generated set (all of
+it, not a `_pick` subset), each row's `receipt`/`detail` payload
+shaped like `SaleSummarySerializer`/`SaleSerializer` plus
+`generated: true`. Receipt numbers are `KR-00001…` — the receipt's
+position first → latest inside the filtered period, assigned in
+`KraSampleView` (rows are ordered `created_at, pk` ascending);
 `GET /api/kra/generated/<id>/` (`KraGeneratedReceiptView`,
-`SectionAccess("accounts")`, branch-scoped) returns that payload —
-`Receipts.jsx` passes it through `ReceiptDetailModal`'s `detailUrl`
-prop, and `generated` hides every mutation control (confirm payment,
+`SectionAccess("accounts")`, branch-scoped) returns that payload and
+reproduces the same sequence number under the same
+`?from=&to=&branch=` params — `Receipts.jsx` passes it through
+`ReceiptDetailModal`'s `detailUrl` prop with those params appended,
+and `generated` hides every mutation control (confirm payment,
 kind/status change, cancel, eTIMS invoice) plus shows a "Generated
 sample" badge on the receipt paper.
 The eTIMS card stores `etims.*` in POS defaults —
@@ -1200,9 +1221,18 @@ backed by `lib/gmaps.js` — a shared Maps JS API loader with
 `BRANCH_RIDER`s allocated to the branch). Leaving the rider blank
 creates an **open ticket** any of the branch's riders can claim. The
 checkout payload gains a `delivery` object (`{address, lat, lng,
-place_id, rider, note}` — `DeliveryInputSerializer` inside
-`SaleCreateSerializer`; delivery requires a non-empty address and the
-named rider must ride for the branch).
+place_id, rider, note, eta_seconds, distance_meters}` —
+`DeliveryInputSerializer` inside `SaleCreateSerializer`; delivery
+requires a non-empty address and the named rider must ride for the
+branch). When a Maps key is configured the till makes the **pin
+compulsory** — a picked suggestion, not free text — because the
+coordinates are what price the trip: once the pin lands, the cart
+estimates the route in the background (`currentPosition` →
+`estimateRoute`, this till's position standing in for the branch) and
+sends `eta_seconds`/`distance_meters` with the sale so every delivery
+carries its expected time/distance for the delivered-runs comparison
+(checkout waits ≤4 s for a still-running estimate, then just sends
+what it has; no key or no pin → free-text address and no estimate).
 
 The `Delivery` model (`branches/models.py`, migration
 `branches/0027_delivery` + `0034` for the confirmation fields) is a
@@ -1217,7 +1247,9 @@ to `can_authorize("can_record_payments")` there; rider runs closed
 with no payment collected — pay-later, prepaid, gift — and staff-side
 completions still go straight to DELIVERED). Fields: `address`/
 `place_id`/`lat`/`lng`/`note`, `rider`, `eta_seconds`+`distance_meters`
-(the Google estimate captured at accept time) and the
+(the Google estimate — priced at the till when the pin lands, then
+re-priced from the rider's own position at accept when their phone
+can; a missing rider estimate keeps the dispatch-time one) and the
 `accepted_at`/`started_at`/`delivered_at`/`cancelled_at` stamps —
 `actual_seconds`/`eta_delta_seconds` properties power the
 estimated-vs-actual comparison. Cancelling a receipt cancels its
@@ -1271,7 +1303,8 @@ Endpoints (`branches/urls.py`, all under `/api/`):
   — and lands on `confirmed_by`/`confirmed_at`. Conditional update so
   a second confirm can't race in.
 - `POST /deliveries/<id>/release/` — hands an ASSIGNED/EN_ROUTE ticket
-  back to OPEN (clears rider + journey stamps/ETA).
+  back to OPEN (clears rider + journey stamps; the estimate stays —
+  it's the order's quote and the next accept re-prices it anyway).
 - `POST /deliveries/<id>/assign/` `{rider}` — staff (re)allocate a
   pending ticket, `rider: null` returns it to open.
 - `POST /deliveries/<id>/cancel/` — staff cancel a non-closed
@@ -1822,6 +1855,32 @@ a per-group summary line (`groupSummary(g.rows)` → "Total KSh …" /
 "In … · Out …"), in both the mobile card list and the desktop table;
 inside a day the first column is a "Time" column rather than the full
 datetime.
+
+**Supplier payments on stock-in** — a STOCK_IN batch may carry
+`paid` plus `payment_mode` (`SalePayment.Mode` choices),
+`paid_from_till` and `payment_amount` (defaults to the batch's
+purchase value — entered buying prices, falling back to each item's
+`last_buying_price`). `paid` requires `payment_mode`; `paid_from_till`
+coerces `paid` true and — when the scope's `till_required` — demands
+an open `TillSession` for `stock_branch` (None = general till), then
+`create()` writes an `Expense` ("STOCK PURCHASE — <items>", supplier +
+branch + mode + amount) which is what deducts the money from the till's
+expected balance; the movement rows link it via `expense` FK and carry
+`paid_from_till`/`payment_amount` themselves. Out-kinds strip all four
+fields. A till-paid delivery can't be flipped back to unpaid by
+`StockMovementUpdateSerializer` (the expense would drift); the
+mark-paid-later endpoint (`/api/stock-movements/pay/`) still only sets
+`paid` — no mode/till picks there. Frontend: the stock-in forms
+(`Stock.jsx`, `BranchStockModal.jsx`'s `SupplierDetails`) add
+"Paid from the till?" + "Paid via" (filtered to the scope's enabled
+`payment_methods`) + "Amount paid" (defaults to the stock-in value) and
+open `components/SupplierReceiptModal.jsx` on success — a paid batch
+prints a SUPPLIER PAYMENT RECEIPT (mode + "(Deducted from the till)" +
+balance), a credit one a GOODS RECEIVED NOTE stamped PAYMENT PENDING,
+both through `#pos-receipt` so `printReceipt`/receiptPdf handle them;
+`buildSupplierTicket`/`printSupplierTicket` in `lib/printer.js` render
+the same document as an ESC/POS ticket for the till's thermal printer
+(auto-print tries thermal first, falls back to the system dialog).
 
 **Serial-tracked items move by scanning serials** — a batch-movement
 line may carry `serials: []` instead of `qty` (the serial count becomes

@@ -22,12 +22,19 @@ import {
 import { useSearchParams } from "react-router-dom";
 import CodePromptModal from "../components/CodePromptModal";
 import DashboardLayout from "../components/DashboardLayout";
+import DateFilter from "../components/DateFilter";
 import PageHero from "../components/PageHero";
 import StockBranchPicker from "../components/StockBranchPicker";
 import { Badge, Button, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { api, roleBase } from "../lib/api";
+import {
+  SUPPLIERS_FILTER_KEY,
+  todayRange,
+  useDateRange,
+  withRange,
+} from "../lib/dateRange";
 import { downloadPdf, openPdf, printPdf, sharePdf } from "../lib/pdf";
 import { useStockBranch, withStockBranch } from "../lib/stockBranch";
 import { useFeatureSections } from "../lib/sections";
@@ -256,14 +263,14 @@ export default function Suppliers({
   const base = roleBase(user);
   const feats = useFeatureSections();
   const [stockBranch, setStockBranch] = useStockBranch(user);
-  const sectionQ = section === "ALL" ? "" : `&section=${section}`;
+  const { range, onRange } = useDateRange(todayRange());
 
   const [suppliers, setSuppliers] = useState([]);
   const [movements, setMovements] = useState([]);
   const [payables, setPayables] = useState({ suppliers: {}, items: {} });
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
-  const [view, setView] = useState("ITEMS");
+  const [view, setView] = useState("SUPPLIERS");
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [account, setAccount] = useState(null); // {kind: "supplier"|"item", id, name, contact}
@@ -278,19 +285,21 @@ export default function Suppliers({
   const load = useCallback(async () => {
     setLoading(true);
     try {
+      const movQs = withRange(range);
+      movQs.set("kind", "STOCK_IN");
+      movQs.set("limit", "2000");
+      if (section !== "ALL") movQs.set("section", section);
+      const payQs = withRange(range);
+      if (section !== "ALL") payQs.set("section", section);
+      const payQ = payQs.toString();
       const [sups, movs, pay] = await Promise.all([
         api("/suppliers/"),
         api(
-          withStockBranch(
-            `/stock-movements/?kind=STOCK_IN${sectionQ}`,
-            stockBranch
-          )
+          withStockBranch(`/stock-movements/?${movQs}`, stockBranch)
         ),
         api(
           withStockBranch(
-            `/supplier-payables/${
-              section === "ALL" ? "" : `?section=${section}`
-            }`,
+            `/supplier-payables/${payQ ? `?${payQ}` : ""}`,
             stockBranch
           )
         ),
@@ -305,7 +314,7 @@ export default function Suppliers({
     } finally {
       setLoading(false);
     }
-  }, [section, sectionQ, toast, stockBranch]);
+  }, [range, section, toast, stockBranch]);
 
   useEffect(() => {
     load();
@@ -361,8 +370,12 @@ export default function Suppliers({
       ...s,
       stats: supplierStats.get(s.id) ?? null,
     }));
-    return section === "ALL" ? rows : rows.filter((r) => r.stats);
-  }, [suppliers, supplierStats, section]);
+    // With no date filter the ALL page lists every account; once a
+    // range is picked only suppliers who delivered in it stay.
+    return section === "ALL" && !range.from && !range.to
+      ? rows
+      : rows.filter((r) => r.stats);
+  }, [suppliers, supplierStats, section, range]);
 
   const itemRows = useMemo(() => {
     const map = new Map();
@@ -398,32 +411,43 @@ export default function Suppliers({
   }, [movements]);
 
   const openAccount = useCallback(
-    async (kind, id, name, contact) => {
-      setAccount({ kind, id, name, contact });
-      setAccountMoves([]);
-      setExpanded({});
-      setSelected(new Set());
-      setPayIds(null);
-      setAccountLoading(true);
-      setAccountError(null);
-      try {
-        const key = kind === "supplier" ? "supplier" : "item";
-        setAccountMoves(
-          await api(
-            withStockBranch(
-              `/stock-movements/?kind=STOCK_IN&${key}=${id}${sectionQ}`,
-              stockBranch
-            )
-          )
-        );
-      } catch (err) {
-        setAccountError(err.message);
-      } finally {
-        setAccountLoading(false);
-      }
-    },
-    [sectionQ, stockBranch]
+    (kind, id, name, contact) => setAccount({ kind, id, name, contact }),
+    []
   );
+
+  // Fetch the open account's deliveries — refires when the account or
+  // the page's date/branch scope changes.
+  useEffect(() => {
+    if (!account) return;
+    let cancelled = false;
+    setAccountMoves([]);
+    setExpanded({});
+    setSelected(new Set());
+    setPayIds(null);
+    setAccountLoading(true);
+    setAccountError(null);
+    (async () => {
+      try {
+        const key = account.kind === "supplier" ? "supplier" : "item";
+        const qs = withRange(range);
+        qs.set("kind", "STOCK_IN");
+        qs.set("limit", "2000");
+        qs.set(key, account.id);
+        if (section !== "ALL") qs.set("section", section);
+        const moves = await api(
+          withStockBranch(`/stock-movements/?${qs}`, stockBranch)
+        );
+        if (!cancelled) setAccountMoves(moves);
+      } catch (err) {
+        if (!cancelled) setAccountError(err.message);
+      } finally {
+        if (!cancelled) setAccountLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [account, range, section, stockBranch]);
 
   // Deep-link (e.g. the shelf-stock report's payable eye): ?item=<id>
   // [&name=...] opens that item's supplier-account view once loaded.
@@ -475,11 +499,12 @@ export default function Suppliers({
     setAccountMoves((prev) => prev.map((m) => byId.get(m.id) ?? m));
     // Balances, payables and allocations all change once a delivery is
     // settled — refresh them so nothing keeps showing as owed.
+    const payQs = withRange(range);
+    if (section !== "ALL") payQs.set("section", section);
+    const payQ = payQs.toString();
     api(
       withStockBranch(
-        `/supplier-payables/${
-          section === "ALL" ? "" : `?section=${section}`
-        }`,
+        `/supplier-payables/${payQ ? `?${payQ}` : ""}`,
         stockBranch
       )
     )
@@ -593,10 +618,21 @@ export default function Suppliers({
 
     return (
       <div className="mx-auto max-w-6xl space-y-5">
-        <Button variant="secondary" size="sm" onClick={() => setAccount(null)}>
-          <ArrowLeft className="h-3.5 w-3.5" />
-          All suppliers
-        </Button>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => setAccount(null)}
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            All suppliers
+          </Button>
+          <DateFilter
+            onChange={onRange}
+            defaultMode="day"
+            persistKey={SUPPLIERS_FILTER_KEY}
+          />
+        </div>
 
         <Card className="overflow-hidden">
           <div className="flex items-center gap-4 bg-gradient-to-r from-indigo-600 to-violet-600 px-6 py-5 text-white">
@@ -845,10 +881,21 @@ export default function Suppliers({
 
     return (
       <div className="mx-auto max-w-6xl space-y-5">
-        <Button variant="secondary" size="sm" onClick={() => setAccount(null)}>
-          <ArrowLeft className="h-3.5 w-3.5" />
-          Items supplied
-        </Button>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => setAccount(null)}
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Items supplied
+          </Button>
+          <DateFilter
+            onChange={onRange}
+            defaultMode="day"
+            persistKey={SUPPLIERS_FILTER_KEY}
+          />
+        </div>
 
         <Card className="overflow-hidden">
           <div className="flex items-center gap-4 bg-gradient-to-r from-indigo-600 to-violet-600 px-6 py-5 text-white">
@@ -1044,10 +1091,11 @@ export default function Suppliers({
 
   /* ---------- report ---------- */
 
+  const pdfQs = withRange(range);
+  if (section !== "ALL") pdfQs.set("section", section);
+  const pdfQ = pdfQs.toString();
   const pdfPath = withStockBranch(
-    `/reports/suppliers/pdf/${
-      section === "ALL" ? "" : `?section=${section}`
-    }`,
+    `/reports/suppliers/pdf/${pdfQ ? `?${pdfQ}` : ""}`,
     stockBranch
   );
   const pdfName = `${
@@ -1132,6 +1180,13 @@ export default function Suppliers({
         {reportActions}
       </PageHero>
 
+      <DateFilter
+        onChange={onRange}
+        defaultMode="day"
+        persistKey={SUPPLIERS_FILTER_KEY}
+        className="mb-6"
+      />
+
       <Card className="overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
           <div className="flex flex-wrap items-center gap-3">
@@ -1176,11 +1231,14 @@ export default function Suppliers({
           <div className="flex flex-col items-center gap-2 px-6 py-16 text-center">
             <Truck className="h-10 w-10 text-slate-300 dark:text-slate-600" />
             <p className="text-sm font-medium text-slate-500 dark:text-slate-400">
-              No suppliers on record yet.
+              {range.from || range.to
+                ? "No deliveries in this period."
+                : "No suppliers on record yet."}
             </p>
             <p className="text-xs text-slate-400 dark:text-slate-500">
-              Supplier accounts appear here after stock is received via Stock
-              In.
+              {range.from || range.to
+                ? "Try widening the date filter."
+                : "Supplier accounts appear here after stock is received via Stock In."}
             </p>
           </div>
         ) : view === "SUPPLIERS" ? (

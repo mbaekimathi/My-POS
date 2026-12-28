@@ -19,12 +19,16 @@ import {
   useState,
 } from "react";
 import DashboardLayout from "../components/DashboardLayout";
+import { useDefaultPosSettings } from "../components/DrawingModal";
 import LiveSuggestInput from "../components/LiveSuggestInput";
 import PageHero from "../components/PageHero";
 import SerialPickModal from "../components/SerialPickModal";
 import StockActionSelect from "../components/StockActionSelect";
 import StockSettingsModal from "../components/StockSettingsModal";
 import StockTransferPanel from "../components/StockTransferPanel";
+import SupplierReceiptModal, {
+  buildSupplierDoc,
+} from "../components/SupplierReceiptModal";
 import { useAuth } from "../context/AuthContext";
 import { useStockFeed } from "../context/StockFeedContext";
 import { useToast } from "../context/ToastContext";
@@ -37,6 +41,11 @@ import {
   phoneDraft,
   PHONE_PLACEHOLDER,
 } from "../lib/phone";
+import {
+  PAYMENT_METHOD_MODES,
+  posSettingsOf,
+} from "../lib/posSettings";
+import { printReceipt, printSupplierTicket } from "../lib/printer";
 import {
   featureEnabled,
   useFeatureSections,
@@ -190,6 +199,11 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
 
   const [supplier, setSupplier] = useState({ id: null, name: "", contact: "" });
   const [paid, setPaid] = useState("");
+  const [paymentMode, setPaymentMode] = useState("");
+  const [fromTill, setFromTill] = useState("");
+  const [payAmount, setPayAmount] = useState("");
+  const [receiptDoc, setReceiptDoc] = useState(null);
+  const [branches, setBranches] = useState([]);
 
   const [outReason, setOutReason] = useState("");
   const [returned, setReturned] = useState("");
@@ -234,6 +248,14 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
   useEffect(() => {
     load();
   }, [load]);
+
+  // Branch rows carry the merged POS settings — the payment channels +
+  // letterhead the paid-from-till pick and the supplier receipt need.
+  useEffect(() => {
+    api("/branches/")
+      .then(setBranches)
+      .catch(() => setBranches([]));
+  }, []);
 
   const feed = useStockFeed();
   useEffect(() => {
@@ -324,6 +346,28 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
     0
   );
 
+  // Payment settings for the picked catalog scope — the branch's own
+  // POS settings, the global defaults for the main store.
+  const defCfg = useDefaultPosSettings();
+  const scopeBranch =
+    branches.find((b) => String(b.id) === String(stockBranch)) ?? null;
+  const payCfg = scopeBranch ? posSettingsOf(scopeBranch) : defCfg;
+  const payMethods = payCfg.payment_methods ?? [];
+  const resolvedAmount =
+    payAmount !== "" ? Number(payAmount) : lineValueTotal;
+
+  // A branch scope prints on that branch's configured thermal printer;
+  // the system-dialog/PDF path stays the fallback (and the only path
+  // for the main store).
+  const printDoc = async () => {
+    if (!receiptDoc) return;
+    const sent = await printSupplierTicket(
+      payCfg.printer,
+      receiptDoc
+    ).catch(() => false);
+    if (!sent) await printReceipt();
+  };
+
   const overQty = lines
     .filter(
       (l) =>
@@ -389,6 +433,25 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
           ? { id: supplier.id, contact: supplier.contact }
           : { name: supplier.name, contact: supplier.contact };
         if (paid) body.paid = paid === "YES";
+        if (paid === "YES") {
+          if (!paymentMode) {
+            setFormError(
+              "Select the payment method the supplier was paid through."
+            );
+            return;
+          }
+          if (!fromTill) {
+            setFormError("Select whether the payment came from the till.");
+            return;
+          }
+          if (!(resolvedAmount > 0)) {
+            setFormError("Enter the amount paid to the supplier.");
+            return;
+          }
+          body.payment_mode = paymentMode;
+          body.paid_from_till = fromTill === "YES";
+          body.payment_amount = resolvedAmount;
+        }
       }
     } else if (tab === "STOCK_OUT") {
       if (reasonRequired && !outReason.trim()) {
@@ -466,10 +529,13 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
 
     setSubmitting(true);
     try {
-      await api(withStockBranch("/stock-movements/", stockBranch), {
-        method: "POST",
-        body,
-      });
+      const created = await api(
+        withStockBranch("/stock-movements/", stockBranch),
+        {
+          method: "POST",
+          body,
+        }
+      );
       const word =
         tab === "STOCK_IN"
           ? "Stocked in"
@@ -479,12 +545,43 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
       toast.success(
         `${word} ${lines.length} item${lines.length === 1 ? "" : "s"} (${fmtNum(lineQtyTotal)} total).`
       );
+      if (tab === "STOCK_IN" && body.supplier && created?.length) {
+        // The supplier's document — paid deliveries print a payment
+        // receipt, credit ones a pending goods-received note.
+        const company = payCfg.company ?? {};
+        setReceiptDoc(
+          buildSupplierDoc(created, {
+            header: scopeBranch
+              ? {
+                  name: scopeBranch.name,
+                  lines: [
+                    scopeBranch.location,
+                    scopeBranch.contact,
+                    scopeBranch.email,
+                  ].filter(Boolean),
+                }
+              : {
+                  name: company.name || "Main store",
+                  lines: [
+                    company.address,
+                    [company.phone, company.email]
+                      .filter(Boolean)
+                      .join(" · "),
+                  ].filter(Boolean),
+                },
+            store: scopeBranch?.name ?? "Main store",
+          })
+        );
+      }
       setQty({});
       setPrice({});
       setPicked({});
       if (tab === "STOCK_IN") {
         setSupplier({ id: null, name: "", contact: "" });
         setPaid("");
+        setPaymentMode("");
+        setFromTill("");
+        setPayAmount("");
       } else if (tab === "STOCK_OUT") {
         setOutReason("");
         setReturned("");
@@ -995,6 +1092,75 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
                             <option value="NO">Not paid — on credit</option>
                           </select>
                         </div>
+                        {paid === "YES" && (
+                          <>
+                            <div className="space-y-1.5">
+                              <FieldLabel required>
+                                Paid from the till?
+                              </FieldLabel>
+                              <select
+                                value={fromTill}
+                                onChange={(e) =>
+                                  setFromTill(e.target.value)
+                                }
+                                className={fieldCls(theme)}
+                              >
+                                <option value="">Select…</option>
+                                <option value="YES">
+                                  Yes — deduct from the till
+                                </option>
+                                <option value="NO">
+                                  No — paid another way
+                                </option>
+                              </select>
+                              {fromTill === "YES" && (
+                                <p className="text-xs text-amber-600 dark:text-amber-400">
+                                  Recorded as an expense — it leaves the
+                                  open till's expected balance.
+                                </p>
+                              )}
+                            </div>
+                            <div className="space-y-1.5">
+                              <FieldLabel required>Paid via</FieldLabel>
+                              <select
+                                value={paymentMode}
+                                onChange={(e) =>
+                                  setPaymentMode(e.target.value)
+                                }
+                                className={fieldCls(theme)}
+                              >
+                                <option value="">Select…</option>
+                                {PAYMENT_METHOD_MODES.filter(([m]) =>
+                                  payMethods.includes(m)
+                                ).map(([v, label]) => (
+                                  <option key={v} value={v}>
+                                    {label}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <div className="space-y-1.5">
+                              <FieldLabel required={lineValueTotal <= 0}>
+                                Amount paid
+                              </FieldLabel>
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                inputMode="decimal"
+                                value={payAmount}
+                                onChange={(e) =>
+                                  setPayAmount(e.target.value)
+                                }
+                                placeholder={fmtMoney(lineValueTotal)}
+                                className={fieldCls(theme)}
+                              />
+                              <p className="text-xs text-slate-400">
+                                Defaults to the stock-in value.
+                              </p>
+                            </div>
+                          </>
+                        )}
                       </>
                     )}
                     {showPrice && (
@@ -1270,6 +1436,12 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
           setPicked((p) => ({ ...p, [serialFor.id]: next }))
         }
         onClose={() => setSerialFor(null)}
+      />
+      <SupplierReceiptModal
+        doc={receiptDoc}
+        paper={payCfg.printer?.paper}
+        onPrint={printDoc}
+        onClose={() => setReceiptDoc(null)}
       />
     </DashboardLayout>
   );

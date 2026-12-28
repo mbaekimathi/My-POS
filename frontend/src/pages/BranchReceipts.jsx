@@ -76,9 +76,20 @@ import {
   KIND_TONES,
   PAYABLE_KINDS,
   PaymentStatusBadge,
+  receiptStatusGroup,
 } from "../components/receiptMeta";
 
 const PAGE = 100;
+
+// List order: unpaid/partial first, cancelled next, confirmed last —
+// newest first inside each group. Queued offline rows carry client_ref
+// ids — those fall back to the string compare like before.
+const cmpReceipts = (a, b) =>
+  receiptStatusGroup(a) - receiptStatusGroup(b) ||
+  new Date(b.created_at) - new Date(a.created_at) ||
+  (typeof b.id === "number" && typeof a.id === "number"
+    ? b.id - a.id
+    : String(b.id).localeCompare(String(a.id)));
 
 const fmtMoney = (v) =>
   Number(v).toLocaleString(undefined, {
@@ -421,8 +432,6 @@ export default function BranchReceipts() {
   const payThrough = payThroughLines(bcfg);
 
   const [sales, setSales] = useState(null);
-  const [hasMore, setHasMore] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
   const [loadError, setLoadError] = useState(null);
   const [viewing, setViewing] = useState(null);
   const [openingId, setOpeningId] = useState(null);
@@ -547,60 +556,44 @@ export default function BranchReceipts() {
   }, [branchId, kind, payMode, debounced, range]);
 
   const loadSales = useCallback(
-    async (tok, offset = 0) => {
-      const params = withRange(range);
-      if (kind) params.set("kind", kind);
-      if (payMode) params.set("mode", payMode);
-      if (debounced.trim()) params.set("q", debounced.trim());
-      if (offset) params.set("offset", String(offset));
-      const qs = params.toString();
-      const queued = offset ? [] : await queuedRows();
+    async (tok) => {
+      const base = withRange(range);
+      if (kind) base.set("kind", kind);
+      if (payMode) base.set("mode", payMode);
+      if (debounced.trim()) base.set("q", debounced.trim());
+      const queued = await queuedRows();
       // An offline-mode session has no token — read the cached snapshot
       // and queued sales without touching the network.
       if (tok === "offline") {
-        const cached = await cacheRead(`receipts:${branchId}:${qs}`);
-        setSales(
-          [...(cached ?? []), ...queued].sort(
-            (a, b) =>
-              new Date(b.created_at) - new Date(a.created_at) ||
-              (typeof b.id === "number" && typeof a.id === "number"
-                ? b.id - a.id
-                : String(b.id).localeCompare(String(a.id)))
-          )
+        const cached = await cacheRead(
+          `receipts:${branchId}:${base.toString()}`
         );
-        setHasMore(false);
+        setSales([...(cached ?? []), ...queued].sort(cmpReceipts));
         setLoadError(null);
         return;
       }
+      let all = [];
       try {
         // cachedGet keeps the list readable offline — it returns the
         // last good snapshot for this exact filter when the network
-        // is down.
-        const page = await cachedGet(
-          `receipts:${branchId}:${qs}`,
-          `/branches/${branchId}/sales/${qs ? `?${qs}` : ""}`,
-          { token: tok === "offline" ? undefined : tok }
-        );
-        // Latest receipts first — re-sort after each page merge so the
-        // list stays descending regardless of API order. Queued rows
-        // carry client_ref ids — sort those by created_at only.
-        setSales((prev) => {
-          const rows = offset ? [...(prev ?? []), ...page] : page;
-          const kept = offset
-            ? (prev ?? []).filter((s) => s.__queued)
-            : queued;
-          return [
-            ...rows.filter((s) => !s.__queued),
-            ...kept,
-          ].sort(
-            (a, b) =>
-              new Date(b.created_at) - new Date(a.created_at) ||
-              (typeof b.id === "number" && typeof a.id === "number"
-                ? b.id - a.id
-                : String(b.id).localeCompare(String(a.id)))
+        // is down. The list always pages to the end so the filtered
+        // period shows every receipt — rows land progressively while
+        // the rest fetch.
+        let offset = 0;
+        for (;;) {
+          const params = new URLSearchParams(base);
+          if (offset) params.set("offset", String(offset));
+          const qs = params.toString();
+          const page = await cachedGet(
+            `receipts:${branchId}:${qs}`,
+            `/branches/${branchId}/sales/${qs ? `?${qs}` : ""}`,
+            { token: tok }
           );
-        });
-        setHasMore(page.length === PAGE);
+          all = all.concat(page);
+          setSales([...all, ...queued].sort(cmpReceipts));
+          if (page.length < PAGE) break;
+          offset += PAGE;
+        }
         setLoadError(null);
       } catch (err) {
         if (err.status === 401 || err.status === 403) {
@@ -611,7 +604,7 @@ export default function BranchReceipts() {
         } else {
           setLoadError(isNetworkErr(err) ? null : err.message);
           // Offline with no cache yet — still show the queued sales.
-          if (!offset) setSales(queued);
+          if (all?.length === 0) setSales(queued);
         }
       }
     },
@@ -643,15 +636,6 @@ export default function BranchReceipts() {
       setCanOffline(Boolean(cached) || queued.length > 0);
     })();
   }, [token, branchId, range]);
-
-  const loadMore = async () => {
-    setLoadingMore(true);
-    // Offset counts server rows only — queued offline sales aren't
-    // part of the server's pagination.
-    const serverRows = (sales ?? []).filter((s) => !s.__queued).length;
-    await loadSales(session, serverRows);
-    setLoadingMore(false);
-  };
 
   // Summary strip over the list — face value of the loaded rows, the
   // money actually collected on them and what's still owed. Cancelled
@@ -722,7 +706,9 @@ export default function BranchReceipts() {
   const applyCancelled = useCallback(
     (updated) => {
       setSales((prev) =>
-        (prev ?? []).map((s) => (s.id === updated.id ? updated : s))
+        (prev ?? [])
+          .map((s) => (s.id === updated.id ? updated : s))
+          .sort(cmpReceipts)
       );
       setViewing(updated);
       toast.success(
@@ -739,7 +725,9 @@ export default function BranchReceipts() {
   const applyPaid = useCallback(
     (updated) => {
       setSales((prev) =>
-        (prev ?? []).map((s) => (s.id === updated.id ? updated : s))
+        (prev ?? [])
+          .map((s) => (s.id === updated.id ? updated : s))
+          .sort(cmpReceipts)
       );
       setViewing(updated);
       toast.success(
@@ -830,7 +818,9 @@ export default function BranchReceipts() {
           );
           doneIds.add(s.id);
           setSales((prev) =>
-            (prev ?? []).map((x) => (x.id === updated.id ? updated : x))
+            (prev ?? [])
+              .map((x) => (x.id === updated.id ? updated : x))
+              .sort(cmpReceipts)
           );
         } catch (err) {
           failures.push({ receipt_no: s.receipt_no, message: err.message });
@@ -1146,10 +1136,14 @@ export default function BranchReceipts() {
                     </div>
                     <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-slate-400">
                       <span>{fmtDT(s.created_at)}</span>
-                      {s.client_name && (
+                      {(s.client_name || s.client_phone) && (
                         <>
                           <span aria-hidden="true">·</span>
-                          <span className="truncate">{s.client_name}</span>
+                          <span className="truncate">
+                            {[s.client_name, s.client_phone]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </span>
                         </>
                       )}
                       {s.served_by_name && (
@@ -1438,8 +1432,8 @@ export default function BranchReceipts() {
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 px-5 py-3 dark:border-white/5">
               <p className="text-xs text-slate-400 dark:text-slate-500">
-                {sales.length} receipt{sales.length === 1 ? "" : "s"}
-                {hasMore ? " loaded" : ""} · Total{" "}
+                {sales.length} receipt{sales.length === 1 ? "" : "s"} ·
+                Total{" "}
                 <span className="font-semibold text-slate-600 tabular-nums dark:text-slate-300">
                   {fmtMoney(
                     sales
@@ -1448,15 +1442,6 @@ export default function BranchReceipts() {
                   )}
                 </span>
               </p>
-              {hasMore && (
-                <Button
-                  variant="secondary"
-                  loading={loadingMore}
-                  onClick={loadMore}
-                >
-                  Load older receipts
-                </Button>
-              )}
             </div>
           </Card>
         )}

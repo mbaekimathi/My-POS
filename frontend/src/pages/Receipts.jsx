@@ -39,6 +39,7 @@ import {
   KIND_TONES,
   PAYABLE_KINDS,
   PaymentStatusBadge,
+  receiptStatusGroup,
 } from "../components/receiptMeta";
 import { Badge, Button, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
@@ -388,9 +389,25 @@ export default function Receipts({
     visible = visible.filter(
       (r) => !r.is_cancelled && r.payment_status === status
     );
+  // Pending/partial first, cancelled next, confirmed last — newest
+  // first inside each group.
+  visible = [...visible].sort(
+    (a, b) =>
+      receiptStatusGroup(a) - receiptStatusGroup(b) ||
+      new Date(b.created_at) - new Date(a.created_at) ||
+      b.id - a.id
+  );
   const busy = sampleMode ? sampleLoading : loading;
   const err = sampleMode ? sampleError : loadError;
   const retry = sampleMode ? loadSample : load;
+
+  // Generated receipts are numbered per filtered period — the detail
+  // endpoint needs the same window the sample fetch used (range +
+  // `branch`, not the session-scoped effBranch) to reproduce the
+  // row's KR- number.
+  const genParams = withRange(range);
+  if (branch) genParams.set("branch", branch);
+  const genDetailQs = `?${genParams.toString()}`;
 
   return (
     <DashboardLayout nav={nav} title="Receipts">
@@ -544,7 +561,9 @@ export default function Receipts({
                   onClick={() =>
                     setSelected({
                       id: r.id,
-                      url: r.generated ? `/kra/generated/${r.id}/` : null,
+                      url: r.generated
+                        ? `/kra/generated/${r.id}/${genDetailQs}`
+                        : null,
                     })
                   }
                   className="cursor-pointer px-4 py-3.5 transition-colors hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
@@ -565,6 +584,16 @@ export default function Receipts({
                     <span className="truncate">{r.branch_name}</span>
                     <span aria-hidden="true">·</span>
                     <span>{fmtDT(r.created_at)}</span>
+                    {(r.client_name || r.client_phone) && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="truncate">
+                          {[r.client_name, r.client_phone]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </span>
+                      </>
+                    )}
                     {r.served_by_name && (
                       <>
                         <span aria-hidden="true">·</span>
@@ -610,12 +639,13 @@ export default function Receipts({
 
             {/* Tablet / desktop: table */}
             <div className="hidden overflow-x-auto scroll-slim sm:block">
-              <table className="w-full min-w-[62rem] text-sm">
+              <table className="w-full min-w-[68rem] text-sm">
                 <thead>
                   <tr className="border-b border-slate-200/80 bg-slate-50/60 text-left text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
                     <th className="px-5 py-3">Receipt</th>
                     <th className="px-4 py-3">Type</th>
                     <th className="px-4 py-3">Branch</th>
+                    <th className="px-4 py-3">Client</th>
                     <th className="px-4 py-3">Date &amp; Time</th>
                     <th className="px-4 py-3">Employee</th>
                     <th className="px-4 py-3 text-right">Amount</th>
@@ -632,7 +662,9 @@ export default function Receipts({
                       onClick={() =>
                         setSelected({
                           id: r.id,
-                          url: r.generated ? `/kra/generated/${r.id}/` : null,
+                          url: r.generated
+                            ? `/kra/generated/${r.id}/${genDetailQs}`
+                            : null,
                         })
                       }
                       className="cursor-pointer transition-colors hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
@@ -649,6 +681,24 @@ export default function Receipts({
                       </td>
                       <td className="px-4 py-3.5 text-slate-500 dark:text-slate-400">
                         {r.branch_name}
+                      </td>
+                      <td className="px-4 py-3.5">
+                        {r.client_name || r.client_phone ? (
+                          <span className="flex flex-col gap-0.5">
+                            <span className="font-semibold text-slate-700 dark:text-slate-300">
+                              {r.client_name ?? "—"}
+                            </span>
+                            {r.client_phone && (
+                              <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                                {r.client_phone}
+                              </span>
+                            )}
+                          </span>
+                        ) : (
+                          <span className="text-slate-300 dark:text-slate-600">
+                            —
+                          </span>
+                        )}
                       </td>
                       <td className="px-4 py-3.5 text-slate-500 dark:text-slate-400">
                         {fmtDT(r.created_at)}

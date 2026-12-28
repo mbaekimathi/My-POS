@@ -10,6 +10,7 @@ from .permissions import IsAdminItSupportOrBranchManager, IsAdminOrItSupport
 from .serializers import (
     AdminUserUpdateSerializer,
     LoginSerializer,
+    MeUpdateSerializer,
     SignupSerializer,
     UserSerializer,
 )
@@ -54,12 +55,30 @@ class LoginView(APIView):
         )
 
 
-class MeView(generics.RetrieveAPIView):
-    serializer_class = UserSerializer
+class MeView(generics.RetrieveUpdateAPIView):
     permission_classes = [IsAuthenticated]
 
     def get_object(self):
         return self.request.user
+
+    def get_serializer_class(self):
+        if self.request.method in ("PATCH", "PUT"):
+            return MeUpdateSerializer
+        return UserSerializer
+
+    def update(self, request, *args, **kwargs):
+        # Answer with the full user payload — the client stores it as the
+        # session profile (MeUpdateSerializer alone would omit it).
+        partial = kwargs.pop("partial", False)
+        instance = self.get_object()
+        serializer = self.get_serializer(
+            instance, data=request.data, partial=partial
+        )
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(
+            UserSerializer(instance, context={"request": request}).data
+        )
 
 
 class AdminUserListView(generics.ListAPIView):

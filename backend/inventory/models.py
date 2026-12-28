@@ -1,6 +1,8 @@
 from django.conf import settings
 from django.db import models
 
+from branches.models import SalePayment
+
 
 class Section(models.TextChoices):
     COUNTER = "COUNTER", "Counter"
@@ -311,6 +313,28 @@ class StockMovement(models.Model):
         related_name="stock_movements",
     )
     paid = models.BooleanField(null=True, blank=True)
+    # How a paid delivery was settled — the payment channel, whether
+    # the money left through the branch's open till (paid_from_till)
+    # and the amount actually paid (defaults to the batch's cost when
+    # blank). `expense` links the Expense row a till payment created —
+    # it's what takes the cash out of the till's expected balance.
+    payment_mode = models.CharField(
+        max_length=16,
+        choices=SalePayment.Mode.choices,
+        null=True,
+        blank=True,
+    )
+    paid_from_till = models.BooleanField(default=False)
+    payment_amount = models.DecimalField(
+        max_digits=14, decimal_places=2, null=True, blank=True
+    )
+    expense = models.ForeignKey(
+        "branches.Expense",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="stock_movements",
+    )
     reason = models.CharField(max_length=255, blank=True, default="")
     money_returned = models.BooleanField(null=True, blank=True)
     returned_amount = models.DecimalField(

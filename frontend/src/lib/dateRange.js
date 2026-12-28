@@ -30,6 +30,11 @@ export const SESSION_FILTER_KEY = "ma_session_filter";
  *  the others. */
 export const ANALYTICS_FILTER_KEY = "ma_analytics_filter";
 
+/** localStorage key the supplier pages' DateFilters share — a range
+ *  picked on a suppliers list follows to the supplier/item account
+ *  views and the other supplier pages. */
+export const SUPPLIERS_FILTER_KEY = "ma_suppliers_filter";
+
 /** Writes the active range's ?from/&to= params (YYYY-MM-DD) into a
  *  URLSearchParams. All-time ranges contribute nothing. */
 export function withRange(range, params = new URLSearchParams()) {

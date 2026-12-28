@@ -1112,6 +1112,11 @@ class DeliverySerializer(serializers.ModelSerializer):
     maps_url = serializers.SerializerMethodField()
     payment_methods = serializers.SerializerMethodField()
     paid_modes = serializers.SerializerMethodField()
+    # Full payment rows (mode + amount + M-Pesa ref) — the staff
+    # confirm popup shows exactly how the rider collected the money.
+    payments = SalePaymentSerializer(
+        source="sale.payments", many=True, read_only=True
+    )
 
     def get_paid_modes(self, d):
         used = {p.mode for p in d.sale.payments.all()}
@@ -1159,6 +1164,7 @@ class DeliverySerializer(serializers.ModelSerializer):
             "payment_status",
             "payment_methods",
             "paid_modes",
+            "payments",
             "branch",
             "branch_name",
             "rider",
@@ -1179,6 +1185,7 @@ class DeliverySerializer(serializers.ModelSerializer):
             "confirmed_by",
             "confirmed_by_name",
             "confirmed_at",
+            "pay_later",
             "accepted_at",
             "started_at",
             "delivered_at",
@@ -1205,6 +1212,15 @@ class DeliveryInputSerializer(serializers.Serializer):
     rider = serializers.IntegerField(required=False, allow_null=True)
     note = serializers.CharField(
         required=False, allow_blank=True, max_length=255
+    )
+    # The till's background route estimate (branch → destination),
+    # priced when the pin was picked — the "expected" leg of the
+    # estimated-vs-actual comparison on the rider's delivered history.
+    eta_seconds = serializers.IntegerField(
+        required=False, allow_null=True, min_value=0
+    )
+    distance_meters = serializers.IntegerField(
+        required=False, allow_null=True, min_value=0
     )
 
     def validate_address(self, value):
@@ -1753,6 +1769,10 @@ class SaleCreateSerializer(serializers.Serializer):
                         lng=delivery_data.get("lng"),
                         place_id=delivery_data.get("place_id") or "",
                         note=delivery_data.get("note") or "",
+                        eta_seconds=delivery_data.get("eta_seconds"),
+                        distance_meters=delivery_data.get(
+                            "distance_meters"
+                        ),
                         created_by=served_by,
                     )
         except IntegrityError:
