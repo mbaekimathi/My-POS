@@ -2328,7 +2328,9 @@ export default function BranchDashboard() {
                       setCode(e.target.value.replace(/\D/g, ""))
                     }
                     placeholder="••••••"
-                    autoComplete="off"
+                    autoComplete="one-time-code"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
                     disabled={printerBlocked}
                     className={`${inputCls} pl-10 text-center text-lg font-bold tracking-[0.4em] disabled:cursor-not-allowed disabled:opacity-60 ${
                       codeState.status === "ok" && !saleBlocked

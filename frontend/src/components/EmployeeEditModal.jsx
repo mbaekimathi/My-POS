@@ -163,6 +163,7 @@ export default function EmployeeEditModal({
                 label="Login code"
                 inputMode="numeric"
                 maxLength={6}
+                autoComplete="off"
                 value={form.login_code}
                 onChange={(e) =>
                   setForm((f) => ({

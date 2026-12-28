@@ -99,7 +99,9 @@ export default function CodePromptModal({ open, title, hint, endpoint, method = 
                 if (v.length === 6) attempt(v);
               }}
               placeholder="——————"
-              autoComplete="off"
+              autoComplete="one-time-code"
+              data-1p-ignore="true"
+              data-lpignore="true"
               autoFocus
               disabled={submitting}
               className={inputCls}

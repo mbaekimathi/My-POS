@@ -69,6 +69,8 @@ export default function CodeInput({
           onBlur={() => setFocused(false)}
           inputMode="numeric"
           autoComplete={autoComplete}
+          data-1p-ignore="true"
+          data-lpignore="true"
           autoFocus={autoFocus}
           disabled={disabled}
           required={required}

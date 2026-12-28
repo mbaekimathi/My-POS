@@ -324,7 +324,7 @@ export default function Signup() {
             <CodeInput
               label="6-digit login code"
               name="login_code"
-              autoComplete="username"
+              autoComplete="off"
               required
               value={form.login_code}
               onChange={setCode("login_code")}

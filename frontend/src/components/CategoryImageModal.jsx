@@ -178,7 +178,9 @@ export default function CategoryImageModal({
           hint="Required — identifies who changed these items."
           error={fieldError(formError, "code")}
           required
-          autoComplete="off"
+          autoComplete="one-time-code"
+          data-1p-ignore="true"
+          data-lpignore="true"
         />
 
         {formError?.message && !formError?.data && (

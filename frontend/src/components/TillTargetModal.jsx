@@ -172,7 +172,9 @@ export default function TillTargetModal({
               hint="An employee allowed to edit tills must confirm — enter their code, not your own."
               error={fieldError(formError, "code")}
               required
-              autoComplete="off"
+              autoComplete="one-time-code"
+              data-1p-ignore="true"
+              data-lpignore="true"
             />
 
             {formError?.message && !formError?.data && (

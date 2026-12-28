@@ -239,7 +239,7 @@ export default function Login() {
                 <CodeInput
                   label="6-digit login code"
                   name="login_code"
-                  autoComplete="username"
+                  autoComplete="off"
                   autoFocus
                   required
                   value={form.login_code}
@@ -249,7 +249,7 @@ export default function Login() {
                   label="6-digit password"
                   name="password"
                   masked
-                  autoComplete="current-password"
+                  autoComplete="off"
                   required
                   value={form.password}
                   onChange={set("password")}
@@ -319,7 +319,7 @@ export default function Login() {
                   label="6-digit branch password"
                   name="branch_password"
                   masked
-                  autoComplete="current-password"
+                  autoComplete="off"
                   required
                   value={branch.password}
                   onChange={(v) =>

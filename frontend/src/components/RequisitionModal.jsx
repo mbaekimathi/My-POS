@@ -934,7 +934,9 @@ export default function RequisitionModal({
                   }
                   placeholder="6-DIGIT CODE"
                   required
-                  autoComplete="off"
+                  autoComplete="one-time-code"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
                   className={`${selectCls} tracking-[0.3em]`}
                 />
               </div>

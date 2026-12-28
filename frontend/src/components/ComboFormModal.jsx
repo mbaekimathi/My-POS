@@ -530,7 +530,9 @@ export default function ComboFormModal({
                 hint="Required to save changes — identifies who edited this combination."
                 error={fieldError(formError, "code")}
                 required
-                autoComplete="off"
+                autoComplete="one-time-code"
+                data-1p-ignore="true"
+                data-lpignore="true"
               />
             )}
 
