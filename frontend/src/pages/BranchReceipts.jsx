@@ -161,17 +161,25 @@ const MODE_ICONS = {
 };
 const modeIcon = (m) => MODE_ICONS[m] ?? Smartphone;
 
+// Inactive pill icon accents — the same per-channel palette as the
+// analytics channel split (CHAN_STYLE in components/analytics.jsx).
+const MODE_TONES = {
+  CASH: "text-emerald-500 dark:text-emerald-400",
+  MPESA: "text-green-600 dark:text-green-400",
+  MPESA_TILL: "text-teal-600 dark:text-teal-400",
+  MPESA_PAYBILL: "text-cyan-600 dark:text-cyan-400",
+  MPESA_POCHI: "text-sky-600 dark:text-sky-400",
+  MPESA_PHONE: "text-lime-600 dark:text-lime-400",
+  VISA: "text-blue-600 dark:text-blue-400",
+};
+
 // The `mode` list filter mirrored for locally held rows (queued/synced
 // receipts carry their `payments`; server rows are filtered upstream):
-// a receipt matches when a recorded payment used the mode, or it's an
-// unpaid payable receipt whose method hasn't been chosen yet.
+// a receipt matches when a recorded payment used the mode — the filter
+// scopes confirmed receipts only, unpaid payables stay under "All".
 const matchPayMode = (s, mode) => {
   if (!mode) return true;
-  const pays = s.payments ?? [];
-  if (pays.some((p) => p.mode === mode)) return true;
-  return (
-    pays.length === 0 && PAYABLE_KINDS.has(s.kind) && !s.is_cancelled
-  );
+  return (s.payments ?? []).some((p) => p.mode === mode);
 };
 
 const codeInputCls =
@@ -184,7 +192,6 @@ const codeInputCls =
 function BulkCashConfirmModal({
   open,
   count,
-  total,
   running,
   progress,
   failures,
@@ -212,7 +219,7 @@ function BulkCashConfirmModal({
     <ModalShell
       icon={Banknote}
       title="Confirm cash payments"
-      sub={`${count} receipt${count === 1 ? "" : "s"} · ${fmtMoney(total)}`}
+      sub={`${count} receipt${count === 1 ? "" : "s"}`}
       onClose={running ? () => {} : onClose}
     >
       <form
@@ -624,9 +631,11 @@ export default function BranchReceipts() {
       );
       setViewing(updated);
       toast.success(
-        Number(updated.amount_paid) > 0
-          ? `${updated.receipt_no} cancelled — ${fmtMoney(updated.amount_paid)} returned.`
-          : `${updated.receipt_no} cancelled.`
+        !updated.is_cancelled
+          ? `${updated.receipt_no} updated — items returned.`
+          : Number(updated.amount_paid) > 0
+            ? `${updated.receipt_no} cancelled — ${fmtMoney(updated.amount_paid)} returned.`
+            : `${updated.receipt_no} cancelled.`
       );
     },
     [toast]
@@ -654,9 +663,10 @@ export default function BranchReceipts() {
     (bcfg.payment_methods ?? []).includes(m)
   );
 
-  // Multi-select unlocks only under the Cash filter — every other
-  // method needs a per-receipt reference, so it stays one-at-a-time.
-  const bulkMode = payMode === "CASH" && session !== "offline";
+  // Multi-select rides on every filter — any unpaid payable receipt in
+  // the list can be ticked to confirm together (each gets a CASH
+  // payment for its full balance; reference modes stay one-at-a-time
+  // through the receipt modal).
   const confirmable = (s) =>
     PAYABLE_KINDS.has(s.kind) &&
     !s.is_cancelled &&
@@ -674,11 +684,11 @@ export default function BranchReceipts() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [sales, selected]
   );
-  const selectedTotal = selectedSales.reduce(
-    (a, s) => a + Number(s.balance ?? 0),
-    0
-  );
   const eligibleIds = (sales ?? []).filter(confirmable).map((s) => s.id);
+  // The checkbox column renders when the loaded list actually holds a
+  // confirmable row — a mode filter lists confirmed receipts only, so
+  // in practice it appears under "All" where the unpaid payables are.
+  const bulkMode = session !== "offline" && eligibleIds.length > 0;
   const allSelected =
     eligibleIds.length > 0 &&
     eligibleIds.every((id) => selected.has(id));
@@ -890,16 +900,17 @@ export default function BranchReceipts() {
               })}
             </div>
           </div>
-          {/* payment-method filter — pending receipts list under every
-              mode (their method is chosen when payment lands); Cash
-              unlocks ticking several receipts to confirm at once,
-              reference modes stay one-at-a-time */}
+          {/* payment-method filter — scopes confirmed receipts by the
+              mode they were paid with; unpaid payables stay under
+              "All" and can be ticked there to confirm together as
+              cash (reference modes stay one-at-a-time) */}
           {payModes.length > 0 && (
             <div className="flex flex-wrap items-center gap-x-3 gap-y-2.5 border-t border-slate-100 pt-3 dark:border-white/5">
-              <span className="text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:text-slate-500">
-                Payment
+              <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:text-slate-500">
+                <CreditCard className="h-3 w-3" />
+                Paid via
               </span>
-              <div className="flex flex-wrap gap-1.5">
+              <div className="flex flex-wrap gap-0.5 rounded-2xl bg-slate-100/70 p-1 ring-1 ring-slate-200/60 dark:bg-white/[0.04] dark:ring-white/10">
                 {["", ...payModes].map((m) => {
                   const Icon = m ? modeIcon(m) : null;
                   const active = payMode === m;
@@ -908,29 +919,30 @@ export default function BranchReceipts() {
                       key={m || "ALL"}
                       type="button"
                       onClick={() => setPayMode(m)}
-                      className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold transition-all ${
+                      className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold transition-all ${
                         active
                           ? "bg-gradient-to-b from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/25"
-                          : "bg-slate-100 text-slate-500 hover:bg-slate-200 dark:bg-white/5 dark:text-slate-400 dark:hover:bg-white/10"
+                          : "text-slate-500 hover:bg-white hover:text-slate-700 hover:shadow-sm dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-slate-200"
                       }`}
                     >
-                      {Icon ? <Icon className="h-3.5 w-3.5" /> : null}
+                      {Icon ? (
+                        <Icon
+                          className={`h-3.5 w-3.5 ${
+                            active ? "" : MODE_TONES[m] ?? ""
+                          }`}
+                        />
+                      ) : null}
                       {m ? MODE_LABELS[m] : "All"}
                     </button>
                   );
                 })}
               </div>
-              {bulkMode ? (
+              {session !== "offline" && (
                 <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
                   <ListChecks className="h-3.5 w-3.5" />
                   Tick unpaid receipts to confirm them together
                 </span>
-              ) : payMode ? (
-                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-600 dark:text-amber-400">
-                  <Lock className="h-3 w-3" />
-                  Needs a reference — confirm one receipt at a time
-                </span>
-              ) : null}
+              )}
             </div>
           )}
           <SessionCoverageNote session={till} flat />
@@ -1396,8 +1408,7 @@ export default function BranchReceipts() {
             <div className="min-w-0 flex-1">
               <p className="text-sm font-bold text-slate-900 dark:text-slate-100">
                 {selectedSales.length} receipt
-                {selectedSales.length === 1 ? "" : "s"} ·{" "}
-                {fmtMoney(selectedTotal)}
+                {selectedSales.length === 1 ? "" : "s"}
               </p>
               <p className="text-[11px] text-slate-400 dark:text-slate-500">
                 Confirm as cash — no reference needed
@@ -1421,7 +1432,6 @@ export default function BranchReceipts() {
         <BulkCashConfirmModal
           open={bulkOpen}
           count={selectedSales.length}
-          total={selectedTotal}
           running={bulk?.running ?? false}
           progress={bulk ?? { done: 0, total: selectedSales.length }}
           failures={bulk?.failures ?? []}

@@ -1,3 +1,4 @@
+import { Clock } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { EMPTY_RANGE } from "../lib/dateRange";
@@ -187,24 +188,45 @@ export function TillSessionSelect({ sessions, value, onChange }) {
 export function SessionCoverageNote({ session, flat = false }) {
   if (!session) return null;
   const from = sessionCoverageFrom(session);
+  const open = !session.closed_at;
   return (
-    <p
-      className={`text-xs text-slate-400 ${
+    <div
+      className={
         flat
-          ? "-mt-3 mb-4"
-          : "border-t border-slate-200/80 px-4 py-2 sm:px-5 dark:border-white/5"
-      }`}
+          ? "-mt-2 mb-4"
+          : "border-t border-slate-200/80 px-4 py-2.5 sm:px-5 dark:border-white/5"
+      }
     >
-      Session coverage{" "}
-      <span className="font-semibold text-slate-500 dark:text-slate-300">
-        {from ? fmtSessionDT(from) : "the start"} →{" "}
-        {session.closed_at ? fmtSessionDT(session.closed_at) : "OPEN"}
-      </span>{" "}
-      · sales counted for{" "}
-      <span className="font-semibold text-slate-500 dark:text-slate-300">
-        {session.branch_name ?? "all branches"}
-      </span>{" "}
-      only
-    </p>
+      <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-400 dark:text-slate-500">
+        <Clock className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
+        <span className="text-[10px] font-bold uppercase tracking-wide">
+          Session coverage
+        </span>
+        <span className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-2 py-0.5 font-semibold tabular-nums text-slate-600 ring-1 ring-slate-200/70 dark:bg-white/5 dark:text-slate-300 dark:ring-white/10">
+          {from ? fmtSessionDT(from) : "the start"}
+          <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">
+            →
+          </span>
+          {open ? (
+            <span className="inline-flex items-center gap-1 font-bold uppercase tracking-wide text-emerald-600 dark:text-emerald-400">
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+              Open
+            </span>
+          ) : (
+            fmtSessionDT(session.closed_at)
+          )}
+        </span>
+        <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">
+          ·
+        </span>
+        <span>
+          sales counted for{" "}
+          <span className="font-semibold text-slate-600 dark:text-slate-300">
+            {session.branch_name ?? "all branches"}
+          </span>{" "}
+          only
+        </span>
+      </p>
+    </div>
   );
 }

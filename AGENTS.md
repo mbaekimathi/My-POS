@@ -822,6 +822,18 @@ local digits).
   KRA books). The branch sale-detail GET annotates `till_open` the same
   way as `ReceiptDetailView._data` — the POS receipts page reads it to
   gate its payment form.
+  **Partial cancel** — both cancel endpoints also accept
+  `{"items": [{"line": <line id>, "qty": <units>}]}` (the receipts
+  modals' cancel card lists every line with a take-back qty input,
+  all defaulting to full — untouched = the plain void). `_return_sale_items()`
+  restocks the picked units (`RETURNED <receipt>` movements — the audit
+  trail; serial-tracked items send back their trailing serials), shrinks
+  or drops the lines, recomputes `sale.total`, and refunds
+  over-collected money as compensating negative `SalePayment`s out of
+  the channels still holding money (`_refund_overage`, same mechanism
+  as the →PENDING revert). Returning every line whole routes back into
+  `_cancel_sale` — a normal void. The stock-side per-line restore lives
+  in `_restock_line(sale, line, qty, user, verb)`, shared by both paths.
 - `POST sales/<sale_id>/` — the POS wrapper for
   `ReceiptDetailView.post`: the same `SalePaymentCreateSerializer`
   (till open, payable kind, payments may not top the balance — covering
@@ -1349,19 +1361,17 @@ detail). Submitting opens a `CodePromptModal` that POSTs
 
 `BranchReceipts` also has a **payment-method filter row** (the branch's
 enabled `payment_methods` as pills) — it sends `?mode=` to
-`GET /branches/<pk>/sales/`, which keeps receipts carrying a payment in
-that mode **plus unpaid payable receipts with nothing recorded yet**
-(their method is chosen when payment lands, so they list under every
-mode and the pick doubles as the "confirm as" choice; Exists-subquery
-filter, no join fan-out on the `paid` annotation). Locally held
-queued/synced rows match via the same rule client-side
-(`matchPayMode`). Under **Cash only**, unpaid payable rows get
-checkboxes — ticking several opens the "Confirm all" bar →
-`BulkCashConfirmModal` (one 6-digit code, sequential
-`sales/<id>/` POSTs of `{mode:CASH, amount:balance}` per receipt;
-aborts on code/permission/till errors, collects per-receipt ones).
-Under every other mode multi-select is locked — reference modes stay
-one-at-a-time through the receipt modal. Company side: `/{role}/accounts/receipts` (`Receipts.jsx`)
+`GET /branches/<pk>/sales/` and scopes **confirmed receipts only**: a
+receipt matches when a recorded payment used the mode
+(Exists-subquery filter, no join fan-out on the `paid` annotation);
+unpaid payables stay under "All" — their method is chosen when
+payment lands. Locally held queued/synced rows match via the same
+rule client-side (`matchPayMode`). Unpaid payable rows get
+checkboxes under **any** filter — ticking several opens the
+"Confirm all" bar → `BulkCashConfirmModal` (one 6-digit code,
+sequential `sales/<id>/` POSTs of `{mode:CASH, amount:balance}` per
+receipt; aborts on code/permission/till errors, collects per-receipt
+ones). Reference modes stay one-at-a-time through the receipt modal. Company side: `/{role}/accounts/receipts` (`Receipts.jsx`)
 lists ALL receipts by default — kind tab starts on "All Receipts" and
 the branch filter on "All branches" (no `useBranchPick` pre-pin on this
 page; `branch_scope_ids` still scope-limits BRANCH_* roles server-side).

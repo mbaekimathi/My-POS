@@ -125,6 +125,7 @@ export default function ReceiptDetailModal({
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState(null);
   const [confirmCancel, setConfirmCancel] = useState(false);
+  const [returnQty, setReturnQty] = useState({});
   const [cancelling, setCancelling] = useState(false);
   const [kindOpen, setKindOpen] = useState(false);
   const [targetKind, setTargetKind] = useState(null);
@@ -142,6 +143,7 @@ export default function ReceiptDetailModal({
     setSale(s);
     setFormError(null);
     setConfirmCancel(false);
+    setReturnQty({});
     setKindOpen(false);
     setTargetKind(null);
     setTargetStatus(null);
@@ -246,18 +248,45 @@ export default function ReceiptDetailModal({
     }
   };
 
+  // Per-line qty marked for return — defaults to each line's full qty,
+  // which keeps the plain "cancel the whole receipt" behaviour; lower
+  // one (or 0) to keep part of a line sold.
+  const returnItems = () =>
+    (sale?.lines ?? [])
+      .map((l) => ({
+        line: l.id,
+        qty: Number(returnQty[l.id] ?? l.qty),
+      }))
+      .filter((i) => i.qty > 0);
+  const cancelAll =
+    sale &&
+    (sale.lines ?? []).every(
+      (l) => Number(returnQty[l.id] ?? l.qty) >= Number(l.qty)
+    );
+
   const cancel = async () => {
+    const items = returnItems();
+    if (!cancelAll && items.length === 0) {
+      toast.error("Pick at least one item to return.");
+      return;
+    }
     setCancelling(true);
     try {
       const updated = await api(`/receipts/${saleId}/cancel/`, {
         method: "POST",
+        body: cancelAll ? {} : { items },
       });
+      const refunded = paid - Number(updated.amount_paid);
       applySale(updated);
       onChanged?.();
       toast.success(
-        Number(updated.amount_paid) > 0
-          ? `Receipt cancelled — ${fmtNum(updated.amount_paid)} returned.`
-          : "Receipt cancelled."
+        updated.is_cancelled
+          ? Number(updated.amount_paid) > 0
+            ? `Receipt cancelled — ${fmtNum(updated.amount_paid)} returned.`
+            : "Receipt cancelled."
+          : refunded > 0
+            ? `Items returned — ${fmtNum(refunded)} refunded.`
+            : "Items returned."
       );
     } catch (err) {
       toast.error(err.message);
@@ -1057,6 +1086,42 @@ export default function ReceiptDetailModal({
                           : "No payment was collected, so nothing is deducted. "}
                         Stock moved by this receipt is restored.
                       </p>
+                      {sale.lines?.length > 0 && (
+                        <div className="mt-3">
+                          <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400 dark:text-slate-500">
+                            Qty to take back — 0 keeps the line
+                          </p>
+                          <div className="mt-1.5 space-y-1.5">
+                            {sale.lines.map((l) => (
+                              <div
+                                key={l.id}
+                                className="flex items-center gap-2 text-xs"
+                              >
+                                <span className="min-w-0 flex-1 truncate font-semibold text-slate-700 dark:text-slate-300">
+                                  {l.item_name}
+                                </span>
+                                <span className="shrink-0 tabular-nums text-slate-400">
+                                  of {fmtNum(l.qty)}
+                                </span>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  max={Number(l.qty)}
+                                  step="any"
+                                  value={returnQty[l.id] ?? String(l.qty)}
+                                  onChange={(e) =>
+                                    setReturnQty((m) => ({
+                                      ...m,
+                                      [l.id]: e.target.value,
+                                    }))
+                                  }
+                                  className="w-16 shrink-0 rounded-lg border border-slate-200 bg-white px-2 py-1 text-right text-xs font-bold tabular-nums text-slate-900 focus:border-rose-400 focus:outline-none dark:border-white/10 dark:bg-white/5 dark:text-slate-100"
+                                />
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                       <div className="mt-3 flex gap-2">
                         <Button
                           variant="danger"
@@ -1065,7 +1130,9 @@ export default function ReceiptDetailModal({
                           loading={cancelling}
                           onClick={cancel}
                         >
-                          Confirm cancellation
+                          {cancelAll
+                            ? "Confirm cancellation"
+                            : "Return items"}
                         </Button>
                         <Button
                           variant="secondary"

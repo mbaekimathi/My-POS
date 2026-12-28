@@ -492,6 +492,7 @@ export default function ReceiptModal({
   paper = "80",
 }) {
   const [confirmCancel, setConfirmCancel] = useState(false);
+  const [returnQty, setReturnQty] = useState(null);
   const [pendingPayments, setPendingPayments] = useState(null);
   const [authPrint, setAuthPrint] = useState(false);
   const rc = { ...DEFAULT_POS_SETTINGS.receipt, ...(settings ?? {}) };
@@ -523,6 +524,7 @@ export default function ReceiptModal({
 
   useEffect(() => {
     setConfirmCancel(false);
+    setReturnQty(null);
     setPendingPayments(null);
     setAuthPrint(false);
   }, [sale?.id]);
@@ -540,6 +542,23 @@ export default function ReceiptModal({
     PAYABLE_KINDS.has(sale.kind) &&
     balance > 0 &&
     !sale.is_cancelled;
+  // Per-line qty marked for return — each defaults to the line's full
+  // qty, so confirming untouched is the plain full cancel; a lower
+  // number (or 0) keeps part of a line sold.
+  const cancelItems =
+    returnQty === null
+      ? []
+      : (sale.lines ?? [])
+          .map((l) => ({
+            line: l.id,
+            qty: Number(returnQty[l.id] ?? l.qty),
+          }))
+          .filter((i) => i.qty > 0);
+  const cancelAll =
+    returnQty !== null &&
+    (sale.lines ?? []).every(
+      (l) => Number(returnQty[l.id] ?? l.qty) >= Number(l.qty)
+    );
 
   return createPortal(
     <div className="fixed inset-x-0 top-0 z-[70] flex h-dvh items-center justify-center p-4">
@@ -593,6 +612,65 @@ export default function ReceiptModal({
               )}
             </Card>
           )}
+          {returnQty !== null && (
+            <Card className="mb-3 shrink-0 border-rose-200 p-4 dark:border-rose-500/20">
+              <h3 className="font-display text-sm font-semibold text-rose-700 dark:text-rose-400">
+                Cancel receipt
+              </h3>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                Qty to take back per item — lower it for a partial
+                return; 0 keeps the line.
+              </p>
+              <div className="mt-2.5 space-y-1.5">
+                {(sale.lines ?? []).map((l) => (
+                  <div
+                    key={l.id}
+                    className="flex items-center gap-2 text-xs"
+                  >
+                    <span className="min-w-0 flex-1 truncate font-semibold text-slate-700 dark:text-slate-300">
+                      {l.item_name}
+                    </span>
+                    <span className="shrink-0 tabular-nums text-slate-400">
+                      of {fmtNum(l.qty)}
+                    </span>
+                    <input
+                      type="number"
+                      min="0"
+                      max={Number(l.qty)}
+                      step="any"
+                      value={returnQty[l.id] ?? String(l.qty)}
+                      onChange={(e) =>
+                        setReturnQty((m) => ({
+                          ...m,
+                          [l.id]: e.target.value,
+                        }))
+                      }
+                      className="w-16 shrink-0 rounded-lg border border-slate-200 bg-white px-2 py-1 text-right text-xs font-bold tabular-nums text-slate-900 focus:border-rose-400 focus:outline-none dark:border-white/10 dark:bg-white/5 dark:text-slate-100"
+                    />
+                  </div>
+                ))}
+              </div>
+              <div className="mt-3 flex gap-2">
+                <Button
+                  variant="danger"
+                  size="sm"
+                  className="flex-1"
+                  disabled={cancelItems.length === 0}
+                  onClick={() => setConfirmCancel(true)}
+                >
+                  {cancelAll ? "Continue" : "Return items"}
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="flex-1"
+                  onClick={() => setReturnQty(null)}
+                >
+                  Keep receipt
+                </Button>
+              </div>
+            </Card>
+          )}
           <div
             id="pos-receipt"
             className={`scroll-slim min-h-0 shrink overflow-y-auto rounded-lg bg-white px-5 py-5 font-sans text-[13px] leading-snug text-slate-900 shadow-2xl ${
@@ -621,10 +699,14 @@ export default function ReceiptModal({
                 {closeLabel}
               </Button>
             </div>
-            {onCancelled && !sale.is_cancelled && (
+            {onCancelled && !sale.is_cancelled && returnQty === null && (
               <button
                 type="button"
-                onClick={() => setConfirmCancel(true)}
+                onClick={() =>
+                  sale.lines?.length
+                    ? setReturnQty({})
+                    : setConfirmCancel(true)
+                }
                 className="mx-auto flex items-center gap-1.5 text-xs font-semibold text-slate-400 transition-colors hover:text-rose-500"
               >
                 <Ban className="h-3.5 w-3.5" />
@@ -673,10 +755,16 @@ export default function ReceiptModal({
         }. Enter the 6-digit code of a user allowed to void receipts.`}
         endpoint={`/branches/${sale.branch}/sales/${sale.id}/cancel/`}
         token={cancelToken}
+        extraBody={
+          returnQty === null || cancelAll
+            ? undefined
+            : { items: cancelItems }
+        }
         submitLabel="Confirm cancellation"
         onClose={() => setConfirmCancel(false)}
         onDone={(updated) => {
           setConfirmCancel(false);
+          setReturnQty(null);
           onCancelled?.(updated);
         }}
       />

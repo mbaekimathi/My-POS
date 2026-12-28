@@ -1243,19 +1243,11 @@ class BranchSalesView(BranchScopedView):
         mode = request.query_params.get("mode")
         if mode in SalePayment.Mode.values:
             pays = SalePayment.objects.filter(sale=OuterRef("pk"))
-            qs = qs.filter(
-                # Receipts already carrying a payment in this mode…
-                Q(Exists(pays.filter(mode=mode)))
-                # …plus payable receipts with nothing recorded yet —
-                # their method is chosen when payment lands, so they
-                # list under every mode and the filter doubles as the
-                # "confirm as" pick (the till's bulk cash confirm).
-                | Q(
-                    ~Exists(pays),
-                    kind__in=(Sale.Kind.SALE, Sale.Kind.CREDIT),
-                    cancelled_at__isnull=True,
-                )
-            )
+            # The mode filter scopes confirmed receipts only — a receipt
+            # matches when a recorded payment used the mode. Unpaid
+            # payables stay under "All"; their method is chosen when
+            # payment lands.
+            qs = qs.filter(Exists(pays.filter(mode=mode)))
         q = request.query_params.get("q", "").strip()
         if q:
             cond = (
@@ -1556,7 +1548,16 @@ class BranchSaleCancelView(BranchScopedView):
                 {"detail": "This receipt is already cancelled."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        retry_on_db_lock(lambda: _cancel_sale(sale, user))
+        # `items` ([{"line": id, "qty": n}]) makes it a partial cancel —
+        # those units come back and the receipt stays alive shrunk to
+        # what stayed sold. No items → the usual full void.
+        items = request.data.get("items")
+        if items:
+            retry_on_db_lock(
+                lambda: _return_sale_items(sale, items, user)
+            )
+        else:
+            retry_on_db_lock(lambda: _cancel_sale(sale, user))
         return Response(
             SaleSerializer(receipt_queryset().get(pk=sale_pk)).data
         )
@@ -3143,6 +3144,84 @@ def _sale_pos_reasons(sale):
     return {f"POS {k} {n}" for k in Sale.Kind.values for n in numbers}
 
 
+def _restock_line(sale, line, qty, user, verb):
+    """Put `qty` units of one sale line back on the shelf — the sold
+    item (and its combo components) only when the sale actually
+    deducted stock, serials straight back into the tracked pool.
+
+    `verb` is the movement-reason prefix: "CANCELLED" on a full void,
+    "RETURNED" on a partial cancel. Returning the whole line sends back
+    every serial the line holds; a partial return sends back the last
+    `qty` serials and trims them off the line.
+    """
+    item = line.item
+    pos_reasons = _sale_pos_reasons(sale)
+    # Put stock back only when the sale actually deducted it —
+    # untracked sales made before stock was always counted moved
+    # nothing and logged no POS movement.
+    if StockMovement.objects.filter(
+        item=item,
+        kind=StockMovement.Kind.STOCK_OUT,
+        reason__in=pos_reasons,
+    ).exists():
+        if item.track_serials:
+            take = (
+                len(line.serials)
+                if qty >= line.qty
+                else min(int(qty), len(line.serials))
+            )
+            if take:
+                for serial_number in line.serials[-take:]:
+                    ItemSerial.objects.get_or_create(
+                        item=item, serial_number=serial_number
+                    )
+                line.serials = line.serials[:-take]
+            item.stock_qty = item.serials.count()
+        else:
+            item.stock_qty = (item.stock_qty or Decimal("0")) + qty
+        item.save(update_fields=["stock_qty"])
+        StockMovement.objects.create(
+            item=item,
+            kind=StockMovement.Kind.STOCK_IN,
+            qty=qty,
+            reason=f"{verb} {sale.receipt_no}",
+            created_by=user,
+        )
+    for comp in line.components or []:
+        component = StoreItem.objects.filter(
+            pk=comp.get("item")
+        ).first()
+        if (
+            component is None
+            or component.track_serials
+            or not StockMovement.objects.filter(
+                item=component,
+                kind=StockMovement.Kind.STOCK_OUT,
+                reason__in={
+                    f"{r} ({line.item_name})"
+                    for r in pos_reasons
+                },
+            ).exists()
+        ):
+            continue
+        restore = (
+            Decimal(str(comp.get("portions") or 0)) * qty
+        ).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
+        if restore <= 0:
+            continue
+        component.stock_qty = (
+            component.stock_qty or Decimal("0")
+        ) + restore
+        component.save(update_fields=["stock_qty"])
+        StockMovement.objects.create(
+            item=component,
+            kind=StockMovement.Kind.STOCK_IN,
+            qty=restore,
+            reason=f"{verb} {sale.receipt_no} ({item.name})",
+            created_by=user,
+        )
+
+
 @transaction.atomic
 def _cancel_sale(sale, user):
     """Restore the stock a sale moved and mark it cancelled by `user`.
@@ -3156,70 +3235,8 @@ def _cancel_sale(sale, user):
     if sale.is_cancelled:
         return sale
     if sale.kind != Sale.Kind.QUOTATION:
-        pos_reasons = _sale_pos_reasons(sale)
         for line in sale.lines.select_related("item"):
-            item = line.item
-            # Put stock back only when the sale actually deducted it —
-            # untracked sales made before stock was always counted moved
-            # nothing and logged no POS movement.
-            if StockMovement.objects.filter(
-                item=item,
-                kind=StockMovement.Kind.STOCK_OUT,
-                reason__in=pos_reasons,
-            ).exists():
-                if item.track_serials:
-                    for serial_number in line.serials:
-                        ItemSerial.objects.get_or_create(
-                            item=item, serial_number=serial_number
-                        )
-                    item.stock_qty = item.serials.count()
-                else:
-                    item.stock_qty = (
-                        item.stock_qty or Decimal("0")
-                    ) + line.qty
-                item.save(update_fields=["stock_qty"])
-                StockMovement.objects.create(
-                    item=item,
-                    kind=StockMovement.Kind.STOCK_IN,
-                    qty=line.qty,
-                    reason=f"CANCELLED {sale.receipt_no}",
-                    created_by=user,
-                )
-            for comp in line.components or []:
-                component = StoreItem.objects.filter(
-                    pk=comp.get("item")
-                ).first()
-                if (
-                    component is None
-                    or component.track_serials
-                    or not StockMovement.objects.filter(
-                        item=component,
-                        kind=StockMovement.Kind.STOCK_OUT,
-                        reason__in={
-                            f"{r} ({line.item_name})"
-                            for r in pos_reasons
-                        },
-                    ).exists()
-                ):
-                    continue
-                restore = (
-                    Decimal(str(comp.get("portions") or 0)) * line.qty
-                ).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
-                if restore <= 0:
-                    continue
-                component.stock_qty = (
-                    component.stock_qty or Decimal("0")
-                ) + restore
-                component.save(update_fields=["stock_qty"])
-                StockMovement.objects.create(
-                    item=component,
-                    kind=StockMovement.Kind.STOCK_IN,
-                    qty=restore,
-                    reason=(
-                        f"CANCELLED {sale.receipt_no} ({item.name})"
-                    ),
-                    created_by=user,
-                )
+            _restock_line(sale, line, line.qty, user, "CANCELLED")
 
     sale.cancelled_at = timezone.now()
     sale.cancelled_by = user
@@ -3237,6 +3254,93 @@ def _cancel_sale(sale, user):
         status=Delivery.Status.CANCELLED,
         cancelled_at=sale.cancelled_at,
     )
+
+
+def _refund_overage(sale, user):
+    """Pay back whatever was collected past the (new) sale total —
+    compensating negative payments out of the channels still holding
+    money, oldest first, the same mechanism reverting a receipt to
+    pending uses."""
+    over = sale.amount_paid - sale.total
+    if over <= 0:
+        return
+    net = {}
+    order = []
+    for p in sale.payments.all():
+        if p.mode not in net:
+            net[p.mode] = Decimal("0")
+            order.append(p.mode)
+        net[p.mode] += p.amount
+    for mode in order:
+        if over <= 0:
+            break
+        give = min(net[mode], over)
+        if give > 0:
+            SalePayment.objects.create(
+                sale=sale, mode=mode, amount=-give, created_by=user
+            )
+            over -= give
+
+
+@transaction.atomic
+def _return_sale_items(sale, items, user):
+    """Partial-cancel a receipt: take back a qty of the picked lines.
+
+    `items` is `[{"line": <line id>, "qty": <units>}]`. The returned
+    stock goes back on the shelf (`RETURNED <receipt>` movements — the
+    audit trail), the line shrinks or drops, the sale total recomputes
+    to what stayed sold and any over-collection is refunded through the
+    channels it came in. Returning every line whole is a plain cancel.
+    """
+    sale = Sale.objects.select_for_update().get(pk=sale.pk)
+    if sale.is_cancelled:
+        raise ValidationError("This receipt is already cancelled.")
+    wanted = {}
+    try:
+        for row in items or []:
+            wanted[int(row["line"])] = Decimal(str(row["qty"]))
+    except (KeyError, TypeError, ValueError, InvalidOperation):
+        raise ValidationError(
+            {"items": 'Each item needs {"line": <id>, "qty": <units>}.'}
+        )
+    if not wanted:
+        raise ValidationError({"items": "No items were picked to return."})
+    lines = list(sale.lines.select_related("item"))
+    by_id = {l.pk: l for l in lines}
+    if any(pk not in by_id for pk in wanted):
+        raise ValidationError(
+            {"items": "A picked line does not belong to this receipt."}
+        )
+    for line in lines:
+        qty = wanted.get(line.pk)
+        if qty is not None and (qty <= 0 or qty > line.qty):
+            raise ValidationError(
+                {
+                    "items": (
+                        f"Return qty for {line.item_name} must be "
+                        f"between 0 and {line.qty}."
+                    )
+                }
+            )
+    # Every line returned in full → the receipt is voided, not edited.
+    if all(wanted.get(l.pk, Decimal("0")) >= l.qty for l in lines):
+        return _cancel_sale(sale, user)
+    for line in lines:
+        qty = wanted.get(line.pk)
+        if not qty:
+            continue
+        _restock_line(sale, line, qty, user, "RETURNED")
+        line.qty -= qty
+        if line.qty <= 0:
+            line.delete()
+        else:
+            line.save(update_fields=["qty", "serials"])
+    sale.total = sum(
+        (l.line_total for l in sale.lines.all()), Decimal("0")
+    )
+    sale.save(update_fields=["total"])
+    _refund_overage(sale, user)
+    return sale
 
 
 class ReceiptScanConfirmView(APIView):
@@ -3318,7 +3422,12 @@ class ReceiptLookupView(APIView):
 
 class ReceiptCancelView(APIView):
     """Cancel a receipt: restores its stock and turns any payments
-    already received into returns (money paid back out of the till)."""
+    already received into returns (money paid back out of the till).
+
+    An optional `items` body (`[{"line": <id>, "qty": <units>}]`) makes
+    it a partial cancel — those units come back, the receipt stays
+    alive shrunk to what stayed sold, and over-collected money is
+    refunded through its original channels."""
 
     permission_classes = [SectionAccess("accounts")]
 
@@ -3340,7 +3449,15 @@ class ReceiptCancelView(APIView):
                 {"detail": "This receipt is already cancelled."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        retry_on_db_lock(lambda: _cancel_sale(sale, request.user))
+        items = request.data.get("items")
+        if items:
+            retry_on_db_lock(
+                lambda: _return_sale_items(sale, items, request.user)
+            )
+        else:
+            retry_on_db_lock(
+                lambda: _cancel_sale(sale, request.user)
+            )
         return Response(
             SaleSerializer(receipt_queryset().get(pk=pk)).data
         )
