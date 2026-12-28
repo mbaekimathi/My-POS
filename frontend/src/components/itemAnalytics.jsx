@@ -281,19 +281,74 @@ export function CategoryRaw({ categories, items }) {
   );
 }
 
+// The movement ledger columns — colours follow direction/kind: stock in
+// emerald (in), transfers sky/blue, trades amber/orange, outs rose/red,
+// opening & closing neutral. Ins are signed "+", outs "−"; a zero cell
+// renders as a dim dash so the real movement stands out.
+const MV_COLORS = {
+  opening: "text-slate-400 dark:text-slate-500",
+  stock_in: "text-emerald-600 dark:text-emerald-400",
+  transfer_in: "text-sky-600 dark:text-sky-400",
+  transfer_out: "text-blue-600 dark:text-blue-400",
+  trade_in: "text-amber-600 dark:text-amber-400",
+  trade_out: "text-orange-600 dark:text-orange-400",
+  stock_out: "text-rose-500 dark:text-rose-400",
+  sold: "text-red-600 dark:text-red-400",
+  closing: "font-bold text-slate-800 dark:text-slate-100",
+};
+
+const MOVEMENT = [
+  { key: "opening", label: "Opening" },
+  { key: "stock_in", label: "Stock In", sign: "+" },
+  { key: "transfer_in", label: "Transfer In", sign: "+" },
+  { key: "transfer_out", label: "Transfer Out", sign: "−" },
+  { key: "trade_in", label: "Trade In", sign: "+" },
+  { key: "trade_out", label: "Trade Out", sign: "−" },
+  { key: "stock_out", label: "Stock Out", sign: "−" },
+  { key: "sold", label: "Sold", sign: "−" },
+  { key: "closing", label: "Closing" },
+].map((c) => ({
+  ...c,
+  right: true,
+  render: (r) => {
+    const v = Number(r.movement?.[c.key] ?? 0);
+    if (!v)
+      return <span className="text-slate-300 dark:text-slate-600">–</span>;
+    return (
+      <span className={MV_COLORS[c.key]}>
+        {c.sign ?? ""}
+        {fmtNum(v)}
+      </span>
+    );
+  },
+}));
+
+const MOVEMENT_COLUMNS = [
+  COLUMNS[0],
+  ...MOVEMENT,
+  COLUMNS[2],
+];
+
 export function ItemsPanel({ items }) {
   if (!items) return null;
+  const rows = (items.all ?? []).map((r) => ({ ...r, _key: r.item }));
+  const hasMovement = rows.some((r) => r.movement);
   return (
     <Panel
       icon={PackageOpen}
-      title="Items sold"
-      sub={`${fmtNum(items.all?.length ?? 0)} items`}
+      title={hasMovement ? "Item movement" : "Items sold"}
+      sub={
+        hasMovement
+          ? `${fmtNum(rows.length)} items · opening → closing — stock in, transfers & trades in, out & sold`
+          : `${fmtNum(rows.length)} items`
+      }
       tone="from-violet-500 to-purple-600"
     >
       <RawTable
         empty="No items sold in this range."
-        columns={COLUMNS}
-        rows={(items.all ?? []).map((r) => ({ ...r, _key: r.item }))}
+        minWidth={hasMovement ? "64rem" : "26rem"}
+        columns={hasMovement ? MOVEMENT_COLUMNS : COLUMNS}
+        rows={rows}
       />
     </Panel>
   );

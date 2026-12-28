@@ -63,6 +63,7 @@ export const DELIVERY_META = {
   OPEN: { label: "Open ticket", tone: "amber" },
   ASSIGNED: { label: "Assigned", tone: "indigo" },
   EN_ROUTE: { label: "En route", tone: "sky" },
+  PENDING: { label: "Pending confirmation", tone: "violet" },
   DELIVERED: { label: "Delivered", tone: "emerald" },
   CANCELLED: { label: "Cancelled", tone: "rose" },
 };

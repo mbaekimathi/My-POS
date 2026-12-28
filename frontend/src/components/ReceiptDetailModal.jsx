@@ -22,6 +22,7 @@ import {
 import {
   payThroughLines,
   posSettingsOf,
+  tillRequired,
 } from "../lib/posSettings";
 import { printReceipt } from "../lib/printer";
 import { warmReceiptPdfLibs } from "../lib/receiptPdf";
@@ -345,7 +346,7 @@ export default function ReceiptDetailModal({
                   <h3 className="font-display text-sm font-semibold">
                     Confirm payment
                   </h3>
-                  {sale.till_open === false ? (
+                  {sale.till_open === false && tillRequired(bcfg) ? (
                     <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50/60 px-4 py-3 dark:border-amber-500/20 dark:bg-amber-500/5">
                       <div className="flex items-start gap-2.5">
                         <Vault className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />

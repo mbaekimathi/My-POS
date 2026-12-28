@@ -26,7 +26,11 @@ import { accountsNav } from "../lib/accountsNav";
 import { api, BRANCH_ROLES, roleBase } from "../lib/api";
 import { useBranchPick } from "../lib/branchPick";
 import { useDateRange, withRange } from "../lib/dateRange";
-import { PAYMENT_METHOD_MODES } from "../lib/posSettings";
+import {
+  PAYMENT_METHOD_MODES,
+  posSettingsOf,
+  tillRequired,
+} from "../lib/posSettings";
 
 const MODE_LABELS = Object.fromEntries(PAYMENT_METHOD_MODES);
 
@@ -171,11 +175,16 @@ export default function AccountsExpenses() {
 
   // A new expense can only leave through an open till — the picked
   // branch's till, or any open till when viewing all branches (the
-  // modal picks the actual branch; the backend re-checks anyway).
+  // modal picks the actual branch; the backend re-checks anyway). A
+  // branch with till usage switched off never opens one.
   const openTill = openTills.find(
     (t) => String(t.branch ?? "") === (branch || "")
   );
-  const canRecord = branch ? !!openTill : openTills.length > 0;
+  const selBranch = branches.find((b) => String(b.id) === branch);
+  const tillOff = (b) => !tillRequired(posSettingsOf(b));
+  const canRecord = branch
+    ? !!openTill || tillOff(selBranch)
+    : openTills.length > 0 || branches.some(tillOff);
   const tillHint = canRecord
     ? null
     : branch
@@ -229,8 +238,16 @@ export default function AccountsExpenses() {
           sub="Register fixed expenses and their due dates, and record other expenses against the open till."
           badges={
             branch ? (
-              <Badge tone={openTill ? "emerald" : "rose"}>
-                {openTill ? "Till open" : "Till closed"}
+              <Badge
+                tone={
+                  openTill ? "emerald" : tillOff(selBranch) ? "slate" : "rose"
+                }
+              >
+                {openTill
+                  ? "Till open"
+                  : tillOff(selBranch)
+                    ? "Till off"
+                    : "Till closed"}
               </Badge>
             ) : null
           }

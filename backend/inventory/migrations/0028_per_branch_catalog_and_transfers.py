@@ -8,10 +8,13 @@ from django.db import migrations, models
 def clone_catalog_into_existing_branches(apps, schema_editor):
     # Existing rows keep branch=NULL (the main-store template); every
     # pre-existing branch gets its own clone so it stands on its own.
+    # `.only("pk")` defers every other column — branches migrated after
+    # this point carry columns the table doesn't have yet, and the
+    # cloning service only needs each row's pk.
     from branches.models import Branch
     from inventory.services import clone_catalog_to_branch
 
-    for branch in Branch.objects.all():
+    for branch in Branch.objects.only("pk"):
         clone_catalog_to_branch(branch)
 
 

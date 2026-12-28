@@ -114,6 +114,7 @@ from .models import (
     TillSession,
     TillSessionEdit,
     pos_defaults,
+    till_required,
 )
 from .receipt_security import verify_receipt_token
 from .serializers import (
@@ -1529,7 +1530,8 @@ class BranchRidersView(BranchScopedView):
 
 def _delivery_queryset():
     return Delivery.objects.select_related(
-        "sale", "sale__client", "branch", "rider", "created_by"
+        "sale", "sale__client", "branch", "rider", "created_by",
+        "confirmed_by",
     ).prefetch_related("sale__payments")
 
 
@@ -1695,7 +1697,9 @@ class DeliveryDeliverView(APIView):
     deliveries-section staff member) closes it: a receipt with an
     outstanding balance must record payment rows (a partial payment
     clears only part) or explicitly go pay-later. M-Pesa modes carry
-    their transaction reference code — the shared payment-line rules."""
+    their transaction reference code — the shared payment-line rules.
+    Payment rows recorded by the rider leave the delivery PENDING until
+    a branch employee confirms the money (DeliveryConfirmView)."""
 
     permission_classes = [IsAuthenticated]
 
@@ -1755,17 +1759,88 @@ class DeliveryDeliverView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        # Money collected on the road isn't the branch's yet — the run
+        # waits at PENDING until a staff member signs off the payment
+        # with their 6-digit code (DeliveryConfirmView).
+        needs_confirm = (
+            user.role == "BRANCH_RIDER" and serializer is not None
+        )
+
         def persist():
             with transaction.atomic():
                 if serializer is not None:
                     serializer.save()
-                delivery.status = Delivery.Status.DELIVERED
+                delivery.status = (
+                    Delivery.Status.PENDING
+                    if needs_confirm
+                    else Delivery.Status.DELIVERED
+                )
                 delivery.delivered_at = timezone.now()
                 delivery.save(
                     update_fields=["status", "delivered_at"]
                 )
 
         retry_on_db_lock(persist)
+        return Response(
+            DeliverySerializer(_delivery_queryset().get(pk=pk)).data
+        )
+
+
+class DeliveryConfirmView(APIView):
+    """Sign off a rider-collected payment — the delivery waits at
+    PENDING after the rider records money until a staff member at the
+    selling branch confirms the handover. The 6-digit `code` must
+    belong to an employee allowed to record payments at that branch
+    (branch roles must be allocated to it; a rider can never confirm a
+    collection) and is stored as `confirmed_by`."""
+
+    permission_classes = [SectionAccess("deliveries")]
+
+    def post(self, request, pk):
+        try:
+            delivery = _delivery_queryset().get(pk=pk)
+        except Delivery.DoesNotExist:
+            raise Http404
+        _check_delivery_scope(request.user, delivery)
+        if delivery.status != Delivery.Status.PENDING:
+            return Response(
+                {"detail": "This delivery isn't awaiting confirmation."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        User = get_user_model()
+        confirmer = user_from_code(request.data.get("code"))
+        if confirmer.role == User.Role.BRANCH_RIDER:
+            raise PermissionDenied(
+                "A rider cannot confirm delivery payments."
+            )
+        if confirmer.is_branch_role and not confirmer.branches.filter(
+            pk=delivery.branch_id
+        ).exists():
+            raise PermissionDenied(
+                f"{confirmer.full_name} is not allocated to "
+                f"{delivery.branch.name}."
+            )
+        if not confirmer.can_authorize(
+            "can_record_payments", delivery.branch
+        ):
+            raise PermissionDenied(
+                f"{confirmer.full_name} is not allowed to confirm "
+                "payments."
+            )
+        # Conditional update — two staff confirming at once can't both
+        # stamp the delivery.
+        confirmed = Delivery.objects.filter(
+            pk=pk, status=Delivery.Status.PENDING
+        ).update(
+            status=Delivery.Status.DELIVERED,
+            confirmed_by=confirmer,
+            confirmed_at=timezone.now(),
+        )
+        if not confirmed:
+            return Response(
+                {"detail": "This delivery was already confirmed."},
+                status=status.HTTP_409_CONFLICT,
+            )
         return Response(
             DeliverySerializer(_delivery_queryset().get(pk=pk)).data
         )
@@ -1865,6 +1940,7 @@ class DeliveryCancelView(APIView):
             raise Http404
         _check_delivery_scope(request.user, delivery)
         if delivery.status in (
+            Delivery.Status.PENDING,
             Delivery.Status.DELIVERED,
             Delivery.Status.CANCELLED,
         ):
@@ -3055,6 +3131,7 @@ def _cancel_sale(sale, user):
             Delivery.Status.OPEN,
             Delivery.Status.ASSIGNED,
             Delivery.Status.EN_ROUTE,
+            Delivery.Status.PENDING,
         ),
     ).update(
         status=Delivery.Status.CANCELLED,
@@ -3087,7 +3164,9 @@ class ReceiptScanConfirmView(APIView):
             raise Http404
         already = sale.is_confirmed
         if not already:
-            if not TillSession.objects.filter(
+            # The branch's till must be open — unless the branch switched
+            # till usage off in its POS settings.
+            if till_required(sale.branch) and not TillSession.objects.filter(
                 is_open=True, branch_id=sale.branch_id
             ).exists():
                 return Response(
@@ -6610,6 +6689,77 @@ class AnalyticsView(APIView):
             key=lambda r: r["amount"],
             reverse=True,
         )
+        # ---- Per-item stock movement ledger --------------------------------
+        # The movement breakdown on the items page — opening / ins / outs /
+        # closing per item, worked back from the live balances like
+        # stock_report_rows (every item keeps a running stock_qty). "sold" is
+        # the sale-line qty, so POS stock-outs belong to it: the stock-out
+        # column carries only non-sale removals (manual stock-outs plus outs
+        # of receipts the status filter or a cancellation excluded — those
+        # reversal stock-ins sit in the stock-in column, so the ledger still
+        # nets exactly). PRODUCED (production -> counter) folds into stock-in
+        # — the breakdown has no produced column. Employees see only their own
+        # sales, so a branch-wide ledger would be misleading — skipped.
+        if not self_only:
+            K = StockMovement.Kind
+            in_kinds = (
+                K.STOCK_IN,
+                K.TRANSFER_IN,
+                K.TRADE_IN,
+                K.PRODUCED,
+            )
+            out_kinds = (K.STOCK_OUT, K.TRANSFER, K.TRADE_OUT)
+
+            def _net(b):
+                return sum(
+                    (b.get(k, Decimal("0")) for k in in_kinds), Decimal("0")
+                ) - sum(
+                    (b.get(k, Decimal("0")) for k in out_kinds), Decimal("0")
+                )
+
+            mv_ids = set(tally) | {r["item"] for r in combo_rows}
+            if mv_ids:
+                mv_qs = StockMovement.objects.filter(item_id__in=mv_ids)
+                in_win = {}
+                for r in (
+                    window(mv_qs)
+                    .values("item_id", "kind")
+                    .annotate(t=Sum("qty"))
+                ):
+                    in_win.setdefault(r["item_id"], {})[r["kind"]] = r["t"]
+                after_win = {}
+                for r in (
+                    mv_qs.filter(created_at__gt=end_dt)
+                    .values("item_id", "kind")
+                    .annotate(t=Sum("qty"))
+                ):
+                    after_win.setdefault(r["item_id"], {})[r["kind"]] = r["t"]
+                stock_now = dict(
+                    StoreItem.objects.filter(pk__in=mv_ids).values_list(
+                        "pk", "stock_qty"
+                    )
+                )
+                zero = Decimal("0")
+                for r in list(tally.values()) + combo_rows:
+                    m = in_win.get(r["item"], {})
+                    closing = (stock_now.get(r["item"]) or zero) - _net(
+                        after_win.get(r["item"], {})
+                    )
+                    sold = r["sold_qty"] or zero
+                    r["movement"] = {
+                        "opening": closing - _net(m),
+                        "stock_in": m.get(K.STOCK_IN, zero)
+                        + m.get(K.PRODUCED, zero),
+                        "transfer_in": m.get(K.TRANSFER_IN, zero),
+                        "transfer_out": m.get(K.TRANSFER, zero),
+                        "trade_in": m.get(K.TRADE_IN, zero),
+                        "trade_out": m.get(K.TRADE_OUT, zero),
+                        "stock_out": max(
+                            zero, m.get(K.STOCK_OUT, zero) - sold
+                        ),
+                        "sold": sold,
+                        "closing": closing,
+                    }
         items_block = {
             "all": all_items,
             "top_amount": top_amount,

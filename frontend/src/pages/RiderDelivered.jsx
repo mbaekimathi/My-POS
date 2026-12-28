@@ -60,7 +60,9 @@ export default function RiderDelivered() {
   }, [load]);
 
   const done = (data?.deliveries ?? []).filter(
-    (d) => d.status === "DELIVERED" && d.rider === user?.id
+    (d) =>
+      (d.status === "DELIVERED" || d.status === "PENDING") &&
+      d.rider === user?.id
   );
 
   return (
@@ -118,6 +120,15 @@ export default function RiderDelivered() {
                           {fmtTime(d.started_at)} → {fmtTime(d.delivered_at)}
                         </p>
                         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                          {d.status === "PENDING" ? (
+                            <Badge tone="violet">awaiting confirmation</Badge>
+                          ) : (
+                            d.confirmed_by_name && (
+                              <Badge tone="emerald">
+                                confirmed by {d.confirmed_by_name}
+                              </Badge>
+                            )
+                          )}
                           {modes.length ? (
                             modes.map((m) => (
                               <Badge key={m} tone="indigo">

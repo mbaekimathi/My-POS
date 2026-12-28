@@ -141,7 +141,11 @@ function CompleteModal({ delivery, onClose, onDone }) {
         method: "POST",
         body,
       });
-      toast.success(`${res.receipt_no} delivered.`);
+      toast.success(
+        res.status === "PENDING"
+          ? `${res.receipt_no} delivered — awaiting branch confirmation of the payment.`
+          : `${res.receipt_no} delivered.`
+      );
       onDone();
     } catch (err) {
       setError(err.message);

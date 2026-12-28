@@ -38,6 +38,7 @@ from .models import (
     TillSessionEdit,
     merged_pos_settings,
     pos_defaults,
+    till_required,
 )
 from .receipt_security import receipt_token
 
@@ -348,7 +349,11 @@ class ExpenseCreateSerializer(serializers.Serializer):
     def validate(self, attrs):
         # Money can only leave through an open till — the picked branch's
         # till (or the general till for a no-branch expense) must be open.
+        # A branch that switched till usage off in its POS settings never
+        # opens one, so it's exempt.
         branch = attrs.get("branch")
+        if branch is not None and not till_required(branch):
+            return attrs
         qs = TillSession.objects.filter(is_open=True)
         qs = (
             qs.filter(branch=branch)
@@ -857,8 +862,9 @@ class SalePaymentCreateSerializer(serializers.Serializer):
                 "Payments apply to sales and credits only."
             )
         # Money can only move through an open till — the receipt's
-        # branch till must be open before a payment is confirmed.
-        if not TillSession.objects.filter(
+        # branch till must be open before a payment is confirmed. A
+        # branch with till usage off in its POS settings is exempt.
+        if till_required(sale.branch) and not TillSession.objects.filter(
             is_open=True, branch_id=sale.branch_id
         ).exists():
             raise serializers.ValidationError(
@@ -979,8 +985,9 @@ class ReceiptStatusUpdateSerializer(serializers.Serializer):
             )
         if target == Sale.ReceiptStatus.CONFIRMED:
             # Same gate as scan-confirm: money confirmation only happens
-            # while the branch's till is open.
-            if not TillSession.objects.filter(
+            # while the branch's till is open — unless the branch
+            # switched till usage off in its POS settings.
+            if till_required(sale.branch) and not TillSession.objects.filter(
                 is_open=True, branch_id=sale.branch_id
             ).exists():
                 raise serializers.ValidationError(
@@ -1038,6 +1045,9 @@ class DeliverySerializer(serializers.ModelSerializer):
     )
     created_by_name = serializers.CharField(
         source="created_by.full_name", read_only=True, default=None
+    )
+    confirmed_by_name = serializers.CharField(
+        source="confirmed_by.full_name", read_only=True, default=None
     )
     actual_seconds = serializers.IntegerField(read_only=True)
     eta_delta_seconds = serializers.IntegerField(read_only=True)
@@ -1108,6 +1118,9 @@ class DeliverySerializer(serializers.ModelSerializer):
             "eta_delta_seconds",
             "maps_url",
             "created_by_name",
+            "confirmed_by",
+            "confirmed_by_name",
+            "confirmed_at",
             "accepted_at",
             "started_at",
             "delivered_at",

@@ -260,3 +260,81 @@ class BranchReceiptPaymentTest(TestCase):
             format="json",
         )
         self.assertEqual(r.status_code, 404)
+
+
+class TillDisabledGateTest(TestCase):
+    """A branch that switched till usage off in its POS settings
+    (``till.enabled: false``) never opens a till — payments, receipt
+    confirmations and expenses move without one. ``till_open`` still
+    reports the real session state."""
+
+    def setUp(self):
+        self.branch = Branch.objects.create(
+            name="Main",
+            location="Town",
+            email="m@x.com",
+            password="x",
+            pos_settings={"till": {"enabled": False}},
+        )
+        self.user = User.objects.create_user(
+            login_code="000001",
+            password="pass",
+            first_name="Ad",
+            last_name="Min",
+            email="a@x.com",
+            role=User.Role.ADMIN,
+            status=User.Status.APPROVED,
+        )
+        self.client = APIClient()
+        self.client.force_authenticate(self.user)
+        self.sale = Sale.objects.create(
+            branch=self.branch, kind=Sale.Kind.SALE, total="100"
+        )
+
+    def test_payment_allowed_without_open_till(self):
+        r = self.client.post(
+            f"/api/receipts/{self.sale.pk}/",
+            {"payments": [{"mode": "CASH", "amount": "50"}]},
+            format="json",
+        )
+        self.assertEqual(r.status_code, 201, r.content)
+        self.assertFalse(r.data["till_open"])
+
+    def test_scan_confirm_allowed_without_open_till(self):
+        r = self.client.post(
+            "/api/receipts/scan-confirm/",
+            {"code": receipt_token(self.sale)},
+            format="json",
+        )
+        self.assertEqual(r.status_code, 200, r.content)
+
+    def test_status_confirm_allowed_without_open_till(self):
+        r = self.client.post(
+            f"/api/receipts/{self.sale.pk}/status/",
+            {"status": "CONFIRMED", "code": "000001"},
+            format="json",
+        )
+        self.assertEqual(r.status_code, 200, r.content)
+        self.sale.refresh_from_db()
+        self.assertIsNotNone(self.sale.confirmed_at)
+
+    def test_branch_expense_allowed_without_open_till(self):
+        r = self.client.post(
+            "/api/expenses/",
+            {
+                "branch": self.branch.pk,
+                "description": "Milk",
+                "amount": "200",
+                "mode": "CASH",
+            },
+            format="json",
+        )
+        self.assertEqual(r.status_code, 201, r.content)
+
+    def test_general_expense_still_gated(self):
+        r = self.client.post(
+            "/api/expenses/",
+            {"description": "Milk", "amount": "200", "mode": "CASH"},
+            format="json",
+        )
+        self.assertEqual(r.status_code, 400)

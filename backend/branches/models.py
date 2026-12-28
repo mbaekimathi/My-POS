@@ -90,6 +90,7 @@ _POS_SETTING_GROUPS = (
     "printer",
     "tax",
     "maps",
+    "till",
 )
 
 
@@ -138,6 +139,19 @@ def merged_pos_settings(branch, defaults=None):
         for mode in set(d_pd) | set(s_pd)
     }
     return merged
+
+
+def till_required(branch):
+    """Whether this branch gates money movement on an open till session
+    — the `till.enabled` POS setting, on by default. A branch with it
+    switched off sells and confirms receipts without ever opening a
+    till. Branchless records (no settings to read) always require one."""
+    if branch is None:
+        return True
+    cfg = merged_pos_settings(branch).get("till")
+    if not isinstance(cfg, dict):
+        return True
+    return bool(cfg.get("enabled", True))
 
 
 class Client(models.Model):
@@ -774,14 +788,17 @@ class Delivery(models.Model):
 
     OPEN is the unallocated ticket any rider allocated to the branch may
     claim; ASSIGNED names a rider; EN_ROUTE means the rider accepted and
-    the journey clock started; DELIVERED is completed (any credit
-    balance collected or deferred to pay-later).
+    the journey clock started; PENDING means the rider finished and
+    collected money the selling branch hasn't confirmed yet; DELIVERED
+    is completed (any collected payment confirmed by the branch, or the
+    balance deferred to pay-later).
     """
 
     class Status(models.TextChoices):
         OPEN = "OPEN", "Open ticket"
         ASSIGNED = "ASSIGNED", "Assigned"
         EN_ROUTE = "EN_ROUTE", "En route"
+        PENDING = "PENDING", "Pending confirmation"
         DELIVERED = "DELIVERED", "Delivered"
         CANCELLED = "CANCELLED", "Cancelled"
 
@@ -826,6 +843,16 @@ class Delivery(models.Model):
     started_at = models.DateTimeField(null=True, blank=True)
     delivered_at = models.DateTimeField(null=True, blank=True)
     cancelled_at = models.DateTimeField(null=True, blank=True)
+    # The branch employee whose 6-digit code signed off a rider-collected
+    # payment (PENDING → DELIVERED).
+    confirmed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="confirmed_deliveries",
+    )
+    confirmed_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

@@ -295,6 +295,25 @@ owed to KRA" group lists a "VAT on sales — <rate>%" row plus one row
 per enabled payroll deduction (untoggled deductions don't appear at
 all; rate-only mode shows just the VAT row).
 
+**Till usage switch** — POS settings `till` group (`{enabled}`; in
+`_POS_SETTING_GROUPS`/`GROUP_KEYS` so a branch's `till` merges over the
+global defaults). Edited via the "Till" section in `PosSettingsModal`
+(Checkout group) — same gated `CodePromptModal` flow as the tax
+toggle; default `till.enabled` is **on**. With it off the branch
+sells and confirms receipts without opening a till session:
+`till_required(branch)` (models.py) reads the merged setting and the
+four open-till gates skip it — `SalePaymentCreateSerializer` (receipt
+payments, incl. `BranchSaleDetailView` + `DeliveryDeliverView`),
+`ReceiptStatusUpdateSerializer` (CONFIRMED stamp),
+`ReceiptScanConfirmView` and `ExpenseCreateSerializer` (a no-branch
+expense still needs the general till). The frontend reads
+`tillRequired(cfg)` (lib/posSettings.js) — `ReceiptModal` /
+`ReceiptDetailModal` hide the "Till closed" card and show the payment
+form, and `AccountsExpenses` lets a till-free branch record expenses
+(slate "Till off" hero badge). `till_open` in the receipt payloads
+stays the literal session state. Tests:
+`branches/test_receipt_till_gate.py::TillDisabledGateTest`.
+
 ### Per-role section access + branch scoping
 
 `BRANCH_ROLE_SECTIONS` (mirrored in `backend/accounts/permissions.py` and
@@ -1074,14 +1093,24 @@ place_id, rider, note}` — `DeliveryInputSerializer` inside
 named rider must ride for the branch).
 
 The `Delivery` model (`branches/models.py`, migration
-`branches/0027_delivery`) is a 1:1 on the sale:
-`OPEN → ASSIGNED → EN_ROUTE → DELIVERED | CANCELLED`, with `address`/
+`branches/0027_delivery` + `0034` for the confirmation fields) is a
+1:1 on the sale: `OPEN → ASSIGNED → EN_ROUTE → PENDING → DELIVERED |
+CANCELLED` — PENDING is only entered when the *rider* completes a run
+and recorded payment rows; the run then waits until a staff member at
+the selling branch signs off the collected money. `confirmed_by` +
+`confirmed_at` name the employee whose 6-digit `login_code` approved
+the handover (`DeliveryConfirmView` — code must belong to an approved
+non-rider user allocated to that branch when a branch role, and able
+to `can_authorize("can_record_payments")` there; rider runs closed
+with no payment collected — pay-later, prepaid, gift — and staff-side
+completions still go straight to DELIVERED). Fields: `address`/
 `place_id`/`lat`/`lng`/`note`, `rider`, `eta_seconds`+`distance_meters`
 (the Google estimate captured at accept time) and the
 `accepted_at`/`started_at`/`delivered_at`/`cancelled_at` stamps —
 `actual_seconds`/`eta_delta_seconds` properties power the
 estimated-vs-actual comparison. Cancelling a receipt cancels its
-delivery (inside `_cancel_sale`).
+delivery (inside `_cancel_sale` — covers PENDING too, and the
+deliveries board can't cancel/release a PENDING run).
 
 A dispatched sale prints an **extra delivery note** after the receipt
 copies: `sale.delivery` (`DeliverySlipSerializer` — status/address/
@@ -1120,7 +1149,15 @@ Endpoints (`branches/urls.py`, all under `/api/`):
   `payments` (validated by `SalePaymentCreateSerializer` — the branch
   till must be open, M-Pesa modes need `mpesa_code`, partial sums are
   allowed) plus `pay_later` if a balance remains, or just
-  `{pay_later: true}` to leave the whole balance outstanding.
+  `{pay_later: true}` to leave the whole balance outstanding. When the
+  rider records payments the run lands at PENDING, not DELIVERED.
+- `POST /deliveries/<id>/confirm/` `{code}` — staff
+  (`SectionAccess("deliveries")`, branch-scoped) confirm a PENDING
+  delivery's rider-collected payment; `code` is the confirming
+  employee's 6-digit login code — validated as approved, non-rider,
+  branch-allocated for branch roles, and permitted to record payments
+  — and lands on `confirmed_by`/`confirmed_at`. Conditional update so
+  a second confirm can't race in.
 - `POST /deliveries/<id>/release/` — hands an ASSIGNED/EN_ROUTE ticket
   back to OPEN (clears rider + journey stamps/ETA).
 - `POST /deliveries/<id>/assign/` `{rider}` — staff (re)allocate a
@@ -1134,9 +1171,15 @@ section is `delivered` — their dashboard *is* the portal and
 `/{role}/delivered` → `RiderDelivered.jsx` is their completed-runs
 history, reached via the roles-pinned "Delivered" link in `mainNav.js`).
 Staff side:
-`/{role}/deliveries` → `Deliveries.jsx` (filter pills per status,
-branch + date filters, 15 s polling, per-row assign select, cancel,
-and the estimate-vs-actual journey line). `RoleDashboard` renders a
+`/{role}/deliveries` → `Deliveries.jsx` (filter pills per status —
+"To confirm" covers PENDING — branch + date filters, 15 s polling,
+per-row assign select, cancel, and the estimate-vs-actual journey
+line). PENDING rows show the amount the rider collected and a "Confirm
+payment" button that opens a modal for the confirming employee's
+6-digit code; confirmed deliveries carry a "Confirmed by <name> ·
+<time>" line. The rider's `/delivered` history badges pending runs
+"awaiting confirmation" and confirmed ones with the confirmer's name.
+`RoleDashboard` renders a
 Deliveries link card when `canAccessSection(user, "deliveries")`, and
 `mainNav.js` adds the sidebar link.
 
@@ -2470,7 +2513,16 @@ stale backend) then the follow-the-money order — `sales` as
 "Credit sales" = all credit-kind issued, "Gifts"), a
 violet/bold "Total collected", "Pending receipts paid" (`previous`),
 "Credits paid" (`credits`) — issued, outstanding,
-expenses, prepayments, returns, drawings, revenue), `items` (top 15 by amount/qty + by-category),
+expenses, prepayments, returns, drawings, revenue), `items` (top 15 by amount/qty + by-category;
+each `all`/`combos` row also carries a `movement` ledger — `opening`,
+`stock_in` (incl. PRODUCED), `transfer_in`, `transfer_out`, `trade_in`,
+`trade_out`, `stock_out` (STOCK_OUT minus the row's `sold` qty — POS
+outs count as sold; manual outs plus outs of status-filtered or
+cancelled-in-window receipts land here, their reversal stock-ins in
+`stock_in`, so the columns always net to `closing`), `sold` and
+`closing`, worked back from live `stock_qty` like `stock_report_rows`;
+absent for BRANCH_EMPLOYEE — their sold qty is self-scoped, so a
+branch-wide ledger would mislead),
 `employees` (per-`served_by` receipts/items/value/collected/avg —
 each row also splits its receipts by kind: `sales`/`credits`/`gifts`
 value + `*_count`, `pending_count`/`pending_value` = unpaid

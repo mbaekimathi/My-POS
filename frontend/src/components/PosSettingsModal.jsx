@@ -17,6 +17,7 @@ import {
   Smartphone,
   Store,
   Usb,
+  Vault,
   Wallet,
   Wifi,
   X,
@@ -114,6 +115,14 @@ const SECTIONS = [
     group: "Checkout",
     description:
       "Charge VAT on sales — receipts show the tax split of the total.",
+  },
+  {
+    id: "till",
+    label: "Till",
+    icon: Vault,
+    group: "Checkout",
+    description:
+      "The till session money moves through — or none at all.",
   },
   {
     id: "delivery",
@@ -261,9 +270,10 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved, defa
   const [error, setError] = useState(null);
   const [pickMsg, setPickMsg] = useState(null);
   const [testing, setTesting] = useState(false);
-  // The tax toggle is gated — flipping it asks for a 6-digit code of
-  // an approved user before the change lands in the form.
+  // The tax and till toggles are gated — flipping either asks for a
+  // 6-digit code of an approved user before the change lands in the form.
   const [taxConfirm, setTaxConfirm] = useState(null);
+  const [tillConfirm, setTillConfirm] = useState(null);
 
   const setGroup = (group, key, value) =>
     setCfg((c) => ({ ...c, [group]: { ...c[group], [key]: value } }));
@@ -883,6 +893,24 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved, defa
                 </>
               )}
 
+              {tab === "till" && (
+                <>
+                  <ToggleRow
+                    label="Use till sessions"
+                    hint="Money only moves while a till is open — payments, receipt confirmations and expenses wait for one. Switch it off to sell and confirm receipts without opening a till."
+                    checked={cfg.till.enabled}
+                    onChange={() => setTillConfirm(!cfg.till.enabled)}
+                  />
+                  {!cfg.till.enabled && (
+                    <p className="rounded-xl border border-amber-200 bg-amber-50/60 px-4 py-3 text-xs leading-relaxed text-amber-700 dark:border-amber-500/20 dark:bg-amber-500/5 dark:text-amber-300">
+                      With till sessions off, money in and out is no longer
+                      counted against a till — the accounts till report
+                      won't break the day down for this branch.
+                    </p>
+                  )}
+                </>
+              )}
+
               {tab === "delivery" && (
                 <>
                   <div className="space-y-1.5">
@@ -1359,6 +1387,29 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved, defa
         onDone={() => {
           setGroup("tax", "enabled", taxConfirm);
           setTaxConfirm(null);
+        }}
+      />
+      <CodePromptModal
+        open={tillConfirm !== null}
+        title={
+          tillConfirm ? "Enable till sessions" : "Disable till sessions"
+        }
+        hint={
+          tillConfirm
+            ? "Payments, receipt confirmations and expenses will only move while a till is open. Enter the 6-digit code of an approved user to confirm."
+            : "The branch will sell and confirm receipts without opening a till — money movements stop waiting for a till session. Enter the 6-digit code of an approved user to confirm."
+        }
+        endpoint={
+          isDefaults
+            ? "/branches/pos-defaults/verify-code/"
+            : `/branches/${branch.id}/verify-code/`
+        }
+        token={token}
+        submitLabel="Confirm"
+        onClose={() => setTillConfirm(null)}
+        onDone={() => {
+          setGroup("till", "enabled", tillConfirm);
+          setTillConfirm(null);
         }}
       />
     </div>,

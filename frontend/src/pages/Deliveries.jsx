@@ -1,21 +1,33 @@
 import {
+  BadgeCheck,
   Bike,
   CheckCircle2,
   ChevronDown,
   Clock,
+  KeyRound,
   MapPin,
   Navigation,
   PackageCheck,
+  ShieldCheck,
   Timer,
+  X,
   XCircle,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 import { Empty, Panel } from "../components/analytics";
 import DashboardLayout from "../components/DashboardLayout";
 import DateFilter from "../components/DateFilter";
 import PageHero from "../components/PageHero";
-import { Badge, Button, ErrorState, Spinner, StatCard } from "../components/ui";
+import {
+  Badge,
+  Button,
+  Card,
+  ErrorState,
+  Spinner,
+  StatCard,
+} from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { api, roleBase } from "../lib/api";
@@ -45,6 +57,7 @@ const STATUS = {
   OPEN: { label: "Open ticket", tone: "amber" },
   ASSIGNED: { label: "Assigned", tone: "indigo" },
   EN_ROUTE: { label: "En route", tone: "sky" },
+  PENDING: { label: "Pending confirmation", tone: "violet" },
   DELIVERED: { label: "Delivered", tone: "emerald" },
   CANCELLED: { label: "Cancelled", tone: "rose" },
 };
@@ -54,6 +67,7 @@ const FILTERS = [
   ["OPEN", "Open"],
   ["ASSIGNED", "Assigned"],
   ["EN_ROUTE", "En route"],
+  ["PENDING", "To confirm"],
   ["DELIVERED", "Delivered"],
   ["CANCELLED", "Cancelled"],
 ];
@@ -62,6 +76,128 @@ const PAY_TONES = { CONFIRMED: "emerald", PARTIAL: "amber", PENDING: "rose" };
 
 const inputCls =
   "rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-4 focus:ring-indigo-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-200";
+
+function ConfirmModal({ delivery, onClose, onDone }) {
+  const toast = useToast();
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+
+  const submit = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api(`/deliveries/${delivery.id}/confirm/`, {
+        method: "POST",
+        body: { code: code.trim() },
+      });
+      toast.success(
+        `${res.receipt_no} confirmed by ${res.confirmed_by_name ?? "staff"}.`
+      );
+      onDone();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return createPortal(
+    <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4">
+      <div
+        className="absolute inset-0 bg-slate-950/60 backdrop-blur-sm"
+        onClick={onClose}
+      />
+      <Card className="relative flex max-h-[92dvh] w-full animate-menu-pop flex-col overflow-hidden rounded-b-none sm:max-w-md sm:rounded-b-2xl">
+        <div className="flex items-center justify-between gap-3 border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
+          <div className="flex min-w-0 items-center gap-3">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-violet-600 to-purple-600 text-white shadow-md shadow-violet-600/25">
+              <ShieldCheck className="h-5 w-5" />
+            </span>
+            <div className="min-w-0">
+              <h3 className="font-display font-bold">
+                Confirm rider payment
+              </h3>
+              <p className="truncate text-xs text-slate-400">
+                {delivery.receipt_no} · {delivery.rider_name ?? "Rider"}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-white/10"
+            aria-label="Close"
+          >
+            <X className="h-4.5 w-4.5" />
+          </button>
+        </div>
+
+        <div className="space-y-5 overflow-y-auto scroll-slim p-5">
+          <div className="rounded-2xl bg-slate-50 px-4 py-1.5 dark:bg-white/[0.03]">
+            <div className="flex items-baseline justify-between py-2 text-sm">
+              <span className="text-slate-500 dark:text-slate-400">
+                Receipt total
+              </span>
+              <span className="font-semibold tabular-nums">
+                {fmtMoney(delivery.total)}
+              </span>
+            </div>
+            <div className="flex items-baseline justify-between border-t border-slate-200/60 py-2.5 dark:border-white/5">
+              <span className="text-sm font-semibold">
+                Collected by rider
+              </span>
+              <span className="font-display text-xl font-bold tabular-nums text-violet-600 dark:text-violet-400">
+                {fmtMoney(delivery.amount_paid)}
+              </span>
+            </div>
+          </div>
+
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Enter the 6-digit code of the employee who received the money
+            to mark this delivery confirmed.
+          </p>
+
+          <div className="relative">
+            <KeyRound className="pointer-events-none absolute left-3.5 top-1/2 h-4.5 w-4.5 -translate-y-1/2 text-slate-400" />
+            <input
+              value={code}
+              onChange={(e) =>
+                setCode(e.target.value.replace(/\D/g, "").slice(0, 6))
+              }
+              placeholder="6-DIGIT CODE"
+              inputMode="numeric"
+              autoComplete="off"
+              autoFocus
+              className={`${inputCls} w-full py-3 pl-10 text-lg font-bold tracking-[0.3em]`}
+            />
+          </div>
+
+          {error && (
+            <p className="rounded-xl bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-600 dark:bg-rose-500/10 dark:text-rose-400">
+              {error}
+            </p>
+          )}
+        </div>
+
+        <div className="border-t border-slate-200/80 p-4 dark:border-white/5">
+          <Button
+            variant="primary"
+            size="lg"
+            className="w-full"
+            loading={busy}
+            disabled={busy || code.trim().length !== 6}
+            onClick={submit}
+          >
+            <ShieldCheck className="h-4.5 w-4.5" />
+            Confirm payment
+          </Button>
+        </div>
+      </Card>
+    </div>,
+    document.body
+  );
+}
 
 function Journey({ d }) {
   const delta = d.eta_delta_seconds;
@@ -105,6 +241,7 @@ export default function Deliveries() {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(null);
+  const [confirming, setConfirming] = useState(null);
   const [ridersByBranch, setRidersByBranch] = useState({});
   const branches = user?.branches ?? [];
 
@@ -145,6 +282,9 @@ export default function Deliveries() {
   const deliveries = data?.deliveries ?? [];
   const open = deliveries.filter((d) => d.status === "OPEN").length;
   const enRoute = deliveries.filter((d) => d.status === "EN_ROUTE").length;
+  const pending = deliveries.filter(
+    (d) => d.status === "PENDING"
+  ).length;
   const delivered = deliveries.filter(
     (d) => d.status === "DELIVERED"
   ).length;
@@ -243,7 +383,7 @@ export default function Deliveries() {
         ))}
       </div>
 
-      <div className="mb-6 grid gap-4 sm:grid-cols-3">
+      <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
           icon={PackageCheck}
           label="Open tickets"
@@ -257,6 +397,13 @@ export default function Deliveries() {
           value={enRoute}
           sub="out for delivery"
           tone="indigo"
+        />
+        <StatCard
+          icon={ShieldCheck}
+          label="To confirm"
+          value={pending}
+          sub="rider payments unverified"
+          tone="violet"
         />
         <StatCard
           icon={CheckCircle2}
@@ -326,6 +473,8 @@ export default function Deliveries() {
                           {fmtMoney(d.total)}
                           {Number(d.balance) > 0 &&
                             ` · owes ${fmtMoney(d.balance)}`}
+                          {d.status === "PENDING" &&
+                            ` · rider collected ${fmtMoney(d.amount_paid)}`}
                         </p>
                       </div>
                       <div className="flex shrink-0 flex-col items-end gap-1.5">
@@ -335,9 +484,9 @@ export default function Deliveries() {
                             {fmtTime(d.created_at)}
                           </span>
                         </div>
-                        {(d.status === "EN_ROUTE" || d.status === "DELIVERED") && (
-                          <Journey d={d} />
-                        )}
+                        {(d.status === "EN_ROUTE" ||
+                          d.status === "PENDING" ||
+                          d.status === "DELIVERED") && <Journey d={d} />}
                       </div>
                     </div>
                     <div className="mt-2.5 flex flex-wrap items-center gap-2">
@@ -373,7 +522,25 @@ export default function Deliveries() {
                           {d.rider_name ?? "—"}
                         </span>
                       )}
-                      {d.status !== "DELIVERED" &&
+                      {d.status === "PENDING" && (
+                        <Button
+                          size="sm"
+                          disabled={busy === d.id}
+                          onClick={() => setConfirming(d)}
+                        >
+                          <ShieldCheck className="h-3.5 w-3.5" />
+                          Confirm payment
+                        </Button>
+                      )}
+                      {d.confirmed_by_name && (
+                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                          <BadgeCheck className="h-3.5 w-3.5" />
+                          Confirmed by {d.confirmed_by_name} ·{" "}
+                          {fmtTime(d.confirmed_at)}
+                        </span>
+                      )}
+                      {d.status !== "PENDING" &&
+                        d.status !== "DELIVERED" &&
                         d.status !== "CANCELLED" && (
                           <Button
                             variant="ghost"
@@ -399,6 +566,17 @@ export default function Deliveries() {
             </ul>
           )}
         </Panel>
+      )}
+
+      {confirming && (
+        <ConfirmModal
+          delivery={confirming}
+          onClose={() => setConfirming(null)}
+          onDone={() => {
+            setConfirming(null);
+            load({ silent: true });
+          }}
+        />
       )}
     </DashboardLayout>
   );

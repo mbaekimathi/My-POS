@@ -65,6 +65,10 @@ export const DEFAULT_POS_SETTINGS = {
   // Sales tax — when enabled the receipt shows the VAT split of the
   // (tax-inclusive) total; `rate` is the VAT % charged.
   tax: { enabled: false, rate: 16 },
+  // Till sessions — while on, money only moves through an open till:
+  // payments, receipt confirmations and expenses wait for one. Off lets
+  // the branch sell and confirm receipts without ever opening a till.
+  till: { enabled: true },
   // Google Maps — powers the checkout delivery picker (Places live
   // search → lat/lng) and the rider portal's journey ETA (Directions).
   maps: { api_key: "" },
@@ -102,6 +106,7 @@ const GROUP_KEYS = [
   "printer",
   "tax",
   "maps",
+  "till",
   "sections",
 ];
 
@@ -323,6 +328,13 @@ export const POS_THEMES = {
 
 export function posThemeOf(branch) {
   return POS_THEMES[posSettingsOf(branch).theme] ?? POS_THEMES.indigo;
+}
+
+// Whether the branch gates money movement on an open till session —
+// `cfg` is a posSettingsOf() result. Off means the branch sells and
+// confirms receipts without opening a till.
+export function tillRequired(cfg) {
+  return cfg?.till?.enabled !== false;
 }
 
 // Current time at the branch: device-local unless a fixed UTC offset
