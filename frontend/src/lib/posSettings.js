@@ -179,7 +179,8 @@ export function saveDevicePrinter(branchId, printerCfg) {
 }
 
 // Receipt copies that can be toggled on for printing — the staff copy
-// prints without amounts.
+// prints as a compact item slip: the total once the bill is titled, no
+// amounts while it's still an unpaid INVOICE TO PAY.
 export const RECEIPT_COPIES = [
   ["customer", "CUSTOMER COPY"],
   ["cashier", "CASHIER COPY"],

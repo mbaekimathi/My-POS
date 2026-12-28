@@ -1,5 +1,6 @@
 import { FileText } from "lucide-react";
 import { useEffect, useState } from "react";
+import { SALE_KINDS } from "../lib/posSettings";
 import ModalShell from "./ModalShell";
 import { Button } from "./ui";
 
@@ -27,6 +28,29 @@ export const TILL_REPORT_SECTIONS = [
   ["store", "Store report — shelf"],
 ];
 
+// Report sections bound to a transaction kind — hidden when every kind
+// behind them is switched off in the till's POS settings (cart.kinds).
+// Keep in sync with _TILL_SECTION_KINDS in backend/inventory/pdf.py.
+export const TILL_SECTION_KINDS = {
+  pending: ["SALE"],
+  credits: ["CREDIT"],
+  gifts: ["GIFT"],
+  collected_credits: ["CREDIT"],
+  collected_pending: ["SALE"],
+  paid_later: ["SALE", "CREDIT"],
+};
+
+/** Section keys visible under a set of enabled transaction kinds —
+ *  shared by the picker and the report page's ?sections= handling. */
+export function visibleTillSections(kinds) {
+  const on = kinds ?? SALE_KINDS;
+  return TILL_REPORT_SECTIONS.map(([k]) => k).filter(
+    (k) =>
+      !TILL_SECTION_KINDS[k] ||
+      TILL_SECTION_KINDS[k].some((kind) => on.includes(kind))
+  );
+}
+
 // Print-only paper choices — "a4" is the default page; 80/58 switch the
 // report to the mobile layout on a continuous roll-width slip.
 export const TILL_REPORT_PAPERS = [
@@ -51,14 +75,15 @@ export default function TillReportOptions({
   open,
   action = "open",
   showStore = true,
+  kinds = null,
   initialSections = null,
   initialPaper = "a4",
   onClose,
   onConfirm,
 }) {
-  const keys = TILL_REPORT_SECTIONS.filter(
-    ([k]) => showStore || k !== "store"
-  ).map(([k]) => k);
+  const keys = visibleTillSections(kinds).filter(
+    (k) => showStore || k !== "store"
+  );
   const [checked, setChecked] = useState(() => new Set(keys));
   const [paper, setPaper] = useState("a4");
 
@@ -119,7 +144,7 @@ export default function TillReportOptions({
           </div>
           <ul className="divide-y divide-slate-100 rounded-xl border border-slate-200 dark:divide-white/5 dark:border-white/10">
             {TILL_REPORT_SECTIONS.filter(
-              ([k]) => showStore || k !== "store"
+              ([k]) => keys.includes(k)
             ).map(([k, label]) => (
               <li key={k}>
                 <label className="flex cursor-pointer items-center gap-3 px-4 py-2.5 text-sm font-medium transition-colors hover:bg-slate-50 dark:hover:bg-white/5">

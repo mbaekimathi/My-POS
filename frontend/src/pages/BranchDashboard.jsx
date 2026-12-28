@@ -165,6 +165,30 @@ const stockOf = (item) =>
 
 const priceOf = (item) => Number(item.min_selling_price ?? 0);
 
+/* ---------- branch clock ---------- */
+
+// Ticks every second, so it owns its own state: one small span re-render
+// a second instead of re-rendering the whole POS grid and cart.
+function PosClock({ time, className, iconClass }) {
+  const format = time?.format;
+  const offset = time?.utc_offset;
+  const [clock, setClock] = useState(() => formatBranchTime(time));
+  useEffect(() => {
+    const tick = () =>
+      setClock(formatBranchTime({ format, utc_offset: offset }));
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [format, offset]);
+  return (
+    <span className={className}>
+      <Clock className={iconClass} />
+      {clock}
+    </span>
+  );
+}
+
 /* ---------- serial picker ---------- */
 
 function SerialPickerModal({ item, taken, onClose, onAdd, t = POS_THEMES.indigo }) {
@@ -393,7 +417,6 @@ export default function BranchDashboard() {
   const [expenseOpen, setExpenseOpen] = useState(false);
   const [stockOpen, setStockOpen] = useState(false);
   const [cartOpen, setCartOpen] = useState(false);
-  const [clock, setClock] = useState("");
   /* delivery dispatch */
   const [deliver, setDeliver] = useState(false);
   const [destText, setDestText] = useState("");
@@ -564,7 +587,12 @@ export default function BranchDashboard() {
         const fresh = await api(`/branches/${branchId}/items/`, {
           token: session,
         });
-        setItems(fresh);
+        // Skip the re-render (and the cart-merge effect it triggers) when
+        // nothing changed — re-rendering the whole grid on every poll was
+        // a visible scroll hitch on low-end till hardware.
+        setItems((prev) =>
+          JSON.stringify(prev) === JSON.stringify(fresh) ? prev : fresh
+        );
         setItemsAt(null);
         cacheWrite(`pos-items:${branchId}`, fresh);
       } catch (err) {
@@ -606,17 +634,6 @@ export default function BranchDashboard() {
     });
     setSerialItem((s) => (s ? (byId[s.id] ?? s) : s));
   }, [items]);
-
-  // Branch clock shown on the POS banner.
-  useEffect(() => {
-    if (!cfg.time.show_clock) return;
-    setClock(formatBranchTime(cfg.time));
-    const id = setInterval(
-      () => setClock(formatBranchTime(cfg.time)),
-      1000
-    );
-    return () => clearInterval(id);
-  }, [cfg.time.show_clock, cfg.time.format, cfg.time.utc_offset]);
 
   // Reconnect the saved default printer (USB / Bluetooth) when the POS
   // opens or the printer settings change, then keep probing it: while
@@ -1720,10 +1737,11 @@ export default function BranchDashboard() {
       headerActions={
         <>
           {cfg.time.show_clock && (
-            <span className="hidden shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs font-bold tabular-nums text-slate-600 sm:inline-flex dark:border-white/10 dark:text-slate-300">
-              <Clock className={`h-3.5 w-3.5 ${t.text}`} />
-              {clock}
-            </span>
+            <PosClock
+              time={cfg.time}
+              className="hidden shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs font-bold tabular-nums text-slate-600 sm:inline-flex dark:border-white/10 dark:text-slate-300"
+              iconClass={`h-3.5 w-3.5 ${t.text}`}
+            />
           )}
           <Button
             variant="secondary"
@@ -1781,9 +1799,9 @@ export default function BranchDashboard() {
             )}
           </div>
         )}
-        <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(19rem,23rem)]">
+        <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(19rem,23rem)]">
           {/* ---------- items ---------- */}
-          <div className="space-y-4">
+          <div className="min-w-0 space-y-4">
             <div className="flex items-center gap-2">
               <div className="relative min-w-0 flex-1">
                 <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -1891,13 +1909,16 @@ export default function BranchDashboard() {
                 </div>
               </Card>
             ) : view === "split" ? (
-              <div className="grid items-start gap-5 sm:grid-cols-2">
+              <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-5 sm:grid-cols-2">
                 {[0, 1].map((col) => (
-                  <div key={col} className="space-y-5">
+                  <div key={col} className="min-w-0 space-y-5">
                     {groups
                       .filter((_, i) => i % 2 === col)
                       .map(([cat, list]) => (
-                        <section key={cat}>
+                        <section
+                          key={cat}
+                          className="[content-visibility:auto] [contain-intrinsic-size:auto_200px]"
+                        >
                           <div className="mb-1.5 flex items-baseline gap-2 px-0.5">
                             <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                               {cat}
@@ -1919,7 +1940,10 @@ export default function BranchDashboard() {
             ) : view === "horizontal" ? (
               <div className="space-y-5">
                 {groups.map(([cat, list]) => (
-                  <section key={cat}>
+                  <section
+                    key={cat}
+                    className="[content-visibility:auto] [contain-intrinsic-size:auto_200px]"
+                  >
                     <div className="mb-1.5 flex items-baseline gap-2 px-0.5">
                       <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                         {cat}
@@ -1939,7 +1963,10 @@ export default function BranchDashboard() {
             ) : (
               <div className="space-y-5">
                 {groups.map(([cat, list]) => (
-                  <section key={cat}>
+                  <section
+                    key={cat}
+                    className="[content-visibility:auto] [contain-intrinsic-size:auto_200px]"
+                  >
                     <div className="mb-1.5 flex items-baseline gap-2 px-0.5">
                       <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                         {cat}
@@ -1974,7 +2001,7 @@ export default function BranchDashboard() {
             />
           )}
           <div
-            className={`max-lg:fixed max-lg:inset-y-0 max-lg:right-0 max-lg:z-50 max-lg:flex max-lg:w-full max-lg:max-w-md max-lg:flex-col max-lg:bg-slate-100 max-lg:shadow-2xl max-lg:transition-transform max-lg:duration-300 max-lg:ease-out dark:max-lg:bg-[#060a14] lg:sticky lg:top-24 ${
+            className={`min-w-0 max-lg:fixed max-lg:inset-y-0 max-lg:right-0 max-lg:z-50 max-lg:flex max-lg:w-full max-lg:max-w-md max-lg:flex-col max-lg:bg-slate-100 max-lg:shadow-2xl max-lg:transition-transform max-lg:duration-300 max-lg:ease-out dark:max-lg:bg-[#060a14] lg:sticky lg:top-24 ${
               cartOpen
                 ? "max-lg:translate-x-0"
                 : "max-lg:pointer-events-none max-lg:invisible max-lg:translate-x-full"

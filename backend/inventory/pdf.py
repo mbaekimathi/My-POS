@@ -2578,12 +2578,15 @@ def build_daily_report_pdf(report, branch_name=None):
 # what Print produces. Money flow renders as the page's matrix (one column
 # per payment channel + still-to-collect/gifts/total) rather than the
 # compact list format the daily report uses.
+# [flow key, label, transaction kind] — a row bound to a kind the
+# branch switched off (`cart.kinds` POS setting) drops out of the
+# matrix entirely, same as the page.
 _TILL_MONEY_IN = [
-    ("sales", "This till's receipts"),
-    ("pending_collected", "Pending receipts paid"),
-    ("credits_collected", "Credit receipts paid"),
-    ("credits", "Credit payments"),
-    ("prepayments", "Prepayments"),
+    ("sales", "This till's receipts", "SALE"),
+    ("pending_collected", "Pending receipts paid", "SALE"),
+    ("credits_collected", "Credit receipts paid", "CREDIT"),
+    ("credits", "Credit payments", "CREDIT"),
+    ("prepayments", "Prepayments", None),
 ]
 # Revenue costs only — banking is a cash transfer out of the drawer
 # (still company money), so it renders between Revenue and Expected.
@@ -2597,11 +2600,17 @@ _TILL_MONEY_OUT = [
 # receipt set piles into its channel column; the total stays on the
 # metric.
 _TILL_INFO_ROWS = [
-    ("confirmed_win", "Confirmed receipts", "confirmed_win", False),
-    ("pending_win_total", "Pending receipts", "pending_win_paid", False),
-    ("credits_sold", "Credit receipts", "credits_win", False),
-    ("gifts", "Gifts", None, False),
-    ("sales_all", "Total sold", "sold_win", True),
+    ("confirmed_win", "Confirmed receipts", "confirmed_win", False, "SALE"),
+    (
+        "pending_win_total",
+        "Pending receipts",
+        "pending_win_paid",
+        False,
+        "SALE",
+    ),
+    ("credits_sold", "Credit receipts", "credits_win", False, "CREDIT"),
+    ("gifts", "Gifts", None, False, "GIFT"),
+    ("sales_all", "Total sold", "sold_win", True, None),
 ]
 # info key -> (unpaid-sales info key, on-credit info key, show gifts) —
 # the still-owed and gift slices of each paper row fill the amber/violet
@@ -2750,6 +2759,18 @@ TILL_REPORT_SECTIONS = (
     "store",
 )
 
+# Report sections bound to a transaction kind — dropped entirely when
+# every kind behind them is switched off in the till's scope. Keep in
+# sync with TILL_SECTION_KINDS in frontend components/TillReportOptions.jsx.
+_TILL_SECTION_KINDS = {
+    "pending": ("SALE",),
+    "credits": ("CREDIT",),
+    "gifts": ("GIFT",),
+    "collected_credits": ("CREDIT",),
+    "collected_pending": ("SALE",),
+    "paid_later": ("SALE", "CREDIT"),
+}
+
 
 def build_till_session_pdf(
     report, stock_rows=None, range_label=None, sections=None
@@ -2761,13 +2782,24 @@ def build_till_session_pdf(
     stock_report_rows() (None for roles without store access, mirroring
     the page). `sections` limits the report to those keys (the picker's
     checked boxes); None renders everything."""
-    from branches.models import SalePayment
+    from branches.models import Sale, SalePayment
 
     show = (
         set(TILL_REPORT_SECTIONS)
         if sections is None
         else set(sections) & set(TILL_REPORT_SECTIONS)
     )
+    # Transaction kinds still enabled in the till's scope — the payload
+    # carries them so the report can drop every row/column/section
+    # bound to a switched-off kind (absent = everything shows, same as
+    # before the kinds gate existed).
+    kind_set = set(report.get("kinds") or Sale.Kind.values)
+    show = {
+        s
+        for s in show
+        if s not in _TILL_SECTION_KINDS
+        or kind_set & set(_TILL_SECTION_KINDS[s])
+    }
     theme = PLAIN_THEME
     session = report["session"]
     session_id = session.get("id")
@@ -3033,9 +3065,29 @@ def build_till_session_pdf(
             _section_heading("Money flow", None, None, theme, compact=True)
         )
         n_m = len(modes)
-        ncol = n_m + 5  # flow + channels + unpaid + credit + gifts + total
+        # The carried columns — still-to-collect slices plus gifts —
+        # are each bound to a transaction kind: a kind the branch
+        # switched off drops its column instead of showing zeros.
+        carried = [
+            c
+            for c in (
+                ("unpaid", "UNPAID SALES", AMBER, "SALE"),
+                ("credit", "ON CREDIT", AMBER, "CREDIT"),
+                ("gifts", "GIFTS", VIOLET, "GIFT"),
+            )
+            if c[3] in kind_set
+        ]
+        amber_cols = [c for c in carried if c[0] != "gifts"]
+        has_gifts = any(c[0] == "gifts" for c in carried)
+        n_carried = len(carried)
+        ncol = n_m + 2 + n_carried  # flow + channels + carried + total
+        carried_w = sum(0.065 if c[0] == "gifts" else 0.09 for c in carried)
+        chan_w = (1 - 0.15 - 0.105 - carried_w) / max(n_m, 1)
         widths = (
-            [0.15] + [0.50 / max(n_m, 1)] * n_m + [0.09, 0.09, 0.065, 0.105]
+            [0.15]
+            + [chan_w] * n_m
+            + [0.065 if c[0] == "gifts" else 0.09 for c in carried]
+            + [0.105]
         )
 
         def row_total(key):
@@ -3046,7 +3098,7 @@ def build_till_session_pdf(
         # moved, so no flow row fills them (the filtered window's
         # unpaid slices already show on the paper rows above).
         def carried_cells():
-            return [_dash(_TT_NUM) for _ in range(3)]
+            return [_dash(_TT_NUM) for _ in range(n_carried)]
 
         matrix = []
         kinds = []  # per-row style tag, parallel to `matrix`
@@ -3100,7 +3152,7 @@ def build_till_session_pdf(
                     )
                     for m in modes
                 ]
-                + [_dash(_TT_NUM), _dash(_TT_NUM), _dash(_TT_NUM)]
+                + carried_cells()
                 + [
                     ncp(
                         f"<b>{_fmt_num(row_total(key))}</b>", _TT_CELL_R
@@ -3121,7 +3173,9 @@ def build_till_session_pdf(
         # Confirmed + Pending + Credits + Gifts = Total sold, then the
         # actual money movement below.
         group("Expected — receipts issued this window")
-        for key, label, paid_key, strong in _TILL_INFO_ROWS:
+        for key, label, paid_key, strong, kind in _TILL_INFO_ROWS:
+            if kind is not None and kind not in kind_set:
+                continue
             cells = [
                 Paragraph(
                     f"<b>{_esc(label)}</b>" if strong else _esc(label),
@@ -3140,41 +3194,32 @@ def build_till_session_pdf(
             un_key, cr_key, show_gifts = _TILL_INFO_OWED.get(
                 key, (None, None, False)
             )
-            un_v = _num(info.get(un_key)) if un_key else 0
-            cr_v = _num(info.get(cr_key)) if cr_key else 0
-            gv = _num(info.get("gifts")) if show_gifts else 0
-            cells += [
-                (
+            # Each carried column reads its slice of this paper row's
+            # info keys (empty columns can't render — filtered above).
+            owed_keys = {
+                "unpaid": un_key,
+                "credit": cr_key,
+                "gifts": "gifts" if show_gifts else None,
+            }
+            for ckey, _lbl, ccol, _k in carried:
+                ck = owed_keys[ckey]
+                v = _num(info.get(ck)) if ck else 0
+                cells.append(
                     ncp(
-                        f'<font color="{_h(AMBER)}"><b>{_fmt_num(un_v)}</b>'
-                        "</font>"
-                    )
-                    if un_v
-                    else _dash(_TT_NUM)
-                ),
-                (
-                    ncp(
-                        f'<font color="{_h(AMBER)}"><b>{_fmt_num(cr_v)}</b>'
-                        "</font>"
-                    )
-                    if cr_v
-                    else _dash(_TT_NUM)
-                ),
-                (
-                    ncp(
-                        f'<font color="{_h(VIOLET)}"><b>{_fmt_num(gv)}</b>'
+                        f'<font color="{_h(ccol)}"><b>{_fmt_num(v)}</b>'
                         "</font>",
                         _TT_CELL_R,
                     )
-                    if gv
+                    if v
                     else _dash(_TT_NUM)
-                ),
+                )
+            cells.append(
                 ncp(
                     f'<font color="{_h(INK if strong else SLATE_LIGHT)}">'
                     f"<b>{_fmt_num(info.get(key))}</b></font>",
                     _TT_CELL_R,
-                ),
-            ]
+                )
+            )
             matrix.append(cells)
             kinds.append("info_total" if strong else "info")
 
@@ -3250,8 +3295,9 @@ def build_till_session_pdf(
         )
         kinds.append("plain")
         group("Money in")
-        for key, label in _TILL_MONEY_IN:
-            flow_row(key, label, 1)
+        for key, label, kind in _TILL_MONEY_IN:
+            if kind is None or kind in kind_set:
+                flow_row(key, label, 1)
         sum_row("collected", "Total collected")
         group("Money out")
         for key, label in _TILL_MONEY_OUT:
@@ -3261,7 +3307,7 @@ def build_till_session_pdf(
         matrix.append(
             [Paragraph("<b>Expected in till</b>", _TT_CELL)]
             + [expected_cell(m) for m in modes]
-            + [_dash(_TT_NUM), _dash(_TT_NUM), _dash(_TT_NUM)]
+            + carried_cells()
             + [
                 ncp(
                     f"<b>{_fmt_num(row_total('expected'))}</b>", _TT_CELL_R
@@ -3290,7 +3336,7 @@ def build_till_session_pdf(
                     )
                     for m in modes
                 ]
-                + [_dash(_TT_NUM), _dash(_TT_NUM), _dash(_TT_NUM)]
+                + carried_cells()
                 + [
                     ncp(
                         f'<font color="{_h(_SKY_DEEP)}"><b>'
@@ -3319,7 +3365,7 @@ def build_till_session_pdf(
                     )
                 else:
                     diff_cells.append(_dash(_TT_NUM))
-            diff_cells += [_dash(_TT_NUM), _dash(_TT_NUM), _dash(_TT_NUM)]
+            diff_cells += carried_cells()
             dv = _num(variance)
             dvc = EMERALD if dv > 0 else ROSE if dv < 0 else SLATE
             diff_cells.append(
@@ -3343,33 +3389,41 @@ def build_till_session_pdf(
                 )
                 for m in modes
             ]
-            + [
-                Paragraph(
-                    f'<font size="5.6" color="{_h(AMBER)}">'
-                    "STILL TO COLLECT</font>",
-                    ParagraphStyle(
-                        "tt_head_c", parent=_TT_HEAD, alignment=1
+            + (
+                [
+                    Paragraph(
+                        f'<font size="5.6" color="{_h(AMBER)}">'
+                        "STILL TO COLLECT</font>",
+                        ParagraphStyle(
+                            "tt_head_c", parent=_TT_HEAD, alignment=1
+                        ),
                     ),
-                ),
-                "",
-                Paragraph(
-                    f'<font color="{_h(VIOLET)}">GIFTS</font>', _TT_HEAD_R
-                ),
-                Paragraph("TOTAL", _TT_HEAD_R),
-            ]
+                    *[""] * (len(amber_cols) - 1),
+                ]
+                if amber_cols
+                else []
+            )
+            + (
+                [
+                    Paragraph(
+                        f'<font color="{_h(VIOLET)}">GIFTS</font>',
+                        _TT_HEAD_R,
+                    )
+                ]
+                if has_gifts
+                else []
+            )
+            + [Paragraph("TOTAL", _TT_HEAD_R)]
         )
         head1 = (
             [""] * (1 + n_m)
             + [
                 Paragraph(
-                    f'<font color="{_h(AMBER)}">UNPAID SALES</font>',
-                    _TT_HEAD_R,
-                ),
-                Paragraph(
-                    f'<font color="{_h(AMBER)}">ON CREDIT</font>', _TT_HEAD_R
-                ),
+                    f'<font color="{_h(c[2])}">{c[1]}</font>', _TT_HEAD_R
+                )
+                for c in amber_cols
             ]
-            + ["", ""]
+            + [""] * (ncol - 1 - n_m - len(amber_cols))
         )
         data = [head0, head1, *matrix]
         tbl = LongTable(
@@ -3381,10 +3435,33 @@ def build_till_session_pdf(
             ("BACKGROUND", (0, 0), (-1, 1), _TILL_HEAD_BG),
             ("LINEBELOW", (0, 1), (-1, 1), 0.6, _TILL_HEAD_LINE),
             ("SPAN", (0, 0), (0, 1)),
-            ("SPAN", (1 + n_m, 0), (2 + n_m, 0)),
-            ("SPAN", (3 + n_m, 0), (3 + n_m, 1)),
-            ("SPAN", (4 + n_m, 0), (4 + n_m, 1)),
-            ("ALIGN", (1 + n_m, 0), (2 + n_m, 0), "CENTER"),
+            # "STILL TO COLLECT" groups the amber carried columns.
+            *(
+                [
+                    ("SPAN", (1 + n_m, 0), (n_m + len(amber_cols), 0)),
+                    (
+                        "ALIGN",
+                        (1 + n_m, 0),
+                        (n_m + len(amber_cols), 0),
+                        "CENTER",
+                    ),
+                ]
+                if amber_cols
+                else []
+            ),
+            # GIFTS + TOTAL span both header rows.
+            *(
+                [
+                    (
+                        "SPAN",
+                        (ncol - 2 if has_gifts else ncol - 1, 0),
+                        (ncol - 2 if has_gifts else ncol - 1, 1),
+                    )
+                ]
+                if has_gifts
+                else []
+            ),
+            ("SPAN", (ncol - 1, 0), (ncol - 1, 1)),
             ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
             ("LEFTPADDING", (0, 0), (-1, -1), 2.5),
             ("RIGHTPADDING", (0, 0), (-1, -1), 2.5),
@@ -3434,11 +3511,16 @@ def build_till_session_pdf(
         tbl.setStyle(TableStyle(style))
         story.append(tbl)
         story.append(Spacer(1, 1 * mm))
+        paper_sum = " + ".join(
+            label.replace(" receipts", "")
+            for key, label, _p, _s, kind in _TILL_INFO_ROWS
+            if key != "sales_all" and (kind is None or kind in kind_set)
+        )
         story.append(
             Paragraph(
                 _esc(
-                    "The paper side sits on top — Confirmed + Pending + "
-                    "Credits + Gifts = Total sold for every receipt "
+                    f"The paper side sits on top — {paper_sum} "
+                    "= Total sold for every receipt "
                     "issued this window. Money in adds up to Total "
                     "collected; Revenue = collected − returns − "
                     "expenses (banking isn't a cost — it's money moved "

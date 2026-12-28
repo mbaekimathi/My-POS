@@ -28,6 +28,7 @@ import { fmtSessionDT } from "../components/TillSessionFilter";
 import { StatCard } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { canAccessSection, roleBase } from "../lib/api";
+import { SALE_KINDS } from "../lib/posSettings";
 
 // Headline figures get their own tone so the totals stand out from the
 // source columns.
@@ -99,10 +100,11 @@ const subSplit = (r, entries) => {
 // Debt collections per till session — the money each till gathered
 // against credit receipts and earlier pending receipts. Rows link to
 // the session's own page for roles with accounts access.
-function SessionDebts({ sessions }) {
+function SessionDebts({ sessions, kinds }) {
   const { user } = useAuth();
   const base = roleBase(user);
   const canSee = canAccessSection(user, "accounts");
+  const on = (k) => (kinds ?? SALE_KINDS).includes(k);
   const rows = [...(sessions ?? [])].reverse();
   const sum = {
     _key: "total",
@@ -157,20 +159,28 @@ function SessionDebts({ sessions }) {
                 </>
               ),
           },
-          {
-            key: "credits",
-            label: "Credits paid",
-            right: true,
-            className: CLS_COLLECTED,
-            render: num("credits"),
-          },
-          {
-            key: "pending",
-            label: "Pending receipts paid",
-            right: true,
-            className: CLS_COLLECTED,
-            render: num("pending"),
-          },
+          ...(on("CREDIT")
+            ? [
+                {
+                  key: "credits",
+                  label: "Credits paid",
+                  right: true,
+                  className: CLS_COLLECTED,
+                  render: num("credits"),
+                },
+              ]
+            : []),
+          ...(on("SALE")
+            ? [
+                {
+                  key: "pending",
+                  label: "Pending receipts paid",
+                  right: true,
+                  className: CLS_COLLECTED,
+                  render: num("pending"),
+                },
+              ]
+            : []),
           {
             key: "total",
             label: "Total debts paid",
@@ -185,19 +195,22 @@ function SessionDebts({ sessions }) {
   );
 }
 
-function CreditsVisual({ sales, revenue, credits, drill }) {
+function CreditsVisual({ sales, revenue, credits, drill, kinds }) {
+  const on = (k) => (kinds ?? SALE_KINDS).includes(k);
   if (!sales || !revenue) return null;
   const days = mergeDays(sales, revenue);
   return (
     <>
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
-        <StatCard
-          icon={CreditCard}
-          label="Credit sales"
-          value={fmtNum(credits?.issued ?? 0)}
-          sub={`${fmtNum(credits?.issued_count ?? 0)} credit receipts issued`}
-          tone="amber"
-        />
+        {on("CREDIT") && (
+          <StatCard
+            icon={CreditCard}
+            label="Credit sales"
+            value={fmtNum(credits?.issued ?? 0)}
+            sub={`${fmtNum(credits?.issued_count ?? 0)} credit receipts issued`}
+            tone="amber"
+          />
+        )}
         <StatCard
           icon={Timer}
           label="Still owed"
@@ -207,20 +220,24 @@ function CreditsVisual({ sales, revenue, credits, drill }) {
           sub="Unpaid balance on the range's receipts"
           tone="rose"
         />
-        <StatCard
-          icon={HandCoins}
-          label="Credits paid"
-          value={fmtNum(credits?.collected ?? 0)}
-          sub="Payments on credit receipts"
-          tone="emerald"
-        />
-        <StatCard
-          icon={Wallet}
-          label="Pending paid"
-          value={fmtNum(credits?.pending_collected ?? 0)}
-          sub="Earlier pending receipts settled"
-          tone="emerald"
-        />
+        {on("CREDIT") && (
+          <StatCard
+            icon={HandCoins}
+            label="Credits paid"
+            value={fmtNum(credits?.collected ?? 0)}
+            sub="Payments on credit receipts"
+            tone="emerald"
+          />
+        )}
+        {on("SALE") && (
+          <StatCard
+            icon={Wallet}
+            label="Pending paid"
+            value={fmtNum(credits?.pending_collected ?? 0)}
+            sub="Earlier pending receipts settled"
+            tone="emerald"
+          />
+        )}
         <StatCard
           icon={ArrowDownToLine}
           label="Debts collected"
@@ -240,19 +257,21 @@ function CreditsVisual({ sales, revenue, credits, drill }) {
           <Empty text="No activity in this range." />
         ) : (
           <div className="grid gap-6 px-5 pt-5 lg:grid-cols-2">
-            <div>
-              <p className="mb-3 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-                Credit sales issued
-              </p>
-              <ColChart
-                data={days.map((d) => ({
-                  label: fmtDay(d.date),
-                  value: d.credit_issued,
-                  to: drill.receipts(d.date, "&kind=CREDIT"),
-                }))}
-                tone="from-amber-500 to-orange-500"
-              />
-            </div>
+            {on("CREDIT") && (
+              <div>
+                <p className="mb-3 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                  Credit sales issued
+                </p>
+                <ColChart
+                  data={days.map((d) => ({
+                    label: fmtDay(d.date),
+                    value: d.credit_issued,
+                    to: drill.receipts(d.date, "&kind=CREDIT"),
+                  }))}
+                  tone="from-amber-500 to-orange-500"
+                />
+              </div>
+            )}
             <div>
               <p className="mb-3 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
                 Debts collected
@@ -270,7 +289,7 @@ function CreditsVisual({ sales, revenue, credits, drill }) {
         )}
       </Panel>
 
-      <SessionDebts sessions={credits?.sessions} />
+      <SessionDebts sessions={credits?.sessions} kinds={kinds} />
     </>
   );
 }
@@ -280,7 +299,8 @@ function CreditsVisual({ sales, revenue, credits, drill }) {
 // settled parts = Still owed. Eyes in the headers unhide splits — the
 // issued figures' paid/part-paid/unpaid slices and each collected
 // figure's channel split inside its cell.
-function CreditsRaw({ sales, revenue, credits, drill }) {
+function CreditsRaw({ sales, revenue, credits, drill, kinds }) {
+  const on = (k) => (kinds ?? SALE_KINDS).includes(k);
   const [creditSplit, setCreditSplit] = useState(false);
   const [pendSplit, setPendSplit] = useState(false);
   const [collSplit, setCollSplit] = useState(false);
@@ -304,10 +324,10 @@ function CreditsRaw({ sales, revenue, credits, drill }) {
     ),
   }));
   const keys = [
-    "credit_issued",
-    "pending_issued",
-    "credits_paid",
-    "pending_paid",
+    ...(on("CREDIT") ? ["credit_issued"] : []),
+    ...(on("SALE") ? ["pending_issued"] : []),
+    ...(on("CREDIT") ? ["credits_paid"] : []),
+    ...(on("SALE") ? ["pending_paid"] : []),
     "debts_paid",
     "still_owed",
   ];
@@ -343,82 +363,106 @@ function CreditsRaw({ sales, revenue, credits, drill }) {
                   fmtDay(r._key)
                 ),
             },
-            {
-              key: "credit_issued",
-              label: eyeBtn("Credit sales", creditSplit, setCreditSplit),
-              right: true,
-              to: byDay((d) => drill.receipts(d, "&kind=CREDIT")),
-              render: (r) => (
-                <>
-                  <span
-                    className={
-                      r._key === "total" ? "font-bold" : undefined
-                    }
-                  >
-                    {fmtNum(r.credit_issued ?? 0)}
-                  </span>
-                  {creditSplit &&
-                    subSplit(r, [
-                      ["Paid", r.credit_paid, CLS_COLLECTED],
-                      ["Part-paid", r.credit_partial, CLS_PARTIAL],
-                      ["Unpaid", r.credit_unpaid, CLS_UNPAID],
-                    ])}
-                </>
-              ),
-            },
-            {
-              key: "pending_issued",
-              label: eyeBtn("Pending issued", pendSplit, setPendSplit),
-              right: true,
-              className: CLS_UNPAID,
-              to: byDay((d) => drill.receipts(d, "&kind=SALE")),
-              render: (r) => (
-                <>
-                  <span
-                    className={
-                      r._key === "total" ? "font-bold" : undefined
-                    }
-                  >
-                    {fmtNum(r.pending_issued ?? 0)}
-                  </span>
-                  {pendSplit &&
-                    subSplit(r, [
-                      ["Unpaid", r.pending, CLS_UNPAID],
-                      ["Part-paid owed", r.partial_due, CLS_PARTIAL],
-                    ])}
-                </>
-              ),
-            },
-            {
-              key: "credits_paid",
-              label: eyeBtn("Credits paid", collSplit, setCollSplit),
-              right: true,
-              className: CLS_COLLECTED,
-              to: byDay(drill.report),
-              render: numChan(
-                "credits_paid",
-                "cmode",
-                creditModes,
-                collSplit,
-              ),
-            },
-            {
-              key: "pending_paid",
-              label: eyeBtn(
-                "Pending receipts paid",
-                prevSplit,
-                setPrevSplit,
-              ),
-              right: true,
-              className: CLS_COLLECTED,
-              to: byDay(drill.report),
-              render: numChan(
-                "pending_paid",
-                "pmode",
-                prevModes,
-                prevSplit,
-              ),
-            },
+            ...(on("CREDIT")
+              ? [
+                  {
+                    key: "credit_issued",
+                    label: eyeBtn(
+                      "Credit sales",
+                      creditSplit,
+                      setCreditSplit,
+                    ),
+                    right: true,
+                    to: byDay((d) => drill.receipts(d, "&kind=CREDIT")),
+                    render: (r) => (
+                      <>
+                        <span
+                          className={
+                            r._key === "total" ? "font-bold" : undefined
+                          }
+                        >
+                          {fmtNum(r.credit_issued ?? 0)}
+                        </span>
+                        {creditSplit &&
+                          subSplit(r, [
+                            ["Paid", r.credit_paid, CLS_COLLECTED],
+                            ["Part-paid", r.credit_partial, CLS_PARTIAL],
+                            ["Unpaid", r.credit_unpaid, CLS_UNPAID],
+                          ])}
+                      </>
+                    ),
+                  },
+                  {
+                    key: "credits_paid",
+                    label: eyeBtn(
+                      "Credits paid",
+                      collSplit,
+                      setCollSplit,
+                    ),
+                    right: true,
+                    className: CLS_COLLECTED,
+                    to: byDay(drill.report),
+                    render: numChan(
+                      "credits_paid",
+                      "cmode",
+                      creditModes,
+                      collSplit,
+                    ),
+                  },
+                ]
+              : []),
+            ...(on("SALE")
+              ? [
+                  {
+                    key: "pending_issued",
+                    label: eyeBtn(
+                      "Pending issued",
+                      pendSplit,
+                      setPendSplit,
+                    ),
+                    right: true,
+                    className: CLS_UNPAID,
+                    to: byDay((d) => drill.receipts(d, "&kind=SALE")),
+                    render: (r) => (
+                      <>
+                        <span
+                          className={
+                            r._key === "total" ? "font-bold" : undefined
+                          }
+                        >
+                          {fmtNum(r.pending_issued ?? 0)}
+                        </span>
+                        {pendSplit &&
+                          subSplit(r, [
+                            ["Unpaid", r.pending, CLS_UNPAID],
+                            [
+                              "Part-paid owed",
+                              r.partial_due,
+                              CLS_PARTIAL,
+                            ],
+                          ])}
+                      </>
+                    ),
+                  },
+                  {
+                    key: "pending_paid",
+                    label: eyeBtn(
+                      "Pending receipts paid",
+                      prevSplit,
+                      setPrevSplit,
+                    ),
+                    right: true,
+                    className: CLS_COLLECTED,
+                    to: byDay(drill.report),
+                    render: numChan(
+                      "pending_paid",
+                      "pmode",
+                      prevModes,
+                      prevSplit,
+                    ),
+                  },
+                ]
+              : []),
             {
               key: "debts_paid",
               label: "Total debts paid",
@@ -439,7 +483,7 @@ function CreditsRaw({ sales, revenue, credits, drill }) {
           rows={[...flat, ...(days.length ? [sum] : [])]}
         />
       </Panel>
-      <SessionDebts sessions={credits?.sessions} />
+      <SessionDebts sessions={credits?.sessions} kinds={kinds} />
     </>
   );
 }
@@ -464,6 +508,7 @@ export default function AnalyticsCredits() {
           revenue={d.revenue}
           credits={d.credits}
           drill={drill}
+          kinds={d.kinds}
         />
       )}
       raw={(d, drill) => (
@@ -472,6 +517,7 @@ export default function AnalyticsCredits() {
           revenue={d.revenue}
           credits={d.credits}
           drill={drill}
+          kinds={d.kinds}
         />
       )}
     />

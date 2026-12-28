@@ -28,6 +28,7 @@ import {
 import { PAYMENT_MODES } from "../components/DrawingModal";
 import { StatCard } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
+import { SALE_KINDS } from "../lib/posSettings";
 
 // "Total collected" gets its own tone so the day's take stands out
 // from the source columns around it.
@@ -68,35 +69,45 @@ function mergeDays(revenue, sales) {
 }
 
 // The compact money table under the collections chart — same chain as
-// the raw table, minus the movements.
-export function DailyTable({ daily, drill }) {
+// the raw table, minus the movements. Columns bound to a transaction
+// kind the scope switched off (`kinds`) drop out with the records.
+export function DailyTable({ daily, drill, kinds }) {
+  const on = (k) => (kinds ?? SALE_KINDS).includes(k);
   return (
     <RawTable
       minWidth="36rem"
       empty="No activity in this range."
       columns={[
         { key: "date", label: "Date", to: byDay(drill.report) },
-        {
-          key: "collected",
-          label: "Collected that day",
-          right: true,
-          className: CLS_COLLECTED,
-          to: byDay(drill.report),
-        },
-        {
-          key: "previous",
-          label: "Pending receipts paid",
-          right: true,
-          className: CLS_COLLECTED,
-          to: byDay(drill.report),
-        },
-        {
-          key: "credits",
-          label: "Credits paid",
-          right: true,
-          className: CLS_COLLECTED,
-          to: byDay(drill.report),
-        },
+        ...(on("SALE")
+          ? [
+              {
+                key: "collected",
+                label: "Collected that day",
+                right: true,
+                className: CLS_COLLECTED,
+                to: byDay(drill.report),
+              },
+              {
+                key: "previous",
+                label: "Pending receipts paid",
+                right: true,
+                className: CLS_COLLECTED,
+                to: byDay(drill.report),
+              },
+            ]
+          : []),
+        ...(on("CREDIT")
+          ? [
+              {
+                key: "credits",
+                label: "Credits paid",
+                right: true,
+                className: CLS_COLLECTED,
+                to: byDay(drill.report),
+              },
+            ]
+          : []),
         {
           key: "total",
           label: "Total collected",
@@ -119,7 +130,7 @@ export function DailyTable({ daily, drill }) {
   );
 }
 
-function RevenueVisual({ revenue, sales, drill }) {
+function RevenueVisual({ revenue, sales, drill, kinds }) {
   const maxMode = Math.max(
     ...Object.values(revenue?.by_mode ?? {}).map(Number),
     0,
@@ -179,7 +190,7 @@ function RevenueVisual({ revenue, sales, drill }) {
                   }))}
                   tone="from-emerald-500 to-teal-500"
                 />
-                <DailyTable daily={days} drill={drill} />
+                <DailyTable daily={days} drill={drill} kinds={kinds} />
               </>
             )}
           </Panel>
@@ -222,10 +233,11 @@ function RevenueVisual({ revenue, sales, drill }) {
 // day's own sale receipts — the eye unhides their payment-mode split)
 // + earlier receipts paid + credits paid = Total collected; then
 // + prepayments − returns − expenses = Total revenue.
-function RevenueRaw({ revenue, sales, drill, query }) {
+function RevenueRaw({ revenue, sales, drill, query, kinds }) {
   const [split, setSplit] = useState(false);
   const [bankedSplit, setBankedSplit] = useState(false);
   const [drawSplit, setDrawSplit] = useState(false);
+  const on = (k) => (kinds ?? SALE_KINDS).includes(k);
   if (!revenue) return null;
   const days = [...mergeDays(revenue, sales)].reverse();
   const modeKeys = PAYMENT_MODES.map(([m]) => m).filter((m) =>
@@ -280,7 +292,13 @@ function RevenueRaw({ revenue, sales, drill, query }) {
       <Panel
         icon={Table2}
         title="Daily collections"
-        sub="Follow the +'s: Collected that day + Pending receipts paid + Credits paid = Total collected; + Prepayments − Returns − Expenses = Total revenue. An eye in a header unhides that figure's channel split inside the cell — a * marks M-Pesa bankings estimated from the day's collections when the day's banking left that channel out. Banked / Drawings / Txn costs are till withdrawals — money moved out of the drawer, not a cost against revenue."
+        sub={`Follow the +'s: ${[
+          on("SALE") && "Collected that day",
+          on("SALE") && "Pending receipts paid",
+          on("CREDIT") && "Credits paid",
+        ]
+          .filter(Boolean)
+          .join(" + ")} = Total collected; + Prepayments − Returns − Expenses = Total revenue. An eye in a header unhides that figure's channel split inside the cell — a * marks M-Pesa bankings estimated from the day's collections when the day's banking left that channel out. Banked / Drawings / Txn costs are till withdrawals — money moved out of the drawer, not a cost against revenue.`}
         tone="from-indigo-600 to-violet-600"
       >
         <RawTable
@@ -298,30 +316,38 @@ function RevenueRaw({ revenue, sales, drill, query }) {
                   fmtDay(r._key)
                 ),
             },
-            {
-              key: "collected",
-              label: eyeBtn("Collected that day", split, setSplit),
-              right: true,
-              className: CLS_COLLECTED,
-              to: byDay(drill.report),
-              render: numChan("collected", "smode", modeKeys, split),
-            },
-            {
-              key: "previous",
-              label: "Pending receipts paid",
-              right: true,
-              className: CLS_COLLECTED,
-              to: byDay(drill.report),
-              render: num("previous"),
-            },
-            {
-              key: "credits",
-              label: "Credits paid",
-              right: true,
-              className: CLS_COLLECTED,
-              to: byDay(drill.report),
-              render: num("credits"),
-            },
+            ...(on("SALE")
+              ? [
+                  {
+                    key: "collected",
+                    label: eyeBtn("Collected that day", split, setSplit),
+                    right: true,
+                    className: CLS_COLLECTED,
+                    to: byDay(drill.report),
+                    render: numChan("collected", "smode", modeKeys, split),
+                  },
+                  {
+                    key: "previous",
+                    label: "Pending receipts paid",
+                    right: true,
+                    className: CLS_COLLECTED,
+                    to: byDay(drill.report),
+                    render: num("previous"),
+                  },
+                ]
+              : []),
+            ...(on("CREDIT")
+              ? [
+                  {
+                    key: "credits",
+                    label: "Credits paid",
+                    right: true,
+                    className: CLS_COLLECTED,
+                    to: byDay(drill.report),
+                    render: num("credits"),
+                  },
+                ]
+              : []),
             {
               key: "total",
               label: "Total collected",
@@ -396,7 +422,7 @@ function RevenueRaw({ revenue, sales, drill, query }) {
           rows={[...flat, ...(days.length ? [sum] : [])]}
         />
       </Panel>
-      <MoneyMovementTable revenue={revenue} query={query} />
+      <MoneyMovementTable revenue={revenue} query={query} kinds={kinds} />
     </>
   );
 }
@@ -423,7 +449,12 @@ export default function AnalyticsRevenue({
       }
       tone="from-emerald-600 to-teal-600 shadow-emerald-600/25"
       visual={(d, drill) => (
-        <RevenueVisual revenue={d.revenue} sales={d.sales} drill={drill} />
+        <RevenueVisual
+          revenue={d.revenue}
+          sales={d.sales}
+          drill={drill}
+          kinds={d.kinds}
+        />
       )}
       raw={(d, drill, ctx) => (
         <RevenueRaw
@@ -431,6 +462,7 @@ export default function AnalyticsRevenue({
           sales={d.sales}
           drill={drill}
           query={ctx}
+          kinds={d.kinds}
         />
       )}
     />

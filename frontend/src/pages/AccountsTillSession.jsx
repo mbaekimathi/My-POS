@@ -338,6 +338,7 @@ export default function AccountsTillSession() {
         open={reportAct != null}
         action={reportAct ?? "open"}
         showStore={stock != null}
+        kinds={data?.kinds}
         onClose={() => setReportAct(null)}
         onConfirm={confirmReport}
       />

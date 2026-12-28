@@ -948,13 +948,26 @@ and caps it at the item's selling price so a discount can only ever
 lower it; the payment cap and stored `Sale.total`/`unit_price` follow
 the override), `receipt` (`footer` +
 show_location/contact/email/served_by + `copies` {customer/cashier/
-staff — staff copy is smaller, items-only, no amounts} + `qr_enabled` +
+staff — staff copy is smaller, items-only; a titled bill still
+prints its total — only an unpaid "INVOICE TO PAY" slip keeps every
+amount off} + `qr_enabled` +
 `website` (QR on the receipt opens the company website) +
 `barcode_enabled` + `show_payment_methods`), `nav` (`my_branches`/`receipts`/`expense`/`stock`),
 `cart` (`show_stock`/`confirm_clear`/`show_payment`/`show_client`/
 `kinds` — which SALE/CREDIT/QUOTATION/GIFT buttons the checkout
 offers; the client block still shows whenever the selected kind
-requires it, and `pos.default_kind` snaps to an enabled kind), `printer` (`enabled`,
+requires it, and `pos.default_kind` snaps to an enabled kind.
+Switched-off kinds also drop out of the REPORTS entirely (absent, not
+zeroed): `sale_kinds()` / `scope_sale_kinds()` / `sale_kinds_q()` in
+`branches/models.py` filter every sale/payment queryset by each
+sale's own branch's kinds — `_session_flow` (sales, payments,
+returns, cancellations, item splits) and the analytics endpoints all
+gate through them, a multi-branch scope keeps a kind while any
+included branch still offers it, and the till/analytics payloads
+carry `kinds` so `TillSessionBody`, `TillReportOptions`
+(`TILL_SECTION_KINDS`/`visibleTillSections`), `MoneyMovementTable`
+and the till PDF (`_TILL_SECTION_KINDS` in `inventory/pdf.py`) drop
+the bound rows/columns/sections), `printer` (`enabled`,
 `connection` usb/wifi/bluetooth — usb is the default, `printers`
 per-connection saved default, `auto_connect`, `paper` 58/80), `company` (name/tagline/address/
 phone/email/kra_pin/website — the letterhead printed on every PDF
@@ -1017,7 +1030,8 @@ beforeunload confirm (custom text is ignored by browsers) and
 **Receipt copies + codes**: `receiptCopiesOf(rc)` (`lib/posSettings.js`)
 returns the enabled copies (`RECEIPT_COPIES` order) — `ReceiptModal`
 renders each inside `#pos-receipt` in `.receipt-copy` wrappers
-separated by a dashed rule (staff copy `zoom:0.8`, amounts stripped).
+separated by a dashed rule (staff copy `zoom:0.8`, amounts stripped —
+a titled bill still shows its total).
 Every copy's content is `font-extrabold` `text-slate-900` inside a
 `border-2 border-slate-900 p-2` frame (the dashed tear rule stays
 outside it), so all details print dark and bounded — the reprint
@@ -3092,6 +3106,14 @@ Bump the `VERSION` const in `sw.js` when changing precached assets.
   10s and store-requests every 15s both skip while `document.hidden` and
   never overlap (in-flight guard) — keep that pattern for new pollers.
   `api()`/`apiBlob()` share a single in-flight token refresh.
+- **POS render pass**: the header clock owns its own `PosClock`
+  component (one span re-render per second instead of the whole items
+  grid + cart), the 10s items poll skips `setItems` when the fetched
+  JSON is unchanged (the re-render + cart-merge effect was a visible
+  scroll hitch on low-end tills), category sections render
+  `content-visibility:auto` with a `contain-intrinsic-size`
+  placeholder, and the POS grid columns carry `min-w-0` so wide grids
+  stop overflowing.
 - **Prod ceiling**: one Python worker ≈10 req/s (GIL + serializer CPU
   cost) — deploy with `--workers 4`+ on MySQL; see DEPLOYMENT.md.
 

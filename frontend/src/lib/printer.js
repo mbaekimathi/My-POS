@@ -337,7 +337,8 @@ const qrChunks = (data, size = 6) => {
 };
 
 // opts: {label: copy banner like "CASHIER COPY", minimal: staff copy —
-// items only, no amounts}
+// items only plus the paid sale's total; an unpaid INVOICE TO PAY
+// keeps every amount off}
 export function buildTicket(
   sale,
   branch,
@@ -428,7 +429,10 @@ export function buildTicket(
   }
   rule();
   const paid = Number(sale.amount_paid ?? 0);
-  if (!minimal) {
+  // A staff slip stays amounts-free only while the bill is unpaid —
+  // a titled receipt (SALES RECEIPT, CREDIT SALE, …) prints its total.
+  const showAmount = !minimal || receiptTitle(sale) !== "INVOICE TO PAY";
+  if (showAmount) {
     // TOTAL is struck double-size inside tight "|…|" bars — only
     // floor(cols/2) - 2 chars fit, so an amount too long for that
     // falls back to a normal-width frame line instead of truncating.
@@ -440,7 +444,7 @@ export function buildTicket(
     } else {
       fl(row("TOTAL", money(sale.total), iw));
     }
-    if (paid > 0) {
+    if (paid > 0 && !minimal) {
       fl(row("PAID", money(sale.amount_paid), iw));
       fl(row("BALANCE", money(sale.balance), iw));
     }

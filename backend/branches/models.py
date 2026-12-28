@@ -168,6 +168,58 @@ def delivery_enabled(branch, defaults=None):
     return bool(cfg.get("enabled", True))
 
 
+def sale_kinds(branch=None, defaults=None):
+    """The transaction kinds a branch's POS may issue — the `cart.kinds`
+    POS setting (some subset of Sale.Kind). Kinds switched off drop out
+    of the reports entirely: the analytics and till-session pages treat
+    a disabled type as absent, not zeroed. An empty/unsaved list means
+    all kinds (the settings modal never lets the last tick come off);
+    without a branch the company defaults alone decide, and without
+    either the full kind list is the baseline."""
+    if branch is not None:
+        cfg = merged_pos_settings(branch, defaults).get("cart")
+    else:
+        cfg = (defaults or {}).get("cart")
+    if not isinstance(cfg, dict):
+        cfg = {}
+    kinds = [k for k in cfg.get("kinds") or [] if k in Sale.Kind.values]
+    return kinds or list(Sale.Kind.values)
+
+
+def scope_sale_kinds(branches, defaults=None, branch=None):
+    """The kinds a report scope can show — a single branch's own list, or
+    the union across a branch set: on a multi-branch page a kind stays
+    visible while any included branch still offers it (the figures
+    themselves stay per-branch via `sale_kinds_q`)."""
+    if branch is not None:
+        return sale_kinds(branch, defaults)
+    if defaults is None:
+        defaults = pos_defaults()
+    seen = set()
+    for b in branches:
+        seen.update(sale_kinds(b, defaults))
+    return [k for k in Sale.Kind.values if k in seen] or list(
+        Sale.Kind.values
+    )
+
+
+def sale_kinds_q(branches, defaults=None, prefix=""):
+    """Q() keeping only sales whose kind is still enabled on their own
+    branch — `prefix` adjusts for querysets reached through a FK
+    (SalePayment/SaleLine → "sale__"). Analytics and till flows filter
+    through this so a disabled transaction type vanishes rather than
+    merely zeroing."""
+    cond = models.Q()
+    for b in branches:
+        cond |= models.Q(
+            **{
+                f"{prefix}branch": b,
+                f"{prefix}kind__in": sale_kinds(b, defaults),
+            }
+        )
+    return cond
+
+
 class Client(models.Model):
     name = models.CharField(max_length=150)
     phone = models.CharField(max_length=30, unique=True)

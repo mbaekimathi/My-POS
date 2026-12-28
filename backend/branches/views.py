@@ -117,6 +117,8 @@ from .models import (
     TillSessionEdit,
     delivery_enabled,
     pos_defaults,
+    sale_kinds_q,
+    scope_sale_kinds,
     till_required,
 )
 from .receipt_security import verify_receipt_token
@@ -3917,6 +3919,16 @@ def _session_flow(
     branch_id = session.branch_id
     opened_at = session.opened_at
     modes = SalePayment.Mode.values
+    # Transaction kinds (`cart.kinds` POS setting) filter the whole
+    # flow: a sale/payment on a kind its own branch has switched off
+    # drops out of the figures and the report lists entirely —
+    # disabled types never appear on the page. Cross-till collections
+    # can touch any branch's receipts, so the gate spans all branches
+    # and checks each sale against its own branch's kinds.
+    kind_defaults = pos_defaults()
+    kind_branches = list(Branch.objects.only("pos_settings"))
+    sale_gate = sale_kinds_q(kind_branches, kind_defaults)
+    pay_gate = sale_kinds_q(kind_branches, kind_defaults, "sale__")
     rows = {
         key: dict.fromkeys(modes, Decimal("0"))
         for key in (
@@ -4010,6 +4022,7 @@ def _session_flow(
         pay_qs = pay_qs.filter(created_at__gte=start)
     if branch_id is not None:
         pay_qs = pay_qs.filter(sale__branch_id=branch_id)
+    pay_qs = pay_qs.filter(pay_gate)
     for p in pay_qs:
         # A collection is an "earlier receipt" whenever the receipt
         # was issued outside this till's coverage — under a different
@@ -4128,6 +4141,7 @@ def _session_flow(
         ret_qs = ret_qs.filter(sale__cancelled_at__gte=start)
     if branch_id is not None:
         ret_qs = ret_qs.filter(sale__branch_id=branch_id)
+    ret_qs = ret_qs.filter(pay_gate)
     for p in ret_qs:
         # Only the part paid BEFORE this window costs the till — money
         # collected inside the window netted out of the rows above (it
@@ -4273,6 +4287,7 @@ def _session_flow(
         sale_window = sale_window.filter(created_at__gte=start)
     if branch_id is not None:
         sale_window = sale_window.filter(branch_id=branch_id)
+    sale_window = sale_window.filter(sale_gate)
     sales_value = credits_sold = pending_win = gifts_value = Decimal(
         "0"
     )
@@ -4409,6 +4424,7 @@ def _session_flow(
         cxl_qs = cxl_qs.filter(cancelled_at__gte=start)
     if branch_id is not None:
         cxl_qs = cxl_qs.filter(branch_id=branch_id)
+    cxl_qs = cxl_qs.filter(sale_gate)
     lists["cancelled"] = [
         {
             "id": s.id,
@@ -4432,9 +4448,11 @@ def _session_flow(
     # `effective_components` falls back to the item's CURRENT recipe
     # when the line's snapshot is empty — items that became
     # combinations after they were sold (e.g. platters) still split.
-    item_qs = SaleLine.objects.filter(
-        sale__created_at__lte=end
-    ).exclude(sale__kind=Sale.Kind.QUOTATION)
+    item_qs = (
+        SaleLine.objects.filter(sale__created_at__lte=end)
+        .exclude(sale__kind=Sale.Kind.QUOTATION)
+        .filter(pay_gate)
+    )
     if start is not None:
         item_qs = item_qs.filter(sale__created_at__gte=start)
     if branch_id is not None:
@@ -4648,6 +4666,7 @@ def _session_flow(
     )
     if branch_id is not None:
         out_base = out_base.filter(branch_id=branch_id)
+    out_base = out_base.filter(sale_gate)
     owed_qs = out_base.filter(total__gt=F("paid_to"))
     cum = out_base.aggregate(
         sold_to_date=Coalesce(
@@ -4672,6 +4691,7 @@ def _session_flow(
     )
     if branch_id is not None:
         pay_cum = pay_cum.filter(sale__branch_id=branch_id)
+    pay_cum = pay_cum.filter(pay_gate)
 
     def paid_map(qs):
         return {
@@ -5127,6 +5147,13 @@ def _till_session_payload(request, pk):
         ),
         "modes": modes,
         "edit_modes": edit_modes,
+        # Transaction kinds still enabled in this till's scope — the
+        # report hides the rows/sections bound to the disabled ones
+        # (a branchless general till keeps whatever any branch offers).
+        "kinds": scope_sale_kinds(
+            [] if session.branch_id else Branch.objects.all(),
+            branch=session.branch,
+        ),
         "rows": rows,
         "coverage_variance": coverage_variance,
         "info": info,
@@ -6170,7 +6197,22 @@ class AnalyticsView(APIView):
         # Branch employees only ever see their own activity.
         self_only = user.role == "BRANCH_EMPLOYEE"
 
-        sales = window(Sale.objects.all())
+        # Transaction kinds (`cart.kinds` POS setting): a sale/payment
+        # on a kind its own branch has switched off drops out of every
+        # figure — disabled types never appear on the pages. The gate
+        # spans all branches so each sale is checked against its own
+        # branch's kinds; `visible_kinds` is the scope's union the
+        # frontend hides rows/columns for.
+        kind_defaults = pos_defaults()
+        kind_branches = list(Branch.objects.only("pos_settings"))
+        sale_gate = sale_kinds_q(kind_branches, kind_defaults)
+        pay_gate = sale_kinds_q(kind_branches, kind_defaults, "sale__")
+        visible_kinds = scope_sale_kinds(
+            branches.filter(pk=branch_id) if branch_id else branches,
+            kind_defaults,
+        )
+
+        sales = window(Sale.objects.all()).filter(sale_gate)
         if user.is_branch_role:
             sales = sales.filter(branch__in=branches)
         if branch_id:
@@ -6248,6 +6290,7 @@ class AnalyticsView(APIView):
             voided = voided.filter(branch_id=branch_id)
         if self_only:
             voided = voided.filter(served_by=user)
+        voided = voided.filter(sale_gate)
         if matching is not None:
             # A payment-status filter matches live receipts only — no
             # voided receipt can satisfy it.
@@ -6274,6 +6317,7 @@ class AnalyticsView(APIView):
             pay_qs = pay_qs.filter(sale__branch_id=branch_id)
         if self_only:
             pay_qs = pay_qs.filter(sale__served_by=user)
+        pay_qs = pay_qs.filter(pay_gate)
         if matching is not None:
             pay_qs = pay_qs.filter(sale_id__in=matching.values("pk"))
 
@@ -6541,7 +6585,7 @@ class AnalyticsView(APIView):
         # The refund booked inside this window can only hand back money
         # that was on the books by `end_dt` — a payment recorded later
         # is a later window's wash, not this range's return.
-        ret_qs = ret_qs.filter(created_at__lte=end_dt)
+        ret_qs = ret_qs.filter(created_at__lte=end_dt).filter(pay_gate)
         drw_qs = window(TillDrawing.objects.all())
         if self_only:
             # Expenses / prepayments / drawings aren't tied to an
@@ -7151,8 +7195,10 @@ class AnalyticsView(APIView):
                     seller_scope = seller_scope.filter(
                         pk__in=matching.values("pk")
                     )
-                seller_scope = seller_scope.filter(live_at_end).exclude(
-                    kind=Sale.Kind.QUOTATION
+                seller_scope = (
+                    seller_scope.filter(live_at_end)
+                    .filter(sale_gate)
+                    .exclude(kind=Sale.Kind.QUOTATION)
                 )
             sellers = {}
             emp_sessions = {}
@@ -7328,6 +7374,7 @@ class AnalyticsView(APIView):
 
         data = {
             "range": {"from": start, "to": end},
+            "kinds": visible_kinds,
             "branches": [
                 {"id": b.id, "name": b.name, "location": b.location}
                 for b in branches
@@ -7432,6 +7479,15 @@ class AnalyticsMovementsView(APIView):
                 qs = qs.filter(sale__branch_id=branch_id)
             if self_only:
                 qs = qs.filter(sale__served_by=user)
+            # Disabled transaction kinds (`cart.kinds`) drop out too —
+            # same gate as the analytics figures these rows expand.
+            qs = qs.filter(
+                sale_kinds_q(
+                    Branch.objects.only("pos_settings"),
+                    pos_defaults(),
+                    "sale__",
+                )
+            )
             # Same payment-status filter the analytics page applies —
             # live receipts only, state positioned at `end_dt`.
             pay_status = params.get("status") or ""
@@ -7637,7 +7693,11 @@ class AnalyticsEmployeeSessionsView(APIView):
         # Not filtered by served_by — the loop tallies only this
         # employee's rows, but every seller counts toward a session's
         # target split.
-        sales = filter_date_range(Sale.objects.all(), start, end)
+        sales = filter_date_range(Sale.objects.all(), start, end).filter(
+            sale_kinds_q(
+                Branch.objects.only("pos_settings"), pos_defaults()
+            )
+        )
         if user.is_branch_role:
             sales = sales.filter(branch__in=branches)
         if branch_id:

@@ -31,16 +31,31 @@ import {
 import { PAYMENT_MODES } from "../components/DrawingModal";
 import { Badge, StatCard } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
+import { SALE_KINDS } from "../lib/posSettings";
 
-function SalesVisual({ sales, drill }) {
+// "Sale, credit & gift receipts" — named after the kinds the scope
+// still offers (a kind switched off in POS settings drops out of the
+// whole page, label included).
+export function receiptsSub(kinds) {
+  const word = { SALE: "sale", CREDIT: "credit", GIFT: "gift" };
+  const parts = ["SALE", "CREDIT", "GIFT"].filter((k) =>
+    kinds.includes(k)
+  );
+  if (parts.length === 3) return "Sale, credit & gift receipts";
+  const s = parts.map((k) => word[k]).join(" & ");
+  return `${s.charAt(0).toUpperCase()}${s.slice(1)} receipts`;
+}
+
+function SalesVisual({ sales, drill, kinds }) {
+  const onKinds = kinds ?? SALE_KINDS;
   const maxBranch = Math.max(
     ...(sales?.by_branch ?? []).map((b) => Number(b.total)),
     0
   );
-  const maxKind = Math.max(
-    ...(sales?.by_kind ?? []).map((k) => Number(k.total)),
-    0
+  const byKind = (sales?.by_kind ?? []).filter((k) =>
+    onKinds.includes(k.kind)
   );
+  const maxKind = Math.max(...byKind.map((k) => Number(k.total)), 0);
   if (!sales) return null;
   return (
     <>
@@ -49,7 +64,7 @@ function SalesVisual({ sales, drill }) {
           icon={ReceiptText}
           label="Receipts"
           value={fmtNum(sales.receipts)}
-          sub="Sale, credit & gift receipts"
+          sub={receiptsSub(onKinds)}
           tone="indigo"
         />
         <StatCard
@@ -112,7 +127,7 @@ function SalesVisual({ sales, drill }) {
           }
         >
           <div className="space-y-3.5 px-5 py-5">
-            {sales.by_kind.map((k) => (
+            {byKind.map((k) => (
               <HBar
                 key={k.kind}
                 label={`${KIND_LABELS[k.kind] ?? k.kind} · ${k.count}`}
@@ -205,8 +220,9 @@ const CLS_TOTAL = "font-bold text-violet-600 dark:text-violet-400";
 // sale receipts — identical to the revenue page's "Collected that
 // day", with the channel split) + Part-paid (still owed on part-paid
 // receipts) + Pending (unpaid value) — collected + owed = issued.
-function SalesRaw({ sales, drill }) {
+function SalesRaw({ sales, drill, kinds }) {
   const [split, setSplit] = useState(false);
+  const on = (k) => (kinds ?? SALE_KINDS).includes(k);
   if (!sales) return null;
   const days = [...(sales.daily ?? [])]
     .sort((a, b) => b.date.localeCompare(a.date))
@@ -255,7 +271,13 @@ function SalesRaw({ sales, drill }) {
     <Panel
       icon={Table2}
       title="Daily sales"
-      sub="What was sold that day only: Cash sales + Credit sales + Gifts = Total sales. The eye unhides the settlement split — Paid is the day's collected money on its sale receipts (same figure as the revenue page's Collected that day, with the channel split), Part-paid is what's still owed on part-paid receipts, Pending the fully unpaid value: collected + owed = issued."
+      sub={`What was sold that day only: ${[
+        on("SALE") && "Cash sales",
+        on("CREDIT") && "Credit sales",
+        on("GIFT") && "Gifts",
+      ]
+        .filter(Boolean)
+        .join(" + ")} = Total sales. The eye unhides the settlement split — Paid is the day's collected money on its sale receipts (same figure as the revenue page's Collected that day, with the channel split), Part-paid is what's still owed on part-paid receipts, Pending the fully unpaid value: collected + owed = issued.`}
       tone="from-indigo-600 to-violet-600"
     >
       <RawTable
@@ -274,14 +296,15 @@ function SalesRaw({ sales, drill }) {
               ),
           },
           { key: "receipts", label: "Receipts", right: true, to: byDay(drill.receipts), render: num("receipts") },
-          ...(split
+          ...(split && on("SALE")
             ? [
                 { key: "sale_collected", label: "Paid", right: true, className: CLS_COLLECTED, to: byDay((d) => drill.receipts(d, "&kind=SALE")), render: numChan("sale_collected", "kmode", collKeys, split) },
                 { key: "partial_due", label: "Part-paid", right: true, className: CLS_PARTIAL, to: byDay((d) => drill.receipts(d, "&kind=SALE&status=PARTIAL")), render: num("partial_due") },
                 { key: "pending", label: "Pending", right: true, className: CLS_UNPAID, to: byDay((d) => drill.receipts(d, "&kind=SALE&status=PENDING")), render: num("pending") },
               ]
             : []),
-          {
+          ...(on("SALE")
+            ? [{
             key: "cash_sales",
             label: (
               <button
@@ -302,9 +325,14 @@ function SalesRaw({ sales, drill }) {
                 Cash sales
               </button>
             ),
-            right: true, className: CLS_TOTAL, to: byDay((d) => drill.receipts(d, "&kind=SALE")), render: num("cash_sales") },
-          { key: "credit_sales", label: "Credit sales", right: true, to: byDay((d) => drill.receipts(d, "&kind=CREDIT")), render: num("credit_sales") },
-          { key: "gift", label: "Gifts", right: true, to: byDay((d) => drill.receipts(d, "&kind=GIFT")), render: num("gift") },
+            right: true, className: CLS_TOTAL, to: byDay((d) => drill.receipts(d, "&kind=SALE")), render: num("cash_sales") }]
+            : []),
+          ...(on("CREDIT")
+            ? [{ key: "credit_sales", label: "Credit sales", right: true, to: byDay((d) => drill.receipts(d, "&kind=CREDIT")), render: num("credit_sales") }]
+            : []),
+          ...(on("GIFT")
+            ? [{ key: "gift", label: "Gifts", right: true, to: byDay((d) => drill.receipts(d, "&kind=GIFT")), render: num("gift") }]
+            : []),
           { key: "total", label: "Total sales", right: true, className: CLS_TOTAL, to: byDay(drill.receipts), render: num("total") },
         ]}
         rows={[...flat, ...(flat.length ? [sum] : [])]}
@@ -333,8 +361,12 @@ export default function AnalyticsSales({
           ? "Receipts you've served — volume, value and status."
           : "Receipt volume, value, transaction mix and branch split."
       }
-      visual={(d, drill) => <SalesVisual sales={d.sales} drill={drill} />}
-      raw={(d, drill) => <SalesRaw sales={d.sales} drill={drill} />}
+      visual={(d, drill) => (
+        <SalesVisual sales={d.sales} drill={drill} kinds={d.kinds} />
+      )}
+      raw={(d, drill) => (
+        <SalesRaw sales={d.sales} drill={drill} kinds={d.kinds} />
+      )}
     />
   );
 }

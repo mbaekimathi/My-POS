@@ -39,6 +39,7 @@ import {
   useDateRange,
 } from "../lib/dateRange";
 import { useKraSample, useKraView } from "../lib/kraView";
+import { SALE_KINDS } from "../lib/posSettings";
 import { useRequestGate } from "../lib/requestGate";
 import { PAYMENT_MODES } from "./DrawingModal";
 import { Card, ErrorState, Spinner } from "./ui";
@@ -822,8 +823,10 @@ const fmtDT = (v) =>
 
 /** Rows that expand to the actual records behind the figure — the
  *  receipts/payments fetched lazily from /analytics/movements/ for the
- *  page's active range (`query` = {range, branch, status}). */
-export function MoneyMovementTable({ revenue, query }) {
+ *  page's active range (`query` = {range, branch, status}). `kinds` =
+ *  the scope's enabled transaction kinds — rows bound to a switched-off
+ *  kind drop out entirely. */
+export function MoneyMovementTable({ revenue, query, kinds }) {
   const link = useMovementLink();
   const [open, setOpen] = useState(null);
   const [detail, setDetail] = useState({});
@@ -835,6 +838,7 @@ export function MoneyMovementTable({ revenue, query }) {
     setDetail({});
   }, [qKey]);
   if (!revenue) return null;
+  const on = (k) => (kinds ?? SALE_KINDS).includes(k);
   // Collection-source totals for the whole filtered period, summed from
   // the per-day rows — they add to `revenue.collected`.
   const daily = revenue.daily ?? [];
@@ -844,24 +848,32 @@ export function MoneyMovementTable({ revenue, query }) {
     MONEY_MOVEMENT.map((s) => [s.key, s]),
   );
   const rows = [
-    {
-      _key: "sales",
-      label: "Collected that day",
-      amount: srcSum("sales"),
-      cls: CLS_COLLECTED,
-    },
-    {
-      _key: "previous",
-      label: "Pending receipts paid",
-      amount: srcSum("previous"),
-      cls: CLS_COLLECTED,
-    },
-    {
-      _key: "credits",
-      label: "Credits paid",
-      amount: srcSum("credits"),
-      cls: CLS_COLLECTED,
-    },
+    ...(on("SALE")
+      ? [
+          {
+            _key: "sales",
+            label: "Collected that day",
+            amount: srcSum("sales"),
+            cls: CLS_COLLECTED,
+          },
+          {
+            _key: "previous",
+            label: "Pending receipts paid",
+            amount: srcSum("previous"),
+            cls: CLS_COLLECTED,
+          },
+        ]
+      : []),
+    ...(on("CREDIT")
+      ? [
+          {
+            _key: "credits",
+            label: "Credits paid",
+            amount: srcSum("credits"),
+            cls: CLS_COLLECTED,
+          },
+        ]
+      : []),
     {
       _key: "sub",
       label: "Total collected",

@@ -14,7 +14,7 @@ import {
   fmtDT,
 } from "../components/TillSession";
 import TillReportOptions, {
-  TILL_REPORT_SECTIONS,
+  visibleTillSections,
 } from "../components/TillReportOptions";
 import { Button, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
@@ -246,9 +246,9 @@ export default function AccountsTillSessionReport() {
   const onOptions = ({ sections: chosen, paper: p }) => {
     const a = optAction;
     setOptAction(null);
-    const available = TILL_REPORT_SECTIONS.filter(
-      ([k]) => stock != null || k !== "store"
-    ).map(([k]) => k);
+    const available = visibleTillSections(data?.kinds).filter(
+      (k) => stock != null || k !== "store"
+    );
     const next = new URLSearchParams(params);
     if (chosen.length >= available.length) next.delete("sections");
     else next.set("sections", chosen.join(","));
@@ -399,6 +399,7 @@ export default function AccountsTillSessionReport() {
         open={optAction != null}
         action={optAction ?? "open"}
         showStore={stock != null}
+        kinds={data?.kinds}
         initialSections={only ? [...only] : null}
         initialPaper={paper}
         onClose={() => setOptAction(null)}

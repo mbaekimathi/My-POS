@@ -28,8 +28,11 @@ const fmtNum = (v) =>
 const COPY_LABELS = Object.fromEntries(RECEIPT_COPIES);
 
 function ReceiptCopy({ sale, branch, rc, copy, label, reprinted, payThrough }) {
-  // The staff copy is a compact item slip: no amounts, scaled down.
+  // The staff copy is a compact item slip: no line prices, scaled down.
+  // It still carries the sale's total once the bill is titled — only an
+  // unpaid "INVOICE TO PAY" staff slip keeps every amount off.
   const minimal = copy === "staff";
+  const staffAmount = minimal && receiptTitle(sale) !== "INVOICE TO PAY";
   const paid = Number(sale.amount_paid ?? 0);
   const balance = Number(sale.balance ?? sale.total);
   const taxRate = Number(sale.tax_rate ?? 0);
@@ -232,6 +235,17 @@ function ReceiptCopy({ sale, branch, rc, copy, label, reprinted, payThrough }) {
               </div>
             </div>
           )}
+        </div>
+      ) : staffAmount ? (
+        <div className="mt-1.5 border-t-2 border-slate-900 pt-1">
+          <div className="flex items-baseline justify-between">
+            <span className="text-[13px] font-extrabold uppercase tracking-widest">
+              Total
+            </span>
+            <span className="text-lg font-extrabold tabular-nums">
+              {fmtMoney(sale.total)}
+            </span>
+          </div>
         </div>
       ) : (
         <div className="my-2 border-t border-dashed border-slate-700" />

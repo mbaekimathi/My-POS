@@ -37,7 +37,9 @@ import {
 import { PAYMENT_MODES } from "../components/DrawingModal";
 import { Badge, StatCard } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
+import { SALE_KINDS } from "../lib/posSettings";
 import { DailyTable } from "./AnalyticsRevenue";
+import { receiptsSub } from "./AnalyticsSales";
 
 // "Total sales" / "Total collected" / "Total revenue" get their own
 // tone so the headline figures stand out from the source columns.
@@ -92,17 +94,18 @@ function combineDays(sales, revenue) {
   });
 }
 
-function SalesRevenueVisual({ sales, revenue, drill }) {
+function SalesRevenueVisual({ sales, revenue, drill, kinds }) {
   if (!sales || !revenue) return null;
+  const onKinds = kinds ?? SALE_KINDS;
+  const byKind = (sales.by_kind ?? []).filter((k) =>
+    onKinds.includes(k.kind),
+  );
   const days = combineDays(sales, revenue);
   const maxBranch = Math.max(
     ...(sales.by_branch ?? []).map((b) => Number(b.total)),
     0,
   );
-  const maxKind = Math.max(
-    ...(sales.by_kind ?? []).map((k) => Number(k.total)),
-    0,
-  );
+  const maxKind = Math.max(...byKind.map((k) => Number(k.total)), 0);
   const maxMode = Math.max(
     ...Object.values(revenue.by_mode ?? {}).map(Number),
     0,
@@ -114,7 +117,7 @@ function SalesRevenueVisual({ sales, revenue, drill }) {
           icon={ReceiptText}
           label="Receipts"
           value={fmtNum(sales.receipts)}
-          sub="Sale, credit & gift receipts"
+          sub={receiptsSub(onKinds)}
           tone="indigo"
         />
         <StatCard
@@ -207,7 +210,7 @@ function SalesRevenueVisual({ sales, revenue, drill }) {
                 )}
               </div>
             </div>
-            <DailyTable daily={days} drill={drill} />
+            <DailyTable daily={days} drill={drill} kinds={kinds} />
           </>
         )}
       </Panel>
@@ -229,7 +232,7 @@ function SalesRevenueVisual({ sales, revenue, drill }) {
           }
         >
           <div className="space-y-3.5 px-5 py-5">
-            {sales.by_kind.map((k) => (
+            {byKind.map((k) => (
               <HBar
                 key={k.kind}
                 label={`${KIND_LABELS[k.kind] ?? k.kind} · ${k.count}`}
@@ -350,11 +353,12 @@ function SalesRevenueVisual({ sales, revenue, drill }) {
 // − Expenses = Total revenue. Eyes in the headers unhide splits —
 // the cash-sales paid/part-paid/pending columns and each money
 // figure's channel split inside its cell.
-function SalesRevenueRaw({ sales, revenue, drill, query }) {
+function SalesRevenueRaw({ sales, revenue, drill, query, kinds }) {
   const [cashSplit, setCashSplit] = useState(false);
   const [collSplit, setCollSplit] = useState(false);
   const [bankedSplit, setBankedSplit] = useState(false);
   const [drawSplit, setDrawSplit] = useState(false);
+  const on = (k) => (kinds ?? SALE_KINDS).includes(k);
   if (!sales || !revenue) return null;
   const days = [...combineDays(sales, revenue)].reverse();
   const modeKeys = PAYMENT_MODES.map(([m]) => m).filter((m) =>
@@ -417,7 +421,19 @@ function SalesRevenueRaw({ sales, revenue, drill, query }) {
       <Panel
         icon={Table2}
         title="Daily sales & collections"
-        sub="Follow the +'s: Cash sales + Credit sales + Gifts = Total sales; Collected that day + Pending receipts paid + Credits paid = Total collected; + Prepayments − Returns − Expenses = Total revenue. An eye in a header unhides that figure's split — under Cash sales, Paid is the day's collected money (= Collected that day, with the channel split), Part-paid / Pending the still-owed value: collected + owed = issued. A * marks M-Pesa bankings estimated from the day's collections. Banked / Drawings / Txn costs are till withdrawals — money moved out of the drawer, not a cost against revenue."
+        sub={`Follow the +'s: ${[
+          on("SALE") && "Cash sales",
+          on("CREDIT") && "Credit sales",
+          on("GIFT") && "Gifts",
+        ]
+          .filter(Boolean)
+          .join(" + ")} = Total sales; ${[
+          on("SALE") && "Collected that day",
+          on("SALE") && "Pending receipts paid",
+          on("CREDIT") && "Credits paid",
+        ]
+          .filter(Boolean)
+          .join(" + ")} = Total collected; + Prepayments − Returns − Expenses = Total revenue. An eye in a header unhides that figure's split — under Cash sales, Paid is the day's collected money (= Collected that day, with the channel split), Part-paid / Pending the still-owed value: collected + owed = issued. A * marks M-Pesa bankings estimated from the day's collections. Banked / Drawings / Txn costs are till withdrawals — money moved out of the drawer, not a cost against revenue.`}
         tone="from-indigo-600 to-violet-600"
       >
         <RawTable
@@ -442,7 +458,7 @@ function SalesRevenueRaw({ sales, revenue, drill, query }) {
               to: byDay(drill.receipts),
               render: num("receipts"),
             },
-            ...(cashSplit
+            ...(cashSplit && on("SALE")
               ? [
                   {
                     key: "sale_collected",
@@ -479,28 +495,40 @@ function SalesRevenueRaw({ sales, revenue, drill, query }) {
                   },
                 ]
               : []),
-            {
-              key: "cash_sales",
-              label: eyeBtn("Cash sales", cashSplit, setCashSplit),
-              right: true,
-              className: CLS_TOTAL,
-              to: byDay((d) => drill.receipts(d, "&kind=SALE")),
-              render: num("cash_sales"),
-            },
-            {
-              key: "credit_sales",
-              label: "Credit sales",
-              right: true,
-              to: byDay((d) => drill.receipts(d, "&kind=CREDIT")),
-              render: num("credit_sales"),
-            },
-            {
-              key: "gift",
-              label: "Gifts",
-              right: true,
-              to: byDay((d) => drill.receipts(d, "&kind=GIFT")),
-              render: num("gift"),
-            },
+            ...(on("SALE")
+              ? [
+                  {
+                    key: "cash_sales",
+                    label: eyeBtn("Cash sales", cashSplit, setCashSplit),
+                    right: true,
+                    className: CLS_TOTAL,
+                    to: byDay((d) => drill.receipts(d, "&kind=SALE")),
+                    render: num("cash_sales"),
+                  },
+                ]
+              : []),
+            ...(on("CREDIT")
+              ? [
+                  {
+                    key: "credit_sales",
+                    label: "Credit sales",
+                    right: true,
+                    to: byDay((d) => drill.receipts(d, "&kind=CREDIT")),
+                    render: num("credit_sales"),
+                  },
+                ]
+              : []),
+            ...(on("GIFT")
+              ? [
+                  {
+                    key: "gift",
+                    label: "Gifts",
+                    right: true,
+                    to: byDay((d) => drill.receipts(d, "&kind=GIFT")),
+                    render: num("gift"),
+                  },
+                ]
+              : []),
             {
               key: "sold",
               label: "Total sales",
@@ -509,30 +537,47 @@ function SalesRevenueRaw({ sales, revenue, drill, query }) {
               to: byDay(drill.receipts),
               render: num("sold"),
             },
-            {
-              key: "collected",
-              label: eyeBtn("Collected that day", collSplit, setCollSplit),
-              right: true,
-              className: CLS_COLLECTED,
-              to: byDay(drill.report),
-              render: numChan("collected", "smode", modeKeys, collSplit),
-            },
-            {
-              key: "previous",
-              label: "Pending receipts paid",
-              right: true,
-              className: CLS_COLLECTED,
-              to: byDay(drill.report),
-              render: num("previous"),
-            },
-            {
-              key: "credits",
-              label: "Credits paid",
-              right: true,
-              className: CLS_COLLECTED,
-              to: byDay(drill.report),
-              render: num("credits"),
-            },
+            ...(on("SALE")
+              ? [
+                  {
+                    key: "collected",
+                    label: eyeBtn(
+                      "Collected that day",
+                      collSplit,
+                      setCollSplit,
+                    ),
+                    right: true,
+                    className: CLS_COLLECTED,
+                    to: byDay(drill.report),
+                    render: numChan(
+                      "collected",
+                      "smode",
+                      modeKeys,
+                      collSplit,
+                    ),
+                  },
+                  {
+                    key: "previous",
+                    label: "Pending receipts paid",
+                    right: true,
+                    className: CLS_COLLECTED,
+                    to: byDay(drill.report),
+                    render: num("previous"),
+                  },
+                ]
+              : []),
+            ...(on("CREDIT")
+              ? [
+                  {
+                    key: "credits",
+                    label: "Credits paid",
+                    right: true,
+                    className: CLS_COLLECTED,
+                    to: byDay(drill.report),
+                    render: num("credits"),
+                  },
+                ]
+              : []),
             {
               key: "total",
               label: "Total collected",
@@ -607,7 +652,7 @@ function SalesRevenueRaw({ sales, revenue, drill, query }) {
           rows={[...flat, ...(days.length ? [sum] : [])]}
         />
       </Panel>
-      <MoneyMovementTable revenue={revenue} query={query} />
+      <MoneyMovementTable revenue={revenue} query={query} kinds={kinds} />
     </>
   );
 }
@@ -626,12 +671,18 @@ export default function Analytics() {
           : "Sales issued and money received, per day — receipt mix, payment status, branch and channel split."
       }
       visual={(d, drill) => (
-        <SalesRevenueVisual sales={d.sales} revenue={d.revenue} drill={drill} />
+        <SalesRevenueVisual
+          sales={d.sales}
+          revenue={d.revenue}
+          drill={drill}
+          kinds={d.kinds}
+        />
       )}
       raw={(d, drill, ctx) => (
         <SalesRevenueRaw
           sales={d.sales}
           revenue={d.revenue}
+          kinds={d.kinds}
           drill={drill}
           query={ctx}
         />

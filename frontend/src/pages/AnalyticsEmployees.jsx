@@ -9,6 +9,7 @@ import {
 import { Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../lib/api";
+import { SALE_KINDS } from "../lib/posSettings";
 
 const EMP_SUB =
   "Sales, credits, pending receipts and gifts per employee — tap a row for their till sessions";
@@ -119,7 +120,8 @@ function TargetCell({ r, visual }) {
 
 /** Lazy per-employee till-session breakdown — fetched when the row
  *  opens, with the page's active range/branch/status filters. */
-function SessionsBlock({ emp, query }) {
+function SessionsBlock({ emp, query, kinds }) {
+  const on = (k) => (kinds ?? SALE_KINDS).includes(k);
   const range = query?.range;
   const branch = query?.branch;
   const status = query?.status;
@@ -170,9 +172,15 @@ function SessionsBlock({ emp, query }) {
             <th className="pb-2 pr-3">Session</th>
             <th className="pb-2 pr-3 text-right">Receipts</th>
             <th className="pb-2 pr-3 text-right">Sales</th>
-            <th className="pb-2 pr-3 text-right">Credits</th>
-            <th className="pb-2 pr-3 text-right">Pending</th>
-            <th className="pb-2 pr-3 text-right">Gifts</th>
+            {on("CREDIT") && (
+              <th className="pb-2 pr-3 text-right">Credits</th>
+            )}
+            {(on("SALE") || on("CREDIT")) && (
+              <th className="pb-2 pr-3 text-right">Pending</th>
+            )}
+            {on("GIFT") && (
+              <th className="pb-2 pr-3 text-right">Gifts</th>
+            )}
             <th className="pb-2 pr-3 text-right">Collected</th>
             <th className="pb-2 text-right">Target met</th>
           </tr>
@@ -205,23 +213,29 @@ function SessionsBlock({ emp, query }) {
               <td className="py-2 pr-3 text-right font-semibold tabular-nums">
                 {fmtNum(s.sales)}
               </td>
-              <td className="py-2 pr-3 text-right tabular-nums text-slate-500 dark:text-slate-400">
-                {fmtNum(s.credits)}
-              </td>
-              <td className="py-2 pr-3 text-right tabular-nums">
-                <span
-                  className={
-                    s.pending_count
-                      ? "font-semibold text-rose-600 dark:text-rose-400"
-                      : "text-slate-400"
-                  }
-                >
-                  {fmtNum(s.pending_count)}
-                </span>
-              </td>
-              <td className="py-2 pr-3 text-right tabular-nums text-slate-500 dark:text-slate-400">
-                {fmtNum(s.gifts)}
-              </td>
+              {on("CREDIT") && (
+                <td className="py-2 pr-3 text-right tabular-nums text-slate-500 dark:text-slate-400">
+                  {fmtNum(s.credits)}
+                </td>
+              )}
+              {(on("SALE") || on("CREDIT")) && (
+                <td className="py-2 pr-3 text-right tabular-nums">
+                  <span
+                    className={
+                      s.pending_count
+                        ? "font-semibold text-rose-600 dark:text-rose-400"
+                        : "text-slate-400"
+                    }
+                  >
+                    {fmtNum(s.pending_count)}
+                  </span>
+                </td>
+              )}
+              {on("GIFT") && (
+                <td className="py-2 pr-3 text-right tabular-nums text-slate-500 dark:text-slate-400">
+                  {fmtNum(s.gifts)}
+                </td>
+              )}
               <td
                 className={`py-2 pr-3 text-right font-semibold tabular-nums ${CLS_COLLECTED}`}
               >
@@ -311,10 +325,20 @@ function ItemsBlock({ items, combos }) {
   );
 }
 
-function EmployeesTable({ employees, combos, query, visual }) {
+function EmployeesTable({ employees, combos, query, visual, kinds }) {
   const [open, setOpen] = useState(() => new Set());
+  const on = (k) => (kinds ?? SALE_KINDS).includes(k);
   const cmb = comboMap(combos);
   const toggle = (key) => setOpen((s) => toggleSet(s, key));
+  // Columns bound to a disabled transaction kind drop out — the
+  // records are already gone from the figures (the backend leaves
+  // them out), so no column carries stale zeros.
+  const cols =
+    COLS -
+    (!on("SALE") ? 1 : 0) -
+    (!on("CREDIT") ? 1 : 0) -
+    (!on("SALE") && !on("CREDIT") ? 1 : 0) -
+    (!on("GIFT") ? 1 : 0);
   if (!employees?.length)
     return (
       <p className="px-5 py-8 text-center text-sm text-slate-400 dark:text-slate-500">
@@ -329,10 +353,12 @@ function EmployeesTable({ employees, combos, query, visual }) {
             <th className={`${thCls} pl-5`}>#</th>
             <th className={thCls}>Employee</th>
             <th className={thRight}>Receipts</th>
-            <th className={thRight}>Sales done</th>
-            <th className={thRight}>Credits done</th>
-            <th className={thRight}>Pending</th>
-            <th className={thRight}>Gifts done</th>
+            {on("SALE") && <th className={thRight}>Sales done</th>}
+            {on("CREDIT") && <th className={thRight}>Credits done</th>}
+            {(on("SALE") || on("CREDIT")) && (
+              <th className={thRight}>Pending</th>
+            )}
+            {on("GIFT") && <th className={thRight}>Gifts done</th>}
             <th className={thRight}>Collected</th>
             <th className={`${thRight} pr-5`}>Target met</th>
           </tr>
@@ -365,18 +391,24 @@ function EmployeesTable({ employees, combos, query, visual }) {
                   <td className={`${numCls} text-slate-500 dark:text-slate-400`}>
                     {fmtNum(r.receipts)}
                   </td>
-                  <KindCell value={r.sales} count={r.sales_count} />
-                  <KindCell
-                    value={r.credits}
-                    count={r.credits_count}
-                    cls="text-orange-600 dark:text-orange-400"
-                  />
-                  <PendingCell r={r} />
-                  <KindCell
-                    value={r.gifts}
-                    count={r.gifts_count}
-                    cls="text-violet-600 dark:text-violet-400"
-                  />
+                  {on("SALE") && (
+                    <KindCell value={r.sales} count={r.sales_count} />
+                  )}
+                  {on("CREDIT") && (
+                    <KindCell
+                      value={r.credits}
+                      count={r.credits_count}
+                      cls="text-orange-600 dark:text-orange-400"
+                    />
+                  )}
+                  {(on("SALE") || on("CREDIT")) && <PendingCell r={r} />}
+                  {on("GIFT") && (
+                    <KindCell
+                      value={r.gifts}
+                      count={r.gifts_count}
+                      cls="text-violet-600 dark:text-violet-400"
+                    />
+                  )}
                   <td className={`${numCls} ${CLS_COLLECTED}`}>
                     {fmtNum(r.collected)}
                   </td>
@@ -385,10 +417,10 @@ function EmployeesTable({ employees, combos, query, visual }) {
                 {isOpen && (
                   <tr>
                     <td
-                      colSpan={COLS}
+                      colSpan={cols}
                       className="border-t border-slate-100 bg-slate-50/60 px-6 py-4 dark:border-white/5 dark:bg-white/[0.03]"
                     >
-                      <SessionsBlock emp={r} query={query} />
+                      <SessionsBlock emp={r} query={query} kinds={kinds} />
                       <ItemsBlock items={r.items} combos={cmb} />
                     </td>
                   </tr>
@@ -426,6 +458,7 @@ export default function AnalyticsEmployees() {
             employees={d.employees ?? []}
             combos={d.items?.combos}
             query={query}
+            kinds={d.kinds}
             visual
           />
         </Panel>
@@ -436,6 +469,7 @@ export default function AnalyticsEmployees() {
             employees={d.employees ?? []}
             combos={d.items?.combos}
             query={query}
+            kinds={d.kinds}
           />
         </Panel>
       )}
