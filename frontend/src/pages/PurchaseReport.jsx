@@ -31,7 +31,9 @@ const fmtD = (v) =>
 const lineAmount = (m) =>
   m.buying_price == null ? null : Number(m.qty) * Number(m.buying_price);
 
-// Only unpaid supplier deliveries can be picked for payment.
+// Any supplier delivery can be picked for sharing; only unpaid ones can
+// be marked paid.
+const shareable = (m) => m.supplier != null;
 const payable = (m) => m.paid !== true && m.supplier != null;
 
 const COLUMNS = [
@@ -129,7 +131,8 @@ const totals = (rows) => {
 
 // WhatsApp share — the picked deliveries grouped per supplier (name +
 // phone up top), each line priced, a per-supplier subtotal and the
-// grand total to pay.
+// grand total. Paid picks mark their lines and change the wording: an
+// all-paid share reads as a paid-purchases statement, not a to-pay list.
 const sharePurchases = (rows) => {
   const bySupplier = new Map();
   for (const m of rows) {
@@ -150,7 +153,17 @@ const sharePurchases = (rows) => {
     hour: "numeric",
     minute: "2-digit",
   });
-  const parts = ["*PURCHASES TO PAY*", stamp, ""];
+  const anyUnpaid = rows.some((m) => m.paid !== true);
+  const anyPaid = rows.some((m) => m.paid === true);
+  const parts = [
+    anyUnpaid
+      ? anyPaid
+        ? "*PURCHASES*"
+        : "*PURCHASES TO PAY*"
+      : "*PAID PURCHASES*",
+    stamp,
+    "",
+  ];
   let n = 0;
   let grand = 0;
   for (const s of bySupplier.values()) {
@@ -165,13 +178,18 @@ const sharePurchases = (rows) => {
       }`;
       if (amount != null)
         line += ` @ ${fmtMoney(m.buying_price)} = ${fmtMoney(amount)}`;
+      if (m.paid === true && anyUnpaid) line += "  (PAID)";
       line += `  (${fmtD(m.created_at)})`;
       parts.push(line);
     }
     grand += sub;
     parts.push(`Subtotal: ${fmtMoney(sub)}`, "");
   }
-  parts.push(`*Total to pay: ${fmtMoney(grand)}*`);
+  parts.push(
+    `*${
+      anyUnpaid ? (anyPaid ? "Total" : "Total to pay") : "Total paid"
+    }: ${fmtMoney(grand)}*`
+  );
   window.open(
     `https://wa.me/?text=${encodeURIComponent(parts.join("\n"))}`,
     "_blank",
@@ -208,9 +226,11 @@ export default function PurchaseReport() {
         defaultDateMode="day"
         groupByDay
         refreshKey={refreshKey}
-        selectable={payable}
-        selectAllLabel="Select all unpaid"
-        selectionActions={(sel) => (
+        selectable={shareable}
+        selectAllLabel="Select all"
+        selectionActions={(sel) => {
+          const unpaid = sel.filter(payable);
+          return (
           <Fragment>
             <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
               <b className="text-slate-800 dark:text-slate-100">
@@ -221,8 +241,8 @@ export default function PurchaseReport() {
             </span>
             <Button
               size="sm"
-              disabled={sel.length === 0}
-              onClick={() => setPayIds(sel.map((m) => m.id))}
+              disabled={unpaid.length === 0}
+              onClick={() => setPayIds(unpaid.map((m) => m.id))}
             >
               <Banknote className="h-3.5 w-3.5" />
               Mark paid
@@ -237,7 +257,8 @@ export default function PurchaseReport() {
               WhatsApp
             </button>
           </Fragment>
-        )}
+          );
+        }}
         groupSummary={(rows) => {
           const amount = rows.reduce(
             (s, m) => s + (lineAmount(m) ?? 0),
