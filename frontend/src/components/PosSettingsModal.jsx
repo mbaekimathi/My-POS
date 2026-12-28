@@ -30,6 +30,7 @@ import {
   PAYMENT_DETAIL_FIELDS,
   POS_THEMES,
   posSettingsOf,
+  saveDevicePrinter,
 } from "../lib/posSettings";
 import {
   bluetoothSupported,
@@ -337,7 +338,7 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved, defa
         setPrinter(conn, p);
         setPickMsg({
           ok: true,
-          text: `${p.name} selected — save settings to keep it as the default.`,
+          text: `${p.name} selected — save settings to keep it as this device's printer.`,
         });
       }
     } catch (err) {
@@ -381,15 +382,33 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved, defa
     setSaving(true);
     setError(null);
     try {
+      // Paired printers are device-local — the edited pick goes to
+      // this till's local storage (per branch) and the settings payload
+      // carries no device identities, so another till/branch can't
+      // inherit it. In defaults mode the shared block is scrubbed too.
+      const settingsOut = { ...cfg };
+      if (isDefaults) {
+        settingsOut.printer = { ...cfg.printer, printers: {} };
+      } else {
+        saveDevicePrinter(branch.id, cfg.printer);
+        const stored = posSettingsOf({
+          settings: branch?.settings,
+        }).printer;
+        settingsOut.printer = {
+          ...cfg.printer,
+          connection: stored.connection,
+          printers: {},
+        };
+      }
       const updated = isDefaults
         ? await api("/branches/pos-defaults/", {
             method: "PATCH",
-            body: { settings: cfg },
+            body: { settings: settingsOut },
           })
         : await api(`/branches/${branch.id}/settings/`, {
             method: "PATCH",
             token,
-            body: { ...details, settings: cfg },
+            body: { ...details, settings: settingsOut },
           });
       onSaved?.(updated);
     } catch (err) {
@@ -914,25 +933,42 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved, defa
 
               {tab === "delivery" && (
                 <>
-                  <div className="space-y-1.5">
-                    <label className="block text-sm font-semibold text-slate-700 dark:text-slate-300">
-                      Google Maps API key
-                    </label>
-                    <input
-                      value={cfg.maps?.api_key ?? ""}
-                      onChange={(e) =>
-                        setGroup("maps", "api_key", e.target.value.trim())
-                      }
-                      placeholder="AIza…"
-                      autoComplete="off"
-                      className={inputCls}
-                    />
-                    <p className="text-xs text-slate-400 dark:text-slate-500">
-                      Needs Places API + Directions API enabled. The till's
-                      Deliver tick live-searches addresses and stores the
-                      pin; the rider portal uses it for the journey ETA.
+                  <ToggleRow
+                    label="Order delivery"
+                    hint="Dispatch orders to riders from the till — the Deliver tick shows at checkout and runs appear on the Deliveries board and rider portal."
+                    checked={cfg.delivery.enabled}
+                    onChange={() =>
+                      setGroup("delivery", "enabled", !cfg.delivery.enabled)
+                    }
+                  />
+                  {cfg.delivery.enabled ? (
+                    <div className="space-y-1.5">
+                      <label className="block text-sm font-semibold text-slate-700 dark:text-slate-300">
+                        Google Maps API key
+                      </label>
+                      <input
+                        value={cfg.maps?.api_key ?? ""}
+                        onChange={(e) =>
+                          setGroup("maps", "api_key", e.target.value.trim())
+                        }
+                        placeholder="AIza…"
+                        autoComplete="off"
+                        className={inputCls}
+                      />
+                      <p className="text-xs text-slate-400 dark:text-slate-500">
+                        Needs Places API + Directions API enabled. The till's
+                        Deliver tick live-searches addresses and stores the
+                        pin; the rider portal uses it for the journey ETA.
+                      </p>
+                    </div>
+                  ) : (
+                    <p className="rounded-xl border border-amber-200 bg-amber-50/60 px-4 py-3 text-xs leading-relaxed text-amber-700 dark:border-amber-500/20 dark:bg-amber-500/5 dark:text-amber-300">
+                      With delivery off, the till's Deliver tick is hidden,
+                      new deliveries can't be created, and this branch no
+                      longer appears on the Deliveries board or in the
+                      rider portal.
                     </p>
-                  </div>
+                  )}
                 </>
               )}
 
@@ -988,7 +1024,22 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved, defa
                       <p className="pt-2 text-xs font-bold uppercase tracking-wide text-slate-400">
                         Default printer
                       </p>
-                      {printerPicker()}
+                      {isDefaults ? (
+                        <p className="rounded-xl border border-dashed border-slate-300 p-4 text-xs text-slate-400 dark:border-white/15">
+                          Printers are paired per device on each branch's
+                          point of sale — the shared default only sets the
+                          connection type, so one till's printer can never
+                          appear on another.
+                        </p>
+                      ) : (
+                        <>
+                          {printerPicker()}
+                          <p className="mt-1.5 text-[11px] text-slate-400">
+                            Paired on this device only — other tills and
+                            branches pair their own printer.
+                          </p>
+                        </>
+                      )}
                       {pickMsg && (
                         <p
                           className={`text-xs font-semibold ${

@@ -75,6 +75,8 @@ from accounts.permissions import (
     SectionAccess,
     section_allowed,
 )
+from accounts.serializers import UserSerializer
+from accounts.views import tokens_for
 from accounts.utils import date_range, day_end, day_start, filter_date_range
 from inventory.views import _pdf_response
 from inventory.utils import phone_search_q
@@ -113,6 +115,7 @@ from .models import (
     TillDrawing,
     TillSession,
     TillSessionEdit,
+    delivery_enabled,
     pos_defaults,
     till_required,
 )
@@ -202,7 +205,9 @@ class IsBranchToken(BasePermission):
 
 def visible_branches(user):
     """Branch-role users only see their allocated branches."""
-    qs = Branch.objects.select_related("created_by")
+    qs = Branch.objects.select_related("created_by").prefetch_related(
+        "members"
+    )
     if user.is_branch_role:
         qs = qs.filter(members=user)
     return qs
@@ -279,7 +284,12 @@ class BranchLoginView(APIView):
                 {"password": "This branch is suspended."},
                 status=status.HTTP_403_FORBIDDEN,
             )
-        if not branch.check_password(serializer.validated_data["password"]):
+        # Users allocated to the branch switch straight in — the
+        # "Branch Login" link skips the branch password for them.
+        is_member = request.user.branches.filter(pk=branch.pk).exists()
+        if not is_member and not branch.check_password(
+            serializer.validated_data.get("password") or ""
+        ):
             return Response(
                 {"password": "Incorrect branch password."},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -287,7 +297,9 @@ class BranchLoginView(APIView):
         return Response(
             {
                 "token": branch_token(branch),
-                "branch": BranchSerializer(branch).data,
+                "branch": BranchSerializer(
+                    branch, context={"request": request}
+                ).data,
             }
         )
 
@@ -314,6 +326,55 @@ class BranchSignInView(APIView):
             {
                 "token": branch_token(branch),
                 "branch": BranchSerializer(branch).data,
+            }
+        )
+
+
+class BranchEmployeeSwitchView(APIView):
+    """POST {login_code} carrying this till's branch token — switch a
+    signed-in branch POS to the employee dashboard of a user allocated
+    to that branch, without asking for their password (the "Employee
+    Login" shortcut on the selling page)."""
+
+    authentication_classes = []
+    permission_classes = [IsBranchToken]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "branch_signin"
+
+    def post(self, request, pk):
+        try:
+            branch = Branch.objects.get(pk=pk)
+        except Branch.DoesNotExist:
+            raise Http404
+        code = str(request.data.get("login_code") or "").strip()
+        User = get_user_model()
+        user = (
+            User.objects.filter(
+                login_code=code,
+                status=User.Status.APPROVED,
+                is_active=True,
+            ).first()
+            if code.isdigit() and len(code) == 6
+            else None
+        )
+        if user is None:
+            return Response(
+                {"login_code": ["Invalid code. Enter the 6-digit code of "
+                                "an approved user."]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not user.branches.filter(pk=branch.pk).exists():
+            return Response(
+                {"login_code": ["This employee isn't allocated to this "
+                                "branch."]},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        return Response(
+            {
+                "tokens": tokens_for(user),
+                "user": UserSerializer(
+                    user, context={"request": request}
+                ).data,
             }
         )
 
@@ -1179,6 +1240,22 @@ class BranchSalesView(BranchScopedView):
         kind = request.query_params.get("kind")
         if kind in Sale.Kind.values:
             qs = qs.filter(kind=kind)
+        mode = request.query_params.get("mode")
+        if mode in SalePayment.Mode.values:
+            pays = SalePayment.objects.filter(sale=OuterRef("pk"))
+            qs = qs.filter(
+                # Receipts already carrying a payment in this mode…
+                Q(Exists(pays.filter(mode=mode)))
+                # …plus payable receipts with nothing recorded yet —
+                # their method is chosen when payment lands, so they
+                # list under every mode and the filter doubles as the
+                # "confirm as" pick (the till's bulk cash confirm).
+                | Q(
+                    ~Exists(pays),
+                    kind__in=(Sale.Kind.SALE, Sale.Kind.CREDIT),
+                    cancelled_at__isnull=True,
+                )
+            )
         q = request.query_params.get("q", "").strip()
         if q:
             cond = (
@@ -1511,6 +1588,9 @@ class BranchRidersView(BranchScopedView):
 
     def get(self, request, pk):
         branch = self.get_branch()
+        # Delivery off for the branch → the POS picker never opens.
+        if not delivery_enabled(branch):
+            return Response([])
         User = get_user_model()
         riders = (
             User.objects.filter(
@@ -1558,18 +1638,38 @@ class DeliveryListView(APIView):
     def get(self, request):
         user = request.user
         qs = _delivery_queryset()
+        defaults = pos_defaults()
         if user.role == "BRANCH_RIDER":
+            # Own tickets stay visible (a run already accepted must be
+            # able to finish); the open pool only offers branches that
+            # still have delivery switched on.
+            open_branches = [
+                b.pk
+                for b in user.branches.all()
+                if delivery_enabled(b, defaults)
+            ]
             qs = qs.filter(
                 Q(rider=user)
                 | Q(
                     status=Delivery.Status.OPEN,
-                    branch__in=user.branches.all(),
+                    branch_id__in=open_branches,
                 )
             )
         elif section_allowed(user, "deliveries"):
             ids = branch_scope_ids(user)
             if ids is not None:
                 qs = qs.filter(branch_id__in=ids)
+            scoped = (
+                Branch.objects.all()
+                if ids is None
+                else Branch.objects.filter(pk__in=ids)
+            )
+            # A branch with delivery off drops off the board entirely.
+            qs = qs.filter(
+                branch_id__in=[
+                    b.pk for b in scoped if delivery_enabled(b, defaults)
+                ]
+            )
         else:
             raise PermissionDenied(
                 "Your role does not have access to this section."
@@ -1581,7 +1681,7 @@ class DeliveryListView(APIView):
         if branch.isdigit():
             qs = qs.filter(branch_id=int(branch))
         qs = filter_date_range(qs, *date_range(request))
-        maps_key = (pos_defaults().get("maps") or {}).get("api_key") or ""
+        maps_key = (defaults.get("maps") or {}).get("api_key") or ""
         return Response(
             {
                 "deliveries": DeliverySerializer(

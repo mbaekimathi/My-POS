@@ -45,6 +45,26 @@ const notifyDrop = () => {
   }
 };
 
+// Subscribers pinged when a USB device is plugged in — if it's the
+// saved default the POS attaches and unlocks straight away instead of
+// waiting for the next probe tick. (Bluetooth has no equivalent
+// system event; a BLE printer coming back in range is picked up by
+// the probe tick / re-pair.)
+const plugSubs = new Set();
+export const onPrinterPlug = (cb) => {
+  plugSubs.add(cb);
+  return () => plugSubs.delete(cb);
+};
+const notifyPlug = () => {
+  for (const cb of plugSubs) {
+    try {
+      cb();
+    } catch {
+      /* a broken listener can't break the plug notice */
+    }
+  }
+};
+
 // Watch the BLE link once per device — on drop the cached
 // characteristic is stale, so clear it and ping subscribers.
 const hookedBleDevs = new WeakSet();
@@ -67,6 +87,7 @@ if (usbSupported()) {
       notifyDrop();
     }
   });
+  navigator.usb.addEventListener("connect", () => notifyPlug());
 }
 
 const hex = (n) => Number(n).toString(16).padStart(4, "0");
@@ -534,6 +555,7 @@ export function disconnectPrinters() {
   // Called on the way out — the disconnect events this raises shouldn't
   // ping subscribers into a reconnect attempt mid-unload.
   dropSubs.clear();
+  plugSubs.clear();
   try {
     if (live.ble?.gatt?.connected) live.ble.gatt.disconnect();
   } catch {

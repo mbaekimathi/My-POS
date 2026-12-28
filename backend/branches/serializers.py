@@ -36,6 +36,7 @@ from .models import (
     TillDrawing,
     TillSession,
     TillSessionEdit,
+    delivery_enabled,
     merged_pos_settings,
     pos_defaults,
     till_required,
@@ -61,6 +62,10 @@ class BranchSerializer(serializers.ModelSerializer):
     # `is_suspended`/`suspended_at` report the state on reads.
     suspended = serializers.BooleanField(write_only=True, required=False)
     is_suspended = serializers.BooleanField(read_only=True)
+    # True when the requesting user is allocated to the branch — the
+    # "Branch Login" shortcut lets members switch in without typing the
+    # branch password.
+    is_member = serializers.SerializerMethodField()
 
     class Meta:
         model = Branch
@@ -75,11 +80,19 @@ class BranchSerializer(serializers.ModelSerializer):
             "same_stock",
             "suspended",
             "is_suspended",
+            "is_member",
             "suspended_at",
             "created_by_name",
             "created_at",
         ]
         read_only_fields = ["id", "suspended_at", "created_at"]
+
+    def get_is_member(self, obj):
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        if user is None or not getattr(user, "is_authenticated", False):
+            return False
+        return any(m.pk == user.pk for m in obj.members.all())
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
@@ -176,7 +189,10 @@ class BranchSerializer(serializers.ModelSerializer):
 
 
 class BranchLoginSerializer(serializers.Serializer):
-    password = serializers.CharField(max_length=64)
+    # Optional — users allocated to the branch sign in without it.
+    password = serializers.CharField(
+        max_length=64, required=False, allow_blank=True
+    )
 
 
 class BranchOptionSerializer(serializers.ModelSerializer):
@@ -1238,6 +1254,15 @@ class SaleCreateSerializer(serializers.Serializer):
         if delivery and kind == Sale.Kind.QUOTATION:
             raise serializers.ValidationError(
                 {"delivery": "A quotation cannot be delivered."}
+            )
+        if delivery and not delivery_enabled(self.context["branch"]):
+            raise serializers.ValidationError(
+                {
+                    "delivery": (
+                        "Delivery is switched off in this branch's "
+                        "POS settings."
+                    )
+                }
             )
         if delivery and delivery.get("rider"):
             attrs["delivery_rider"] = _resolve_rider(

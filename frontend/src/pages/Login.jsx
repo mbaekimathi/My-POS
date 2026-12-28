@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import authBrand from "../assets/auth-brand.webp";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import AuthBrandPanel from "../components/AuthBrandPanel";
 import CodeInput from "../components/CodeInput";
 import Logo from "../components/Logo";
@@ -59,10 +59,11 @@ function SheenButton({ loading, children, ...props }) {
 }
 
 export default function Login() {
-  const { login, user } = useAuth();
+  const { login, user, acceptSession } = useAuth();
   const toast = useToast();
   const navigate = useNavigate();
   const location = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [mode, setMode] = useState("employee");
   const [form, setForm] = useState({ login_code: "", password: "" });
   const [branch, setBranch] = useState({ id: "", password: "" });
@@ -71,6 +72,29 @@ export default function Login() {
   const [offlineList, setOfflineList] = useState([]);
   const [loading, setLoading] = useState(false);
   const [shake, setShake] = useState(0);
+
+  // Branch → employee switch: the "Employee Login" link on a signed-in
+  // till lands here with ?from_branch=<id>. An employee allocated to
+  // that branch switches to their dashboard with just their 6-digit
+  // code — no password.
+  const switchBranch = searchParams.get("from_branch") || "";
+  const switchToken = switchBranch
+    ? sessionStorage.getItem(`ma_branch_token_${switchBranch}`)
+    : null;
+  const switchInfo = (() => {
+    if (!switchBranch) return null;
+    try {
+      return JSON.parse(
+        sessionStorage.getItem(`ma_branch_info_${switchBranch}`) ??
+          "null"
+      );
+    } catch {
+      return null;
+    }
+  })();
+  const switching = Boolean(switchBranch && switchToken);
+  const [switchCode, setSwitchCode] = useState("");
+  const [switchError, setSwitchError] = useState(null);
 
   useEffect(() => {
     if (mode !== "branch" || branches !== null) return;
@@ -142,7 +166,37 @@ export default function Login() {
     }
   };
 
-  const meta = MODE_META[mode];
+  const submitSwitch = async (e) => {
+    e.preventDefault();
+    setSwitchError(null);
+    setLoading(true);
+    try {
+      const data = await api(
+        `/branches/${switchBranch}/employee-login/`,
+        {
+          method: "POST",
+          body: { login_code: switchCode },
+          token: switchToken,
+        }
+      );
+      const u = acceptSession(data);
+      navigate(destinationFor(u), { replace: true });
+    } catch (err) {
+      const msg = err.data?.login_code?.[0] ?? err.message;
+      setSwitchError(msg);
+      toast.error(msg);
+      setShake((n) => n + 1);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const meta = switching
+    ? {
+        title: "Employee login",
+        sub: "Switch from the branch POS to your dashboard.",
+      }
+    : MODE_META[mode];
 
   return (
     <div className="flex min-h-screen">
@@ -203,6 +257,46 @@ export default function Login() {
             </p>
           </div>
 
+          {switching ? (
+            <div
+              key={`switch-${shake}`}
+              className={shake ? "animate-shake" : ""}
+            >
+              <form onSubmit={submitSwitch} className="space-y-5">
+                <p className="rounded-xl bg-indigo-50 px-3.5 py-2.5 text-xs font-medium text-indigo-700 ring-1 ring-inset ring-indigo-600/15 dark:bg-indigo-500/10 dark:text-indigo-300 dark:ring-indigo-400/20">
+                  Switching from{" "}
+                  <span className="font-bold">
+                    {switchInfo?.name ?? "the branch POS"}
+                  </span>
+                  . Enter your 6-digit code — no password needed if
+                  you&apos;re allocated to this branch.
+                </p>
+                <CodeInput
+                  label="6-digit login code"
+                  name="switch_code"
+                  autoComplete="off"
+                  autoFocus
+                  required
+                  value={switchCode}
+                  onChange={setSwitchCode}
+                  error={switchError}
+                />
+                <SheenButton loading={loading}>
+                  <UserRound className="h-4 w-4" />
+                  Switch to my dashboard
+                </SheenButton>
+                <button
+                  type="button"
+                  onClick={() => setSearchParams({})}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm font-semibold text-slate-600 transition-colors hover:border-indigo-300 hover:text-indigo-600 dark:border-white/10 dark:bg-white/5 dark:text-slate-300 dark:hover:border-indigo-400/50 dark:hover:text-indigo-300"
+                >
+                  <KeyRound className="h-4 w-4" />
+                  Sign in with password instead
+                </button>
+              </form>
+            </div>
+          ) : (
+          <>
           {/* Mode tabs — sliding pill */}
           <div className="relative mb-6 flex rounded-xl bg-slate-100 p-1 dark:bg-white/5">
             <span
@@ -362,6 +456,8 @@ export default function Login() {
               </div>
             )}
           </div>
+          </>
+          )}
 
           {/* Employee signup CTA */}
           <div className="mt-8 animate-fade-up [animation-delay:200ms]">

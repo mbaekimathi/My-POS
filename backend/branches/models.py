@@ -90,6 +90,7 @@ _POS_SETTING_GROUPS = (
     "printer",
     "tax",
     "maps",
+    "delivery",
     "till",
 )
 
@@ -149,6 +150,19 @@ def till_required(branch):
     if branch is None:
         return True
     cfg = merged_pos_settings(branch).get("till")
+    if not isinstance(cfg, dict):
+        return True
+    return bool(cfg.get("enabled", True))
+
+
+def delivery_enabled(branch, defaults=None):
+    """Whether this branch dispatches orders for delivery — the
+    `delivery.enabled` POS setting, on by default. Off hides the till's
+    Deliver tick, rejects new deliveries on sale create and drops the
+    branch's deliveries from the board and rider open-ticket pool."""
+    if branch is None:
+        return True
+    cfg = merged_pos_settings(branch, defaults).get("delivery")
     if not isinstance(cfg, dict):
         return True
     return bool(cfg.get("enabled", True))

@@ -46,6 +46,12 @@ export function AuthProvider({ children }) {
           body: { login_code, password },
           auth: false,
         });
+        return value.acceptSession(data);
+      },
+      // Adopt a session payload ({tokens, user}) already issued by the
+      // server — the branch→employee switch gets one without a
+      // password round-trip.
+      acceptSession(data) {
         tokens.set(data.tokens);
         localStorage.setItem("ma_user", JSON.stringify(data.user));
         setUser(data.user);

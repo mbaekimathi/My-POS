@@ -1,24 +1,28 @@
 import {
   BadgeCheck,
   Banknote,
+  Building2,
   ChevronRight,
   CloudOff,
   CreditCard,
   FileText,
   Gift,
   KeyRound,
+  ListChecks,
   Loader2,
   Lock,
+  Phone,
   Printer,
   ReceiptText,
   RefreshCw,
   Search,
   ShoppingBag,
+  Smartphone,
   Store,
   Truck,
   Wallet,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import BranchHeader from "../components/BranchHeader";
 import DashboardLayout from "../components/DashboardLayout";
@@ -29,6 +33,7 @@ import {
   useTillSessionRange,
 } from "../components/TillSessionFilter";
 import { iso, useDateRange, withRange } from "../lib/dateRange";
+import ModalShell from "../components/ModalShell";
 import ReceiptModal from "../components/ReceiptModal";
 import {
   Badge,
@@ -49,6 +54,7 @@ import {
   syncedReceipts,
 } from "../lib/offline";
 import {
+  PAYMENT_METHOD_MODES,
   payThroughLines,
   posSettingsOf,
 } from "../lib/posSettings";
@@ -61,6 +67,7 @@ import { warmReceiptPdfLibs } from "../lib/receiptPdf";
 import {
   DeliveryBadge,
   KIND_TONES,
+  PAYABLE_KINDS,
   PaymentStatusBadge,
 } from "../components/receiptMeta";
 
@@ -142,6 +149,134 @@ const inRange = (createdAt, range) => {
   return true;
 };
 
+const MODE_LABELS = Object.fromEntries(PAYMENT_METHOD_MODES);
+const MODE_ICONS = {
+  CASH: Banknote,
+  MPESA: Smartphone,
+  MPESA_TILL: Smartphone,
+  MPESA_PAYBILL: Building2,
+  MPESA_POCHI: Wallet,
+  MPESA_PHONE: Phone,
+  VISA: CreditCard,
+};
+const modeIcon = (m) => MODE_ICONS[m] ?? Smartphone;
+
+// The `mode` list filter mirrored for locally held rows (queued/synced
+// receipts carry their `payments`; server rows are filtered upstream):
+// a receipt matches when a recorded payment used the mode, or it's an
+// unpaid payable receipt whose method hasn't been chosen yet.
+const matchPayMode = (s, mode) => {
+  if (!mode) return true;
+  const pays = s.payments ?? [];
+  if (pays.some((p) => p.mode === mode)) return true;
+  return (
+    pays.length === 0 && PAYABLE_KINDS.has(s.kind) && !s.is_cancelled
+  );
+};
+
+const codeInputCls =
+  "w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-center text-lg font-bold tracking-[0.4em] text-slate-900 shadow-sm transition-all hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-4 focus:ring-indigo-500/15 disabled:opacity-60 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:hover:border-white/20 dark:focus:border-indigo-400";
+
+// Bulk cash-confirm prompt — one 6-digit employee code authorises every
+// ticked receipt (each gets a CASH payment for its full balance). Cash
+// carries no transaction reference, so a shared code is safe; modes
+// that need one stay locked to the per-receipt modal.
+function BulkCashConfirmModal({
+  open,
+  count,
+  total,
+  running,
+  progress,
+  failures,
+  onSubmit,
+  onClose,
+}) {
+  const [code, setCode] = useState("");
+  const [err, setErr] = useState(null);
+  useEffect(() => {
+    if (!open) return;
+    setCode("");
+    setErr(null);
+  }, [open]);
+  if (!open) return null;
+  const attempt = (v) => {
+    if (running) return;
+    if (!/^\d{6}$/.test(v)) {
+      setErr("Enter your 6-digit code.");
+      return;
+    }
+    setErr(null);
+    onSubmit(v);
+  };
+  return (
+    <ModalShell
+      icon={Banknote}
+      title="Confirm cash payments"
+      sub={`${count} receipt${count === 1 ? "" : "s"} · ${fmtMoney(total)}`}
+      onClose={running ? () => {} : onClose}
+    >
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          attempt(code);
+        }}
+        className="space-y-4"
+      >
+        <p className="text-xs text-slate-500 dark:text-slate-400">
+          Each ticked receipt gets a cash payment for its full balance.
+          Enter the 6-digit code of an employee allowed to record
+          payments — it is stamped on every receipt.
+        </p>
+        <input
+          type="password"
+          inputMode="numeric"
+          maxLength={6}
+          value={code}
+          onChange={(e) => {
+            const v = e.target.value.replace(/\D/g, "");
+            setCode(v);
+            if (v.length === 6) attempt(v);
+          }}
+          placeholder="——————"
+          autoComplete="one-time-code"
+          data-1p-ignore="true"
+          data-lpignore="true"
+          autoFocus
+          disabled={running}
+          className={codeInputCls}
+        />
+        {running && (
+          <p className="flex items-center gap-2 text-xs font-semibold text-indigo-600 dark:text-indigo-300">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            Confirming{" "}
+            {Math.min(
+              progress.done + failures.length + 1,
+              progress.total
+            )}{" "}
+            of {progress.total}…
+          </p>
+        )}
+        {failures.length > 0 && (
+          <ul className="scroll-slim max-h-32 space-y-1 overflow-y-auto rounded-xl bg-rose-50/60 px-3 py-2 dark:bg-rose-500/10">
+            {failures.map((f) => (
+              <li
+                key={f.receipt_no}
+                className="text-xs font-medium text-rose-600 dark:text-rose-300"
+              >
+                {f.receipt_no} — {f.message}
+              </li>
+            ))}
+          </ul>
+        )}
+        {err && <p className="text-sm text-rose-500">{err}</p>}
+        <Button type="submit" loading={running} className="w-full">
+          Confirm {count} receipt{count === 1 ? "" : "s"} as cash
+        </Button>
+      </form>
+    </ModalShell>
+  );
+}
+
 export default function BranchReceipts() {
   const { branchId } = useParams();
   const { user, loading: authLoading } = useAuth();
@@ -192,6 +327,11 @@ export default function BranchReceipts() {
   const [search, setSearch] = useState("");
   const [debounced, setDebounced] = useState("");
   const [kind, setKind] = useState("");
+  const [payMode, setPayMode] = useState("");
+  const [selected, setSelected] = useState(() => new Set());
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulk, setBulk] = useState(null);
+  const bulkRunning = useRef(false);
   const today = iso(new Date());
   const { range, onRange } = useDateRange({ from: today, to: today });
   // Same till-session filter as the accounts receipts page — a pick
@@ -259,6 +399,7 @@ export default function BranchReceipts() {
     const q = debounced.trim();
     const queued = entries
       .filter((e) => !kind || e.receipt.kind === kind)
+      .filter((e) => matchPayMode(e.receipt, payMode))
       .filter((e) => {
         if (!q) return true;
         const r = e.receipt;
@@ -286,6 +427,7 @@ export default function BranchReceipts() {
       .filter(
         ({ off_no, sale }) =>
           (!kind || sale.kind === kind) &&
+          matchPayMode(sale, payMode) &&
           (off_no?.includes(q) ||
             sale.receipt_no?.includes(q) ||
             (sale.client_name ?? "").includes(q) ||
@@ -300,12 +442,13 @@ export default function BranchReceipts() {
         __synced_from: off_no !== sale.receipt_no ? off_no : null,
       }));
     return [...extra, ...queued];
-  }, [branchId, kind, debounced, range]);
+  }, [branchId, kind, payMode, debounced, range]);
 
   const loadSales = useCallback(
     async (tok, offset = 0) => {
       const params = withRange(range);
       if (kind) params.set("kind", kind);
+      if (payMode) params.set("mode", payMode);
       if (debounced.trim()) params.set("q", debounced.trim());
       if (offset) params.set("offset", String(offset));
       const qs = params.toString();
@@ -370,7 +513,7 @@ export default function BranchReceipts() {
         }
       }
     },
-    [branchId, tokenKey, kind, range, debounced, queuedRows]
+    [branchId, tokenKey, kind, payMode, range, debounced, queuedRows]
   );
 
   useEffect(() => {
@@ -504,6 +647,143 @@ export default function BranchReceipts() {
     [toast]
   );
 
+  /* ---------- payment-method filter + bulk cash confirm ---------- */
+
+  // Pills follow the branch's enabled methods, in canonical order.
+  const payModes = PAYMENT_METHOD_MODES.map(([m]) => m).filter((m) =>
+    (bcfg.payment_methods ?? []).includes(m)
+  );
+
+  // Multi-select unlocks only under the Cash filter — every other
+  // method needs a per-receipt reference, so it stays one-at-a-time.
+  const bulkMode = payMode === "CASH" && session !== "offline";
+  const confirmable = (s) =>
+    PAYABLE_KINDS.has(s.kind) &&
+    !s.is_cancelled &&
+    Number(s.balance ?? 0) > 0 &&
+    !s.__queued &&
+    !s.__local &&
+    typeof s.id === "number";
+
+  useEffect(() => {
+    setSelected(new Set());
+  }, [payMode, kind, debounced, range]);
+
+  const selectedSales = useMemo(
+    () => (sales ?? []).filter((s) => selected.has(s.id) && confirmable(s)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [sales, selected]
+  );
+  const selectedTotal = selectedSales.reduce(
+    (a, s) => a + Number(s.balance ?? 0),
+    0
+  );
+  const eligibleIds = (sales ?? []).filter(confirmable).map((s) => s.id);
+  const allSelected =
+    eligibleIds.length > 0 &&
+    eligibleIds.every((id) => selected.has(id));
+
+  const toggleSelect = (s) =>
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(s.id)) next.delete(s.id);
+      else next.add(s.id);
+      return next;
+    });
+  const toggleAll = () =>
+    setSelected(allSelected ? new Set() : new Set(eligibleIds));
+
+  // One code authorises the batch; each receipt posts its own CASH
+  // payment for the full balance. A bad code / lost permission / closed
+  // till fails every row, so the run aborts on those; a receipt-specific
+  // error is collected and the run continues.
+  const runBulkConfirm = async (code) => {
+    if (bulkRunning.current) return;
+    bulkRunning.current = true;
+    const targets = selectedSales;
+    const failures = [];
+    const doneIds = new Set();
+    setBulk({ done: 0, total: targets.length, failures, running: true });
+    try {
+      for (const s of targets) {
+        try {
+          const updated = await api(
+            `/branches/${branchId}/sales/${s.id}/`,
+            {
+              method: "POST",
+              body: {
+                code,
+                payments: [
+                  {
+                    mode: "CASH",
+                    amount: String(Number(s.balance ?? 0)),
+                  },
+                ],
+              },
+              token: session,
+            }
+          );
+          doneIds.add(s.id);
+          setSales((prev) =>
+            (prev ?? []).map((x) => (x.id === updated.id ? updated : x))
+          );
+        } catch (err) {
+          failures.push({ receipt_no: s.receipt_no, message: err.message });
+          if (
+            err.network ||
+            err.status === 401 ||
+            err.status === 403 ||
+            err.data?.code ||
+            /till/i.test(err.message)
+          ) {
+            targets
+              .slice(targets.indexOf(s) + 1)
+              .forEach((t) =>
+                failures.push({
+                  receipt_no: t.receipt_no,
+                  message: "Not attempted — " + err.message,
+                })
+              );
+            break;
+          }
+        } finally {
+          setBulk((b) =>
+            b
+              ? {
+                  done: doneIds.size,
+                  total: b.total,
+                  failures: [...failures],
+                  running: true,
+                }
+              : b
+          );
+        }
+      }
+    } finally {
+      bulkRunning.current = false;
+    }
+    setSelected((prev) =>
+      new Set([...prev].filter((id) => !doneIds.has(id)))
+    );
+    if (failures.length === 0) {
+      setBulkOpen(false);
+      setBulk(null);
+      toast.success(
+        `${doneIds.size} receipt${doneIds.size === 1 ? "" : "s"} confirmed — cash recorded.`
+      );
+    } else {
+      setBulk({
+        done: doneIds.size,
+        total: targets.length,
+        failures,
+        running: false,
+      });
+      toast.error(
+        `${doneIds.size} of ${targets.length} confirmed — review the failed receipts.`
+      );
+    }
+  };
+
   /* ---------- locked state ---------- */
 
   if (!session) {
@@ -610,6 +890,49 @@ export default function BranchReceipts() {
               })}
             </div>
           </div>
+          {/* payment-method filter — pending receipts list under every
+              mode (their method is chosen when payment lands); Cash
+              unlocks ticking several receipts to confirm at once,
+              reference modes stay one-at-a-time */}
+          {payModes.length > 0 && (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2.5 border-t border-slate-100 pt-3 dark:border-white/5">
+              <span className="text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:text-slate-500">
+                Payment
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {["", ...payModes].map((m) => {
+                  const Icon = m ? modeIcon(m) : null;
+                  const active = payMode === m;
+                  return (
+                    <button
+                      key={m || "ALL"}
+                      type="button"
+                      onClick={() => setPayMode(m)}
+                      className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold transition-all ${
+                        active
+                          ? "bg-gradient-to-b from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/25"
+                          : "bg-slate-100 text-slate-500 hover:bg-slate-200 dark:bg-white/5 dark:text-slate-400 dark:hover:bg-white/10"
+                      }`}
+                    >
+                      {Icon ? <Icon className="h-3.5 w-3.5" /> : null}
+                      {m ? MODE_LABELS[m] : "All"}
+                    </button>
+                  );
+                })}
+              </div>
+              {bulkMode ? (
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                  <ListChecks className="h-3.5 w-3.5" />
+                  Tick unpaid receipts to confirm them together
+                </span>
+              ) : payMode ? (
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                  <Lock className="h-3 w-3" />
+                  Needs a reference — confirm one receipt at a time
+                </span>
+              ) : null}
+            </div>
+          )}
           <SessionCoverageNote session={till} flat />
         </Card>
 
@@ -711,6 +1034,17 @@ export default function BranchReceipts() {
                     }`}
                   >
                     <div className="flex items-center gap-2">
+                      {bulkMode && (
+                        <input
+                          type="checkbox"
+                          checked={selected.has(s.id)}
+                          disabled={!confirmable(s)}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={() => toggleSelect(s)}
+                          aria-label={`Select ${s.receipt_no}`}
+                          className="h-4 w-4 shrink-0 accent-indigo-600 disabled:opacity-30"
+                        />
+                      )}
                       <p className="font-display text-sm font-bold">
                         {s.receipt_no}
                       </p>
@@ -825,6 +1159,20 @@ export default function BranchReceipts() {
               <table className="w-full min-w-[64rem] text-sm">
                 <thead>
                   <tr className="border-b border-slate-200/80 bg-slate-50/60 text-left text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
+                    {bulkMode && (
+                      <th className="w-10 px-3 py-3">
+                        <input
+                          type="checkbox"
+                          checked={allSelected}
+                          disabled={eligibleIds.length === 0}
+                          onChange={toggleAll}
+                          onClick={(e) => e.stopPropagation()}
+                          aria-label="Select all unpaid receipts"
+                          title="Select all unpaid receipts"
+                          className="h-4 w-4 accent-indigo-600 disabled:opacity-30"
+                        />
+                      </th>
+                    )}
                     <th className="px-5 py-3">Receipt</th>
                     <th className="px-4 py-3">Client</th>
                     <th className="px-4 py-3">Items</th>
@@ -850,6 +1198,19 @@ export default function BranchReceipts() {
                             : "hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
                         }`}
                       >
+                        {bulkMode && (
+                          <td className="px-3 py-3.5">
+                            <input
+                              type="checkbox"
+                              checked={selected.has(s.id)}
+                              disabled={!confirmable(s)}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={() => toggleSelect(s)}
+                              aria-label={`Select ${s.receipt_no}`}
+                              className="h-4 w-4 accent-indigo-600 disabled:opacity-30"
+                            />
+                          </td>
+                        )}
                         <td className="px-5 py-3.5">
                           <div className="flex items-center gap-3">
                             <span
@@ -1028,6 +1389,49 @@ export default function BranchReceipts() {
           </Card>
         )}
       </div>
+
+      {bulkMode && selectedSales.length > 0 && (
+        <div className="pointer-events-none fixed inset-x-0 bottom-4 z-40 flex justify-center px-4">
+          <div className="pointer-events-auto flex w-full max-w-lg items-center gap-3 rounded-2xl border border-slate-200 bg-white/95 px-4 py-3 shadow-xl shadow-slate-900/10 backdrop-blur dark:border-white/10 dark:bg-slate-900/95">
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                {selectedSales.length} receipt
+                {selectedSales.length === 1 ? "" : "s"} ·{" "}
+                {fmtMoney(selectedTotal)}
+              </p>
+              <p className="text-[11px] text-slate-400 dark:text-slate-500">
+                Confirm as cash — no reference needed
+              </p>
+            </div>
+            <Button
+              variant="secondary"
+              onClick={() => setSelected(new Set())}
+            >
+              Clear
+            </Button>
+            <Button onClick={() => setBulkOpen(true)}>
+              <BadgeCheck className="h-4 w-4" />
+              Confirm all
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {bulkOpen && (
+        <BulkCashConfirmModal
+          open={bulkOpen}
+          count={selectedSales.length}
+          total={selectedTotal}
+          running={bulk?.running ?? false}
+          progress={bulk ?? { done: 0, total: selectedSales.length }}
+          failures={bulk?.failures ?? []}
+          onSubmit={runBulkConfirm}
+          onClose={() => {
+            setBulkOpen(false);
+            setBulk(null);
+          }}
+        />
+      )}
 
       {viewing && (
         <ReceiptModal

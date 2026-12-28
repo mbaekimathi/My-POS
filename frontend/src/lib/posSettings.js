@@ -69,6 +69,10 @@ export const DEFAULT_POS_SETTINGS = {
   // payments, receipt confirmations and expenses wait for one. Off lets
   // the branch sell and confirm receipts without ever opening a till.
   till: { enabled: true },
+  // Delivery — while on, the till can dispatch orders to riders (the
+  // "Deliver this order" tick at checkout) and the branch's deliveries
+  // show on the board and rider portal. Off hides the feature.
+  delivery: { enabled: true },
   // Google Maps — powers the checkout delivery picker (Places live
   // search → lat/lng) and the rider portal's journey ETA (Directions).
   maps: { api_key: "" },
@@ -106,11 +110,73 @@ const GROUP_KEYS = [
   "printer",
   "tax",
   "maps",
+  "delivery",
   "till",
   "sections",
 ];
 
 export const PRINTER_CONNECTIONS = ["usb", "wifi", "bluetooth"];
+
+/* ---------- device-local printer pairing ---------- */
+
+// A paired receipt printer belongs to the till + branch that paired
+// it — kept in localStorage keyed by branch id, never written into
+// shared branch/defaults settings, so another device or branch can't
+// inherit (and try to attach) a printer it can't see.
+const devicePrinterKey = (branchId) => `ma_pos_printer_${branchId}`;
+
+// This device's printer block for the branch: {connection, printers}
+// — `connection` the last-picked transport, `printers` the identity
+// saved per connection type. null when nothing was paired here.
+export function readDevicePrinter(branchId) {
+  if (branchId == null) return null;
+  try {
+    const d = JSON.parse(
+      localStorage.getItem(devicePrinterKey(branchId)) ?? "null"
+    );
+    return d && typeof d === "object" && !Array.isArray(d) ? d : null;
+  } catch {
+    return null;
+  }
+}
+
+const writeDevicePrinterBlock = (branchId, connection, printers) => {
+  try {
+    localStorage.setItem(
+      devicePrinterKey(branchId),
+      JSON.stringify({ connection, printers })
+    );
+  } catch {
+    /* storage blocked — the pick just won't persist */
+  }
+};
+
+// Save one pick for a connection type (null clears it).
+export function writeDevicePrinter(branchId, conn, printer) {
+  if (branchId == null) return;
+  const d = readDevicePrinter(branchId) ?? {};
+  const printers = { ...(d.printers ?? {}) };
+  if (printer?.name) printers[conn] = printer;
+  else delete printers[conn];
+  writeDevicePrinterBlock(branchId, conn, printers);
+}
+
+// Save the whole block — the settings modal persists its edited
+// {connection, printers} in one go (null/empty entries are dropped).
+export function saveDevicePrinter(branchId, printerCfg) {
+  if (branchId == null) return;
+  const printers = {};
+  for (const [k, v] of Object.entries(printerCfg?.printers ?? {})) {
+    if (v?.name) printers[k] = v;
+  }
+  writeDevicePrinterBlock(
+    branchId,
+    PRINTER_CONNECTIONS.includes(printerCfg?.connection)
+      ? printerCfg.connection
+      : null,
+    printers
+  );
+}
 
 // Receipt copies that can be toggled on for printing — the staff copy
 // prints without amounts.
@@ -192,6 +258,17 @@ export function posSettingsOf(branch) {
     ...DEFAULT_POS_SETTINGS.printer.printers,
     ...(stored.printer?.printers ?? {}),
   };
+  // Device-local overlay — the printer paired on THIS device for THIS
+  // branch wins; any `printers` still stored in shared settings are
+  // ignored so a till never inherits a printer paired elsewhere.
+  const local = branch?.id ? readDevicePrinter(branch.id) : null;
+  merged.printer.printers = { ...(local?.printers ?? {}) };
+  if (
+    local?.connection &&
+    PRINTER_CONNECTIONS.includes(local.connection)
+  ) {
+    merged.printer.connection = local.connection;
+  }
   merged.receipt.copies = {
     ...DEFAULT_POS_SETTINGS.receipt.copies,
     ...(stored.receipt?.copies ?? {}),
@@ -335,6 +412,14 @@ export function posThemeOf(branch) {
 // confirms receipts without opening a till.
 export function tillRequired(cfg) {
   return cfg?.till?.enabled !== false;
+}
+
+// Whether the branch dispatches orders for delivery — `cfg` is a
+// posSettingsOf() result. Off hides the checkout "Deliver this order"
+// tick and drops the branch from the deliveries board and rider
+// portal.
+export function deliveryEnabled(cfg) {
+  return cfg?.delivery?.enabled !== false;
 }
 
 // Current time at the branch: device-local unless a fixed UTC offset

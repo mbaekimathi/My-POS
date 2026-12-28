@@ -6,6 +6,7 @@ from .views import (
     AnalyticsView,
     BranchClientsView,
     BranchDetailView,
+    BranchEmployeeSwitchView,
     BranchExpensesView,
     BranchItemsView,
     BranchListCreateView,
@@ -331,6 +332,11 @@ urlpatterns = [
         "branches/<int:pk>/login/",
         BranchLoginView.as_view(),
         name="branch_login",
+    ),
+    path(
+        "branches/<int:pk>/employee-login/",
+        BranchEmployeeSwitchView.as_view(),
+        name="branch_employee_switch",
     ),
     path(
         "branches/<int:pk>/items/",

@@ -665,6 +665,36 @@ the staff bearer token. Users are assigned to branches via the
 Frontend: `/{role}/my-branches` (register + list + unlock modal) and
 `/{role}/my-branches/:branchId` (branch dashboard — the POS).
 
+**Passwordless switching between the two logins** — the sidebar's
+"Branch Login" / "Employee Login" links switch an already-trusted
+session without re-asking a password, gated strictly on branch
+allocation (`User.branches` / `branch.members`):
+- *Staff → POS*: `POST /api/branches/<id>/login/` issues the branch
+  token with **no password** when `request.user` is a member of that
+  branch (members who DO send a wrong password still pass — allocation
+  is the check; everyone else needs the 6-digit branch password as
+  before). `BranchSerializer.is_member` (SerializerMethodField, the
+  request's user) drives it: `MyBranches.openBranch` posts `{password:
+  ""}`-less `{}` straight through when the tile's `is_member` is true
+  (multi-branch users still click the tile — that IS the branch pick)
+  and falls back to `BranchLoginModal` on failure or for non-members.
+  `BranchDashboard`'s locked screen applies the same rule: with a staff
+  session + `branch.is_member` it auto-POSTs the passwordless login
+  once instead of showing the password form.
+- *POS → staff*: `POST /api/branches/<id>/employee-login/`
+  (`BranchEmployeeSwitchView`, `authentication_classes=[]` +
+  `IsBranchToken`, `branch_signin` throttle) takes `{login_code}`
+  authenticated by the till's live branch token and returns the same
+  `{tokens, user}` payload as `/auth/login/` — but only when the code
+  resolves to an `APPROVED` + `is_active` user allocated to THAT
+  branch (400 bad code, 403 not allocated, 403 missing/foreign branch
+  token). `DashboardLayout`'s "Employee Login" entry appends
+  `?from_branch=<id>` when the URL is `/branch/<id>` AND
+  `ma_branch_token_<id>` exists; `Login.jsx` then renders a
+  code-only switch form (normal tabs hidden, "Sign in with password
+  instead" clears the param) and adopts the session via
+  `AuthContext.acceptSession`.
+
 Branches can also sign in WITHOUT a staff account: `POST /api/branches/login/`
 (public, `{branch: <id>, password}` → `{token, branch}`; `GET` on the same
 endpoint returns `[{id, name, location}]` for the picker) powers the "Branch" tab on
@@ -1110,9 +1140,20 @@ drawing; `TillEditsModal` renders `field:"drawing"` changes via
 
 ### Deliveries
 
+The whole feature sits behind the `delivery.enabled` POS setting (on
+by default — `GROUP_KEYS`/`_POS_SETTING_GROUPS`, toggled on the
+"Delivery" tab in `PosSettingsModal`, branch or defaults level).
+`deliveryEnabled(cfg)`/`delivery_enabled(branch)` are the front/back
+readers. Off means: the checkout tick never renders,
+`SaleCreateSerializer` rejects a `delivery` payload,
+`BranchRidersView` returns `[]`, `DeliveryListView` drops the branch
+from the staff board and from a rider's OPEN-ticket pool (a rider's
+own tickets stay visible so an accepted run can still finish).
+
 A POS sale can be dispatched to a rider: the cart's **"Deliver this
 order"** checkbox (`BranchDashboard.jsx`, shown for every kind except
-QUOTATION) reveals a Google Places search box (`PlaceSuggestInput`,
+QUOTATION while `delivery.enabled` is on) reveals a Google Places
+search box (`PlaceSuggestInput`,
 backed by `lib/gmaps.js` — a shared Maps JS API loader with
 `loadMaps`/`placesAutocomplete`/`estimateRoute`/`currentPosition`/
 `fmtDuration`) plus a rider `<select>` fed by `GET
@@ -1225,7 +1266,8 @@ or "customer pays later"), **Release ticket**, and a Delivered history
 showing actual vs estimate. The Maps key a branch-side `PlaceSuggestInput`
 and the rider ETA both need lives in POS settings group `maps`
 (`{api_key}` — `GROUP_KEYS`/`_POS_SETTING_GROUPS`,
-edited via the "Delivery" tab in `PosSettingsModal`).
+edited via the "Delivery" tab in `PosSettingsModal`, which also holds
+the `delivery.enabled` on/off switch).
 
 ### Item combinations (combos)
 
@@ -1303,7 +1345,23 @@ paper, inside the same `max-h-[94dvh]` scroll-column layout — a
 amber "Till closed" panel with a Recheck button (`onRefresh` —
 `BranchReceipts` passes `() => openSale(viewing)` to refetch the
 detail). Submitting opens a `CodePromptModal` that POSTs
-`{code, payments}` to `sales/<sale_id>/`. Company side: `/{role}/accounts/receipts` (`Receipts.jsx`)
+`{code, payments}` to `sales/<sale_id>/`.
+
+`BranchReceipts` also has a **payment-method filter row** (the branch's
+enabled `payment_methods` as pills) — it sends `?mode=` to
+`GET /branches/<pk>/sales/`, which keeps receipts carrying a payment in
+that mode **plus unpaid payable receipts with nothing recorded yet**
+(their method is chosen when payment lands, so they list under every
+mode and the pick doubles as the "confirm as" choice; Exists-subquery
+filter, no join fan-out on the `paid` annotation). Locally held
+queued/synced rows match via the same rule client-side
+(`matchPayMode`). Under **Cash only**, unpaid payable rows get
+checkboxes — ticking several opens the "Confirm all" bar →
+`BulkCashConfirmModal` (one 6-digit code, sequential
+`sales/<id>/` POSTs of `{mode:CASH, amount:balance}` per receipt;
+aborts on code/permission/till errors, collects per-receipt ones).
+Under every other mode multi-select is locked — reference modes stay
+one-at-a-time through the receipt modal. Company side: `/{role}/accounts/receipts` (`Receipts.jsx`)
 lists ALL receipts by default — kind tab starts on "All Receipts" and
 the branch filter on "All branches" (no `useBranchPick` pre-pin on this
 page; `branch_scope_ids` still scope-limits BRANCH_* roles server-side).

@@ -79,16 +79,19 @@ import {
   rememberCode,
 } from "../lib/offline";
 import {
+  deliveryEnabled,
   formatBranchTime,
   POS_THEMES,
   paymentDetailText,
   payThroughLines,
   posSettingsOf,
   posThemeOf,
+  writeDevicePrinter,
 } from "../lib/posSettings";
 import {
   autoConnectPrinters,
   onPrinterDrop,
+  onPrinterPlug,
   pickBluetoothPrinter,
   pickUsbPrinter,
   printReceipt,
@@ -405,10 +408,19 @@ export default function BranchDashboard() {
   // A manual Retry asks for a reconnect even when the auto-connect
   // setting is off — the next probe honours the flag once.
   const forcePrinterConnect = useRef(false);
+  // Last resolved printer status — drives the connect/disconnect
+  // toasts (only on transitions, not every probe tick).
+  const lastPrinterStatus = useRef("idle");
+  const setPrinterStatus = useCallback((s) => {
+    lastPrinterStatus.current = s.status;
+    setPrinterState(s);
+  }, []);
 
   const cfg = posSettingsOf(branch);
   const t = posThemeOf(branch);
   const mapsApiKey = mapsKey(cfg);
+  // Delivery off in POS settings hides the whole dispatch feature.
+  const deliveryOn = deliveryEnabled(cfg);
   // While "Connect to printer" is on, the signature code stays locked
   // until the configured default printer is actually reachable.
   const printerBlocked =
@@ -439,6 +451,23 @@ export default function BranchDashboard() {
       })
       .catch((err) => setLoadError(err.message));
   }, [branch, branchId, infoKey, user, authLoading]);
+
+  // Allocated members skip the branch password — the locked screen
+  // opens itself for them (same rule as the My Branches tile).
+  const autoUnlockBranch = useRef(null);
+  useEffect(() => {
+    if (session || !user || !branch?.is_member) return;
+    if (autoUnlockBranch.current === branchId) return;
+    autoUnlockBranch.current = branchId;
+    api(`/branches/${branchId}/login/`, { method: "POST", body: {} })
+      .then((data) => {
+        sessionStorage.setItem(tokenKey, data.token);
+        sessionStorage.setItem(infoKey, JSON.stringify(data.branch));
+        setBranch(data.branch);
+        setToken(data.token);
+      })
+      .catch(() => {});
+  }, [session, user, branch, branchId, tokenKey, infoKey]);
 
   // Persist branch details so the login page can offer this till's
   // "Work offline" entry even after sessionStorage is gone.
@@ -497,9 +526,10 @@ export default function BranchDashboard() {
 
   // Riders allocated to this branch — the delivery picker's options.
   // Branch-token only, so offline mode keeps an empty list (the open
-  // ticket path needs nobody picked anyway).
+  // ticket path needs nobody picked anyway); a branch with delivery
+  // switched off never asks.
   useEffect(() => {
-    if (!session || session === "offline") {
+    if (!session || session === "offline" || !deliveryOn) {
       setRiders([]);
       return;
     }
@@ -510,7 +540,7 @@ export default function BranchDashboard() {
     return () => {
       cancelled = true;
     };
-  }, [session, branchId]);
+  }, [session, branchId, deliveryOn]);
 
   // With no session, offer offline mode when the till has cached items.
   useEffect(() => {
@@ -599,7 +629,7 @@ export default function BranchDashboard() {
     warmReceiptPdfLibs();
     const p = posSettingsOf(branch).printer;
     if (!p.enabled) {
-      setPrinterState({ status: "off" });
+      setPrinterStatus({ status: "off" });
       return;
     }
     let cancelled = false;
@@ -607,18 +637,30 @@ export default function BranchDashboard() {
     const probe = async (force = false) => {
       if (inFlight || cancelled) return;
       inFlight = true;
+      // A user-initiated connect (pair/scan, "Connect to printer", a
+      // device plugging in) — confirms with a toast once it lands.
+      const manual = force || forcePrinterConnect.current;
       try {
-        if (force || forcePrinterConnect.current || p.auto_connect) {
+        if (manual || p.auto_connect) {
           forcePrinterConnect.current = false;
           await autoConnectPrinters(p);
         }
         const r = await probePrinter(p);
         if (!cancelled) {
-          setPrinterState(
-            r.ok
-              ? { status: "ok", name: r.name ?? null }
-              : { status: "blocked", reason: r.reason }
-          );
+          const next = r.ok
+            ? { status: "ok", name: r.name ?? null }
+            : { status: "blocked", reason: r.reason };
+          const prev = lastPrinterStatus.current;
+          setPrinterStatus(next);
+          if (
+            next.status === "ok" &&
+            prev !== "ok" &&
+            (manual || prev === "blocked")
+          ) {
+            toast.success(
+              `Connected to ${next.name ?? "the printer"} — you can keep selling.`
+            );
+          }
         }
       } finally {
         inFlight = false;
@@ -633,7 +675,14 @@ export default function BranchDashboard() {
     // instead of up to 10s later.
     const offDrop = onPrinterDrop(() => {
       if (cancelled) return;
-      setPrinterState({ status: "idle" });
+      setPrinterStatus({ status: "idle" });
+      toast.error("Printer disconnected — trying to reconnect…");
+      probe(true);
+    });
+    // A USB device plugging in may be the saved printer coming back —
+    // probe (forced attach) so selling unlocks without the tick wait.
+    const offPlug = onPrinterPlug(() => {
+      if (cancelled) return;
       probe(true);
     });
     window.addEventListener("focus", onFocus);
@@ -642,8 +691,9 @@ export default function BranchDashboard() {
       clearInterval(id);
       window.removeEventListener("focus", onFocus);
       offDrop();
+      offPlug();
     };
-  }, [branch, printerTick]);
+  }, [branch, printerTick, toast, setPrinterStatus]);
 
   // The cart is a slide-over drawer below the lg breakpoint — dismiss it
   // on Escape.
@@ -715,16 +765,23 @@ export default function BranchDashboard() {
     ) {
       setKind(c.pos.default_kind);
     }
+    // A fresh printer pick (or any printer config change) probes and
+    // attaches straight away — selling unlocks as soon as it answers.
+    if (JSON.stringify(c.printer) !== JSON.stringify(prev.printer)) {
+      forcePrinterConnect.current = true;
+      setPrinterStatus({ status: c.printer.enabled ? "idle" : "off" });
+    }
     setSettingsOpen(false);
     toast.success("Point of sale settings saved.");
   };
 
   // "Scan" on the locked banner — the browser's own device picker is the
   // scan (WebUSB lists the attached USB devices, Web Bluetooth scans the
-  // BLE printers nearby). A picked device becomes the branch's default
-  // printer: saved through the settings endpoint when the till is signed
-  // in, kept on this device only when it isn't — then the probe re-runs
-  // (branch change) so selling unlocks straight away.
+  // BLE printers nearby). A picked device becomes THIS device's printer
+  // for THIS branch — kept in local storage, never in shared settings,
+  // so another till or branch can't inherit it. Works offline too (no
+  // settings PATCH needed). The forced probe then attaches the device
+  // so selling unlocks straight away.
   const scanForPrinter = async (conn) => {
     setPrinterScanning(true);
     try {
@@ -733,40 +790,13 @@ export default function BranchDashboard() {
           ? await pickUsbPrinter()
           : await pickBluetoothPrinter();
       if (!picked) return; // picker cancelled
-      const settings = posSettingsOf(branch);
-      // Company-global groups — the settings modal strips these too, so
-      // a branch save can't pin a stale copy over the shared ones.
-      delete settings.company;
-      delete settings.sections;
-      settings.printer = {
-        ...settings.printer,
-        connection: conn,
-        printers: { ...settings.printer.printers, [conn]: picked },
-      };
-      const applyLocal = (b) => {
-        setBranch(b);
-        sessionStorage.setItem(infoKey, JSON.stringify(b));
-      };
-      if (session && session !== "offline" && branch?.id) {
-        try {
-          const updated = await api(`/branches/${branch.id}/settings/`, {
-            method: "PATCH",
-            token: session,
-            body: { settings },
-          });
-          applyLocal(updated);
-          toast.success(`${picked.name} set as the default printer.`);
-          return;
-        } catch (err) {
-          applyLocal({ ...branch, settings });
-          toast.error(
-            `Couldn't save the printer (${err.message}) — using ${picked.name} for this session only.`
-          );
-          return;
-        }
-      }
-      applyLocal({ ...branch, settings });
-      toast.success(`${picked.name} set as the printer for this session.`);
+      writeDevicePrinter(branch?.id ?? branchId, conn, picked);
+      // Flip to "checking" and force the next probe to attach — the
+      // lock lifts the moment the freshly paired device answers.
+      forcePrinterConnect.current = true;
+      setPrinterStatus({ status: "idle" });
+      setPrinterTick((n) => n + 1);
+      toast.success(`${picked.name} set as this device's printer.`);
     } catch (err) {
       toast.error(err.message);
     } finally {
@@ -787,7 +817,7 @@ export default function BranchDashboard() {
     try {
       if (await savedPrinterAvailable(cfg.printer)) {
         forcePrinterConnect.current = true;
-        setPrinterState({ status: "idle" });
+        setPrinterStatus({ status: "idle" });
         setPrinterTick((n) => n + 1);
         return;
       }
@@ -1152,11 +1182,11 @@ export default function BranchDashboard() {
   }, [total]);
 
   // Switching transaction type clears the payment details — and a
-  // quotation can't be a delivery.
+  // quotation can't be a delivery, nor can a branch with delivery off.
   useEffect(() => {
     setPayOpen(false);
-    if (kind === "QUOTATION") setDeliver(false);
-  }, [kind]);
+    if (kind === "QUOTATION" || !deliveryOn) setDeliver(false);
+  }, [kind, deliveryOn]);
 
   // Keep the selected transaction type within the enabled set.
   useEffect(() => {
@@ -2407,7 +2437,7 @@ export default function BranchDashboard() {
               )}
 
               {/* delivery dispatch — sends a rider the order */}
-              {kind !== "QUOTATION" && (
+              {kind !== "QUOTATION" && deliveryOn && (
                 <div>
                   <label className="flex cursor-pointer select-none items-center gap-2.5">
                     <input

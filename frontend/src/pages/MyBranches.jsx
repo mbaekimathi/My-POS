@@ -645,6 +645,7 @@ function BranchTile({
   onToggleSuspend,
   canEdit,
   canSuspend,
+  opening,
 }) {
   const t = TILE_TONES[index % TILE_TONES.length];
   const suspended = b.is_suspended;
@@ -764,8 +765,10 @@ function BranchTile({
           </span>
         ) : (
           <span className="flex items-center gap-1 text-xs font-semibold text-indigo-600 dark:text-indigo-400">
-            Open dashboard
-            <ChevronRight className="h-3.5 w-3.5 transition-transform duration-300 group-hover:translate-x-1" />
+            {opening ? "Opening…" : "Open dashboard"}
+            {!opening && (
+              <ChevronRight className="h-3.5 w-3.5 transition-transform duration-300 group-hover:translate-x-1" />
+            )}
           </span>
         )}
       </div>
@@ -790,6 +793,7 @@ export default function MyBranches() {
   const [loadError, setLoadError] = useState(null);
 
   const [registering, setRegistering] = useState(false);
+  const [openingId, setOpeningId] = useState(null); // member fast-switch
   const [unlocking, setUnlocking] = useState(null); // branch being unlocked
   const [editing, setEditing] = useState(null); // branch being edited
   const [suspending, setSuspending] = useState(null); // branch confirm
@@ -837,14 +841,31 @@ export default function MyBranches() {
     );
   };
 
-  const openBranch = (branch) => {
+  const openBranch = async (branch) => {
     if (branch.is_suspended) {
       toast.error(
         `"${branch.name}" is suspended — unsuspend it to open its dashboard.`
       );
       return;
     }
-    setUnlocking(branch);
+    // Allocated members switch straight in — no branch password.
+    if (!branch.is_member) {
+      setUnlocking(branch);
+      return;
+    }
+    setOpeningId(branch.id);
+    try {
+      const data = await api(`/branches/${branch.id}/login/`, {
+        method: "POST",
+        body: {},
+      });
+      onLoggedIn(branch, data);
+    } catch (err) {
+      toast.error(err.message);
+      setUnlocking(branch); // fall back to the password prompt
+    } finally {
+      setOpeningId(null);
+    }
   };
 
   const onLoggedIn = (branch, data) => {
@@ -925,6 +946,7 @@ export default function MyBranches() {
                 index={i}
                 canEdit={canEdit}
                 canSuspend={canRegister}
+                opening={openingId === b.id}
                 onOpen={() => openBranch(b)}
                 onEdit={() => setEditing(b)}
                 onToggleSuspend={() => setSuspending(b)}

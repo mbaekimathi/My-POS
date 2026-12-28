@@ -13,7 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Link, NavLink, useNavigate } from "react-router-dom";
+import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { useStoreRequests } from "../context/StoreRequestsContext";
 import {
@@ -170,6 +170,7 @@ export default function DashboardLayout({ nav, footerNav, title, header, headerA
   const { user, logout } = useAuth();
   const feats = useFeatureSections();
   const navigate = useNavigate();
+  const location = useLocation();
   const [open, setOpen] = useState(false);
   const [installed, setInstalled] = useState(isInstalled);
   const showMenuHint = children === undefined || children === null;
@@ -225,7 +226,24 @@ export default function DashboardLayout({ nav, footerNav, title, header, headerA
             },
           ]
         : []
-      : [{ icon: KeyRound, label: "Employee Login", to: "/login" }]),
+      : [
+          {
+            icon: KeyRound,
+            label: "Employee Login",
+            // From a signed-in till, carry the branch so employees
+            // allocated to it can switch in without their password.
+            to: (() => {
+              const m = location.pathname.match(/^\/branch\/(\d+)/);
+              if (
+                m &&
+                sessionStorage.getItem(`ma_branch_token_${m[1]}`)
+              ) {
+                return `/login?from_branch=${m[1]}`;
+              }
+              return "/login";
+            })(),
+          },
+        ]),
     { icon: LogOut, label: "Sign Out", danger: true, onClick: handleLogout },
   ];
 
