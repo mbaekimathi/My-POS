@@ -136,6 +136,7 @@ from .serializers import (
     ExpenseSerializer,
     FixedExpenseSerializer,
     FixedExpenseWriteSerializer,
+    GiftReceiptSerializer,
     OfflineReceiptNoSerializer,
     ReceiptKindUpdateSerializer,
     ReceiptStatusUpdateSerializer,
@@ -7849,6 +7850,75 @@ class AnalyticsEmployeeSessionsView(APIView):
             )
         )
         return Response({"sessions": sessions})
+
+
+class AnalyticsGiftsView(APIView):
+    """Gift receipts issued in the range, with their lines — the
+    drilldown behind the analytics Gifts page. The page's Clients and
+    Items tabs group this flat list client-side (client → their gift
+    receipts, item → who it went to), so each row carries the client,
+    branch, server and nested lines.
+
+    Same ?from=&to=&branch= scoping as /analytics/ and the same kinds
+    gate — a gift on a branch where the GIFT kind is switched off drops
+    out. Cancelled gift receipts stay in the list flagged (an audit
+    still wants the issued-then-voided voucher visible); the page
+    totals over live rows only. Branch employees see only their own;
+    items-only analytics roles are denied.
+    """
+
+    permission_classes = [SectionAccess("analytics")]
+
+    def get(self, request):
+        user = request.user
+        if user.role in ITEMS_ONLY_ANALYTICS:
+            raise PermissionDenied(
+                "Your role's analytics access is item analytics only."
+            )
+        params = request.query_params
+        start, end = date_range(request)
+        if end is None:
+            end = timezone.localdate()
+
+        branches = visible_branches(user)
+        branch_id = params.get("branch") or None
+        kind_defaults = pos_defaults()
+
+        sales = filter_date_range(
+            Sale.objects.filter(kind=Sale.Kind.GIFT), start, end
+        ).filter(
+            sale_kinds_q(
+                Branch.objects.only("pos_settings"), kind_defaults
+            )
+        )
+        if user.is_branch_role:
+            sales = sales.filter(branch__in=branches)
+        if branch_id:
+            sales = sales.filter(branch_id=branch_id)
+        if user.role == "BRANCH_EMPLOYEE":
+            sales = sales.filter(served_by=user)
+        sales = sales.select_related(
+            "branch", "client", "served_by", "cancelled_by"
+        ).prefetch_related("lines")
+
+        return Response(
+            {
+                "range": {"from": start, "to": end},
+                "kinds": scope_sale_kinds(
+                    (
+                        branches.filter(pk=branch_id)
+                        if branch_id
+                        else branches
+                    ),
+                    kind_defaults,
+                ),
+                "branches": [
+                    {"id": b.id, "name": b.name, "location": b.location}
+                    for b in branches
+                ],
+                "receipts": GiftReceiptSerializer(sales, many=True).data,
+            }
+        )
 
 
 class CompanyTrendsView(APIView):

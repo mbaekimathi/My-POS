@@ -828,6 +828,48 @@ class SaleSummarySerializer(serializers.ModelSerializer):
         ]
 
 
+class GiftReceiptSerializer(serializers.ModelSerializer):
+    """Gift-receipt rows for the analytics Gifts page — the client it
+    was issued to plus the nested lines, so the page can group the flat
+    list into per-client and per-item portals itself."""
+
+    lines = SaleLineSerializer(many=True, read_only=True)
+    branch_name = serializers.CharField(
+        source="branch.name", read_only=True
+    )
+    client_name = serializers.CharField(
+        source="client.name", read_only=True, default=None
+    )
+    client_phone = serializers.CharField(
+        source="client.phone", read_only=True, default=None
+    )
+    served_by_name = serializers.CharField(
+        source="served_by.full_name", read_only=True, default=None
+    )
+    receipt_no = serializers.CharField(read_only=True)
+    cancelled_by_name = serializers.CharField(
+        source="cancelled_by.full_name", read_only=True, default=None
+    )
+
+    class Meta:
+        model = Sale
+        fields = [
+            "id",
+            "receipt_no",
+            "branch",
+            "branch_name",
+            "client",
+            "client_name",
+            "client_phone",
+            "served_by_name",
+            "total",
+            "is_cancelled",
+            "cancelled_by_name",
+            "lines",
+            "created_at",
+        ]
+
+
 class OfflineReceiptNoSerializer(serializers.Serializer):
     """One client_ref → printed OFF-… number pair reported by a till —
     backfills sales synced before the server kept the printed number."""

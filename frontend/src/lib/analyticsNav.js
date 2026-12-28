@@ -2,6 +2,7 @@ import {
   CalendarDays,
   ChartColumn,
   CreditCard,
+  Gift,
   HandCoins,
   PackageOpen,
   ShoppingCart,
@@ -28,6 +29,7 @@ export function analyticsNav(base, user) {
     { icon: ShoppingCart, label: "Sales", to: `${base}/analytics/sales` },
     { icon: HandCoins, label: "Revenue", to: `${base}/analytics/revenue` },
     { icon: CreditCard, label: "Credits", to: `${base}/analytics/credits` },
+    { icon: Gift, label: "Gifts", to: `${base}/analytics/gifts` },
     // Branch employees have no expense visibility — the backend books
     // an empty set for them, so the link stays off their sidebar.
     ...(user?.role === "BRANCH_EMPLOYEE"

@@ -1099,6 +1099,16 @@ export function AnalyticsShell({
   tone = "from-indigo-600 to-violet-600 shadow-indigo-600/25",
   visual,
   raw,
+  // Custom tab sets: `tabs` ([{key,label,icon}], first = default)
+  // replaces the Raw/Visual toggle and `renderTab(tabKey, data, drill,
+  // query)` renders the active tab — the gifts page uses this for its
+  // Clients/Items portals. `endpoint` swaps the fetch URL (same
+  // ?from=&to=&branch= params) and `statusFilter` hides the payment-
+  // status select (meaningless on gift receipts).
+  tabs = null,
+  renderTab = null,
+  endpoint = "/analytics/",
+  statusFilter = true,
   nav: navProp = null,
   filterPersistKey = null,
   sampleView = false,
@@ -1110,13 +1120,18 @@ export function AnalyticsShell({
   const nav = navProp ?? analyticsNav(roleBase(user), user);
 
   const [searchParams, setSearchParams] = useSearchParams();
-  const tab = searchParams.get("tab") === "visual" ? "visual" : "raw";
+  const tabDefs = tabs ?? TABS;
+  const defaultTab = tabDefs[0].key;
+  const tabParam = searchParams.get("tab");
+  const tab = tabDefs.some((t) => t.key === tabParam)
+    ? tabParam
+    : defaultTab;
   const setTab = (t) =>
     setSearchParams(
       (prev) => {
         const p = new URLSearchParams(prev);
-        if (t === "visual") p.set("tab", "visual");
-        else p.delete("tab");
+        if (t === defaultTab) p.delete("tab");
+        else p.set("tab", t);
         return p;
       },
       { replace: true },
@@ -1183,7 +1198,7 @@ export function AnalyticsShell({
       if (range.to) params.set("to", range.to);
       if (effBranch) params.set("branch", effBranch);
       if (status) params.set("status", status);
-      const d = await api(`/analytics/?${params}`);
+      const d = await api(`${endpoint}?${params}`);
       // A filter change refires this — only the newest response lands.
       if (!gate.isCurrent(seq)) return;
       setData(d);
@@ -1196,7 +1211,7 @@ export function AnalyticsShell({
     } finally {
       if (gate.isCurrent(seq)) setLoading(false);
     }
-  }, [range, effBranch, status, toast, gate]);
+  }, [range, effBranch, status, endpoint, toast, gate]);
 
   useEffect(() => {
     // Wait for the session auto-pick before the first fetch — the
@@ -1255,7 +1270,7 @@ export function AnalyticsShell({
             {!sampleMode && (
               <div className="ml-auto flex flex-wrap items-center gap-3">
                 <div className="flex rounded-xl bg-slate-100 p-1 dark:bg-white/5">
-                  {TABS.map((t) => (
+                  {tabDefs.map((t) => (
                     <button
                       key={t.key}
                       onClick={() => setTab(t.key)}
@@ -1270,17 +1285,19 @@ export function AnalyticsShell({
                     </button>
                   ))}
                 </div>
-                <select
-                  value={status}
-                  onChange={(e) => setStatus(e.target.value)}
-                  className={dateCls}
-                  aria-label="Filter by receipt status"
-                >
-                  <option value="">All statuses</option>
-                  <option value="CONFIRMED">Confirmed</option>
-                  <option value="PARTIAL">Partial</option>
-                  <option value="PENDING">Pending</option>
-                </select>
+                {statusFilter && (
+                  <select
+                    value={status}
+                    onChange={(e) => setStatus(e.target.value)}
+                    className={dateCls}
+                    aria-label="Filter by receipt status"
+                  >
+                    <option value="">All statuses</option>
+                    <option value="CONFIRMED">Confirmed</option>
+                    <option value="PARTIAL">Partial</option>
+                    <option value="PENDING">Pending</option>
+                  </select>
+                )}
                 <select
                   value={effBranch}
                   onChange={(e) => setBranch(e.target.value)}
@@ -1346,9 +1363,19 @@ export function AnalyticsShell({
           </Card>
         ) : data ? (
           <div className="space-y-4">
-            {tab === "raw"
-              ? raw(data, drill, { range, branch: effBranch, status })
-              : visual(data, drill, { range, branch: effBranch, status })}
+            {tabs
+              ? renderTab(tab, data, drill, {
+                  range,
+                  branch: effBranch,
+                  status,
+                })
+              : tab === "raw"
+                ? raw(data, drill, { range, branch: effBranch, status })
+                : visual(data, drill, {
+                    range,
+                    branch: effBranch,
+                    status,
+                  })}
           </div>
         ) : null}
       </div>

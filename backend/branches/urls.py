@@ -2,6 +2,7 @@ from django.urls import path
 
 from .views import (
     AnalyticsEmployeeSessionsView,
+    AnalyticsGiftsView,
     AnalyticsMovementsView,
     AnalyticsView,
     BranchClientsView,
@@ -136,6 +137,11 @@ urlpatterns = [
         name="trade_account_detail",
     ),
     path("analytics/", AnalyticsView.as_view(), name="analytics"),
+    path(
+        "analytics/gifts/",
+        AnalyticsGiftsView.as_view(),
+        name="analytics_gifts",
+    ),
     path(
         "analytics/movements/",
         AnalyticsMovementsView.as_view(),

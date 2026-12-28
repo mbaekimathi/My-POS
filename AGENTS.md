@@ -2722,9 +2722,9 @@ persisted selection, so drill-down links land already filtered (and the
 receipts page seeds branch/kind/status the same way). Frontend: `/{role}/analytics` (`Analytics.jsx`)
 is a hub (cards, like `/accounts`); each block is its own page —
 `analytics/sales`, `analytics/revenue`, `analytics/credits`,
-`analytics/expenses`, `analytics/items`, `analytics/employees`,
-`analytics/time`
-(`Analytics{Sales,Revenue,Credits,Expenses,Items,Employees,Time}.jsx`) — sidebar
+`analytics/gifts`, `analytics/expenses`, `analytics/items`,
+`analytics/employees`, `analytics/time`
+(`Analytics{Sales,Revenue,Credits,Gifts,Expenses,Items,Employees,Time}.jsx`) — sidebar
 links come from `analyticsNav(base)` in `lib/analyticsNav.js` (the
 Expenses link is skipped for BRANCH_EMPLOYEE — expenses are hidden
 from their analytics). The expenses page renders spent/records/avg/
@@ -2802,6 +2802,24 @@ same file holds the shared chart primitives (`Panel`, `ColChart`,
 `TrendChart`, `HBar`,
 `Heatmap`, `Empty`, `fmtNum`/`fmtDay`, `RawTable` for raw tabs); charts
 are hand-rolled Tailwind/SVG (no chart lib).
+
+The gifts page (`AnalyticsGifts.jsx`) is the shell's custom-tab variant
+— `AnalyticsShell` accepts `tabs` + `renderTab(tabKey, data, drill,
+query)` in place of `visual`/`raw` (first tab is the default and keeps
+the bare URL, others persist `?tab=<key>`), `endpoint` swaps the fetch
+URL, and `statusFilter={false}` hides the payment-status select (gifts
+can't hold payments). Its endpoint is `GET /api/analytics/gifts/`
+(`AnalyticsGiftsView`, `SectionAccess("analytics")`, same
+`?from=`/`?to=`/`?branch=` scoping + kinds gate; items-only analytics
+roles are denied, branch employees are self-scoped) returning
+`{range, kinds, branches, receipts}` — flat gift receipts with client,
+branch, server, `is_cancelled` (voided vouchers stay listed, flagged)
+and nested `lines`. The page groups that list client-side: the
+**Clients** tab (default) is a searchable recipient list → a client
+portal table of all their gift receipts (receipt no. links to
+`accounts/receipts/<id>` for accounts-capable roles); the **Items**
+tab lists gifted items → an item portal of every (receipt, line) pair
+showing who it was given to. Totals count live receipts only.
 
 `/{role}/dashboard` (`RoleDashboard.jsx`) renders `CompanyTrends.jsx`
 (`pages/dashboard/`) for every role with `analytics` section access —
