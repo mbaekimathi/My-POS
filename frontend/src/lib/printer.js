@@ -16,11 +16,21 @@ import { receiptTitle } from "../components/receiptMeta";
 
 const COPY_LABELS = Object.fromEntries(RECEIPT_COPIES);
 
+// BLE services the common thermal printers expose a writable serial
+// channel on. Web Bluetooth only lets us touch services declared in
+// the picker's optionalServices, so the list errs wide — the connect
+// path tries each one, then falls back to enumerating everything.
 const BT_SERVICE_UUIDS = [
   "000018f0-0000-1000-8000-00805f9b34fb",
   "0000ff00-0000-1000-8000-00805f9b34fb",
+  "0000ffe0-0000-1000-8000-00805f9b34fb",
+  "0000ffe5-0000-1000-8000-00805f9b34fb",
+  "0000fff0-0000-1000-8000-00805f9b34fb",
+  "0000fee7-0000-1000-8000-00805f9b34fb",
   "49535343-fe7d-4ae5-8fa9-9fafd205e455",
   "e7810a71-73ae-499d-8c15-faa9aef0c3f2",
+  // Nordic UART Service — some BLE printer/serial bridges use it.
+  "6e400001-b5a3-f393-e0a9-e50e24dcca9e",
 ];
 
 const COLS = { 58: 32, 80: 48 };
@@ -178,30 +188,74 @@ async function sendUsb(saved, bytes) {
   await dev.transferOut(ep, bytes);
 }
 
-// First writable characteristic across the common BLE printer services.
+// GATT connect with retries — thermal printers are single-link, so a
+// first attempt often fails while the radio still holds (or is
+// releasing) a link to another till/phone, and cheap firmware drops
+// handshakes transiently. Up to 3 attempts with a short settle pause
+// between them covers both cases.
+async function bleConnect(dev, attempts = 3) {
+  let lastErr;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await withTimeout(dev.gatt.connect(), 6000);
+    } catch (err) {
+      lastErr = err;
+      if (i < attempts - 1) {
+        await new Promise((r) => setTimeout(r, 800));
+      }
+    }
+  }
+  throw new Error(
+    `${dev.name || "The printer"} won't accept a connection — it may ` +
+      `still be connected to another device or this PC's Bluetooth ` +
+      `pairing. Disconnect/unpair it there and retry. ` +
+      `(${lastErr?.message ?? "connection failed"})`
+  );
+}
+
+// First writable characteristic across the BLE printer services —
+// known UUIDs first, then every service the device exposes (a
+// declaration in optionalServices above is what permits each one).
 async function bleWriteChar(dev) {
   if (live.ble === dev && live.bleChar && dev.gatt?.connected) {
     return live.bleChar;
   }
-  const server = await dev.gatt.connect();
+  const server = dev.gatt?.connected ? dev.gatt : await bleConnect(dev);
   hookBleDrop(dev);
+  const services = [];
   for (const uuid of BT_SERVICE_UUIDS) {
-    let svc;
     try {
-      svc = await server.getPrimaryService(uuid);
+      services.push(await server.getPrimaryService(uuid));
+    } catch {
+      /* service not on this device */
+    }
+  }
+  if (services.length === 0) {
+    try {
+      services.push(...(await server.getPrimaryServices()));
+    } catch {
+      /* none of the permitted services exist */
+    }
+  }
+  for (const svc of services) {
+    let c;
+    try {
+      c = (await svc.getCharacteristics()).find(
+        (x) => x.properties.write || x.properties.writeWithoutResponse
+      );
     } catch {
       continue;
     }
-    const c = (await svc.getCharacteristics()).find(
-      (x) => x.properties.write || x.properties.writeWithoutResponse
-    );
     if (c) {
       live.ble = dev;
       live.bleChar = c;
       return c;
     }
   }
-  throw new Error("Printer has no writable characteristic.");
+  throw new Error(
+    "Printer connected but offers no writable channel — " +
+      "it may not be a receipt printer."
+  );
 }
 
 async function sendBle(saved, bytes) {
@@ -633,7 +687,7 @@ export async function autoConnectPrinters(printerCfg) {
       const dev = (await navigator.bluetooth.getDevices()).find(
         (d) => d.id === saved.id || d.name === saved.name
       );
-      if (dev) await withTimeout(bleWriteChar(dev), 10000);
+      if (dev) await withTimeout(bleWriteChar(dev), 20000);
     }
   } catch {
     /* printer off, busy, or revoked — printing falls back */
@@ -730,7 +784,7 @@ export async function probePrinter(printerCfg) {
           reason: `${saved.name} isn't paired on this device — pick it in POS Settings.`,
         };
       }
-      await withTimeout(bleWriteChar(dev), 10000);
+      await withTimeout(bleWriteChar(dev), 20000);
       return { ok: true, name: saved.name };
     }
   } catch (err) {
@@ -753,7 +807,7 @@ export async function printTicket(printerCfg, bytes) {
       return true;
     }
     if (conn === "bluetooth") {
-      await withTimeout(sendBle(saved, bytes));
+      await withTimeout(sendBle(saved, bytes), 15000);
       return true;
     }
   } catch {
