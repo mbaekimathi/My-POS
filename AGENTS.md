@@ -933,7 +933,11 @@ printer**: `probePrinter()` (same file — USB re-opens the paired
 device, Bluetooth re-connects GATT, Wi-Fi counts name+host as
 connected since it can't be probed) is run on mount, every 10s and on
 window focus; an amber banner sits at the top of the POS while it's
-unreachable (Retry + POS Settings shortcuts) and the 6-digit
+unreachable (Retry + Scan + POS Settings shortcuts — Scan opens a
+USB/Bluetooth menu running `pickUsbPrinter`/`pickBluetoothPrinter`
+and saves the pick as the branch's default printer through
+`PATCH /branches/<id>/settings/`; offline/signed-out sessions keep
+it locally only) and the 6-digit
 signature code input stays `disabled` — `checkoutReady`/`complete()`
 also check `printerBlocked` so a sale can't slip through.
 `ReceiptModal` takes an `onPrint` prop for this (default

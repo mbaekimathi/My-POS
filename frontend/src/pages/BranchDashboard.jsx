@@ -3,6 +3,7 @@ import {
   Banknote,
   Barcode,
   Bike,
+  Bluetooth,
   Boxes,
   ChevronDown,
   ChevronRight,
@@ -24,6 +25,7 @@ import {
   Printer,
   ReceiptText,
   RefreshCw,
+  ScanSearch,
   Search,
   Settings2,
   ShieldAlert,
@@ -32,6 +34,7 @@ import {
   Smartphone,
   Store,
   Trash2,
+  Usb,
   Wallet,
   X,
 } from "lucide-react";
@@ -85,9 +88,13 @@ import {
 } from "../lib/posSettings";
 import {
   autoConnectPrinters,
+  bluetoothSupported,
+  pickBluetoothPrinter,
+  pickUsbPrinter,
   printReceipt,
   printSaleTicket,
   probePrinter,
+  usbSupported,
 } from "../lib/printer";
 import { mapsKey } from "../lib/gmaps";
 import {
@@ -371,6 +378,8 @@ export default function BranchDashboard() {
   // "ok" / "blocked" (reason) / "off" (printer printing disabled).
   const [printerState, setPrinterState] = useState({ status: "idle" });
   const [printerTick, setPrinterTick] = useState(0);
+  const [printerScanning, setPrinterScanning] = useState(false);
+  const [scanMenu, setScanMenu] = useState(false);
 
   const cfg = posSettingsOf(branch);
   const t = posThemeOf(branch);
@@ -667,6 +676,62 @@ export default function BranchDashboard() {
     }
     setSettingsOpen(false);
     toast.success("Point of sale settings saved.");
+  };
+
+  // "Scan" on the locked banner — the browser's own device picker is the
+  // scan (WebUSB lists the attached USB devices, Web Bluetooth scans the
+  // BLE printers nearby). A picked device becomes the branch's default
+  // printer: saved through the settings endpoint when the till is signed
+  // in, kept on this device only when it isn't — then the probe re-runs
+  // (branch change) so selling unlocks straight away.
+  const scanForPrinter = async (conn) => {
+    setScanMenu(false);
+    setPrinterScanning(true);
+    try {
+      const picked =
+        conn === "usb"
+          ? await pickUsbPrinter()
+          : await pickBluetoothPrinter();
+      if (!picked) return; // picker cancelled
+      const settings = posSettingsOf(branch);
+      // Company-global groups — the settings modal strips these too, so
+      // a branch save can't pin a stale copy over the shared ones.
+      delete settings.company;
+      delete settings.sections;
+      settings.printer = {
+        ...settings.printer,
+        connection: conn,
+        printers: { ...settings.printer.printers, [conn]: picked },
+      };
+      const applyLocal = (b) => {
+        setBranch(b);
+        sessionStorage.setItem(infoKey, JSON.stringify(b));
+      };
+      if (session && session !== "offline" && branch?.id) {
+        try {
+          const updated = await api(`/branches/${branch.id}/settings/`, {
+            method: "PATCH",
+            token: session,
+            body: { settings },
+          });
+          applyLocal(updated);
+          toast.success(`${picked.name} set as the default printer.`);
+          return;
+        } catch (err) {
+          applyLocal({ ...branch, settings });
+          toast.error(
+            `Couldn't save the printer (${err.message}) — using ${picked.name} for this session only.`
+          );
+          return;
+        }
+      }
+      applyLocal({ ...branch, settings });
+      toast.success(`${picked.name} set as the printer for this session.`);
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setPrinterScanning(false);
+    }
   };
 
   const unlock = async (e) => {
@@ -1532,6 +1597,69 @@ export default function BranchDashboard() {
                   <RefreshCw className="h-3.5 w-3.5" />
                   Retry
                 </Button>
+                {(usbSupported() || bluetoothSupported()) && (
+                  <div className="relative">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={printerScanning}
+                      onClick={() => {
+                        const conns = [
+                          usbSupported() && "usb",
+                          bluetoothSupported() && "bluetooth",
+                        ].filter(Boolean);
+                        // One transport on this browser → straight to its
+                        // picker; otherwise the menu chooses the radio.
+                        if (conns.length === 1) scanForPrinter(conns[0]);
+                        else setScanMenu((o) => !o);
+                      }}
+                    >
+                      {printerScanning ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <ScanSearch className="h-3.5 w-3.5" />
+                      )}
+                      <span className="hidden sm:inline">Scan</span>
+                    </Button>
+                    {scanMenu && (
+                      <>
+                        <div
+                          className="fixed inset-0 z-40"
+                          onClick={() => setScanMenu(false)}
+                        />
+                        <div className="absolute right-0 top-full z-50 mt-1.5 w-48 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-xl dark:border-white/10 dark:bg-slate-900">
+                          <p className="px-3 pb-1 pt-2 text-[10px] font-bold uppercase tracking-wide text-slate-400">
+                            Scan for a printer
+                          </p>
+                          {usbSupported() && (
+                            <button
+                              type="button"
+                              onClick={() => scanForPrinter("usb")}
+                              className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-semibold text-slate-600 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-white/5"
+                            >
+                              <Usb className="h-3.5 w-3.5" />
+                              USB printer
+                            </button>
+                          )}
+                          {bluetoothSupported() && (
+                            <button
+                              type="button"
+                              onClick={() => scanForPrinter("bluetooth")}
+                              className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-semibold text-slate-600 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-white/5"
+                            >
+                              <Bluetooth className="h-3.5 w-3.5" />
+                              Bluetooth printer
+                            </button>
+                          )}
+                          <p className="border-t border-slate-100 px-3 py-2 text-[10px] leading-snug text-slate-400 dark:border-white/5">
+                            Wi-Fi printers can't be scanned — set the host in
+                            POS Settings.
+                          </p>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
                 <Button
                   variant="secondary"
                   size="sm"
