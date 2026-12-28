@@ -866,9 +866,9 @@ export default function BranchStockModal({
         className="absolute inset-0 bg-slate-950/50 backdrop-blur-sm"
         onClick={onClose}
       />
-      <div className="scroll-slim relative max-h-[90dvh] w-full max-w-lg animate-menu-pop overflow-y-auto">
-        <Card>
-          <div className="flex items-center justify-between border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
+      <div className="relative w-full max-w-lg animate-menu-pop">
+        <Card className="flex max-h-[90dvh] flex-col overflow-hidden">
+          <div className="flex shrink-0 items-center justify-between border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
             <div className="flex items-center gap-2.5">
               {a ? (
                 <a.icon className={`h-4.5 w-4.5 ${a.iconCls}`} />
@@ -901,7 +901,7 @@ export default function BranchStockModal({
           </div>
 
           {!action ? (
-            <div className="space-y-3 p-5">
+            <div className="scroll-slim min-h-0 flex-1 space-y-3 overflow-y-auto p-5">
               <p className="text-xs font-bold uppercase tracking-wide text-slate-400">
                 What are you doing?
               </p>
@@ -923,55 +923,62 @@ export default function BranchStockModal({
               </div>
             </div>
           ) : (
-            <form onSubmit={submit} className="space-y-4 p-5">
-              <div className="flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => setAction(null)}
-                  className="inline-flex items-center gap-1 text-xs font-bold text-slate-400 transition-colors hover:text-slate-600 dark:hover:text-slate-300"
-                >
-                  <ArrowLeft className="h-3.5 w-3.5" />
-                  Activities
-                </button>
-                <span
-                  className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ${a.chip}`}
-                >
-                  {a.label}
-                </span>
-              </div>
+            <form
+              onSubmit={submit}
+              className="flex min-h-0 flex-1 flex-col"
+            >
+              <div className="shrink-0 space-y-4 px-5 pt-5">
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setAction(null)}
+                    className="inline-flex items-center gap-1 text-xs font-bold text-slate-400 transition-colors hover:text-slate-600 dark:hover:text-slate-300"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    Activities
+                  </button>
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ${a.chip}`}
+                  >
+                    {a.label}
+                  </span>
+                </div>
 
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="stock-item-search"
-                  className="block text-sm font-semibold text-slate-700 dark:text-slate-300"
-                >
-                  Add items <span className="text-rose-500">*</span>
-                </label>
-                <div className="relative" ref={searchBoxRef}>
-                  <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                  <input
-                    id="stock-item-search"
-                    value={itemSearch}
-                    onChange={(e) =>
-                      setItemSearch(e.target.value.toUpperCase())
-                    }
-                    onFocus={() => setSearchFocused(true)}
-                    onBlur={() =>
-                      setTimeout(() => setSearchFocused(false), 150)
-                    }
-                    placeholder="SEARCH ITEMS"
-                    autoComplete="off"
-                    autoFocus
-                    className={`${inputCls} pl-10 uppercase`}
-                  />
-                  {searching && (
-                    <Loader2 className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-slate-400" />
-                  )}
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="stock-item-search"
+                    className="block text-sm font-semibold text-slate-700 dark:text-slate-300"
+                  >
+                    Add items <span className="text-rose-500">*</span>
+                  </label>
+                  <div className="relative" ref={searchBoxRef}>
+                    <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    <input
+                      id="stock-item-search"
+                      value={itemSearch}
+                      onChange={(e) =>
+                        setItemSearch(e.target.value.toUpperCase())
+                      }
+                      onFocus={() => setSearchFocused(true)}
+                      onBlur={() =>
+                        setTimeout(() => setSearchFocused(false), 150)
+                      }
+                      placeholder="SEARCH ITEMS"
+                      autoComplete="off"
+                      autoFocus
+                      className={`${inputCls} pl-10 uppercase`}
+                    />
+                    {searching && (
+                      <Loader2 className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-slate-400" />
+                    )}
+                  </div>
                 </div>
               </div>
 
+              {/* The picked items keep their own scroll region so the
+                  details below can never push them out of view. */}
               {lines.length > 0 && (
-                <div className="space-y-2">
+                <div className="scroll-slim mx-5 mt-4 min-h-[4rem] flex-1 space-y-2 overflow-y-auto">
                   <p className="text-xs font-bold uppercase tracking-wide text-slate-400">
                     Items ({lines.length})
                   </p>
@@ -1094,6 +1101,16 @@ export default function BranchStockModal({
                 </div>
               )}
 
+              {/* Details + signature sit in a capped region that scrolls
+                  on its own — with items picked it can grow (supplier
+                  paid-by fields) without taking over the modal. */}
+              <div
+                className={
+                  lines.length > 0
+                    ? "scroll-slim mt-4 max-h-[55dvh] min-h-0 shrink space-y-4 overflow-y-auto px-5 pb-5"
+                    : "scroll-slim mt-4 min-h-0 flex-1 space-y-4 overflow-y-auto px-5 pb-5"
+                }
+              >
               {action === "STOCK_IN" && showSupplier && (
                 <SupplierDetails
                   open={supplierOpen}
@@ -1286,6 +1303,7 @@ export default function BranchStockModal({
                 {a.submit}
                 {lines.length > 1 ? ` ${lines.length} items` : ""}
               </Button>
+              </div>
             </form>
           )}
             </Card>
