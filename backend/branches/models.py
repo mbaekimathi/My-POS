@@ -377,6 +377,13 @@ class Client(models.Model):
     phone = models.CharField(
         max_length=30, unique=True, null=True, blank=True
     )
+    # Secret behind the public client portal link ({portal} in SMS
+    # templates) — a 192-bit random token minted lazily the first time
+    # a link renders (portal.portal_token_for). Nullable like phone;
+    # unique so /portal/<token>/ resolves one client.
+    portal_token = models.CharField(
+        max_length=64, unique=True, null=True, blank=True
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -457,8 +464,10 @@ class Sale(models.Model):
         help_text="When an offline-queued sale reached the server.",
     )
     # The receipt number printed on the till's provisional slip while
-    # offline. `receipt_no` returns it verbatim so the slip a customer
-    # holds stays the sale's number after sync — it is never rewritten.
+    # offline. The sale keeps its generated `receipt_no` — the OFF-…
+    # number is stored here so the printed slip stays findable (`?q=`
+    # searches match it) and displays in brackets after the number:
+    # `receipt_label` → "SALE-00123 (OFF-AB12-0001)".
     offline_receipt_no = models.CharField(
         max_length=32,
         null=True,
@@ -493,11 +502,17 @@ class Sale(models.Model):
 
     @property
     def receipt_no(self):
-        # Offline-printed slips keep their number — it was already
-        # handed to the customer, so the synced sale must answer to it.
-        if self.offline_receipt_no:
-            return self.offline_receipt_no
         return f"{self.kind[:4]}-{self.pk:05d}"
+
+    @property
+    def receipt_label(self):
+        # Display number for synced offline sales — "SALE-00123
+        # (OFF-AB12-0001)": the generated number leads and the number
+        # the till printed rides in brackets so the slip a customer
+        # holds still resolves to this sale.
+        if self.offline_receipt_no:
+            return f"{self.receipt_no} ({self.offline_receipt_no})"
+        return self.receipt_no
 
     @property
     def amount_paid(self):
@@ -539,7 +554,7 @@ class Sale(models.Model):
         return self.ReceiptStatus.PENDING
 
     def __str__(self):
-        return f"{self.receipt_no} · {self.branch.name}"
+        return f"{self.receipt_label} · {self.branch.name}"
 
 
 class SaleKindChange(models.Model):

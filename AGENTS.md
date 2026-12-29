@@ -408,6 +408,28 @@ form, and `AccountsExpenses` lets a till-free branch record expenses
 stays the literal session state. Tests:
 `branches/test_receipt_till_gate.py::TillDisabledGateTest`.
 
+### Client portal (public)
+
+`Client.portal_token` (migration `0045`, nullable+unique — minted
+lazily by `portal.portal_token_for`, `secrets.token_urlsafe(24)`)
+backs the public client-account page linked by the `{portal}` SMS
+placeholder. `portal.portal_url(client, sale)` builds
+`{base}/portal/<token>/doc/<sale_id>` (bare `/portal/<token>` for the
+compose/manual ctx); the base is POS defaults `company.website` →
+`PORTAL_BASE_URL` env → `http://127.0.0.1:5173` under DEBUG — blank
+means `{portal}` renders "". `GET /api/portal/<token>/?doc=<id>`
+(`ClientPortalView`, **AllowAny**, `portal` throttle scope) returns
+`portal.portal_payload` — strictly the token client's own sales:
+`focus` (the doc's lines+payments when ?doc= names their sale),
+`credits` (receipt-level statement — other credits are never
+itemised), `gifts` (full breakdowns), `recent` (all-kinds statement
+rows), `summary` + `company` (kra_pin scrubbed). Frontend routes
+`/portal/:token` and `/portal/:token/doc/:docId` → `ClientPortal.jsx`
+(public, fetches with `auth:false`); the checkout ctx (`_sale_ctx`),
+delivery ctx and compose ctx all carry `portal` — the placeholder is
+listed under CHECKOUT / DELIVERY / MANUAL in `TRIGGER_META`, and the
+seeded checkout text appends "View your account: {portal}".
+
 ### Per-role section access + branch scoping
 
 `BRANCH_ROLE_SECTIONS` (mirrored in `backend/accounts/permissions.py` and
@@ -1618,12 +1640,21 @@ receipt matches when a recorded payment used the mode
 (Exists-subquery filter, no join fan-out on the `paid` annotation);
 unpaid payables stay under "All" — their method is chosen when
 payment lands. Locally held queued/synced rows match via the same
-rule client-side (`matchPayMode`). Unpaid payable rows get
-checkboxes under **any** filter — ticking several opens the
-"Confirm all" bar → `BulkCashConfirmModal` (one 6-digit code,
-sequential `sales/<id>/` POSTs of `{mode:CASH, amount:balance}` per
-receipt; aborts on code/permission/till errors, collects per-receipt
-ones). Reference modes stay one-at-a-time through the receipt modal. Company side: `/{role}/accounts/receipts` (`Receipts.jsx`)
+rule client-side (`matchPayMode`). Every live (non-cancelled,
+server-held) row gets a checkbox under **any** filter — ticking
+several opens the bulk-action bar (`Confirm N as cash` /
+`Revert N to pending` / `Cancel N`, each button carrying its
+eligible count) → `BulkRunModal` (one 6-digit code authorises the
+batch; `can_record_payments` for cash, `can_void_receipts` for
+revert/cancel) → sequential per-receipt POSTs (`sales/<id>/` with
+`{mode:CASH, amount:balance}`, `sales/<id>/status/` with
+`{status:PENDING}` — the POS wrapper of `receipts/<id>/status/`,
+same `ReceiptStatusUpdateSerializer` + `_change_sale_status`, the
+code holder recorded as `changed_by` — and `sales/<id>/cancel/`).
+The run aborts on code/session/permission (+ closed-till) errors
+and collects per-receipt ones — serial-held receipts refuse a bare
+cancel and land in the failure list. Reference modes stay
+one-at-a-time through the receipt modal. Company side: `/{role}/accounts/receipts` (`Receipts.jsx`)
 lists ALL receipts by default — kind tab starts on "All Receipts" and
 the branch filter on "All branches" (no `useBranchPick` pre-pin on this
 page; `branch_scope_ids` still scope-limits BRANCH_* roles server-side).
@@ -3151,9 +3182,11 @@ the network returns.
   `pending_sync: true`, no `verification_code`) and `applySaleToItems`
   (decrements the cached item snapshot so the next offline sale sees
   consumed stock/serials). The printed OFF-… number is uploaded as
-  `offline_receipt_no` at flush — the server keeps it as the sale's
-  `receipt_no`, so the slip a customer holds stays the sale's number
-  everywhere (lists, reprints, `?q=` search, eTIMS, stock reasons).
+  `offline_receipt_no` at flush — the sale keeps its generated
+  `receipt_no` and the OFF-… number rides on it as an annotation:
+  `receipt_label`/`receiptLabel()` render "SALE-00123 (OFF-AB12-0001)"
+  on lists, reprints and tickets, and `?q=` search matches either
+  number so the slip a customer holds still resolves to the sale.
   `useSyncStatus()` exposes `{online, pending, failed, syncing,
   syncedAt, syncedCount}` via `useSyncExternalStore`; every outbox
   mutation also fires the `ma:outbox` window event (BranchReceipts
@@ -3194,12 +3227,16 @@ the network returns.
 - `BranchReceipts`: merges queued entries (`OFF-…`, Queued /
   Sync-failed badge + row-level retry for failures) over the cached or
   live list; queued rows open their stored provisional receipt (no
-  cancel action — nothing on the server yet). Offline session reads
+  cancel action — nothing on the server yet). The merge (`mergeRows`)
+  dedupes local rows against the server page — a queued sale whose
+  live POST already landed folds into that row (matched on
+  `client_ref`, lending it the printed OFF-… number until the sync
+  stamps it) and a synced-lookup row already listed drops out — so a
+  receipt never shows twice. Offline session reads
   cache + queue directly. Searching a printed `OFF-…` resolves on the
-  server too (the number IS the sale's `receipt_no`); the
+  server too (`?q=` matches `offline_receipt_no`); the
   `pos-synced:<branch>:<client_ref>` map written at flush additionally
-  opens the cached full receipt offline (`__local`), and pre-upgrade
-  sales that were renumbered keep a "was OFF-####" tag.
+  opens the cached full receipt offline (`__local`).
 - `ReceiptModal` prints "*** PENDING SYNC ***" for `sale.pending_sync`;
   `buildTicket` prints a `* PENDING SYNC - uploads later *` line on
   thermal.
@@ -3229,12 +3266,20 @@ the network returns.
 idempotency key; sent on every POS POST), `synced_at` (upload arrival
 time), `stock_conflict` (migration `0017`) and `offline_receipt_no`
 (migration `0028` — the number the till printed; `Sale.receipt_no`
-returns it verbatim when set, falling back to `{kind[:4]}-{pk:05d}`).
+stays the generated `{kind[:4]}-{pk:05d}` and `Sale.receipt_label`
+renders "SALE-00123 (OFF-AB12-0001)" — `offline_receipt_no` is exposed
+on the sale serializers so UIs show the bracket).
 `SaleCreateSerializer` accepts `client_ref` + `offline` + `sold_at` +
 `offline_receipt_no`: an existing `client_ref`
 returns the stored sale (idempotent replay, also covers a live request
 that timed out but landed — a missing `offline_receipt_no` is
-backfilled then, so the slip printed during the outage still wins);
+backfilled then, so the slip printed during the outage is stamped).
+The dedup runs BEFORE anything else that could fail —
+`BranchSalesView.post` resolves a known `client_ref` ahead of
+`is_valid()` and `validate()`/`create()` short-circuit the same way —
+so a replay can never be parked `failed` over moved world state
+(revoked code, changed prices, trimmed catalog) while its sale sits
+recorded, which is what left duplicate OFF-… + SALE-… rows;
 `POST /branches/<id>/sales/offline-numbers/` backfills sales synced
 BEFORE the field existed — each till reports its `pos-synced`
 client_ref → OFF-… pairs during `flushOutbox`, and only still-empty

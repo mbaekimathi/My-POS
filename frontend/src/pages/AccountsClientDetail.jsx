@@ -22,6 +22,7 @@ import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { accountsNav } from "../lib/accountsNav";
 import { api, roleBase } from "../lib/api";
+import { receiptLabel } from "../lib/receiptNo";
 
 const fmtNum = (v) =>
   Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
@@ -97,6 +98,7 @@ export default function AccountsClientDetail() {
         s.payments.map((p) => ({
           ...p,
           receipt_no: s.receipt_no,
+          offline_receipt_no: s.offline_receipt_no,
           sale: s.id,
         }))
       )
@@ -248,7 +250,7 @@ export default function AccountsClientDetail() {
                     >
                       <div className="flex items-center gap-2">
                         <p className="font-display text-sm font-bold">
-                          {s.receipt_no}
+                          {receiptLabel(s)}
                         </p>
                         <Badge tone={KIND_TONES[s.kind] ?? "slate"}>
                           {s.kind}
@@ -313,7 +315,7 @@ export default function AccountsClientDetail() {
                           className="cursor-pointer transition-colors hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
                         >
                           <td className="px-5 py-3 font-display font-bold">
-                            {s.receipt_no}
+                            {receiptLabel(s)}
                           </td>
                           <td className="px-4 py-3">
                             <Badge tone={KIND_TONES[s.kind] ?? "slate"}>
@@ -386,7 +388,7 @@ export default function AccountsClientDetail() {
                     >
                       <div className="flex items-center gap-2">
                         <p className="font-display text-sm font-bold">
-                          {p.receipt_no}
+                          {receiptLabel(p)}
                         </p>
                         <Badge tone="slate">{p.mode}</Badge>
                         <span className="ml-auto font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
@@ -440,7 +442,7 @@ export default function AccountsClientDetail() {
                             {fmtDT(p.created_at)}
                           </td>
                           <td className="px-4 py-3 font-display font-bold">
-                            {p.receipt_no}
+                            {receiptLabel(p)}
                           </td>
                           <td className="px-4 py-3">
                             <Badge tone="slate">{p.mode}</Badge>

@@ -49,6 +49,7 @@ import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { accountsNav } from "../lib/accountsNav";
 import { api, roleBase } from "../lib/api";
+import { receiptLabel } from "../lib/receiptNo";
 import { PAYMENT_METHOD_MODES } from "../lib/posSettings";
 
 const fmtNum = (v) =>
@@ -510,6 +511,7 @@ export default function Receipts({
       visible = visible.filter(
         (r) =>
           (r.receipt_no ?? "").toLowerCase().includes(needle) ||
+          (r.offline_receipt_no ?? "").toLowerCase().includes(needle) ||
           (r.client_name ?? "").toLowerCase().includes(needle)
       );
     }
@@ -863,7 +865,7 @@ export default function Receipts({
                       />
                     )}
                     <p className="font-display text-sm font-bold">
-                      {r.receipt_no}
+                      {receiptLabel(r)}
                     </p>
                     <Badge tone={KIND_TONES[r.kind] ?? "slate"}>
                       {r.kind}
@@ -992,7 +994,7 @@ export default function Receipts({
                       )}
                       <td className="px-5 py-3.5">
                         <span className="font-display font-bold">
-                          {r.receipt_no}
+                          {receiptLabel(r)}
                         </span>
                       </td>
                       <td className="px-4 py-3.5">
@@ -1179,12 +1181,12 @@ export default function Receipts({
             setScanOpen(false);
             toast.success(
               r.already_confirmed
-                ? `${r.sale.receipt_no} was already confirmed${
+                ? `${receiptLabel(r.sale)} was already confirmed${
                     r.sale.confirmed_by_name
                       ? ` by ${r.sale.confirmed_by_name}`
                       : ""
                   }.`
-                : `${r.sale.receipt_no} confirmed.`
+                : `${receiptLabel(r.sale)} confirmed.`
             );
             setSelected({ id: r.sale.id });
             load();

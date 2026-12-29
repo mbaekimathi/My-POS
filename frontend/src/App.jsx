@@ -102,6 +102,7 @@ const StoreRequests = lazy(() => import("./pages/StoreRequests"));
 const StoreReturns = lazy(() => import("./pages/StoreReturns"));
 const Suppliers = lazy(() => import("./pages/Suppliers"));
 const VerifyReceipt = lazy(() => import("./pages/VerifyReceipt"));
+const ClientPortal = lazy(() => import("./pages/ClientPortal"));
 
 function DashboardByRole() {
   const { user } = useAuth();
@@ -152,6 +153,10 @@ export default function App() {
         path="/verify/:code"
         element={<RequireAuth><VerifyReceipt /></RequireAuth>}
       />
+      {/* Public client account — the {portal} SMS link. No auth: the
+          192-bit URL token is the credential. */}
+      <Route path="/portal/:token" element={<ClientPortal />} />
+      <Route path="/portal/:token/doc/:docId" element={<ClientPortal />} />
       <Route path="/dashboard" element={<RequireAuth><DashboardRedirect /></RequireAuth>} />
       <Route path="/branch/:branchId" element={<BranchDashboard />} />
       <Route

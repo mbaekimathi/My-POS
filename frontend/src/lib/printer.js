@@ -11,6 +11,7 @@
 // which is what makes auto-connect possible.
 
 import { RECEIPT_COPIES, receiptCopiesOf } from "./posSettings";
+import { receiptLabel } from "./receiptNo";
 import { printReceiptPdf } from "./receiptPdf";
 import { receiptTitle } from "../components/receiptMeta";
 
@@ -396,7 +397,7 @@ export function buildTicket(
   rule();
   left();
   if (!(rc.barcode_enabled && sale.verification_code)) {
-    fl(row("No:", ascii(sale.receipt_no), iw));
+    fl(row("No:", ascii(receiptLabel(sale)), iw));
     fl(row("Date:", new Date(sale.created_at).toLocaleString(), iw));
   }
   if (sale.client_name) fl(row("Client:", ascii(sale.client_name), iw));
@@ -552,7 +553,7 @@ export function buildDeliveryTicket(sale, delivery, branch, cols = 48) {
   cmd(GS, 0x21, 0x00);
   rule();
   left();
-  fl(row("No:", ascii(sale.receipt_no), iw));
+  fl(row("No:", ascii(receiptLabel(sale)), iw));
   fl(row("Date:", new Date(sale.created_at).toLocaleString(), iw));
   if (sale.client_name) fl(row("Client:", ascii(sale.client_name), iw));
   if (sale.client_phone) fl(row("Phone:", ascii(sale.client_phone), iw));

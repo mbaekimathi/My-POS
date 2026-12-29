@@ -15,6 +15,8 @@ import { Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { api, hasPerm, roleBase } from "../lib/api";
+import { qtyInput } from "../lib/num";
+import { receiptLabel } from "../lib/receiptNo";
 import {
   normalizePhone,
   phoneDraft,
@@ -524,7 +526,7 @@ export default function ReceiptDetailModal({
                           No
                         </span>
                         <span className="font-extrabold">
-                          {sale.receipt_no}
+                          {receiptLabel(sale)}
                         </span>
                       </div>
                       <div className="flex items-baseline justify-between gap-2">
@@ -1176,7 +1178,7 @@ export default function ReceiptDetailModal({
                                           unit_of_measure:
                                             l.unit_of_measure,
                                           category: {
-                                            name: sale.receipt_no,
+                                            name: receiptLabel(sale),
                                           },
                                           serials: l.serials,
                                           available_serials: l.serials,
@@ -1197,7 +1199,7 @@ export default function ReceiptDetailModal({
                                       step="any"
                                       disabled={!on}
                                       value={
-                                        returnQty[l.id] ?? String(l.qty)
+                                        returnQty[l.id] ?? qtyInput(l.qty)
                                       }
                                       onChange={(e) =>
                                         setReturnQty((m) => ({
@@ -1257,12 +1259,12 @@ export default function ReceiptDetailModal({
                 }
                 hint={
                   targetStatus
-                    ? `Change ${sale.receipt_no} to ${STATUS_BADGE_LABELS[targetStatus] ?? targetStatus}. Enter the 6-digit code of an employee allowed to ${
+                    ? `Change ${receiptLabel(sale)} to ${STATUS_BADGE_LABELS[targetStatus] ?? targetStatus}. Enter the 6-digit code of an employee allowed to ${
                         targetStatus === "CONFIRMED"
                           ? "change receipt types"
                           : "void receipts"
                       }.`
-                    : `Change ${sale.receipt_no} from ${sale.kind} to ${targetKind}. Enter the 6-digit code of an employee allowed to change receipt types.`
+                    : `Change ${receiptLabel(sale)} from ${sale.kind} to ${targetKind}. Enter the 6-digit code of an employee allowed to change receipt types.`
                 }
                 endpoint={
                   targetStatus

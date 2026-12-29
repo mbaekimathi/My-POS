@@ -44,6 +44,7 @@ from .models import (
     pos_defaults,
     sale_kinds_q,
 )
+from .portal import portal_url
 
 logger = logging.getLogger(__name__)
 
@@ -67,8 +68,8 @@ TRIGGER_META = {
         },
         "placeholders": [
             "client", "receipt", "kind", "items", "total", "paid",
-            "balance", "payment", "branch", "company", "date", "time",
-            "served_by",
+            "balance", "payment", "portal", "branch", "company",
+            "date", "time", "served_by",
         ],
     },
     Trigger.DELIVERY: {
@@ -84,8 +85,8 @@ TRIGGER_META = {
         },
         "placeholders": [
             "client", "receipt", "items", "total", "paid", "balance",
-            "address", "rider", "eta", "status", "branch", "company",
-            "date", "time",
+            "portal", "address", "rider", "eta", "status", "branch",
+            "company", "date", "time",
         ],
     },
     Trigger.STOCK: {
@@ -137,7 +138,7 @@ TRIGGER_META = {
         },
         "placeholders": [
             "client", "receipts", "total", "balance", "days", "item",
-            "company", "date", "time",
+            "portal", "company", "date", "time",
         ],
     },
 }
@@ -629,6 +630,9 @@ def compose_audience(
                 "client_id": sale.client_id,
                 "name": sale.client.name,
                 "phone": sale.client.phone or "",
+                # The client's public account page — mints the portal
+                # token so manual sends can drop {portal} too.
+                "portal": portal_url(sale.client),
                 "receipts": 0,
                 "total": Decimal("0"),
                 "balance": Decimal("0"),
@@ -655,6 +659,7 @@ def compose_audience(
             "balance": _money(row["balance"]),
             "days": row["days"],
             "item": item,
+            "portal": row["portal"],
             "company": company_name(),
             "date": _fmt_date(now),
             "time": _fmt_time(now),
@@ -711,13 +716,18 @@ def broadcast(audience, message, event, *, template_id=None):
 def _sale_ctx(sale):
     return {
         "client": sale.client.name if sale.client_id else "customer",
-        "receipt": sale.receipt_no,
+        "receipt": sale.receipt_label,
         "kind": sale.get_kind_display(),
         "items": _items_summary(sale.lines.all()),
         "total": _money(sale.total),
         "paid": _money(sale.amount_paid),
         "balance": _money(sale.balance),
         "payment": _payments_summary(sale),
+        # Public client-account link — mints the client's portal token
+        # on first use; "" while no public base URL is configured.
+        "portal": (
+            portal_url(sale.client, sale) if sale.client_id else ""
+        ),
         "branch": sale.branch.name if sale.branch_id else "",
         "company": company_name(),
         "date": _fmt_date(sale.created_at),
@@ -1065,8 +1075,8 @@ DEFAULT_TEMPLATES = [
             "Dear {client}, thank you for shopping at {company} "
             "({branch}). Your receipt {receipt} of {date}: {items}. "
             "Total KES {total}; paid KES {paid} via {payment}; "
-            "balance KES {balance}. We value your business — "
-            "karibu tena!"
+            "balance KES {balance}. View your account: {portal}. "
+            "We value your business — karibu tena!"
         ),
     },
     {
@@ -1280,6 +1290,7 @@ def sample_ctx(trigger):
         "paid": "1,250.00",
         "balance": "0.00",
         "payment": "M-Pesa 1,250.00",
+        "portal": "https://example.com/portal/x7Kd9Pq2Mn4Rs8Tv3Wz6Yb1A/doc/123",
         "address": "Mombasa Road, Nairobi",
         "rider": "Peter Otieno",
         "eta": "about 25 min",

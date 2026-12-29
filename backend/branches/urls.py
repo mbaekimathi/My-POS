@@ -17,6 +17,7 @@ from .views import (
     BranchSaleCancelView,
     BranchSaleDetailView,
     BranchSaleReprintView,
+    BranchSaleStatusView,
     BranchSalesView,
     BranchSettingsView,
     BranchSignInView,
@@ -31,6 +32,7 @@ from .views import (
     ClientDetailView,
     ClientListView,
     ClientPayView,
+    ClientPortalView,
     CommunicationAudienceView,
     CommunicationBroadcastView,
     CommunicationListView,
@@ -117,6 +119,11 @@ urlpatterns = [
         "branches/sales-summary/",
         SalesSummaryView.as_view(),
         name="sales_summary",
+    ),
+    path(
+        "portal/<str:token>/",
+        ClientPortalView.as_view(),
+        name="client_portal",
     ),
     path("clients/", ClientListView.as_view(), name="clients"),
     path(
@@ -466,6 +473,11 @@ urlpatterns = [
         "branches/<int:pk>/sales/<int:sale_pk>/cancel/",
         BranchSaleCancelView.as_view(),
         name="branch_sale_cancel",
+    ),
+    path(
+        "branches/<int:pk>/sales/<int:sale_pk>/status/",
+        BranchSaleStatusView.as_view(),
+        name="branch_sale_status",
     ),
     path(
         "branches/<int:pk>/sales/<int:sale_pk>/reprint/",

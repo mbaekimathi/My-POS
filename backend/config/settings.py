@@ -151,8 +151,15 @@ REST_FRAMEWORK = {
         "signup": "10/min",
         "branch_signin": "60/min",
         "verify_code": "600/min",
+        # Public client portal — the URL token is the credential, so
+        # per-IP throttling blunts guessing.
+        "portal": "60/min",
     },
 }
+
+# Public origin the {portal} SMS links are built on — the POS defaults
+# `company.website` wins when set; this env is the fallback.
+PORTAL_BASE_URL = os.getenv("PORTAL_BASE_URL", "")
 
 SIMPLE_JWT = {
     "ACCESS_TOKEN_LIFETIME": timedelta(hours=1),

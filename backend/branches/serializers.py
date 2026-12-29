@@ -699,6 +699,7 @@ class SaleSerializer(serializers.ModelSerializer):
         source="served_by.full_name", read_only=True, default=None
     )
     receipt_no = serializers.CharField(read_only=True)
+    offline_receipt_no = serializers.CharField(read_only=True)
     amount_paid = serializers.DecimalField(
         max_digits=14, decimal_places=2, read_only=True
     )
@@ -739,6 +740,7 @@ class SaleSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "receipt_no",
+            "offline_receipt_no",
             "branch",
             "branch_name",
             "kind",
@@ -793,6 +795,7 @@ class SaleSummarySerializer(serializers.ModelSerializer):
         source="served_by.full_name", read_only=True, default=None
     )
     receipt_no = serializers.CharField(read_only=True)
+    offline_receipt_no = serializers.CharField(read_only=True)
     amount_paid = serializers.DecimalField(
         source="paid", max_digits=14, decimal_places=2, read_only=True
     )
@@ -836,6 +839,7 @@ class SaleSummarySerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "receipt_no",
+            "offline_receipt_no",
             "branch",
             "branch_name",
             "kind",
@@ -884,6 +888,7 @@ class GiftReceiptSerializer(serializers.ModelSerializer):
         source="served_by.full_name", read_only=True, default=None
     )
     receipt_no = serializers.CharField(read_only=True)
+    offline_receipt_no = serializers.CharField(read_only=True)
     cancelled_by_name = serializers.CharField(
         source="cancelled_by.full_name", read_only=True, default=None
     )
@@ -893,6 +898,7 @@ class GiftReceiptSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "receipt_no",
+            "offline_receipt_no",
             "branch",
             "branch_name",
             "client",
@@ -1376,6 +1382,16 @@ class SaleCreateSerializer(serializers.Serializer):
     )
 
     def validate(self, attrs):
+        # The sale is already recorded — the live upload landed even
+        # though the till timed out and queued it. The replay only
+        # needs create()'s idempotent return; the world (codes, prices,
+        # catalog, permissions) may have moved since the sale
+        # physically happened, so validating it now would wrongly park
+        # the queued copy and leave the OFF-… row beside the recorded
+        # receipt forever.
+        ref = attrs.get("client_ref")
+        if ref and Sale.objects.filter(client_ref=ref).exists():
+            return attrs
         kind = attrs["kind"]
         lines = attrs["lines"]
         if not lines:
@@ -1630,11 +1646,6 @@ class SaleCreateSerializer(serializers.Serializer):
     @transaction.atomic
     def create(self, validated_data):
         branch = self.context["branch"]
-        kind = validated_data["kind"]
-        client = self._resolve_client(validated_data.get("client"))
-        served_by = validated_data["served_by"]
-        moves_stock = kind != Sale.Kind.QUOTATION
-
         client_ref = validated_data.get("client_ref")
         is_sync = bool(client_ref) and validated_data.get("offline")
         # Only sync uploads may carry the number the till printed;
@@ -1647,16 +1658,25 @@ class SaleCreateSerializer(serializers.Serializer):
         if client_ref:
             # Idempotent create — a retried upload or offline-queue
             # replay returns the sale already recorded for this ref.
+            # Runs before client/code resolution so nothing in the
+            # payload can strand a sale that already exists.
             existing = Sale.objects.filter(client_ref=client_ref).first()
             if existing is not None:
                 if off_no and not existing.offline_receipt_no:
                     # The first upload was a live POST that timed out on
-                    # the till — it stored a generated number while the
-                    # customer walked away with the OFF slip. The printed
-                    # number wins.
+                    # the till — the customer walked away with the OFF
+                    # slip, so record its number on the stored sale.
                     existing.offline_receipt_no = off_no
                     existing.save(update_fields=["offline_receipt_no"])
                 return existing
+
+        kind = validated_data["kind"]
+        client = self._resolve_client(validated_data.get("client"))
+        # validate() sets served_by — a replay short-circuited there
+        # never reaches this line (its sale exists), so a missing value
+        # only surfaces if the stored sale vanished mid-request.
+        served_by = validated_data.get("served_by")
+        moves_stock = kind != Sale.Kind.QUOTATION
 
         # Only sync uploads may carry the real sale time; a live sale can
         # never backdate itself. Future timestamps are clock skew — clamp.

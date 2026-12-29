@@ -1,5 +1,6 @@
 import {
   BadgeCheck,
+  Ban,
   Banknote,
   Building2,
   Check,
@@ -21,6 +22,7 @@ import {
   Smartphone,
   Store,
   Truck,
+  Undo2,
   Wallet,
 } from "lucide-react";
 import {
@@ -60,10 +62,12 @@ import {
   retrySale,
   syncedReceipts,
 } from "../lib/offline";
+import { receiptLabel } from "../lib/receiptNo";
 import {
   PAYMENT_METHOD_MODES,
   payThroughLines,
   posSettingsOf,
+  tillRequired,
 } from "../lib/posSettings";
 import {
   autoConnectPrinters,
@@ -292,17 +296,26 @@ function PayModeMenu({ modes, value, onChange }) {
   );
 }
 
-// Bulk cash-confirm prompt — one 6-digit employee code authorises every
-// ticked receipt (each gets a CASH payment for its full balance). Cash
-// carries no transaction reference, so a shared code is safe; modes
-// that need one stay locked to the per-receipt modal.
-function BulkCashConfirmModal({
+// Bulk-action prompt over the ticked rows — one 6-digit employee code
+// authorises the whole batch on every action (the branch token names
+// no staff user, so the code stands in). Confirm posts a CASH payment
+// per receipt (`can_record_payments`); revert and cancel give money
+// or stock back, so a void-allowed code signs those
+// (`can_void_receipts`). The progress line and per-receipt failure
+// list render the same either way.
+function BulkRunModal({
   open,
-  count,
+  icon,
+  iconCls,
+  title,
+  sub,
+  hint,
   running,
   progress,
   failures,
   onSubmit,
+  submitLabel,
+  submitVariant = "primary",
   onClose,
 }) {
   const [code, setCode] = useState("");
@@ -316,7 +329,7 @@ function BulkCashConfirmModal({
   const attempt = (v) => {
     if (running) return;
     if (!/^\d{6}$/.test(v)) {
-      setErr("Enter your 6-digit code.");
+      setErr("Enter the 6-digit code.");
       return;
     }
     setErr(null);
@@ -324,9 +337,10 @@ function BulkCashConfirmModal({
   };
   return (
     <ModalShell
-      icon={Banknote}
-      title="Confirm cash payments"
-      sub={`${count} receipt${count === 1 ? "" : "s"}`}
+      icon={icon}
+      iconCls={iconCls}
+      title={title}
+      sub={sub}
       onClose={running ? () => {} : onClose}
     >
       <form
@@ -336,11 +350,7 @@ function BulkCashConfirmModal({
         }}
         className="space-y-4"
       >
-        <p className="text-xs text-slate-500 dark:text-slate-400">
-          Each ticked receipt gets a cash payment for its full balance.
-          Enter the 6-digit code of an employee allowed to record
-          payments — it is stamped on every receipt.
-        </p>
+        <p className="text-xs text-slate-500 dark:text-slate-400">{hint}</p>
         <input
           type="password"
           inputMode="numeric"
@@ -362,7 +372,7 @@ function BulkCashConfirmModal({
         {running && (
           <p className="flex items-center gap-2 text-xs font-semibold text-indigo-600 dark:text-indigo-300">
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            Confirming{" "}
+            Updating{" "}
             {Math.min(
               progress.done + failures.length + 1,
               progress.total
@@ -383,8 +393,13 @@ function BulkCashConfirmModal({
           </ul>
         )}
         {err && <p className="text-sm text-rose-500">{err}</p>}
-        <Button type="submit" loading={running} className="w-full">
-          Confirm {count} receipt{count === 1 ? "" : "s"} as cash
+        <Button
+          type="submit"
+          variant={submitVariant}
+          loading={running}
+          className="w-full"
+        >
+          {submitLabel}
         </Button>
       </form>
     </ModalShell>
@@ -441,19 +456,22 @@ export default function BranchReceipts() {
   const [kind, setKind] = useState("");
   const [payMode, setPayMode] = useState("");
   const [selected, setSelected] = useState(() => new Set());
-  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkOpen, setBulkOpen] = useState(null); // "cash" | "pending" | "cancel"
   const [bulk, setBulk] = useState(null);
   const bulkRunning = useRef(false);
   const today = iso(new Date());
   const { range, onRange } = useDateRange({ from: today, to: today });
   // Same till-session filter as the accounts receipts page — a pick
   // scopes the list to the session's coverage window, pre-picked to
-  // this branch's freshest till (live when open). The sessions
-  // endpoint needs the staff JWT (accounts/production sections), so
+  // this branch's freshest till (live when open). It only applies while
+  // the branch runs till sessions (pos settings `till.enabled`) — a
+  // branch with tills off keeps the calendar. The sessions endpoint
+  // needs the staff JWT (accounts/production sections) too, so
   // branch-token-only sessions keep the calendar — `enabled = false`
   // skips the fetch entirely, like the KRA pages.
   const sessionFilter =
     !!user &&
+    tillRequired(bcfg) &&
     (canAccessSection(user, "accounts") ||
       canAccessSection(user, "production-management"));
   const {
@@ -541,19 +559,45 @@ export default function BranchReceipts() {
           matchPayMode(sale, payMode) &&
           (off_no?.includes(q) ||
             sale.receipt_no?.includes(q) ||
+            sale.offline_receipt_no?.includes(q) ||
             (sale.client_name ?? "").includes(q) ||
             (sale.client_phone ?? "").includes(q)) &&
           inRange(sale.created_at, range)
       )
-      .map(({ off_no, sale }) => ({
-        ...sale,
-        __local: true,
-        // Older syncs were renumbered server-side — tag the printed
-        // number only when it differs from the receipt's.
-        __synced_from: off_no !== sale.receipt_no ? off_no : null,
-      }));
+      .map(({ sale }) => ({ ...sale, __local: true }));
     return [...extra, ...queued];
   }, [branchId, kind, payMode, debounced, range]);
+
+  // Server rows + local rows → one list with no double-counted sales.
+  // A queued offline sale whose live POST already landed folds into
+  // the server row (matched on client_ref) and lends it the printed
+  // OFF-… number until the sync stamps it; a synced-lookup row already
+  // in the server page drops out so the same receipt never lists twice.
+  const mergeRows = useCallback((serverRows, localRows) => {
+    const serverIds = new Set(serverRows.map((s) => s.id));
+    const serverRefs = new Set(
+      serverRows.map((s) => s.client_ref).filter(Boolean)
+    );
+    const queuedByRef = new Map(
+      localRows
+        .filter((r) => !r.__local && r.client_ref)
+        .map((r) => [r.client_ref, r])
+    );
+    const rows = serverRows.map((s) => {
+      const q = s.client_ref && queuedByRef.get(s.client_ref);
+      return q && !s.offline_receipt_no
+        ? { ...s, offline_receipt_no: q.receipt_no }
+        : s;
+    });
+    for (const r of localRows) {
+      if (r.__local) {
+        if (!serverIds.has(r.id)) rows.push(r);
+      } else if (!serverRefs.has(r.client_ref)) {
+        rows.push(r);
+      }
+    }
+    return rows.sort(cmpReceipts);
+  }, []);
 
   const loadSales = useCallback(
     async (tok) => {
@@ -568,7 +612,7 @@ export default function BranchReceipts() {
         const cached = await cacheRead(
           `receipts:${branchId}:${base.toString()}`
         );
-        setSales([...(cached ?? []), ...queued].sort(cmpReceipts));
+        setSales(mergeRows(cached ?? [], queued));
         setLoadError(null);
         return;
       }
@@ -590,7 +634,7 @@ export default function BranchReceipts() {
             { token: tok }
           );
           all = all.concat(page);
-          setSales([...all, ...queued].sort(cmpReceipts));
+          setSales(mergeRows(all, queued));
           if (page.length < PAGE) break;
           offset += PAGE;
         }
@@ -604,11 +648,11 @@ export default function BranchReceipts() {
         } else {
           setLoadError(isNetworkErr(err) ? null : err.message);
           // Offline with no cache yet — still show the queued sales.
-          if (all?.length === 0) setSales(queued);
+          if (all?.length === 0) setSales(mergeRows([], queued));
         }
       }
     },
-    [branchId, tokenKey, kind, payMode, range, debounced, queuedRows]
+    [branchId, tokenKey, kind, payMode, range, debounced, queuedRows, mergeRows]
   );
 
   useEffect(() => {
@@ -739,38 +783,52 @@ export default function BranchReceipts() {
     [toast]
   );
 
-  /* ---------- payment-method filter + bulk cash confirm ---------- */
+  /* ---------- payment-method filter + bulk actions ---------- */
 
   // Pills follow the branch's enabled methods, in canonical order.
   const payModes = PAYMENT_METHOD_MODES.map(([m]) => m).filter((m) =>
     (bcfg.payment_methods ?? []).includes(m)
   );
 
-  // Multi-select rides on every filter — any unpaid payable receipt in
-  // the list can be ticked to confirm together (each gets a CASH
-  // payment for its full balance; reference modes stay one-at-a-time
-  // through the receipt modal).
-  const confirmable = (s) =>
-    PAYABLE_KINDS.has(s.kind) &&
-    !s.is_cancelled &&
-    Number(s.balance ?? 0) > 0 &&
+  // Multi-select rides on every filter — any live (non-cancelled,
+  // server-held) receipt can be ticked; what each action does with the
+  // pick differs. Unpaid payables take a CASH payment for their full
+  // balance (reference modes stay one-at-a-time through the receipt
+  // modal); confirmed/part-paid rows revert to pending — the money
+  // they collected is returned through its own channel; any ticked
+  // row can be cancelled (serial-held receipts refuse a bare cancel
+  // and report as failures — their serials are scanned back through
+  // the receipt itself).
+  const mutable = (s) =>
     !s.__queued &&
     !s.__local &&
+    !s.pending_sync &&
     typeof s.id === "number";
+  const selectable = (s) => mutable(s) && !s.is_cancelled;
+  const confirmable = (s) =>
+    selectable(s) &&
+    PAYABLE_KINDS.has(s.kind) &&
+    Number(s.balance ?? 0) > 0;
+  const revertible = (s) =>
+    selectable(s) &&
+    s.kind !== "QUOTATION" &&
+    (s.is_confirmed || Number(s.amount_paid ?? 0) > 0);
 
   useEffect(() => {
     setSelected(new Set());
   }, [payMode, kind, debounced, range]);
 
-  const selectedSales = useMemo(
-    () => (sales ?? []).filter((s) => selected.has(s.id) && confirmable(s)),
+  const pickedRows = useMemo(
+    () =>
+      (sales ?? []).filter((s) => selected.has(s.id) && selectable(s)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [sales, selected]
   );
-  const eligibleIds = (sales ?? []).filter(confirmable).map((s) => s.id);
+  const selCash = pickedRows.filter(confirmable);
+  const selRevert = pickedRows.filter(revertible);
+  const eligibleIds = (sales ?? []).filter(selectable).map((s) => s.id);
   // The checkbox column renders when the loaded list actually holds a
-  // confirmable row — a mode filter lists confirmed receipts only, so
-  // in practice it appears under "All" where the unpaid payables are.
+  // selectable row — any live receipt can at least be cancelled.
   const bulkMode = session !== "offline" && eligibleIds.length > 0;
   const allSelected =
     eligibleIds.length > 0 &&
@@ -786,36 +844,21 @@ export default function BranchReceipts() {
   const toggleAll = () =>
     setSelected(allSelected ? new Set() : new Set(eligibleIds));
 
-  // One code authorises the batch; each receipt posts its own CASH
-  // payment for the full balance. A bad code / lost permission / closed
-  // till fails every row, so the run aborts on those; a receipt-specific
-  // error is collected and the run continues.
-  const runBulkConfirm = async (code) => {
+  // One code authorises the batch; each receipt posts its own mutation
+  // and its row updates in place. A receipt-specific error is
+  // collected and the run continues; a fatal one (lost session, bad
+  // code, missing permission — the same code fails every remaining
+  // row) aborts the rest. Done rows leave the selection.
+  const runBulk = async (targets, call, fatal, doneText, failText) => {
     if (bulkRunning.current) return;
     bulkRunning.current = true;
-    const targets = selectedSales;
     const failures = [];
     const doneIds = new Set();
     setBulk({ done: 0, total: targets.length, failures, running: true });
     try {
       for (const s of targets) {
         try {
-          const updated = await api(
-            `/branches/${branchId}/sales/${s.id}/`,
-            {
-              method: "POST",
-              body: {
-                code,
-                payments: [
-                  {
-                    mode: "CASH",
-                    amount: String(Number(s.balance ?? 0)),
-                  },
-                ],
-              },
-              token: session,
-            }
-          );
+          const updated = await call(s);
           doneIds.add(s.id);
           setSales((prev) =>
             (prev ?? [])
@@ -824,13 +867,7 @@ export default function BranchReceipts() {
           );
         } catch (err) {
           failures.push({ receipt_no: s.receipt_no, message: err.message });
-          if (
-            err.network ||
-            err.status === 401 ||
-            err.status === 403 ||
-            err.data?.code ||
-            /till/i.test(err.message)
-          ) {
+          if (fatal(err)) {
             targets
               .slice(targets.indexOf(s) + 1)
               .forEach((t) =>
@@ -861,10 +898,10 @@ export default function BranchReceipts() {
       new Set([...prev].filter((id) => !doneIds.has(id)))
     );
     if (failures.length === 0) {
-      setBulkOpen(false);
+      setBulkOpen(null);
       setBulk(null);
       toast.success(
-        `${doneIds.size} receipt${doneIds.size === 1 ? "" : "s"} confirmed — cash recorded.`
+        `${doneIds.size} receipt${doneIds.size === 1 ? "" : "s"} ${doneText}.`
       );
     } else {
       setBulk({
@@ -874,10 +911,66 @@ export default function BranchReceipts() {
         running: false,
       });
       toast.error(
-        `${doneIds.size} of ${targets.length} confirmed — review the failed receipts.`
+        `${doneIds.size} of ${targets.length} ${failText} — review the failed receipts.`
       );
     }
   };
+
+  // A bad code / lost session / lost permission fails every remaining
+  // row identically, so it aborts the run; the closed-till refusal on
+  // a payment does too.
+  const bulkFatal = (err) =>
+    err.network ||
+    err.status === 401 ||
+    err.status === 403 ||
+    Boolean(err.data?.code);
+
+  const runBulkCash = (code) =>
+    runBulk(
+      selCash,
+      (s) =>
+        api(`/branches/${branchId}/sales/${s.id}/`, {
+          method: "POST",
+          body: {
+            code,
+            payments: [
+              { mode: "CASH", amount: String(Number(s.balance ?? 0)) },
+            ],
+          },
+          token: session,
+        }),
+      (err) => bulkFatal(err) || /till/i.test(err.message),
+      "confirmed — cash recorded",
+      "confirmed"
+    );
+
+  const runBulkRevert = (code) =>
+    runBulk(
+      selRevert,
+      (s) =>
+        api(`/branches/${branchId}/sales/${s.id}/status/`, {
+          method: "POST",
+          body: { status: "PENDING", code },
+          token: session,
+        }),
+      bulkFatal,
+      "reverted to pending — collected money returned",
+      "reverted"
+    );
+
+  const runBulkCancel = (code) =>
+    runBulk(
+      pickedRows,
+      (s) =>
+        api(`/branches/${branchId}/sales/${s.id}/cancel/`, {
+          method: "POST",
+          body: { code },
+          token: session,
+        }),
+      bulkFatal,
+      "cancelled",
+      "cancelled"
+    );
 
   /* ---------- locked state ---------- */
 
@@ -1100,7 +1193,7 @@ export default function BranchReceipts() {
                         <input
                           type="checkbox"
                           checked={selected.has(s.id)}
-                          disabled={!confirmable(s)}
+                          disabled={!selectable(s)}
                           onClick={(e) => e.stopPropagation()}
                           onChange={() => toggleSelect(s)}
                           aria-label={`Select ${s.receipt_no}`}
@@ -1108,7 +1201,7 @@ export default function BranchReceipts() {
                         />
                       )}
                       <p className="font-display text-sm font-bold">
-                        {s.receipt_no}
+                        {receiptLabel(s)}
                       </p>
                       <Badge tone={KIND_TONES[s.kind] ?? "slate"}>
                         {meta.label}
@@ -1183,11 +1276,6 @@ export default function BranchReceipts() {
                           Bal {fmtMoney(balance)}
                         </span>
                       )}
-                      {s.__synced_from && (
-                        <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
-                          was {s.__synced_from}
-                        </span>
-                      )}
                       <DeliveryBadge delivery={s.delivery} />
                     </div>
                     {s.delivery?.status === "DELIVERED" && (
@@ -1233,8 +1321,8 @@ export default function BranchReceipts() {
                           disabled={eligibleIds.length === 0}
                           onChange={toggleAll}
                           onClick={(e) => e.stopPropagation()}
-                          aria-label="Select all unpaid receipts"
-                          title="Select all unpaid receipts"
+                          aria-label="Select all receipts"
+                          title="Select all receipts"
                           className="h-4 w-4 accent-indigo-600 disabled:opacity-30"
                         />
                       </th>
@@ -1269,7 +1357,7 @@ export default function BranchReceipts() {
                             <input
                               type="checkbox"
                               checked={selected.has(s.id)}
-                              disabled={!confirmable(s)}
+                              disabled={!selectable(s)}
                               onClick={(e) => e.stopPropagation()}
                               onChange={() => toggleSelect(s)}
                               aria-label={`Select ${s.receipt_no}`}
@@ -1289,7 +1377,7 @@ export default function BranchReceipts() {
                             <div className="min-w-0">
                               <div className="flex items-center gap-2">
                                 <span className="font-display font-bold">
-                                  {s.receipt_no}
+                                  {receiptLabel(s)}
                                 </span>
                                 <Badge
                                   tone={KIND_TONES[s.kind] ?? "slate"}
@@ -1299,12 +1387,6 @@ export default function BranchReceipts() {
                               </div>
                               <p className="mt-0.5 whitespace-nowrap text-xs text-slate-400 dark:text-slate-500">
                                 {fmtDT(s.created_at)}
-                                {s.__synced_from && (
-                                  <span className="font-semibold text-amber-600 dark:text-amber-400">
-                                    {" "}
-                                    · was {s.__synced_from}
-                                  </span>
-                                )}
                               </p>
                             </div>
                           </div>
@@ -1447,16 +1529,24 @@ export default function BranchReceipts() {
         )}
       </div>
 
-      {bulkMode && selectedSales.length > 0 && (
+      {bulkMode && pickedRows.length > 0 && (
         <div className="pointer-events-none fixed inset-x-0 bottom-4 z-40 flex justify-center px-4">
-          <div className="pointer-events-auto flex w-full max-w-lg items-center gap-3 rounded-2xl border border-slate-200 bg-white/95 px-4 py-3 shadow-xl shadow-slate-900/10 backdrop-blur dark:border-white/10 dark:bg-slate-900/95">
+          <div className="pointer-events-auto flex w-full max-w-xl flex-wrap items-center gap-3 rounded-2xl border border-slate-200 bg-white/95 px-4 py-3 shadow-xl shadow-slate-900/10 backdrop-blur dark:border-white/10 dark:bg-slate-900/95">
             <div className="min-w-0 flex-1">
               <p className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                {selectedSales.length} receipt
-                {selectedSales.length === 1 ? "" : "s"}
+                {pickedRows.length} receipt
+                {pickedRows.length === 1 ? "" : "s"}
               </p>
               <p className="text-[11px] text-slate-400 dark:text-slate-500">
-                Confirm as cash — no reference needed
+                {[
+                  selCash.length > 0 &&
+                    `${selCash.length} can confirm as cash`,
+                  selRevert.length > 0 &&
+                    `${selRevert.length} can revert to pending`,
+                  `${pickedRows.length} can cancel`,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
               </p>
             </div>
             <Button
@@ -1465,28 +1555,84 @@ export default function BranchReceipts() {
             >
               Clear
             </Button>
-            <Button onClick={() => setBulkOpen(true)}>
-              <BadgeCheck className="h-4 w-4" />
-              Confirm all
+            {selCash.length > 0 && (
+              <Button onClick={() => setBulkOpen("cash")}>
+                <Banknote className="h-4 w-4" />
+                Confirm {selCash.length} as cash
+              </Button>
+            )}
+            {selRevert.length > 0 && (
+              <Button
+                variant="danger"
+                onClick={() => setBulkOpen("pending")}
+              >
+                <Undo2 className="h-4 w-4" />
+                Revert {selRevert.length} to pending
+              </Button>
+            )}
+            <Button
+              variant="danger"
+              onClick={() => setBulkOpen("cancel")}
+            >
+              <Ban className="h-4 w-4" />
+              Cancel {pickedRows.length}
             </Button>
           </div>
         </div>
       )}
 
-      {bulkOpen && (
-        <BulkCashConfirmModal
-          open={bulkOpen}
-          count={selectedSales.length}
-          running={bulk?.running ?? false}
-          progress={bulk ?? { done: 0, total: selectedSales.length }}
-          failures={bulk?.failures ?? []}
-          onSubmit={runBulkConfirm}
-          onClose={() => {
-            setBulkOpen(false);
-            setBulk(null);
-          }}
-        />
-      )}
+      <BulkRunModal
+        open={bulkOpen === "cash"}
+        icon={Banknote}
+        title="Confirm cash payments"
+        sub={`${selCash.length} receipt${selCash.length === 1 ? "" : "s"}`}
+        hint="Each ticked receipt gets a cash payment for its full balance. Enter the 6-digit code of an employee allowed to record payments — it is stamped on every receipt."
+        running={bulk?.running ?? false}
+        progress={bulk ?? { done: 0, total: selCash.length }}
+        failures={bulk?.failures ?? []}
+        onSubmit={runBulkCash}
+        submitLabel={`Confirm ${selCash.length} receipt${selCash.length === 1 ? "" : "s"} as cash`}
+        onClose={() => {
+          setBulkOpen(null);
+          setBulk(null);
+        }}
+      />
+      <BulkRunModal
+        open={bulkOpen === "pending"}
+        icon={Undo2}
+        iconCls="bg-gradient-to-br from-amber-500 to-rose-500 shadow-rose-600/25"
+        title="Revert receipts to pending"
+        sub={`${selRevert.length} receipt${selRevert.length === 1 ? "" : "s"}`}
+        hint="Each ticked receipt goes back to unpaid — money it collected is returned through the same channel and the confirmation stamp is removed. Enter the 6-digit code of an employee allowed to void receipts."
+        running={bulk?.running ?? false}
+        progress={bulk ?? { done: 0, total: selRevert.length }}
+        failures={bulk?.failures ?? []}
+        onSubmit={runBulkRevert}
+        submitLabel={`Revert ${selRevert.length} receipt${selRevert.length === 1 ? "" : "s"} to pending`}
+        submitVariant="danger"
+        onClose={() => {
+          setBulkOpen(null);
+          setBulk(null);
+        }}
+      />
+      <BulkRunModal
+        open={bulkOpen === "cancel"}
+        icon={Ban}
+        iconCls="bg-gradient-to-br from-rose-500 to-rose-600 shadow-rose-600/25"
+        title="Cancel receipts"
+        sub={`${pickedRows.length} receipt${pickedRows.length === 1 ? "" : "s"}`}
+        hint="Each ticked receipt is cancelled without deleting it — stock it moved is restored and money it already collected is recorded as a return. Receipts still holding serial-tracked items are skipped (their serials are scanned back from the receipt view). Enter the 6-digit code of an employee allowed to void receipts."
+        running={bulk?.running ?? false}
+        progress={bulk ?? { done: 0, total: pickedRows.length }}
+        failures={bulk?.failures ?? []}
+        onSubmit={runBulkCancel}
+        submitLabel={`Cancel ${pickedRows.length} receipt${pickedRows.length === 1 ? "" : "s"}`}
+        submitVariant="danger"
+        onClose={() => {
+          setBulkOpen(null);
+          setBulk(null);
+        }}
+      />
 
       {viewing && (
         <ReceiptModal

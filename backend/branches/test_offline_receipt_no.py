@@ -19,8 +19,9 @@ from .views import branch_token
 
 class OfflineReceiptNumberTest(TestCase):
     """A receipt printed while offline keeps its number after sync —
-    the OFF-… slip a customer holds stays the sale's receipt number,
-    replays never duplicate it, and it is findable by search."""
+    the OFF-… slip a customer holds is stored on the sale and shows in
+    brackets after the generated number, replays never duplicate it,
+    and it is findable by search."""
 
     OFF_NO = "OFF-K7Q2-0003"
 
@@ -79,9 +80,17 @@ class OfflineReceiptNumberTest(TestCase):
             )
         )
         self.assertEqual(r.status_code, 201, r.data)
-        self.assertEqual(r.data["receipt_no"], self.OFF_NO)
+        self.assertRegex(r.data["receipt_no"], r"^SALE-\d{5}$")
+        self.assertEqual(r.data["offline_receipt_no"], self.OFF_NO)
+        self.assertEqual(
+            r.data["receipt_no"],
+            f"SALE-{r.data['id']:05d}",
+        )
         sale = Sale.objects.get()
         self.assertEqual(sale.offline_receipt_no, self.OFF_NO)
+        self.assertEqual(
+            sale.receipt_label, f"{sale.receipt_no} ({self.OFF_NO})"
+        )
         self.assertIsNotNone(sale.synced_at)
 
     def test_replay_is_idempotent(self):
@@ -100,7 +109,8 @@ class OfflineReceiptNumberTest(TestCase):
 
     def test_printed_number_backfills_a_timed_out_live_sale(self):
         # The live POST landed but the till timed out, queued the sale
-        # and printed an OFF slip — the replay's number must win.
+        # and printed an OFF slip — the replay folds into the recorded
+        # sale and stamps the printed number on it.
         ref = str(uuid.uuid4())
         live = self.post(self.payload(client_ref=ref))
         self.assertEqual(live.status_code, 201, live.data)
@@ -115,9 +125,37 @@ class OfflineReceiptNumberTest(TestCase):
         )
         self.assertEqual(replay.status_code, 201, replay.data)
         self.assertEqual(replay.data["id"], live.data["id"])
-        self.assertEqual(replay.data["receipt_no"], self.OFF_NO)
+        self.assertEqual(
+            replay.data["receipt_no"], live.data["receipt_no"]
+        )
+        self.assertEqual(replay.data["offline_receipt_no"], self.OFF_NO)
         sale = Sale.objects.get()
         self.assertEqual(sale.offline_receipt_no, self.OFF_NO)
+        self.assertEqual(Sale.objects.count(), 1)
+
+    def test_replay_merges_even_when_the_world_moved(self):
+        # The live POST landed and the till queued a copy — by the time
+        # the replay runs the signing code no longer resolves (the
+        # employee was deactivated / codes rotated). The sale exists,
+        # so the replay must still merge rather than park the queued
+        # copy as a duplicate row.
+        ref = str(uuid.uuid4())
+        live = self.post(self.payload(client_ref=ref))
+        self.assertEqual(live.status_code, 201, live.data)
+
+        self.staff.login_code = "654321"
+        self.staff.save(update_fields=["login_code"])
+
+        replay = self.post(
+            self.payload(
+                client_ref=ref,
+                offline=True,
+                offline_receipt_no=self.OFF_NO,
+            )
+        )
+        self.assertEqual(replay.status_code, 201, replay.data)
+        self.assertEqual(replay.data["id"], live.data["id"])
+        self.assertEqual(replay.data["offline_receipt_no"], self.OFF_NO)
         self.assertEqual(Sale.objects.count(), 1)
 
     def test_live_sale_cannot_set_an_offline_number(self):
@@ -148,9 +186,9 @@ class OfflineReceiptNumberTest(TestCase):
         staff.force_authenticate(self.staff)
         r = staff.get("/api/receipts/", {"q": self.OFF_NO})
         self.assertEqual(r.status_code, 200, r.data)
-        nums = {row["receipt_no"] for row in r.data}
+        nums = {row["offline_receipt_no"] for row in r.data}
         self.assertIn(self.OFF_NO, nums)
-        self.assertNotIn(other.receipt_no, nums)
+        self.assertNotIn(other.pk, {row["id"] for row in r.data})
 
         # An OFF-… query must not fall through to pk digits — searching
         # the other sale's pk as an OFF number returns nothing.
@@ -193,7 +231,8 @@ class OfflineReceiptNumberTest(TestCase):
         self.assertEqual(r.status_code, 200, r.data)
         self.assertEqual(r.data["updated"], [ref])
         sale.refresh_from_db()
-        self.assertEqual(sale.receipt_no, "OFF-0003")
+        self.assertEqual(sale.offline_receipt_no, "OFF-0003")
+        self.assertEqual(sale.receipt_no, f"SALE-{sale.pk:05d}")
 
         # A second report doesn't rename — the number is already kept.
         r = self.till.post(
@@ -207,7 +246,7 @@ class OfflineReceiptNumberTest(TestCase):
         )
         self.assertEqual(r.data["updated"], [])
         sale.refresh_from_db()
-        self.assertEqual(sale.receipt_no, "OFF-0003")
+        self.assertEqual(sale.offline_receipt_no, "OFF-0003")
 
     def _cancel(self, sale_id):
         staff = APIClient()
@@ -312,5 +351,5 @@ class OfflineReceiptNumberTest(TestCase):
             {"q": self.OFF_NO},
         )
         self.assertEqual(r.status_code, 200, r.data)
-        nums = {row["receipt_no"] for row in r.data}
+        nums = {row["offline_receipt_no"] for row in r.data}
         self.assertIn(self.OFF_NO, nums)

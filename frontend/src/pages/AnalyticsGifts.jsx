@@ -20,6 +20,7 @@ import {
 import { Badge, StatCard } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { canAccessSection, roleBase } from "../lib/api";
+import { receiptLabel } from "../lib/receiptNo";
 
 const fmtDT = (v) =>
   new Date(v).toLocaleString("en-GB", {
@@ -188,7 +189,9 @@ function StatusBadge({ r }) {
 // that can open it, plain text otherwise.
 function ReceiptCell({ r, base, canSee }) {
   const no = (
-    <span className="font-mono text-xs font-semibold">{r.receipt_no}</span>
+    <span className="font-mono text-xs font-semibold">
+      {receiptLabel(r)}
+    </span>
   );
   return canSee ? (
     <Link

@@ -2,6 +2,7 @@ import { Ban, Printer, ScanBarcode, Vault } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
+import { qtyInput } from "../lib/num";
 import {
   DEFAULT_POS_SETTINGS,
   RECEIPT_COPIES,
@@ -9,6 +10,7 @@ import {
   receiptCopiesOf,
   tillRequired,
 } from "../lib/posSettings";
+import { receiptLabel } from "../lib/receiptNo";
 import { printReceipt } from "../lib/printer";
 import { warmReceiptPdfLibs } from "../lib/receiptPdf";
 import { PAYABLE_KINDS, receiptTitle } from "./receiptMeta";
@@ -90,7 +92,7 @@ function ReceiptCopy({ sale, branch, rc, copy, label, reprinted, payThrough }) {
           <>
             <div className={metaRow}>
               <span className={metaLabel}>No</span>
-              <span className="font-extrabold">{sale.receipt_no}</span>
+              <span className="font-extrabold">{receiptLabel(sale)}</span>
             </div>
             <div className={metaRow}>
               <span className={metaLabel}>Date</span>
@@ -339,7 +341,7 @@ function DeliveryCopy({ sale, delivery, branch, rc }) {
       <div className="mt-2 space-y-px text-[12px]">
         <div className={metaRow}>
           <span className={metaLabel}>No</span>
-          <span className="font-extrabold">{sale.receipt_no}</span>
+          <span className="font-extrabold">{receiptLabel(sale)}</span>
         </div>
         <div className={metaRow}>
           <span className={metaLabel}>Date</span>
@@ -693,7 +695,7 @@ export default function ReceiptModal({
                               lineId: l.id,
                               name: l.item_name,
                               unit_of_measure: l.unit_of_measure,
-                              category: { name: sale.receipt_no },
+                              category: { name: receiptLabel(sale) },
                               serials: l.serials,
                               available_serials: l.serials,
                               section: "RETURN",
@@ -712,7 +714,7 @@ export default function ReceiptModal({
                           max={Number(l.qty)}
                           step="any"
                           disabled={!on}
-                          value={returnQty[l.id] ?? String(l.qty)}
+                          value={returnQty[l.id] ?? qtyInput(l.qty)}
                           onChange={(e) =>
                             setReturnQty((m) => ({
                               ...m,
@@ -795,7 +797,7 @@ export default function ReceiptModal({
       <CodePromptModal
         open={authPrint}
         title="Authorise reprint"
-        hint={`Reprinting ${sale.receipt_no} needs the 6-digit code of an employee allowed to reprint receipts.`}
+        hint={`Reprinting ${receiptLabel(sale)} needs the 6-digit code of an employee allowed to reprint receipts.`}
         endpoint={printEndpoint}
         token={printToken}
         submitLabel="Authorise & reprint"
@@ -808,7 +810,7 @@ export default function ReceiptModal({
       <CodePromptModal
         open={!!pendingPayments}
         title="Authorise payment"
-        hint={`Recording a payment on ${sale.receipt_no} needs the 6-digit code of an employee allowed to record payments.`}
+        hint={`Recording a payment on ${receiptLabel(sale)} needs the 6-digit code of an employee allowed to record payments.`}
         endpoint={`/branches/${sale.branch}/sales/${sale.id}/`}
         token={payToken}
         extraBody={
@@ -824,7 +826,7 @@ export default function ReceiptModal({
       <CodePromptModal
         open={confirmCancel}
         title="Cancel receipt"
-        hint={`This cancels ${sale.receipt_no} without deleting it — stock moved by it is restored${
+        hint={`This cancels ${receiptLabel(sale)} without deleting it — stock moved by it is restored${
           paid > 0
             ? ` and ${fmtNum(paid)} already collected is recorded as a return`
             : ""

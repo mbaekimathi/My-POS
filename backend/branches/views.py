@@ -13,6 +13,9 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.core.exceptions import (
+    ValidationError as DjangoValidationError,
+)
 from django.db import OperationalError, transaction
 from django.db.models import (
     Case,
@@ -1650,6 +1653,34 @@ class BranchSalesView(BranchScopedView):
 
     def post(self, request, pk):
         branch = self.get_branch()
+        # A client_ref that already recorded a sale returns that sale
+        # before any validation — the live upload landed even though
+        # the till timed out and queued it. The world (codes, prices,
+        # catalog) may have moved since, so running the payload through
+        # validation now could reject it and strand the queued copy
+        # beside the recorded receipt as a permanent duplicate row.
+        ref = request.data.get("client_ref")
+        existing = None
+        if ref:
+            try:
+                existing = Sale.objects.filter(
+                    client_ref=ref, branch=branch
+                ).first()
+            except (ValueError, DjangoValidationError):
+                existing = None
+        if existing is not None:
+            off_no = (
+                str(request.data.get("offline_receipt_no") or "").strip()
+                if request.data.get("offline")
+                else ""
+            )
+            if off_no and not existing.offline_receipt_no:
+                existing.offline_receipt_no = off_no
+                existing.save(update_fields=["offline_receipt_no"])
+            sale = receipt_queryset().get(pk=existing.pk)
+            return Response(
+                SaleSerializer(sale).data, status=status.HTTP_201_CREATED
+            )
         serializer = SaleCreateSerializer(
             data=request.data, context={"branch": branch}
         )
@@ -1939,6 +1970,64 @@ class BranchSaleCancelView(BranchScopedView):
             )
         else:
             retry_on_db_lock(lambda: _cancel_sale(sale, user))
+        return Response(
+            SaleSerializer(receipt_queryset().get(pk=sale_pk)).data
+        )
+
+
+class BranchSaleStatusView(BranchScopedView):
+    """Change one of the branch's receipts' confirmation status — the
+    POS wrapper for ``ReceiptStatusChangeView`` (same
+    ``ReceiptStatusUpdateSerializer``, same permission gates). The
+    6-digit ``code`` of a user allowed to authorise the transition
+    approves the batch — void rights for PENDING/CANCELLED (collected
+    money may be returned), receipt-kind rights for a bare CONFIRMED
+    stamp — and is recorded as both actor and approver on the
+    ``SaleStatusChange`` audit row (a branch token names no staff
+    user, so the code holder stands in as ``changed_by``)."""
+
+    def post(self, request, pk, sale_pk):
+        branch = self.get_branch()
+        try:
+            sale = receipt_queryset().get(pk=sale_pk, branch=branch)
+        except Sale.DoesNotExist:
+            raise Http404
+        serializer = ReceiptStatusUpdateSerializer(
+            data=request.data, context={"sale": sale}
+        )
+        serializer.is_valid(raise_exception=True)
+        target = serializer.validated_data["status"]
+        approver = user_from_code(serializer.validated_data["code"])
+        if target == Sale.ReceiptStatus.CONFIRMED:
+            if not approver.can_authorize(
+                "can_change_receipt_kind", branch
+            ):
+                raise PermissionDenied(
+                    f"{approver.full_name} is not allowed to change "
+                    "receipt types."
+                )
+        elif not approver.can_authorize("can_void_receipts", branch):
+            raise PermissionDenied(
+                f"{approver.full_name} is not allowed to void "
+                "receipts."
+            )
+        if (
+            target == Sale.ReceiptStatus.CANCELLED
+            and _sale_holds_serials(sale)
+        ):
+            return Response(
+                {
+                    "detail": "This receipt holds serial-tracked items "
+                    "— cancel it from the receipt view so the serial "
+                    "numbers being returned can be scanned."
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        retry_on_db_lock(
+            lambda: _change_sale_status(
+                sale, target, approver, approver
+            )
+        )
         return Response(
             SaleSerializer(receipt_queryset().get(pk=sale_pk)).data
         )
@@ -3702,14 +3791,12 @@ def _sale_pos_reasons(sale):
     """Every POS stock-out reason this sale's movements may carry.
 
     The stamped reason embeds the receipt number as it read when the
-    movement was written — a kind change rewrites it, and an offline
-    number backfilled later (offline_receipt_no) leaves movements under
-    the generated number — so matching must cover every kind prefix ×
-    every number this sale has ever answered to.
+    movement was written — a kind change rewrites it, and older syncs
+    stamped the OFF-… number itself — so matching must cover every
+    kind prefix × every number this sale has ever answered to.
     """
-    numbers = {sale.receipt_no} | {
-        f"{k[:4]}-{sale.pk:05d}" for k in Sale.Kind.values
-    }
+    numbers = {sale.receipt_no, sale.offline_receipt_no} - {None, ""}
+    numbers |= {f"{k[:4]}-{sale.pk:05d}" for k in Sale.Kind.values}
     return {f"POS {k} {n}" for k in Sale.Kind.values for n in numbers}
 
 
@@ -4078,6 +4165,36 @@ class ReceiptLookupView(APIView):
         except Sale.DoesNotExist:
             raise Http404
         return Response({"sale": SaleSerializer(sale).data})
+
+
+class ClientPortalView(APIView):
+    """GET — the public client account behind the {portal} SMS link.
+
+    AllowAny: the 192-bit `portal_token` in the URL is the credential —
+    unguessable, so the page needs no login. The payload is built
+    strictly from that client's own sales (portal.portal_payload); a
+    `?doc=<id>` naming another client's sale simply isn't found, so no
+    other record — and no other part of the API — can be reached
+    through this endpoint. Scoped-throttled against token guessing.
+    """
+
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "portal"
+
+    def get(self, request, token):
+        from .portal import portal_payload
+
+        client = Client.objects.filter(
+            portal_token=(token or "").strip()
+        ).first()
+        if client is None:
+            raise Http404
+        try:
+            doc_id = int(request.GET.get("doc") or 0) or None
+        except (TypeError, ValueError):
+            doc_id = None
+        return Response(portal_payload(client, doc_id))
 
 
 class ReceiptCancelView(APIView):
