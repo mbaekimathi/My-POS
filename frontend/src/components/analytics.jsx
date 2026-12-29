@@ -1098,7 +1098,10 @@ export function MoneyMovementTable({ revenue, query, kinds }) {
  *  entirely and the calendar defaults to today. While till is on a
  *  "Till sessions | Dates" pill (`ANALYTICS_MODE_KEY` persists the
  *  pick across pages) swaps the picker for the same calendar, so
- *  arbitrary days/periods/months/years are always reachable. */
+ *  arbitrary days/periods/months/years are always reachable — dates
+ *  is the fresh-visit default, so every analytics page opens on
+ *  today; the session list then loads lazily on the first switch to
+ *  Till sessions. */
 export function AnalyticsShell({
   icon: Icon,
   title,
@@ -1163,21 +1166,17 @@ export function AnalyticsShell({
     from.setDate(from.getDate() - (defaultRangeDays - 1));
     return { from: iso(from), to: iso(to) };
   });
-  const { range, onRange } = useDateRange(
-    filterPersistKey || tillOff
-      ? todayRange()
-      : (defaultPeriod ?? EMPTY_RANGE)
-  );
   // "sessions" = the till-session picker; "dates" = the shared
   // calendar (Day/Period/Month/Year/All time). The mode pick persists
-  // across analytics pages, same as each mode's own selection.
+  // across analytics pages, same as each mode's own selection —
+  // dates is the fresh-visit default so pages open on today.
   const [filterMode, setFilterMode] = useState(() => {
     try {
-      return localStorage.getItem(ANALYTICS_MODE_KEY) === "dates"
-        ? "dates"
-        : "sessions";
+      return localStorage.getItem(ANALYTICS_MODE_KEY) === "sessions"
+        ? "sessions"
+        : "dates";
     } catch {
-      return "sessions";
+      return "dates";
     }
   });
   const pickFilterMode = useCallback((m) => {
@@ -1189,6 +1188,11 @@ export function AnalyticsShell({
     }
   }, []);
   const datesModePick = tillOff || filterMode === "dates";
+  const { range, onRange } = useDateRange(
+    filterPersistKey || datesModePick
+      ? todayRange()
+      : (defaultPeriod ?? EMPTY_RANGE)
+  );
   // The defaults can resolve after mount — when they report till off,
   // seed today up front so the first fetch is already day-scoped (a
   // stored calendar pick still wins when the DateFilter mounts; a
@@ -1208,11 +1212,12 @@ export function AnalyticsShell({
     ready: sessionsReady,
   } = useTillSessionRange(
     onRange,
-    sessionFilter && tillOn === true,
-    // In dates mode the calendar owns the range — the session list
-    // still loads (the toggle stays live) but never auto-picks over
-    // the user's date selection. Flipping back to sessions refires
-    // the effect and the stored/freshest session applies.
+    // In dates mode the sessions list isn't fetched at all — it loads
+    // lazily when the user flips the toggle back to Till sessions.
+    sessionFilter && tillOn === true && !datesModePick,
+    // In dates mode the calendar owns the range — flipping back to
+    // sessions refires the effect and the stored/freshest session
+    // applies.
     !datesModePick,
     "",
     // The pick is shared: a session selected on one analytics page
@@ -1338,13 +1343,7 @@ export function AnalyticsShell({
               <DateFilter
                 onChange={onRange}
                 persistKey={filterPersistKey || ANALYTICS_FILTER_KEY}
-                defaultMode={
-                  filterPersistKey || tillOff
-                    ? "day"
-                    : defaultPeriod
-                      ? "period"
-                      : "all"
-                }
+                defaultMode="day"
                 defaultFrom={defaultPeriod?.from}
                 defaultTo={defaultPeriod?.to}
               />

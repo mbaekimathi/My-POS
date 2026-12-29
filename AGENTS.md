@@ -3051,12 +3051,14 @@ the same `/branches/pos-defaults/` payload as the section flags, so
 `null` until it lands) the sessions fetch is skipped and the shell
 uses the `DateFilter` with a **today** fresh-visit default instead of
 the trailing-30-day period (a stored `ANALYTICS_FILTER_KEY` pick still
-wins — it's only the default that changes). While till is on, a
+wins — it's only the default that changes). A
 **"Till sessions | Dates"** pill sits next to the picker so arbitrary
 days/periods/months/years are reachable too — the mode persists across
 the analytics pages via `ANALYTICS_MODE_KEY`
-(`"ma_analytics_filter_mode"`); dates mode suppresses the session
-auto-pick, and flipping back re-applies the stored/freshest session.
+(`"ma_analytics_filter_mode"`), **dates is the fresh-visit default**
+(every analytics page opens on Day→today), the session list loads
+lazily on the first flip to Till sessions, and flipping back
+re-applies the stored/freshest session.
 KRA pages pass `filterPersistKey` to `AnalyticsShell` (only
 `kra/sales`) and keep the shared calendar; `useTillSessionRange`'s
 `enabled` arg skips the fetch for them — + branch filter +
