@@ -167,6 +167,27 @@ render the exact payslips-table UI — and the response includes the `tax` block
 (rate + include_payroll + payroll_items) so views can mirror the
 books exactly. Read-only — nothing is written.
 
+**`sample.receipt_count`** (the "Receipts to generate" field on
+`kra/data-settings`, 1–500, `?count=` overrides per request) switches
+the **sales** category from sampling real receipts to synthesizing
+exactly that many receipts tallying the resolved target —
+`sample_receipts()` in `automation.py` splits the target across the
+count and clones a real sale per receipt where the branch has history
+(mixed baskets — the picker avoids repeating a source and jitters
+among the closest totals — real client or walk-in details, served-by
+and tax stamp, lines scaled so the set hits the target exactly;
+credits keep scaled collections, sales get a weighted payment mode),
+falling back to counter items when there's no history. Rows are
+stamped across the window's days inside business hours and carry the
+same payload shape as `GeneratedReceipt` rows (`generated: true`,
+`KR-00001…` numbering) — but nothing is persisted, so each row's
+`receipt` embeds its full `detail` payload and `Receipts.jsx` passes
+it to `ReceiptDetailModal`'s `inlineSale` prop instead of fetching
+`/kra/generated/<id>/`. Automation-generated rows still take
+precedence when the window holds them, and `BRANCH_EMPLOYEE`
+(self-only) viewers keep the live-sales pick. Gifts stay a real-sale
+sample. Blank/unset → the previous behaviour.
+
 Every KRA page has an **Actual data | Generated data** segmented toggle
 (`components/KraViewToggle.jsx`, state via `useKraView` in
 `lib/kraView.js`, persisted as `ma_kra_view`) — generated mode fetches
@@ -231,7 +252,10 @@ whose total is closest to the slot's share of the seeded daily split
 the day no longer tallies exactly to the target when cloning).
 Payments are the source sale's real modes/amounts with fresh M-Pesa
 codes (a CREDIT cloned from a paid sale starts unpaid); branches get
-slots round-robin; kinds weigh 78% SALE/15% CREDIT/7% GIFT. A branch
+slots round-robin; kinds weigh 78% SALE/15% CREDIT/7% GIFT; the clone
+picker (`_pick_source`) avoids reusing a source sale within a run and
+jitters among the closest-total candidates so generated receipts mix
+items rather than repeating one basket. A branch
 with no sales history falls back to counter items scaled to the slot
 amount. `?day=YYYY-MM-DD` backfills a past day (whole window due).
 Idempotent via the `(gen_date, slot)` unique constraint; there is no
@@ -1003,12 +1027,25 @@ per-connection saved default, `auto_connect`, `paper` 58/80), `company` (name/ta
 phone/email/kra_pin/website — the letterhead printed on every PDF
 report; edited from the defaults modal's "Company details" section —
 branch mode strips `company` from `cfg` so a branch save can't pin a
-stale copy over the shared one). The
+stale copy over the shared one), `apis` (third-party credentials —
+`sms_provider`/`sms_username`/`sms_api_key`/`sms_sender_id` for the
+SMS gateway, `pay_provider`/`pay_environment`/`pay_consumer_key`/
+`pay_consumer_secret`/`pay_shortcode`/`pay_passkey`/`pay_callback_url`
+for the payments provider; edited from the defaults modal's
+System → "API keys" section — the `*_secret`/`*_api_key`/`passkey`
+fields are write-only like the eTIMS secrets: `PosDefaultsView` masks
+them (`SECRET_SETTING_GROUPS`) on GET and restores the stored value
+when the mask/empty is PATCHed back). `merged_pos_settings` strips
+the company-private groups (`etims`, `automation`, `apis`) from every
+branch `settings` payload — secrets never reach branch tokens or the
+branch list. The
 sidebar "POS Settings" entry
 (`footerNav` on `DashboardLayout`, above Sign Out) opens
-`components/PosSettingsModal.jsx` — an 8-section grouped modal (Branch:
-details / theme / time · Checkout: payment methods / POS / printer /
-receipt · Layout: sidebar & cart) saved with the
+`components/PosSettingsModal.jsx` — a grouped settings modal (Branch:
+details / theme / time · Checkout: payment methods / POS / sales tax /
+till / delivery / printer / receipt · Layout: sidebar & cart / app
+sections · System: API keys — the last two groups are defaults-mode
+only) saved with the
 branch token. The Printer section's "Connect to printer" enables direct
 ESC/POS printing via `frontend/src/lib/printer.js`: USB/Bluetooth
 printers are picked with WebUSB / Web Bluetooth
@@ -1224,8 +1261,8 @@ order"** checkbox (`BranchDashboard.jsx`, shown for every kind except
 QUOTATION while `delivery.enabled` is on) reveals a Google Places
 search box (`PlaceSuggestInput`,
 backed by `lib/gmaps.js` — a shared Maps JS API loader with
-`loadMaps`/`placesAutocomplete`/`estimateRoute`/`currentPosition`/
-`fmtDuration`) plus a rider `<select>` fed by `GET
+`loadGmaps`/`placePredictions`/`placeDetails`/`estimateRoute`/
+`currentPosition`/`fmtDuration`) plus a rider `<select>` fed by `GET
 /api/branches/<id>/riders/` (`BranchRidersView` — approved
 `BRANCH_RIDER`s allocated to the branch). Leaving the rider blank
 creates an **open ticket** any of the branch's riders can claim. The
@@ -1234,8 +1271,17 @@ place_id, rider, note, eta_seconds, distance_meters}` —
 `DeliveryInputSerializer` inside `SaleCreateSerializer`; delivery
 requires a non-empty address and the named rider must ride for the
 branch). When a Maps key is configured the till makes the **pin
-compulsory** — a picked suggestion, not free text — because the
-coordinates are what price the trip: once the pin lands, the cart
+compulsory** — a picked suggestion, not free text — **while a pick can
+exist**: `placePredictions` reports a `status` per query —
+`"ok"` (pickable rows), `"empty"` (answered, nothing to pick),
+`"down"` (script blocked, key without a Places product, stubbed
+service). `deliveryReady` only demands `dest.lat` while the last query
+said `"ok"` — `"empty"`/`"down"` (or no key) fall back to the typed
+address, so a broken or match-less lookup can never deadlock checkout.
+`lib/gmaps.js` tries the new `AutocompleteSuggestion`/`Place` API
+first (the only Places surface keys created after March 2025 get) and
+falls back to legacy `AutocompleteService`/`PlacesService`. Once the
+pin lands, the cart
 estimates the route in the background (`currentPosition` →
 `estimateRoute`, this till's position standing in for the branch) and
 sends `eta_seconds`/`distance_meters` with the sale so every delivery
@@ -1369,8 +1415,9 @@ or "customer pays later"), **Release ticket**, and a Delivered history
 showing actual vs estimate. The Maps key a branch-side `PlaceSuggestInput`
 and the rider ETA both need lives in POS settings group `maps`
 (`{api_key}` — `GROUP_KEYS`/`_POS_SETTING_GROUPS`,
-edited via the "Delivery" tab in `PosSettingsModal`, which also holds
-the `delivery.enabled` on/off switch).
+edited via the "Delivery" tab in `PosSettingsModal` — or the
+defaults modal's System → "API keys" tab, same field — which also
+holds the `delivery.enabled` on/off switch).
 
 ### Item combinations (combos)
 

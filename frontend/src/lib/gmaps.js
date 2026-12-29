@@ -35,39 +35,105 @@ export function loadGmaps(key) {
   return loader;
 }
 
-/** Live place predictions for a query — resolves [] when Maps isn't
- *  configured or the call fails (the input keeps free text). */
+/** Live place predictions for a query — the caller needs the status as
+ *  much as the rows: "ok" answered with picks, "empty" answered with
+ *  none, "down" means Places can't answer at all (no key, blocked
+ *  script, key without the Places product, or a stubbed service that
+ *  resolves undefined). Rows keep their raw prediction (`_prediction`)
+ *  so `placeDetails` can resolve new-API picks. */
 export async function placePredictions(key, input) {
+  const fail = { status: "down", list: [] };
   const g = await loadGmaps(key).catch(() => null);
-  if (!g || !input.trim()) return [];
-  const svc = new g.maps.places.AutocompleteService();
-  const res = await svc
-    .getPlacePredictions({ input: input.trim() })
-    .catch(() => null);
-  return (res?.predictions ?? []).slice(0, 8).map((p) => ({
+  if (!g || !input.trim()) return fail;
+  const places = g.maps.places ?? {};
+  // New Places API — the only one keys created after March 2025 get.
+  if (
+    typeof places.AutocompleteSuggestion
+      ?.fetchAutocompleteSuggestions === "function"
+  ) {
+    try {
+      const res = await places.AutocompleteSuggestion
+        .fetchAutocompleteSuggestions({ input: input.trim() });
+      if (!res) return fail;
+      const list = (res.suggestions ?? [])
+        .map((s) => s.placePrediction)
+        .filter(Boolean)
+        .slice(0, 8)
+        .map((p) => ({
+          place_id: p.placeId,
+          main: p.mainText?.text ?? p.text?.text ?? "",
+          secondary: p.secondaryText?.text ?? "",
+          description: p.text?.text ?? "",
+          _prediction: p,
+        }));
+      return { status: list.length ? "ok" : "empty", list };
+    } catch (err) {
+      return {
+        status: err?.code === "ZERO_RESULTS" ? "empty" : "down",
+        list: [],
+      };
+    }
+  }
+  if (typeof places.AutocompleteService !== "function") return fail;
+  let res;
+  try {
+    const svc = new places.AutocompleteService();
+    res = await svc.getPlacePredictions?.({ input: input.trim() });
+  } catch (err) {
+    return {
+      status: err?.code === "ZERO_RESULTS" ? "empty" : "down",
+      list: [],
+    };
+  }
+  if (!res) return fail;
+  const list = (res.predictions ?? []).slice(0, 8).map((p) => ({
     place_id: p.place_id,
     main: p.structured_formatting?.main_text ?? p.description,
     secondary: p.structured_formatting?.secondary_text ?? "",
     description: p.description,
   }));
+  return { status: list.length ? "ok" : "empty", list };
 }
 
-/** Resolve a prediction to an address + coordinates. */
-export async function placeDetails(key, placeId) {
+/** Resolve a prediction row (from placePredictions) to an address +
+ *  coordinates. */
+export async function placeDetails(key, prediction) {
   const g = await loadGmaps(key).catch(() => null);
-  if (!g || !placeId) return null;
-  const svc = new g.maps.places.PlacesService(
-    document.createElement("div")
-  );
-  const res = await svc
-    .getDetails({
-      placeId,
-      fields: ["formatted_address", "geometry", "place_id"],
-    })
-    .catch(() => null);
+  if (!g || !prediction) return null;
+  const places = g.maps.places ?? {};
+  // New API — resolve straight off the prediction object.
+  if (prediction._prediction) {
+    if (typeof places.Place !== "function") return null;
+    let res;
+    try {
+      res = await prediction._prediction
+        .toPlace?.()
+        .fetchFields?.({
+          fields: ["id", "formattedAddress", "location"],
+        });
+    } catch {
+      res = null;
+    }
+    if (!res?.place?.location) return null;
+    return {
+      placeId: res.place.id ?? prediction.place_id,
+      address: res.place.formattedAddress ?? "",
+      lat: res.place.location.lat(),
+      lng: res.place.location.lng(),
+    };
+  }
+  if (typeof places.PlacesService !== "function") return null;
+  const svc = new places.PlacesService(document.createElement("div"));
+  const res =
+    (await svc
+      .getDetails?.({
+        placeId: prediction.place_id,
+        fields: ["formatted_address", "geometry", "place_id"],
+      })
+      ?.catch(() => null)) ?? null;
   if (!res?.geometry?.location) return null;
   return {
-    placeId: res.place_id ?? placeId,
+    placeId: res.place_id ?? prediction.place_id,
     address: res.formatted_address ?? "",
     lat: res.geometry.location.lat(),
     lng: res.geometry.location.lng(),
@@ -92,18 +158,20 @@ export function currentPosition(timeoutMs = 8000) {
 export async function estimateRoute(key, origin, dest) {
   const g = await loadGmaps(key).catch(() => null);
   if (!g || !origin || !dest) return null;
+  if (typeof g.maps.DirectionsService !== "function") return null;
   const svc = new g.maps.DirectionsService();
-  const res = await svc
-    .route({
-      origin,
-      destination: dest,
-      travelMode: g.maps.TravelMode.DRIVING,
-      drivingOptions: {
-        departureTime: new Date(),
-        trafficModel: g.maps.DrivingModel?.BEST_GUESS ?? "bestguess",
-      },
-    })
-    .catch(() => null);
+  const res =
+    (await svc
+      .route?.({
+        origin,
+        destination: dest,
+        travelMode: g.maps.TravelMode.DRIVING,
+        drivingOptions: {
+          departureTime: new Date(),
+          trafficModel: g.maps.DrivingModel?.BEST_GUESS ?? "bestguess",
+        },
+      })
+      ?.catch(() => null)) ?? null;
   const leg = res?.routes?.[0]?.legs?.[0];
   if (!leg) return null;
   return {

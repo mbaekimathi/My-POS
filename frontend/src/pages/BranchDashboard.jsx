@@ -426,6 +426,11 @@ export default function BranchDashboard() {
   const [deliver, setDeliver] = useState(false);
   const [destText, setDestText] = useState("");
   const [dest, setDest] = useState(null);
+  // Last Places query outcome — null until a query lands, then
+  // "ok" (pickable suggestions), "empty" (answered, nothing to pick)
+  // or "down" (Places can't answer — key without the product, blocked
+  // script). A pin is only required while a pick can exist.
+  const [placesStatus, setPlacesStatus] = useState(null);
   const [riderId, setRiderId] = useState("");
   const [riders, setRiders] = useState([]);
   // Route estimate priced in the background once the destination pin
@@ -1272,7 +1277,12 @@ export default function BranchDashboard() {
   // and the rider's navigate link work from); free text only when
   // there's no key to pin with.
   const deliveryReady =
-    !deliver || (mapsApiKey ? dest?.lat != null : destText.trim() !== "");
+    !deliver ||
+    (mapsApiKey
+      ? placesStatus === "empty" || placesStatus === "down"
+        ? destText.trim() !== ""
+        : dest?.lat != null
+      : destText.trim() !== "");
 
   const checkoutReady =
     cartValid &&
@@ -1301,7 +1311,9 @@ export default function BranchDashboard() {
       : !paymentReady
         ? "the payment isn't confirmed — fix it or untick Add payment"
         : !deliveryReady
-          ? "delivery is ticked but has no destination"
+          ? destText.trim() !== ""
+            ? "pick a map suggestion for the delivery destination"
+            : "delivery is ticked but has no destination"
           : null;
 
   const complete = async () => {
@@ -1395,6 +1407,7 @@ export default function BranchDashboard() {
       setDeliver(false);
       setDestText("");
       setDest(null);
+      setPlacesStatus(null);
       setRiderId("");
       routeJob.current = null;
       setRouteEst(null);
@@ -2614,6 +2627,7 @@ export default function BranchDashboard() {
                           setDestText(p.address);
                           setDest(p);
                         }}
+                        onStatus={setPlacesStatus}
                         placeholder="DELIVERY LOCATION"
                         inputCls={inputCls}
                       />
@@ -2623,15 +2637,26 @@ export default function BranchDashboard() {
                           Pin set — {dest.lat.toFixed(5)},{" "}
                           {dest.lng.toFixed(5)}
                         </p>
-                      ) : mapsApiKey ? (
-                        <p className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
-                          Required — pick a suggestion to pin the
-                          location so the trip can be priced.
-                        </p>
-                      ) : (
+                      ) : !mapsApiKey ? (
                         <p className="text-[11px] text-slate-400">
                           No Google Maps key — set one in POS Settings →
                           Delivery for live address search.
+                        </p>
+                      ) : placesStatus === "down" ? (
+                        <p className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                          Map suggestions can't load on this key — the
+                          typed address is sent as-is (no pin or trip
+                          estimate).
+                        </p>
+                      ) : placesStatus === "empty" ? (
+                        <p className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                          No map match — the typed address is sent
+                          as-is (no pin or trip estimate).
+                        </p>
+                      ) : (
+                        <p className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                          Required — pick a suggestion to pin the
+                          location so the trip can be priced.
                         </p>
                       )}
                       {mapsApiKey && dest?.lat != null && (

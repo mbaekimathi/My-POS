@@ -6,12 +6,16 @@ import { placeDetails, placePredictions } from "../lib/gmaps";
 // LiveSuggestInput (debounced dropdown, click-away close). Picking a
 // prediction resolves its details and reports {address, lat, lng,
 // placeId} upward; typed-but-unpicked text stays usable as a free-text
-// address. With no API key it's a plain input.
+// address. With no API key it's a plain input. `onStatus(status)`
+// reports each query's outcome — "ok" (pickable suggestions), "empty"
+// (answered, nothing to pick), "down" (Places can't answer at all) —
+// so the caller only hard-requires a pinned pick when one can exist.
 export default function PlaceSuggestInput({
   apiKey,
   value,
   onChange,
   onPick,
+  onStatus,
   placeholder,
   inputCls,
   disabled,
@@ -34,8 +38,9 @@ export default function PlaceSuggestInput({
     setLoading(true);
     const t = setTimeout(async () => {
       try {
-        const list = await placePredictions(apiKey, q);
+        const { status, list } = await placePredictions(apiKey, q);
         if (!cancelled) {
+          onStatus?.(status);
           setResults(list);
           setOpen(list.length > 0);
         }
@@ -47,6 +52,7 @@ export default function PlaceSuggestInput({
       cancelled = true;
       clearTimeout(t);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value, apiKey, disabled]);
 
   useEffect(() => {
@@ -61,7 +67,7 @@ export default function PlaceSuggestInput({
     setOpen(false);
     setLoading(true);
     try {
-      const details = await placeDetails(apiKey, p.place_id);
+      const details = await placeDetails(apiKey, p);
       onPick(
         details ?? {
           placeId: p.place_id,
