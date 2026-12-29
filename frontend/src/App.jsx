@@ -44,6 +44,10 @@ const AnalyticsSales = lazy(() => import("./pages/AnalyticsSales"));
 const AnalyticsTime = lazy(() => import("./pages/AnalyticsTime"));
 const BranchDashboard = lazy(() => import("./pages/BranchDashboard"));
 const BranchReceipts = lazy(() => import("./pages/BranchReceipts"));
+const Communications = lazy(() => import("./pages/Communications"));
+const CommunicationSettings = lazy(() =>
+  import("./pages/CommunicationSettings")
+);
 const Deliveries = lazy(() => import("./pages/Deliveries"));
 const EmployeePermissions = lazy(() => import("./pages/EmployeePermissions"));
 const HrManagement = lazy(() => import("./pages/HrManagement"));
@@ -165,6 +169,11 @@ export default function App() {
           element={<BranchReceipts />}
         />
         <Route path="deliveries" element={<Deliveries />} />
+        <Route path="communications" element={<Communications />} />
+        <Route
+          path="communication-settings"
+          element={<CommunicationSettings />}
+        />
         <Route path="hr-management" element={<HrManagement />} />
         <Route
           path="hr-management/permissions"

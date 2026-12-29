@@ -302,6 +302,10 @@ class StockMovement(models.Model):
     )
     kind = models.CharField(max_length=12, choices=Kind.choices)
     qty = models.DecimalField(max_digits=12, decimal_places=6)
+    # Serial numbers this movement moved — serial-tracked items only;
+    # the count always equals qty. Empty for rows recorded before the
+    # field existed.
+    serials = models.JSONField(default=list, blank=True)
     buying_price = models.DecimalField(
         max_digits=12, decimal_places=2, null=True, blank=True
     )

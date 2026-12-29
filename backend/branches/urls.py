@@ -31,6 +31,10 @@ from .views import (
     ClientDetailView,
     ClientListView,
     ClientPayView,
+    CommunicationListView,
+    CommunicationTemplateDetailView,
+    CommunicationTemplateListCreateView,
+    CommunicationTemplateTestView,
     CompanyTrendsView,
     CustomerPrepaymentListCreateView,
     DailyReportDetailView,
@@ -202,6 +206,26 @@ urlpatterns = [
         "deliveries/<int:pk>/cancel/",
         DeliveryCancelView.as_view(),
         name="delivery_cancel",
+    ),
+    path(
+        "communications/",
+        CommunicationListView.as_view(),
+        name="communications",
+    ),
+    path(
+        "communications/templates/",
+        CommunicationTemplateListCreateView.as_view(),
+        name="communication_templates",
+    ),
+    path(
+        "communications/templates/<int:pk>/",
+        CommunicationTemplateDetailView.as_view(),
+        name="communication_template_detail",
+    ),
+    path(
+        "communications/templates/<int:pk>/test/",
+        CommunicationTemplateTestView.as_view(),
+        name="communication_template_test",
     ),
     path(
         "kra/compliance/",

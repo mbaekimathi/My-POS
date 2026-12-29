@@ -1,4 +1,4 @@
-import { Pencil, X } from "lucide-react";
+import { Pencil, ScanBarcode, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../lib/api";
@@ -128,6 +128,9 @@ export default function MovementEditModal({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
+
+  const trackSerials = Boolean(movement?.track_serials);
+  const serials = movement?.serials ?? [];
 
   const cfg = stockSettingsOf(settings, movement?.section);
   const showSupplier = cfg.supplier !== "OFF";
@@ -332,10 +335,42 @@ export default function MovementEditModal({
               value={qty}
               onChange={(e) => setQty(cleanQty(e.target.value))}
               placeholder="0"
-              hint="Changing the quantity adjusts the recorded stock by the difference."
+              hint={
+                trackSerials
+                  ? "Serial-tracked — the quantity is the number of serials and can't be edited."
+                  : "Changing the quantity adjusts the recorded stock by the difference."
+              }
               error={fieldError(formError, "qty")}
+              disabled={trackSerials}
+              className="disabled:cursor-not-allowed disabled:opacity-60"
               required
             />
+
+            {trackSerials && (
+              <div className="space-y-1.5">
+                <FieldLabel>Serial numbers</FieldLabel>
+                {serials.length === 0 ? (
+                  <p className="rounded-xl border border-dashed border-slate-200 px-3.5 py-2.5 text-xs text-slate-400 dark:border-white/10 dark:text-slate-500">
+                    This movement was recorded before serials were stored
+                    on it — see the item's serial tracking page.
+                  </p>
+                ) : (
+                  <ol className="scroll-slim max-h-44 space-y-1 overflow-y-auto">
+                    {serials.map((sn) => (
+                      <li
+                        key={sn}
+                        className="flex items-center gap-2 rounded-lg bg-slate-50 px-3 py-1.5 dark:bg-white/5"
+                      >
+                        <ScanBarcode className="h-3.5 w-3.5 shrink-0 text-indigo-500 dark:text-indigo-400" />
+                        <span className="truncate text-xs font-semibold tracking-wide text-slate-700 dark:text-slate-200">
+                          {sn}
+                        </span>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+              </div>
+            )}
 
             {kind === "STOCK_IN" && (
               <>

@@ -94,7 +94,7 @@ import {
   onPrinterPlug,
   pickBluetoothPrinter,
   pickUsbPrinter,
-  printReceipt,
+  printReceiptHtml,
   printSaleTicket,
   probePrinter,
   savedPrinterAvailable,
@@ -110,7 +110,6 @@ import {
   phoneDraft,
   PHONE_PLACEHOLDER,
 } from "../lib/phone";
-import { warmReceiptPdfLibs } from "../lib/receiptPdf";
 
 const fmtMoney = (v) =>
   Number(v).toLocaleString(undefined, {
@@ -656,10 +655,8 @@ export default function BranchDashboard() {
   // "Connect to printer" is on, an unreachable printer locks the sale
   // signature code. Re-probed every 10s and on window focus so a
   // mid-session disconnect relocks and a reconnected printer unlocks
-  // itself. Also preload the PDF-print libraries so the printReceipt
-  // fallback doesn't stall its first print on the lazy ~400KB chunk.
+  // itself.
   useEffect(() => {
-    warmReceiptPdfLibs();
     const p = posSettingsOf(branch).printer;
     if (!p.enabled) {
       setPrinterStatus({ status: "off" });
@@ -739,10 +736,11 @@ export default function BranchDashboard() {
     return () => window.removeEventListener("keydown", onKey);
   }, [cartOpen]);
 
-  // Print through the configured printer when one is connected;
-  // otherwise the PDF print path (printReceipt) — its page box can't
-  // be overridden by print-dialog margin settings the way @page size
-  // can, which is what left receipts centred on a full 297mm sheet.
+  // Print through the configured printer when "Connect to printer" is
+  // on and the device answers (raw ESC/POS bytes — no dialog at all);
+  // otherwise the system print dialog opens straight on the live
+  // #pos-receipt — no PDF rasterize step, so it appears the instant the
+  // sale lands instead of a second or two later.
   const printTicket = (sale) =>
     printSaleTicket(
       cfg.printer,
@@ -750,10 +748,11 @@ export default function BranchDashboard() {
       branch,
       cfg.receipt,
       payThrough
-    // Return the fallback print promise — the auto-print effect clears
-    // `receipt` (unmounting the hidden #pos-receipt) once this settles,
-    // so the element must stay mounted until printing finishes.
-    ).then((sent) => sent || printReceipt());
+    // Keep the promise shape — the auto-print effect clears `receipt`
+    // (unmounting the hidden #pos-receipt) once this settles.
+    // window.print() captures the DOM at call time and blocks while the
+    // dialog is open, so the element stays mounted through printing.
+    ).then((sent) => sent || printReceiptHtml());
 
   const openSettings = async () => {
     if (session === "offline") {
@@ -860,23 +859,21 @@ export default function BranchDashboard() {
     scanForPrinter(conn);
   };
 
-  const unlock = async (e) => {
-    e.preventDefault();
+  const unlockingRef = useRef(false);
+  const attemptUnlock = async (pw) => {
+    if (unlockingRef.current) return;
+    unlockingRef.current = true;
     setUnlockError(null);
-    if (!password) {
-      setUnlockError("Enter the branch password.");
-      return;
-    }
     setUnlocking(true);
     try {
       const data = user
         ? await api(`/branches/${branchId}/login/`, {
             method: "POST",
-            body: { password },
+            body: { password: pw },
           })
         : await api("/branches/login/", {
             method: "POST",
-            body: { branch: branchId, password },
+            body: { branch: branchId, password: pw },
             auth: false,
           });
       sessionStorage.setItem(tokenKey, data.token);
@@ -886,9 +883,22 @@ export default function BranchDashboard() {
       setPassword("");
     } catch (err) {
       setUnlockError(err.data?.password?.[0] ?? err.message);
+      // A wrong password wipes the boxes for a fresh try; other
+      // failures keep the digits so the button can retry them.
+      if (err.data?.password) setPassword("");
     } finally {
+      unlockingRef.current = false;
       setUnlocking(false);
     }
+  };
+
+  const unlock = (e) => {
+    e.preventDefault();
+    if (!password) {
+      setUnlockError("Enter the branch password.");
+      return;
+    }
+    attemptUnlock(password);
   };
 
   /* ---------- cart ---------- */
@@ -1118,13 +1128,10 @@ export default function BranchDashboard() {
     client.phone.trim() === "" || normalizePhone(client.phone) !== "";
   const clientFilled =
     client.name.trim() !== "" && client.phone.trim() !== "";
-  const clientEmpty =
-    client.name.trim() === "" && client.phone.trim() === "";
-  // For kinds that need a client, both fields must be filled; for a
-  // plain sale the block must be all-or-nothing — a name with no phone
-  // would otherwise be dropped silently when the sale completes.
-  const clientReady =
-    phoneOk && (needsClient ? clientFilled : clientFilled || clientEmpty);
+  // For kinds that need a client, both fields must be filled; a plain
+  // sale takes either field on its own — a lone number doubles as the
+  // account name, a lone name registers a numberless account.
+  const clientReady = phoneOk && (!needsClient || clientFilled);
   const cartValid =
     cart.length > 0 &&
     cart.every((l) =>
@@ -1136,9 +1143,9 @@ export default function BranchDashboard() {
   const kindChoices = KINDS.filter((k) => cfg.cart.kinds.includes(k.id));
   const showClient = cfg.cart.show_client || needsClient;
 
-  /* payment — confirmed before the signature code */
-  const payable =
-    (kind === "SALE" || kind === "CREDIT") && cfg.cart.show_payment;
+  /* payment — confirmed before the signature code; only a Sale can
+     take a payment at the till (credits are settled from Receipts) */
+  const payable = kind === "SALE" && cfg.cart.show_payment;
   const payModes = PAY_METHODS.filter((m) =>
     cfg.payment_methods.includes(m.id)
   );
@@ -1303,11 +1310,9 @@ export default function BranchDashboard() {
     : !clientReady
       ? !phoneOk
         ? "the client phone is unfinished — +254 plus 9 digits"
-        : needsClient
-          ? `${
-              KINDS.find((k) => k.id === kind)?.label
-            } needs the client's name and phone number`
-          : "the client details are half-filled — add the phone or clear them"
+        : `${
+            KINDS.find((k) => k.id === kind)?.label
+          } needs the client's name and phone number`
       : !paymentReady
         ? "the payment isn't confirmed — fix it or untick Add payment"
         : !deliveryReady
@@ -1324,7 +1329,7 @@ export default function BranchDashboard() {
       crypto.randomUUID?.() ??
       `off-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const hasClient =
-      client.name.trim() && normalizePhone(client.phone);
+      client.name.trim() || normalizePhone(client.phone);
     // The background route estimate usually resolved while the code
     // was typed — if it's still in flight give it a beat so the
     // delivery starts with its expected time/distance.
@@ -1542,7 +1547,8 @@ export default function BranchDashboard() {
   }, [code, codeState.status, checkoutReady, payable, payOpen]);
 
   // Auto-print: no receipt popup — the completed sale goes straight to
-  // the configured printer (or the PDF print fallback).
+  // the configured printer, or straight to the system print dialog
+  // when no printer is connected.
   // The off-screen #pos-receipt rendered below is what window.print()
   // prints; it's unmounted once printing settles. Only clears itself —
   // a newer sale's receipt is left alone.
@@ -1643,9 +1649,15 @@ export default function BranchDashboard() {
                 label="6-digit branch password"
                 masked
                 value={password}
-                onChange={setPassword}
+                onChange={(v) => {
+                  setPassword(v);
+                  setUnlockError(null);
+                  // Live check — the 6th digit submits on its own.
+                  if (v.length === 6) attemptUnlock(v);
+                }}
                 autoComplete="off"
                 autoFocus
+                disabled={unlocking}
                 error={unlockError}
               />
               <Button type="submit" loading={unlocking} className="w-full">
@@ -2310,6 +2322,30 @@ export default function BranchDashboard() {
                 </div>
               </div>
 
+              {/* sale type */}
+              <div>
+                <p className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-400">
+                  1 · Transaction type
+                </p>
+                <div className="grid auto-cols-fr grid-flow-col gap-1.5">
+                  {kindChoices.map(({ id, label, icon: Icon }) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setKind(id)}
+                      className={`flex min-w-0 flex-col items-center gap-1 rounded-xl px-1 py-2.5 text-[10px] font-bold transition-all min-[420px]:text-[11px] ${
+                        kind === id
+                          ? `bg-gradient-to-b ${t.grad} text-white shadow-md ${t.shadow}`
+                          : "bg-slate-100 text-slate-500 hover:bg-slate-200 dark:bg-white/5 dark:text-slate-400 dark:hover:bg-white/10"
+                      }`}
+                    >
+                      <Icon className="h-4 w-4 shrink-0" />
+                      <span className="w-full truncate">{label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               {/* payment — optional, tick to record how the client paid */}
               {payable && (
                 <div>
@@ -2487,30 +2523,6 @@ export default function BranchDashboard() {
                   )}
                 </div>
               )}
-
-              {/* sale type */}
-              <div>
-                <p className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-400">
-                  1 · Transaction type
-                </p>
-                <div className="grid auto-cols-fr grid-flow-col gap-1.5">
-                  {kindChoices.map(({ id, label, icon: Icon }) => (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => setKind(id)}
-                      className={`flex min-w-0 flex-col items-center gap-1 rounded-xl px-1 py-2.5 text-[10px] font-bold transition-all min-[420px]:text-[11px] ${
-                        kind === id
-                          ? `bg-gradient-to-b ${t.grad} text-white shadow-md ${t.shadow}`
-                          : "bg-slate-100 text-slate-500 hover:bg-slate-200 dark:bg-white/5 dark:text-slate-400 dark:hover:bg-white/10"
-                      }`}
-                    >
-                      <Icon className="h-4 w-4 shrink-0" />
-                      <span className="w-full truncate">{label}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
 
               {/* client */}
               {showClient && (

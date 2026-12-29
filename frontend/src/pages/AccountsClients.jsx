@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import DashboardLayout from "../components/DashboardLayout";
 import DateFilter from "../components/DateFilter";
-import { useDateRange, withRange } from "../lib/dateRange";
+import { todayRange, useDateRange, withRange } from "../lib/dateRange";
 import PageHero from "../components/PageHero";
 import { Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
@@ -33,7 +33,7 @@ export default function AccountsClients() {
 
   const [clients, setClients] = useState([]);
   const [q, setQ] = useState("");
-  const { range, onRange } = useDateRange();
+  const { range, onRange } = useDateRange(todayRange());
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
 
@@ -60,7 +60,7 @@ export default function AccountsClients() {
     ? clients.filter(
         (c) =>
           c.name.toLowerCase().includes(needle) ||
-          c.phone.toLowerCase().includes(needle)
+          (c.phone ?? "").toLowerCase().includes(needle)
       )
     : clients;
 
@@ -84,7 +84,11 @@ export default function AccountsClients() {
           </div>
         </PageHero>
 
-        <DateFilter onChange={onRange} className="mb-6" />
+        <DateFilter
+          onChange={onRange}
+          defaultMode="day"
+          className="mb-6"
+        />
 
         {loading ? (
           <div className="flex justify-center py-16">
@@ -117,7 +121,7 @@ export default function AccountsClients() {
                         {c.name}
                       </p>
                       <p className="truncate text-xs text-slate-400">
-                        {c.phone}
+                        {c.phone || "—"}
                       </p>
                     </div>
                     <div className="shrink-0 text-right">
@@ -177,7 +181,9 @@ export default function AccountsClients() {
                     >
                       <td className="px-5 py-3.5">
                         <p className="font-semibold">{c.name}</p>
-                        <p className="text-xs text-slate-400">{c.phone}</p>
+                        <p className="text-xs text-slate-400">
+                          {c.phone || "—"}
+                        </p>
                       </td>
                       <td className="px-4 py-3.5 text-right tabular-nums">
                         {c.receipts}

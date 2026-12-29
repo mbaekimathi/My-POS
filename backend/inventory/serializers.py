@@ -36,6 +36,7 @@ from .utils import (
     normalize_phone,
     optimize_item_image,
 )
+from branches.messaging import notify_stock
 from branches.models import (
     Branch,
     Expense,
@@ -823,6 +824,9 @@ class StockMovementSerializer(serializers.ModelSerializer):
     unit_of_measure = serializers.CharField(
         source="item.unit_of_measure", read_only=True
     )
+    track_serials = serializers.BooleanField(
+        source="item.track_serials", read_only=True
+    )
     supplier_name = serializers.CharField(
         source="supplier.name", read_only=True
     )
@@ -859,7 +863,9 @@ class StockMovementSerializer(serializers.ModelSerializer):
             "item_name",
             "section",
             "unit_of_measure",
+            "track_serials",
             "qty",
+            "serials",
             "buying_price",
             "supplier",
             "supplier_name",
@@ -1395,6 +1401,7 @@ class StockMovementBatchSerializer(serializers.Serializer):
                     item=item,
                     kind=kind,
                     qty=qty,
+                    serials=serials,
                     buying_price=line.get("buying_price") if is_in else None,
                     supplier=supplier,
                     paid=validated_data.get("paid") if is_in else None,
@@ -1427,6 +1434,14 @@ class StockMovementBatchSerializer(serializers.Serializer):
                     created_by=actor,
                 )
             )
+        # Stock-movement SMS (stock received / issued / low-stock
+        # alerts) — queued until this transaction commits, then sent
+        # off-thread by the messaging engine.
+        notify_stock(
+            [m.pk for m in movements],
+            getattr(stock_branch, "pk", None),
+            getattr(actor, "full_name", "") or "",
+        )
         return movements
 
 
@@ -2345,6 +2360,7 @@ class BranchTransferSendSerializer(serializers.Serializer):
                 item=item,
                 kind=StockMovement.Kind.TRANSFER,
                 qty=qty,
+                serials=serials,
                 reason=f"TRANSFER OUT {transfer.reference}",
                 transfer=transfer,
                 created_by=sent_by,

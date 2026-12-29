@@ -24,6 +24,8 @@ from inventory.utils import normalize_phone
 from .models import (
     Branch,
     Client,
+    CommunicationLog,
+    CommunicationTemplate,
     CustomerPrepayment,
     Delivery,
     Expense,
@@ -36,6 +38,7 @@ from .models import (
     TillDrawing,
     TillSession,
     TillSessionEdit,
+    clean_branch_settings,
     delivery_enabled,
     merged_pos_settings,
     pos_defaults,
@@ -111,7 +114,11 @@ class BranchSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 "Settings must be an object."
             )
-        return value
+        # pos_settings stores only the branch's real overrides — values
+        # matching the global defaults stay inherited (so default
+        # changes keep reaching the branch) and company-level blocks
+        # (company/sections/apis/…) never get pinned into it.
+        return clean_branch_settings(value)
 
     def validate_name(self, value):
         value = value.strip().upper()
@@ -252,11 +259,13 @@ class ClientInputSerializer(serializers.Serializer):
         return phone
 
     def validate(self, attrs):
+        # Either field alone is enough — a name-only account carries no
+        # number, and a bare number doubles as the account name.
         if not attrs.get("id") and not (
-            attrs.get("name") and attrs.get("phone")
+            attrs.get("name") or attrs.get("phone")
         ):
             raise serializers.ValidationError(
-                {"phone": "Enter the client's name and phone number."}
+                {"phone": "Enter the client's name or phone number."}
             )
         return attrs
 
@@ -1540,8 +1549,8 @@ class SaleCreateSerializer(serializers.Serializer):
                     {"client": "The selected client no longer exists."}
                 )
             phone = data.get("phone") or client.phone
-            name = data.get("name") or client.name
-            if phone != client.phone:
+            name = data.get("name") or client.name or phone
+            if phone and phone != client.phone:
                 other = Client.objects.filter(phone=phone).first()
                 if other is not None:
                     if other.name != name:
@@ -1553,14 +1562,28 @@ class SaleCreateSerializer(serializers.Serializer):
                 client.name = name
             client.save()
             return client
-        phone = data["phone"]
-        name = data["name"]
-        client = Client.objects.filter(phone=phone).first()
+        phone = data.get("phone") or None
+        name = data.get("name") or ""
+        if phone:
+            client = Client.objects.filter(phone=phone).first()
+            if client is None:
+                # A number given on its own doubles as the account name.
+                client = Client.objects.create(
+                    name=name or phone, phone=phone
+                )
+            elif name and client.name != name:
+                client.name = name
+                client.save(update_fields=["name"])
+            return client
+        if not name:
+            return None
+        # Name-only accounts carry no number — the same name reuses the
+        # same account so repeat sales don't stack duplicates.
+        client = Client.objects.filter(
+            phone__isnull=True, name__iexact=name
+        ).first()
         if client is None:
-            client = Client.objects.create(name=name, phone=phone)
-        elif client.name != name:
-            client.name = name
-            client.save(update_fields=["name"])
+            client = Client.objects.create(name=name)
         return client
 
     @transaction.atomic
@@ -1725,6 +1748,9 @@ class SaleCreateSerializer(serializers.Serializer):
                             item=item,
                             kind=StockMovement.Kind.STOCK_OUT,
                             qty=qty,
+                            serials=(
+                                serials if item.track_serials else []
+                            ),
                             reason=f"POS {kind} {sale.receipt_no}",
                             created_by=served_by,
                         )
@@ -2242,3 +2268,88 @@ class TillDrawingUpdateSerializer(serializers.Serializer):
 
     def validate_received_by(self, value):
         return value.strip().upper()
+
+
+class CommunicationTemplateSerializer(serializers.ModelSerializer):
+    """A trigger-bound SMS template — the Communication Settings rows.
+    `event` must be one of the trigger's own events (or "" for every
+    event); the choices live in messaging.TRIGGER_META."""
+
+    class Meta:
+        model = CommunicationTemplate
+        fields = [
+            "id",
+            "trigger",
+            "event",
+            "name",
+            "message",
+            "status",
+            "send_to_client",
+            "recipients",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "created_at", "updated_at"]
+
+    def validate_event(self, value):
+        return (value or "").strip().upper()
+
+    def validate_name(self, value):
+        value = (value or "").strip()
+        if not value:
+            raise serializers.ValidationError("Name the message.")
+        return value
+
+    def validate_message(self, value):
+        value = (value or "").strip()
+        if not value:
+            raise serializers.ValidationError(
+                "Write the message text."
+            )
+        return value
+
+    def validate(self, attrs):
+        from .messaging import TRIGGER_META
+
+        trigger = attrs.get(
+            "trigger",
+            self.instance.trigger if self.instance else None,
+        )
+        event = attrs.get(
+            "event", self.instance.event if self.instance else ""
+        )
+        allowed = (TRIGGER_META.get(trigger) or {}).get("events") or {}
+        if event not in allowed:
+            raise serializers.ValidationError(
+                {"event": f"Unknown event for {trigger}: {event!r}."}
+            )
+        return attrs
+
+
+class CommunicationLogSerializer(serializers.ModelSerializer):
+    branch_name = serializers.CharField(
+        source="branch.name", read_only=True, default=""
+    )
+    receipt_no = serializers.CharField(
+        source="sale.receipt_no", read_only=True, default=""
+    )
+
+    class Meta:
+        model = CommunicationLog
+        fields = [
+            "id",
+            "template",
+            "template_name",
+            "trigger",
+            "event",
+            "recipient",
+            "message",
+            "status",
+            "detail",
+            "branch",
+            "branch_name",
+            "sale",
+            "receipt_no",
+            "delivery",
+            "created_at",
+        ]

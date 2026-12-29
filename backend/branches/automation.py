@@ -269,7 +269,9 @@ def _branch_sales(branch):
                 "total": s.total,
                 "client_id": s.client_id,
                 "client_name": s.client.name if s.client_id else "",
-                "client_phone": s.client.phone if s.client_id else "",
+                "client_phone": (
+                    (s.client.phone or "") if s.client_id else ""
+                ),
                 "served_by": (
                     s.served_by.full_name if s.served_by_id else ""
                 ),

@@ -215,6 +215,7 @@ def main():
                     item=item,
                     kind=StockMovement.Kind.STOCK_IN,
                     qty=e["qty"],
+                    serials=e["serials"],
                     buying_price=e["price"],
                     supplier=supplier,
                     paid=None,

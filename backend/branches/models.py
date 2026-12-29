@@ -236,6 +236,53 @@ def merged_pos_settings(branch, defaults=None):
     return merged
 
 
+# Keys a branch may keep in pos_settings — the POS groups plus the
+# top-level scalars/lists. Everything else in a defaults payload
+# (`company`, `sections`, `apis`, `etims`, `automation`, `sample`, …) is
+# company-level and is dropped when a branch saves, so a branch can't
+# pin a stale copy over the shared one.
+_BRANCH_SETTING_KEYS = frozenset(
+    {*_POS_SETTING_GROUPS, "theme", "payment_methods", "payment_details"}
+)
+
+_MISSING = object()
+
+
+def _settings_diff(default, value, depth):
+    """The slice of `value` that differs from `default`. Dicts diff
+    key-by-key down to `depth` — the levels `merged_pos_settings`
+    unions (group members, then `receipt.copies`/`printer.printers`/
+    `payment_details` modes one level deeper); deeper dicts compare
+    atomically. `_MISSING` marks "same as the default"."""
+    if depth > 0 and isinstance(default, dict) and isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            d = _settings_diff(default.get(k), v, depth - 1)
+            if d is not _MISSING:
+                out[k] = d
+        return out if out else _MISSING
+    return _MISSING if value == default else value
+
+
+def clean_branch_settings(settings, defaults=None):
+    """Reduce a submitted POS settings object to the branch's actual
+    overrides: company-level blocks are dropped and values matching the
+    global defaults are left out, so `pos_settings` only holds what the
+    branch customised — every other key keeps tracking the defaults."""
+    if defaults is None:
+        defaults = pos_defaults()
+    if not isinstance(settings, dict):
+        return {}
+    keep = {}
+    for key, value in settings.items():
+        if key not in _BRANCH_SETTING_KEYS:
+            continue
+        d = _settings_diff(defaults.get(key), value, 2)
+        if d is not _MISSING:
+            keep[key] = d
+    return keep
+
+
 def till_required(branch):
     """Whether this branch gates money movement on an open till session
     — the `till.enabled` POS setting, on by default. A branch with it
@@ -316,7 +363,11 @@ def sale_kinds_q(branches, defaults=None, prefix=""):
 
 class Client(models.Model):
     name = models.CharField(max_length=150)
-    phone = models.CharField(max_length=30, unique=True)
+    # Nullable — a sale can register a client by name alone; multiple
+    # NULLs sit fine under the unique index (MySQL + SQLite).
+    phone = models.CharField(
+        max_length=30, unique=True, null=True, blank=True
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -326,7 +377,7 @@ class Client(models.Model):
         ]
 
     def __str__(self):
-        return f"{self.name} ({self.phone})"
+        return f"{self.name} ({self.phone or 'no number'})"
 
 
 class Sale(models.Model):
@@ -1166,3 +1217,127 @@ class GeneratedReceipt(models.Model):
 
     def __str__(self):
         return f"{self.receipt_no} · {self.branch.name} (generated)"
+
+
+class CommunicationTemplate(models.Model):
+    """An SMS template bound to a system trigger — checkout, delivery,
+    stock or report — managed on the Communication Settings page.
+
+    Only ACTIVE templates send when their trigger fires; DRAFT keeps
+    the text saved but silent. `event` narrows the trigger to one
+    happening (e.g. DISPATCHED under DELIVERY, LOW under STOCK) — an
+    empty event matches every event the trigger fires. The message is
+    a template: `{client}`, `{receipt}`, `{total}`… placeholders are
+    filled from the firing record (see messaging.PLACEHOLDERS).
+    """
+
+    class Trigger(models.TextChoices):
+        CHECKOUT = "CHECKOUT", "Checkout"
+        DELIVERY = "DELIVERY", "Delivery"
+        STOCK = "STOCK", "Stock"
+        REPORT = "REPORT", "Report"
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "Draft"
+        ACTIVE = "ACTIVE", "Active"
+
+    trigger = models.CharField(max_length=10, choices=Trigger.choices)
+    event = models.CharField(max_length=20, blank=True, default="")
+    name = models.CharField(max_length=120)
+    message = models.TextField()
+    status = models.CharField(
+        max_length=6, choices=Status.choices, default=Status.DRAFT
+    )
+    # Client-bearing triggers (checkout/delivery) text the sale's
+    # client while this is on; `recipients` always applies — a
+    # comma-separated list of extra numbers (staff phones for the
+    # stock and report alerts, which have no client).
+    send_to_client = models.BooleanField(default=False)
+    recipients = models.CharField(max_length=500, blank=True, default="")
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_comm_templates",
+    )
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="updated_comm_templates",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["trigger", "event", "id"]
+
+    def __str__(self):
+        return f"{self.name} ({self.get_trigger_display()})"
+
+
+class CommunicationLog(models.Model):
+    """One outbound message attempt — what the Communications page
+    lists: the rendered text, the recipient it went to and the
+    gateway's verdict (SENT / FAILED / SKIPPED with the reason)."""
+
+    class Status(models.TextChoices):
+        SENT = "SENT", "Sent"
+        FAILED = "FAILED", "Failed"
+        SKIPPED = "SKIPPED", "Skipped"
+
+    template = models.ForeignKey(
+        CommunicationTemplate,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="logs",
+    )
+    # Snapshots — a log row still reads correctly after its template
+    # is renamed or deleted.
+    template_name = models.CharField(max_length=120, blank=True, default="")
+    trigger = models.CharField(
+        max_length=10, choices=CommunicationTemplate.Trigger.choices
+    )
+    event = models.CharField(max_length=20, blank=True, default="")
+    recipient = models.CharField(max_length=30, blank=True, default="")
+    message = models.TextField()
+    status = models.CharField(max_length=7, choices=Status.choices)
+    detail = models.CharField(max_length=300, blank=True, default="")
+    branch = models.ForeignKey(
+        Branch,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="communication_logs",
+    )
+    sale = models.ForeignKey(
+        Sale,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="communication_logs",
+    )
+    delivery = models.ForeignKey(
+        Delivery,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="communication_logs",
+    )
+    # Idempotency marker — e.g. "sale:42:checkout" — so an offline
+    # replay or a retried request can't text the customer twice.
+    dedupe_key = models.CharField(max_length=80, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["-created_at"]),
+            models.Index(fields=["trigger", "-created_at"]),
+        ]
+
+    def __str__(self):
+        return f"{self.get_trigger_display()} → {self.recipient} ({self.status})"

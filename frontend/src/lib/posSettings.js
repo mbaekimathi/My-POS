@@ -89,6 +89,8 @@ export const DEFAULT_POS_SETTINGS = {
     sms_username: "",
     sms_api_key: "",
     sms_sender_id: "",
+    // Custom gateway endpoint — only used when the provider is "other".
+    sms_api_url: "",
     // Payments — Safaricom M-Pesa Daraja-style credentials.
     pay_provider: "",
     pay_environment: "sandbox",

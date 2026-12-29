@@ -1479,6 +1479,19 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved, defa
                         placeholder="e.g. MYCOMPANY"
                         autoComplete="off"
                       />
+                      {(cfg.apis?.sms_provider ?? "") === "other" && (
+                        <Input
+                          label="Endpoint URL"
+                          type="url"
+                          value={cfg.apis?.sms_api_url ?? ""}
+                          onChange={(e) =>
+                            setGroup("apis", "sms_api_url", e.target.value)
+                          }
+                          placeholder="https://sms.example.com/send"
+                          autoComplete="off"
+                          hint="POST {to, from, message} with a Bearer key — required for a custom gateway."
+                        />
+                      )}
                     </div>
                     <p className="text-xs leading-relaxed text-slate-400">
                       The SMS gateway for client and staff notifications —

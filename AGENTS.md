@@ -52,7 +52,22 @@ as their dashboard. On MySQL the `role` column is a native ENUM —
 Pages: `dashboard`, `my-branches`, `hr-management`, `store-management`,
 `production-management`, `accounts`, `kra`, `kra/sales`, `kra/receipts`,
 `kra/expenses`, `kra/employees`, `kra/settings`, `kra/data-settings`,
-`analytics`, `profile`.
+`analytics`, `profile`, `communications`, `communication-settings`.
+The communications pages are ADMIN/IT_SUPPORT-only (sidebar `roles` +
+`IsAdminOrItSupport` on the `/api/communications/` endpoints — no
+feature flag). Only `communications` is in `mainNav`; both comms pages
+share the scoped `commsNav` (`lib/commsNav.js`, Communications + Comm.
+Settings links), so Comm. Settings never sits on the global sidebar.
+`communications` lists the SMS log
+(`CommunicationLog` — SENT/FAILED/SKIPPED per send attempt);
+`communication-settings` edits `CommunicationTemplate` rows
+(trigger CHECKOUT/DELIVERY/STOCK/REPORT + optional event, message with
+`{placeholders}`, DRAFT/ACTIVE — only ACTIVE sends). The SMS engine is
+`branches/messaging.py` (`notify_sale`/`notify_delivery`/`notify_stock`/
+`notify_till_close` queue sends on-commit, off-thread); the gateway is
+the POS-defaults `apis` group (`sms_provider`/`sms_username`/
+`sms_api_key`/`sms_sender_id`/`sms_api_url`, edited under Settings →
+API keys).
 Nav links are built with `roleBase(user)` — always use it rather than
 hardcoding paths.
 The `profile` page is self-service: `PATCH /api/auth/me/` (`MeView` →
@@ -814,7 +829,9 @@ Branch-token endpoints (all under
   popup's trade-out "picked by"/trader field.
 
 **Phone numbers are stored with the country code** — `Client.phone`
-and `Supplier`/`TradeParty.contact` always read "+254" + the 9 local
+(nullable — name-only clients carry `NULL`, so phone lookups/dedupe
+must skip it; frontend renders fall back to `—`) and
+`Supplier`/`TradeParty.contact` always read "+254" + the 9 local
 digits (`inventory/utils.py`: `looks_like_phone`, `phone_digits`,
 `normalize_phone`, `phone_search_q`). `ClientInputSerializer`,
 `PartyInputSerializer`, `_PartySerializer` and `_resolve_client`/
@@ -848,11 +865,14 @@ local digits).
   `BranchDashboard` renders the first unmet gate under the code input as
   "Still needed: …", so a blocked signature no longer looks dead):
   non-SALE kinds need `clientFilled` (name **and** a phone that
-  normalizes, `phoneOk`); a plain SALE needs the client block
-  all-or-nothing (`clientFilled || clientEmpty` — a lone name or phone
-  would be dropped on submit); a partial phone shows an inline error on
-  the field; a 6-digit code that was never keyed (autofill) shows
-  "wasn't typed in this field".
+  normalizes, `phoneOk`); a plain SALE takes either field on its own —
+  a lone number becomes the account's name (`_resolve_client` fills
+  `name or phone`), a lone name registers a numberless account
+  (`Client.phone` is nullable since branches/0038 — unique still holds,
+  and name-only accounts dedupe on `name__iexact` among `phone IS NULL`
+  rows so repeats don't stack duplicates); a partial phone shows an
+  inline error on the field; a 6-digit code that was never keyed
+  (autofill) shows "wasn't typed in this field".
 - `POST sales/<sale_id>/cancel/` — `{code}` verifies an approved user's
   6-digit code (`user_from_code`) then cancels (never deletes) the receipt
   via the shared `_cancel_sale()` helper — same stock restore as the
@@ -978,8 +998,19 @@ staff `PATCH /api/branches/<id>/`). **Global defaults**: the singleton
 `GET|PATCH /api/branches/pos-defaults/` (`PosDefaultsView`, staff JWT;
 PATCH rejects branch-role users). `BranchSerializer.to_representation`
 returns `settings` = `merged_pos_settings(branch)` — global defaults
-under the branch's own `pos_settings` — so a branch uses the dashboard
-defaults until it saves custom settings; `Branch.payment_modes` uses the
+under the branch's own `pos_settings` — and `pos_settings` stores only
+the branch's real overrides: `BranchSerializer.validate_settings` runs
+every submitted settings object through `clean_branch_settings()`
+(models.py), which drops values matching the defaults and refuses
+company-level blocks (`company`/`sections`/`apis`/`etims`/`automation`/
+`sample` — the `_BRANCH_SETTING_KEYS` whitelist keeps just the POS
+groups + `theme`/`payment_methods`/`payment_details`), so a dashboard
+defaults change keeps reaching every key a branch hasn't customised
+and setting a key back to the default value restores inheritance.
+`PosDefaultsView.patch` re-cleans every branch's stored overrides after
+a defaults save (a stored value equal to the new default stops being an
+override; migration `0039_branch_pos_settings_overrides` reduced
+existing snapshots the same way); `Branch.payment_modes` uses the
 same merged view. The Settings link on `/{role}/dashboard`
 (`RoleDashboard` footerNav, non-branch roles only) opens
 `PosSettingsModal` with the `defaults` prop — defaults mode hides the
@@ -1116,23 +1147,26 @@ cutting position + full cut → the slip ends right after the last
 line), then `GS V 0` as the plain full-cut fallback for printers that
 don't know function 65. The ~5–10mm blank at the top of each slip is
 the physical print-head-to-blade distance, not margin — it can't be
-removed in software. The POS paths (`BranchDashboard` auto-print —
+removed in software. The POS print path (`BranchDashboard` auto-print —
 which mounts an off-screen `#pos-receipt` inside `h-0 overflow-hidden`
-instead of opening `ReceiptModal` — and `BranchReceipts` reprints) fall
-back to `printReceipt()` — the **PDF** path below — because Chrome
-drops `@page size` whenever the print dialog's margins aren't
-"Default", which left receipts centred on a driver-sized 80×297 sheet
-(big blank top+bottom). `printReceiptHtml()` (per-copy `@page`
-injection + `window.print()` straight on the live DOM) stays only as
-`printReceipt()`'s last-resort fallback, and both pages call
-`warmReceiptPdfLibs()` on mount so the lazy `receipt-print` chunk is
-already in before the first print. **`printTicket` must return/await
-the fallback print promise** — the auto-print effect clears `receipt`
-(unmounting the hidden `#pos-receipt`) the moment it settles, so an
-unawaited fallback rasterizes a detached node, falls back to
-`printReceiptHtml` with no element, and `window.print()` prints the
-whole app page; `printReceiptHtml` itself also bails when
-`#pos-receipt` is missing. The POS sale fires on the 6th digit (the sale endpoint
+instead of opening `ReceiptModal` — and the modal's `onPrint`) falls
+back to `printReceiptHtml()` — per-copy `@page` injection +
+`window.print()` straight on the live DOM — so the system dialog opens
+the instant the sale lands: no PDF rasterize, nothing between the
+success toast and the dialog. The trade-off is the one the PDF path
+was built for: Chrome drops `@page size` whenever the dialog's margins
+aren't "Default", centring the slip on the driver's sheet — the fix is
+setting the dialog margins back to Default once. `BranchReceipts`
+reprints and the other system-dialog callers keep `printReceipt()` —
+the **PDF** path below — which holds page size authoritatively, and
+that page still calls `warmReceiptPdfLibs()` on mount so the lazy
+`receipt-print` chunk is already in before the first print (the POS no
+longer warms it — it never rasterizes). **`printTicket` must
+return/await the fallback print promise** — the auto-print effect
+clears `receipt` (unmounting the hidden `#pos-receipt`) the moment it
+settles; `printReceiptHtml` is synchronous, captures the DOM at call
+time (`window.print()` blocks while the dialog is open) and bails when
+`#pos-receipt` is missing — never prints the whole app page. The POS sale fires on the 6th digit (the sale endpoint
 verifies the code server-side — `verify-code` still runs in parallel
 for the UI); it only waits for verification when a payment is pending
 (accountant check). The code must be **keyed/pasted into the field** —
@@ -1144,9 +1178,10 @@ renders the receipt to a **PDF** (`lib/receiptPdf.js`, lazy
 `jspdf`+`html-to-image`, in the `receipt-print` vite chunk — kept out
 of `manualChunks`' vendor lump; the web-font embed CSS is computed once
 via `getFontEmbedCSS` and passed as `fontEmbedCSS` so `toPng` doesn't
-rescan stylesheets) — every system-dialog caller goes through
-`printReceipt()` (`ReceiptDetailModal`, `VerifyReceipt`, the POS,
-`BranchReceipts`): each `.receipt-copy`
+rescan stylesheets) — the fidelity-first system-dialog callers go
+through `printReceipt()` (`ReceiptDetailModal`, `VerifyReceipt`,
+`BranchReceipts`; the POS prints the live DOM directly for speed):
+each `.receipt-copy`
 is rasterized at 4× and becomes a PDF page
 sized to exactly that copy's height, then printed through a hidden
 iframe (`printUrl`). A PDF page box is authoritative — Chrome drops
@@ -2179,11 +2214,18 @@ dropping a serial from an item's list (`_sync_serials` — or switching
 `track_serials` off, which logs with note "SERIAL TRACKING DISABLED")
 deletes its row leaving no trace; those removals are logged as
 STOCK_OUT events so the timeline stays complete. Serial items can
-never move through stock movements / store requests / store returns /
-combos — sales, transfers and serial edits are the only paths. The
-same serial chip pattern marks serial-tracked rows on
-`StockOverview.jsx` — the qty renders as a clickable indigo chip
-opening a `ModalShell` serial list per scope.
+never move through store requests / store returns / combos — stock
+movements, sales, transfers and serial edits are the only paths.
+Every `StockMovement` also records the serial numbers it moved in
+`serials` (`inventory/models.py`, migration `0033`; populated by the
+movement batch, POS sale/cancel, and transfer send/receive/cancel
+paths — rows recorded before it carry `[]`). The movement payload
+exposes `serials` + `track_serials`; `MovementEditModal` renders them
+as a read-only serial list and locks the qty (a serial-tracked
+movement's qty is its serial count — `StockMovementUpdateSerializer`
+rejects qty changes on it). The same serial chip pattern marks
+serial-tracked rows on `StockOverview.jsx` — the qty renders as a
+clickable indigo chip opening a `ModalShell` serial list per scope.
 
 ### Stock settings (per-section)
 
@@ -2716,7 +2758,7 @@ closed tills; `lockedBranch` pins each modal's branch to the till's) —
 and `ExpenseModal` also opens from `/{role}/accounts/expenses`, which
 gates its Record-expense button on an open till for the picked branch.
 "Clients" → `/{role}/accounts/clients` (`AccountsClients` — full client
-list w/ totals) → `accounts/clients/:id` (`AccountsClientDetail` — portal:
+list w/ totals, DateFilter defaults to Day → today) → `accounts/clients/:id` (`AccountsClientDetail` — portal:
 stat header, receipts [click → `ReceiptDetailModal`], payments,
 prepayments). "Suppliers" → `accounts/suppliers` (`AccountsSuppliers`)
 → `accounts/suppliers/:id` (`AccountsSupplierDetail` — deliveries +

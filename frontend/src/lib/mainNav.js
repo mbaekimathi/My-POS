@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Factory,
   Landmark,
+  MessagesSquare,
   Store,
   UsersRound,
   Warehouse,
@@ -42,6 +43,15 @@ const SECTION_LINKS = [
     icon: ChartColumn,
     label: "Analytics",
     feat: "analytics",
+  },
+  // Communications (SMS log) — pinned to the roles IsAdminOrItSupport
+  // admits backend-side; `roles` keeps the link off every other sidebar.
+  // Comm. Settings lives on the section nav (commsNav), not here.
+  {
+    section: "communications",
+    icon: MessagesSquare,
+    label: "Communications",
+    roles: ["ADMIN", "IT_SUPPORT"],
   },
   // `roles` pins a link to specific roles — non-branch roles would
   // otherwise see it too (canAccessSection is unrestricted for them).

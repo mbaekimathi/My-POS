@@ -171,7 +171,8 @@ export default function AccountsClientDetail() {
                   {client.name}
                 </p>
                 <p className="text-xs text-indigo-100">
-                  {client.phone} · client since {fmtD(client.created_at)}
+                  {client.phone ? `${client.phone} · ` : ""}client since{" "}
+                  {fmtD(client.created_at)}
                 </p>
               </div>
               <div className="flex shrink-0 flex-col items-end gap-2">

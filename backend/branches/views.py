@@ -71,6 +71,7 @@ from payroll.models import (
 from payroll.serializers import PayslipListSerializer
 from accounts.permissions import (
     assert_report_export,
+    IsAdminOrItSupport,
     ITEMS_ONLY_ANALYTICS,
     SectionAccess,
     section_allowed,
@@ -102,6 +103,8 @@ from .automation import (
 from .models import (
     Branch,
     Client,
+    CommunicationLog,
+    CommunicationTemplate,
     CustomerPrepayment,
     Delivery,
     Expense,
@@ -116,12 +119,18 @@ from .models import (
     TillDrawing,
     TillSession,
     TillSessionEdit,
+    clean_branch_settings,
     delivery_enabled,
     pos_defaults,
     sale_kinds_q,
     section_enabled,
     scope_sale_kinds,
     till_required,
+)
+from .messaging import (
+    notify_delivery,
+    notify_sale,
+    notify_till_close,
 )
 from .receipt_security import verify_receipt_token
 from .serializers import (
@@ -131,6 +140,8 @@ from .serializers import (
     BranchSignInSerializer,
     ClientCreditPaymentSerializer,
     ClientSerializer,
+    CommunicationLogSerializer,
+    CommunicationTemplateSerializer,
     CustomerPrepaymentCreateSerializer,
     CustomerPrepaymentSerializer,
     DeliverySerializer,
@@ -451,6 +462,14 @@ class PosDefaultsView(APIView):
         obj.data = data
         obj.updated_by = request.user
         obj.save()
+        # Stored branch values that now match the new defaults stop
+        # being overrides — drop them so those keys keep tracking the
+        # defaults on the next change.
+        for b in Branch.objects.exclude(pos_settings={}):
+            cleaned = clean_branch_settings(b.pos_settings, obj.data)
+            if cleaned != b.pos_settings:
+                b.pos_settings = cleaned
+                b.save(update_fields=["pos_settings"])
         return self.get(request)
 
 
@@ -1301,6 +1320,9 @@ class BranchSalesView(BranchScopedView):
         serializer.is_valid(raise_exception=True)
         sale = retry_on_db_lock(serializer.save)
         sale = receipt_queryset().get(pk=sale.pk)
+        # Checkout (+ delivery-booked) SMS — fires the ACTIVE
+        # communication templates after commit, off the request thread.
+        notify_sale(sale.pk)
         return Response(
             SaleSerializer(sale).data, status=status.HTTP_201_CREATED
         )
@@ -1808,6 +1830,7 @@ class DeliveryAcceptView(APIView):
                 {"detail": "Another rider took this delivery first."},
                 status=status.HTTP_409_CONFLICT,
             )
+        notify_delivery(delivery.pk, "EN_ROUTE")
         return Response(
             DeliverySerializer(_delivery_queryset().get(pk=pk)).data
         )
@@ -1915,6 +1938,10 @@ class DeliveryDeliverView(APIView):
                 )
 
         retry_on_db_lock(persist)
+        if delivery.status == Delivery.Status.DELIVERED:
+            # Straight completions text now; a rider-collected run
+            # waits for the branch confirm (DeliveryConfirmView).
+            notify_delivery(delivery.pk, "DELIVERED")
         return Response(
             DeliverySerializer(_delivery_queryset().get(pk=pk)).data
         )
@@ -2073,9 +2100,10 @@ class DeliveryAmendView(APIView):
                 locked.save(update_fields=update_fields)
 
         retry_on_db_lock(persist)
-        return Response(
-            DeliverySerializer(_delivery_queryset().get(pk=pk)).data
-        )
+        delivery = _delivery_queryset().get(pk=pk)
+        if delivery.status == Delivery.Status.DELIVERED:
+            notify_delivery(delivery.pk, "DELIVERED")
+        return Response(DeliverySerializer(delivery).data)
 
 
 class DeliveryConfirmView(APIView):
@@ -2133,6 +2161,7 @@ class DeliveryConfirmView(APIView):
                 {"detail": "This delivery was already confirmed."},
                 status=status.HTTP_409_CONFLICT,
             )
+        notify_delivery(delivery.pk, "DELIVERED")
         return Response(
             DeliverySerializer(_delivery_queryset().get(pk=pk)).data
         )
@@ -2244,6 +2273,7 @@ class DeliveryCancelView(APIView):
         delivery.status = Delivery.Status.CANCELLED
         delivery.cancelled_at = timezone.now()
         delivery.save(update_fields=["status", "cancelled_at"])
+        notify_delivery(delivery.pk, "CANCELLED")
         return Response(
             DeliverySerializer(_delivery_queryset().get(pk=pk)).data
         )
@@ -3356,6 +3386,7 @@ def _restock_line(sale, line, qty, user, verb):
         kind=StockMovement.Kind.STOCK_OUT,
         reason__in=pos_reasons,
     ).exists():
+        restored_serials = []
         if item.track_serials:
             take = (
                 len(line.serials)
@@ -3363,7 +3394,8 @@ def _restock_line(sale, line, qty, user, verb):
                 else min(int(qty), len(line.serials))
             )
             if take:
-                for serial_number in line.serials[-take:]:
+                restored_serials = line.serials[-take:]
+                for serial_number in restored_serials:
                     ItemSerial.objects.get_or_create(
                         item=item, serial_number=serial_number
                     )
@@ -3376,6 +3408,7 @@ def _restock_line(sale, line, qty, user, verb):
             item=item,
             kind=StockMovement.Kind.STOCK_IN,
             qty=qty,
+            serials=restored_serials,
             reason=f"{verb} {sale.receipt_no}",
             created_by=user,
         )
@@ -5047,6 +5080,9 @@ class TillSessionCloseView(APIView):
                 "closed_by",
             ]
         )
+        # The daily-report SMS — fires the ACTIVE report templates
+        # after commit, off the request thread.
+        notify_till_close(session.pk, flow_rows)
         return Response(TillSessionSerializer(session).data)
 
 
@@ -10685,3 +10721,186 @@ class KraGeneratedReceiptView(APIView):
             + 1
         )
         return Response(generated_detail_payload(gr, seq=seq))
+
+
+class CommunicationListView(APIView):
+    """GET — the outbound-message log behind the Communications page.
+
+    Every trigger-driven send attempt (checkout texts, delivery
+    updates, stock and report alerts) lands here with its verdict —
+    SENT / FAILED / SKIPPED with the gateway's reply or the skip
+    reason. Filters: ?trigger=&status=&event=&q=&from=&to=&branch=
+    plus ?offset= paging (100-row pages)."""
+
+    permission_classes = [IsAdminOrItSupport]
+    PAGE_SIZE = 100
+
+    def get(self, request):
+        qs = CommunicationLog.objects.select_related(
+            "template", "branch", "sale", "delivery"
+        )
+        trigger = request.query_params.get("trigger")
+        if trigger in CommunicationTemplate.Trigger.values:
+            qs = qs.filter(trigger=trigger)
+        event = request.query_params.get("event")
+        if event:
+            qs = qs.filter(event=event.upper())
+        st = request.query_params.get("status")
+        if st in CommunicationLog.Status.values:
+            qs = qs.filter(status=st)
+        branch_id = request.query_params.get("branch")
+        if branch_id:
+            qs = qs.filter(branch_id=branch_id)
+        q = request.query_params.get("q", "").strip()
+        if q:
+            qs = qs.filter(
+                Q(message__icontains=q)
+                | Q(template_name__icontains=q)
+                | Q(sale__offline_receipt_no__icontains=q)
+                | phone_search_q("recipient", q)
+            )
+        qs = filter_date_range(qs, *date_range(request))
+        stats = {"SENT": 0, "FAILED": 0, "SKIPPED": 0}
+        for row in qs.values("status").annotate(n=Count("id")):
+            stats[row["status"]] = row["n"]
+        try:
+            offset = max(0, int(request.query_params.get("offset", "0")))
+        except ValueError:
+            offset = 0
+        rows = list(qs[offset : offset + self.PAGE_SIZE + 1])
+        has_more = len(rows) > self.PAGE_SIZE
+        return Response(
+            {
+                "logs": CommunicationLogSerializer(
+                    rows[: self.PAGE_SIZE], many=True
+                ).data,
+                "stats": stats,
+                "has_more": has_more,
+            }
+        )
+
+
+class CommunicationTemplateListCreateView(APIView):
+    """The message templates behind the Communication Settings page.
+
+    GET lists every template plus `meta` — the triggers with their
+    events and placeholders the edit popup offers — and `sms`, the
+    gateway's configured state. POST creates a template (drafts and
+    actives alike; only ACTIVE ones send)."""
+
+    permission_classes = [IsAdminOrItSupport]
+
+    def get(self, request):
+        from .messaging import TRIGGER_META, sms_cfg
+
+        templates = CommunicationTemplate.objects.order_by(
+            "trigger", "event", "id"
+        )
+        cfg = sms_cfg()
+        return Response(
+            {
+                "templates": CommunicationTemplateSerializer(
+                    templates, many=True
+                ).data,
+                "meta": {
+                    t.value: {
+                        "label": m["label"],
+                        "hint": m["hint"],
+                        "client": m["client"],
+                        "events": [
+                            {"value": v, "label": l}
+                            for v, l in m["events"].items()
+                        ],
+                        "placeholders": m["placeholders"],
+                    }
+                    for t, m in TRIGGER_META.items()
+                },
+                "sms": {
+                    "provider": cfg["provider"],
+                    "configured": bool(
+                        cfg["provider"] and cfg["api_key"]
+                    ),
+                },
+            }
+        )
+
+    def post(self, request):
+        serializer = CommunicationTemplateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        template = serializer.save(
+            created_by=request.user, updated_by=request.user
+        )
+        return Response(
+            CommunicationTemplateSerializer(template).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class CommunicationTemplateDetailView(APIView):
+    """Edit or remove one template — the edit popup's save (message,
+    name, event, recipients) and the Active/Draft flip both land
+    here."""
+
+    permission_classes = [IsAdminOrItSupport]
+
+    def get_object(self, pk):
+        try:
+            return CommunicationTemplate.objects.get(pk=pk)
+        except CommunicationTemplate.DoesNotExist:
+            raise Http404
+
+    def patch(self, request, pk):
+        template = self.get_object(pk)
+        serializer = CommunicationTemplateSerializer(
+            template, data=request.data, partial=True
+        )
+        serializer.is_valid(raise_exception=True)
+        template = serializer.save(updated_by=request.user)
+        return Response(CommunicationTemplateSerializer(template).data)
+
+    def delete(self, request, pk):
+        self.get_object(pk).delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class CommunicationTemplateTestView(APIView):
+    """POST {phone} — send the template once, right now, to a keyed-in
+    number so the gateway can be verified without waiting for a real
+    trigger. Placeholders fill with sample values and the attempt is
+    logged like any send."""
+
+    permission_classes = [IsAdminOrItSupport]
+
+    def post(self, request, pk):
+        from .messaging import render, sample_ctx, send_sms
+        from inventory.utils import normalize_phone
+
+        try:
+            template = CommunicationTemplate.objects.get(pk=pk)
+        except CommunicationTemplate.DoesNotExist:
+            raise Http404
+        phone = normalize_phone(request.data.get("phone") or "")
+        if not phone:
+            return Response(
+                {"phone": ["Enter a valid phone number (+254…)."]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        message = render(
+            template.message, sample_ctx(template.trigger)
+        )
+        ok, detail = send_sms(phone, message)
+        CommunicationLog.objects.create(
+            template=template,
+            template_name=template.name,
+            trigger=template.trigger,
+            event="TEST",
+            recipient=phone,
+            message=message,
+            status=(
+                CommunicationLog.Status.SENT
+                if ok
+                else CommunicationLog.Status.FAILED
+            ),
+            detail=f"TEST — {detail}"[:300],
+        )
+        return Response({"ok": ok, "detail": detail, "message": message})

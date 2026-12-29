@@ -434,23 +434,25 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
           : { name: supplier.name, contact: supplier.contact };
         if (paid) body.paid = paid === "YES";
         if (paid === "YES") {
-          if (!paymentMode) {
-            setFormError(
-              "Select the payment method the supplier was paid through."
-            );
-            return;
-          }
           if (!fromTill) {
             setFormError("Select whether the payment came from the till.");
             return;
           }
-          if (!(resolvedAmount > 0)) {
-            setFormError("Enter the amount paid to the supplier.");
-            return;
-          }
-          body.payment_mode = paymentMode;
           body.paid_from_till = fromTill === "YES";
-          body.payment_amount = resolvedAmount;
+          if (fromTill === "YES") {
+            if (!paymentMode) {
+              setFormError(
+                "Select the payment method the supplier was paid through."
+              );
+              return;
+            }
+            if (!(resolvedAmount > 0)) {
+              setFormError("Enter the amount paid to the supplier.");
+              return;
+            }
+            body.payment_mode = paymentMode;
+            body.payment_amount = resolvedAmount;
+          }
         }
       }
     } else if (tab === "STOCK_OUT") {
@@ -1124,45 +1126,53 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
                                 </p>
                               )}
                             </div>
-                            <div className="space-y-1.5">
-                              <FieldLabel required>Paid via</FieldLabel>
-                              <select
-                                value={paymentMode}
-                                onChange={(e) =>
-                                  setPaymentMode(e.target.value)
-                                }
-                                className={fieldCls(theme)}
-                              >
-                                <option value="">Select…</option>
-                                {PAYMENT_METHOD_MODES.filter(([m]) =>
-                                  payMethods.includes(m)
-                                ).map(([v, label]) => (
-                                  <option key={v} value={v}>
-                                    {label}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-                            <div className="space-y-1.5">
-                              <FieldLabel required={lineValueTotal <= 0}>
-                                Amount paid
-                              </FieldLabel>
-                              <input
-                                type="number"
-                                min="0"
-                                step="0.01"
-                                inputMode="decimal"
-                                value={payAmount}
-                                onChange={(e) =>
-                                  setPayAmount(e.target.value)
-                                }
-                                placeholder={fmtMoney(lineValueTotal)}
-                                className={fieldCls(theme)}
-                              />
-                              <p className="text-xs text-slate-400">
-                                Defaults to the stock-in value.
-                              </p>
-                            </div>
+                            {fromTill === "YES" && (
+                              <>
+                                <div className="space-y-1.5">
+                                  <FieldLabel required>
+                                    Paid via
+                                  </FieldLabel>
+                                  <select
+                                    value={paymentMode}
+                                    onChange={(e) =>
+                                      setPaymentMode(e.target.value)
+                                    }
+                                    className={fieldCls(theme)}
+                                  >
+                                    <option value="">Select…</option>
+                                    {PAYMENT_METHOD_MODES.filter(([m]) =>
+                                      payMethods.includes(m)
+                                    ).map(([v, label]) => (
+                                      <option key={v} value={v}>
+                                        {label}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                                <div className="space-y-1.5">
+                                  <FieldLabel
+                                    required={lineValueTotal <= 0}
+                                  >
+                                    Amount paid
+                                  </FieldLabel>
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    step="0.01"
+                                    inputMode="decimal"
+                                    value={payAmount}
+                                    onChange={(e) =>
+                                      setPayAmount(e.target.value)
+                                    }
+                                    placeholder={fmtMoney(lineValueTotal)}
+                                    className={fieldCls(theme)}
+                                  />
+                                  <p className="text-xs text-slate-400">
+                                    Defaults to the stock-in value.
+                                  </p>
+                                </div>
+                              </>
+                            )}
                           </>
                         )}
                       </>

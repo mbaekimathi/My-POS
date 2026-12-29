@@ -13,7 +13,7 @@ import {
   Store,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import CodeInput from "../components/CodeInput";
@@ -75,28 +75,46 @@ function BranchLoginModal({ branch, onClose, onDone }) {
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
+  const checking = useRef(false);
 
   useEscape(onClose);
 
-  const submit = async (e) => {
-    e.preventDefault();
+  const attempt = async (pw) => {
+    if (checking.current) return;
+    checking.current = true;
     setError(null);
-    if (!password) {
-      setError("Enter the branch password.");
-      return;
-    }
     setSubmitting(true);
     try {
       const data = await api(`/branches/${branch.id}/login/`, {
         method: "POST",
-        body: { password },
+        body: { password: pw },
       });
       onDone(data);
     } catch (err) {
       setError(err.data?.password?.[0] ?? err.message);
+      // A wrong password wipes the boxes for a fresh try; other
+      // failures keep the digits so the button can retry them.
+      if (err.data?.password) setPassword("");
     } finally {
+      checking.current = false;
       setSubmitting(false);
     }
+  };
+
+  const handleChange = (v) => {
+    setPassword(v);
+    setError(null);
+    // Live check — the 6th digit submits without pressing the button.
+    if (v.length === 6) attempt(v);
+  };
+
+  const submit = (e) => {
+    e.preventDefault();
+    if (!password) {
+      setError("Enter the branch password.");
+      return;
+    }
+    attempt(password);
   };
 
   return createPortal(
@@ -133,9 +151,10 @@ function BranchLoginModal({ branch, onClose, onDone }) {
               label="6-digit branch password"
               masked
               value={password}
-              onChange={setPassword}
+              onChange={handleChange}
               autoComplete="off"
               autoFocus
+              disabled={submitting}
               error={error}
             />
             <Button type="submit" loading={submitting} className="w-full">
