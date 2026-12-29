@@ -1,12 +1,13 @@
-import { Landmark } from "lucide-react";
+import { FileText, Landmark } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { fmtNum, Panel } from "../components/analytics";
 import DashboardLayout from "../components/DashboardLayout";
 import DateFilter from "../components/DateFilter";
+import KraReportModal from "../components/KraReportModal";
 import PageHero from "../components/PageHero";
 import KraViewToggle from "../components/KraViewToggle";
 import { SampleBanner } from "../components/SampleReport";
-import { Card, ErrorState, Spinner } from "../components/ui";
+import { Button, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { api } from "../lib/api";
@@ -34,6 +35,20 @@ export default function Kra() {
   const [branches, setBranches] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
+  const [reportOpen, setReportOpen] = useState(false);
+
+  // Books-of-account PDF — the checked sections ride ?sections= on the
+  // same from/to/branch scope as the page.
+  const reportPath = (sections) => {
+    const params = withRange(range);
+    if (branch) params.set("branch", branch);
+    params.set("sections", sections.join(","));
+    return `/kra/compliance/pdf/?${params.toString()}`;
+  };
+  const reportName = () =>
+    `books-of-account-${range?.from || "start"}_${
+      range?.to || new Date().toISOString().slice(0, 10)
+    }.pdf`;
 
   // Generated view — the labelled sample tallied to the settings
   // target over the same shared date filter.
@@ -273,6 +288,14 @@ export default function Kra() {
               </option>
             ))}
           </select>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => setReportOpen(true)}
+          >
+            <FileText className="h-3.5 w-3.5" />
+            Report
+          </Button>
         </PageHero>
 
         <div className="mb-6 flex flex-wrap items-center gap-3">
@@ -407,6 +430,12 @@ export default function Kra() {
           </Panel>
         )}
       </div>
+      <KraReportModal
+        open={reportOpen}
+        pathFor={reportPath}
+        filename={reportName}
+        onClose={() => setReportOpen(false)}
+      />
     </DashboardLayout>
   );
 }

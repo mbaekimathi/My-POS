@@ -201,6 +201,21 @@ with no run, e.g. the current one, falls back to the expected wage bill
 So a day filter shows ÷days-in-month, a week ×7/days, a month the full
 amount; advances stay cash-dated (money actually moved in range). With
 no `from`, the window starts at the earliest sale.
+`GET /api/kra/compliance/pdf/` (`KraCompliancePdfView`,
+`SectionAccess("accounts")` + `assert_report_export`, same
+`?from/&to=&branch=` plus `?sections=a,b,c`) — the books as a
+printable **audit PDF** (reportlab `build_kra_report_pdf`, crimson "KA"
+theme). The page's **Report** button opens `KraReportModal.jsx`
+(checkbox picker + Open/Share/Download/Print via `lib/pdf.js`);
+`KRA_REPORT_SECTIONS` is mirrored in `inventory/pdf.py` — default
+ticks are `accounts,sales,expenses`, the rest unchecked. Sections:
+accounts (the same Dr/Cr table the page renders), ledger (postings +
+running balance), the nine books (category `lines` strip + `columns`
+/`rows` postings tables — `row_cap`/`ledger_cap` args to
+`KraComplianceView._payload` raise the web card caps from 8/25 to
+1000 for the PDF), filings calendar, compliance checklist (fix hints
+stripped). No sample/generated wording — it renders only the live
+books.
 `GET /api/kra/sample/` (`KraSampleView`, `SectionAccess("accounts")`,
 `?from=&to=&branch=&target=&seed=`) — a **labelled sample report**:
 greedy-random subsets of the filtered period's receipts, gifts,

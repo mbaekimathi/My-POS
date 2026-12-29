@@ -93,6 +93,10 @@ THEMES = {
         "#ea580c", "#9a3412", "#fff7ed", "#fed7aa", "#fffaf3", "#fdba74",
         "Production · Requirements", "PR",
     ),
+    "kra": _mk_theme(
+        "#b91c1c", "#7f1d1d", "#fef2f2", "#fecaca", "#fffafa", "#fca5a5",
+        "Tax · Books of Account", "KA",
+    ),
 }
 
 MARGIN = 16 * mm
@@ -4476,6 +4480,557 @@ def build_production_requirements_pdf(counter_items, shelf_items, links):
         theme,
         "PRODUCTION REQUIREMENTS WORKSHEET",
         right={"pill": "FORM"},
+    ).build([NextPageTemplate("later"), *story])
+    buf.seek(0)
+    return buf
+
+
+# ---- KRA books of account ---------------------------------------------
+# Section keys for the report picker — keep in sync with
+# KRA_REPORT_SECTIONS in frontend/src/components/KraReportModal.jsx.
+KRA_REPORT_SECTIONS = [
+    ("accounts", "Accounts — debit & credit"),
+    ("ledger", "General ledger"),
+    ("sales", "Sales book"),
+    ("collections", "Collections book"),
+    ("expenses", "Payments book"),
+    ("cashbook", "Cashbook"),
+    ("debtors", "Debtors ledger"),
+    ("payroll", "Payroll & statutory"),
+    ("vat", "VAT ledger"),
+    ("stock", "Stock book"),
+    ("audit_trail", "Audit trail"),
+    ("filings", "Statutory filings"),
+    ("checks", "Compliance checklist"),
+]
+
+# Books whose `total` is the sum of the breakdown lines — repeated as a
+# footer under the category strip. The VAT ledger's total is the net
+# payable (already its last line) and the cashbook's is banked money,
+# so those strips stay footerless.
+_KRA_TOTAL_FOOTER = {
+    "sales", "collections", "expenses", "debtors", "payroll",
+}
+
+_KRA_CELL_R = ParagraphStyle("kra_cell_r", parent=BODY, alignment=2)
+
+_KRA_FILING_STATUS = {
+    "remitted": ("REMITTED", EMERALD),
+    "overdue": ("OVERDUE", ROSE),
+    "due_soon": ("DUE SOON", AMBER),
+    "upcoming": ("UPCOMING", SLATE),
+}
+
+_KRA_CHECK_STATUS = {
+    "pass": ("PASS", EMERALD),
+    "warn": ("REVIEW", AMBER),
+    "fail": ("FAIL", ROSE),
+}
+
+
+def _fmoney(v):
+    if v is None or v == "":
+        return "—"
+    try:
+        return _fmt_num(v)
+    except (TypeError, ValueError):
+        return _esc(v)
+
+
+def _abs_num(v):
+    try:
+        return abs(float(v))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _kra_status_para(status, mapping):
+    label, color = mapping.get(status, (str(status or "—").upper(), SLATE))
+    return Paragraph(
+        f'<font color="{_h(color)}"><b>{_esc(label)}</b></font>', BODY
+    )
+
+
+def _kra_lines(book, theme):
+    """Category breakdown strip for a book — the per-line totals above
+    the postings table."""
+    items = []
+    for ln in book.get("lines") or []:
+        amount = ln.get("amount")
+        count = ln.get("count")
+        meta = (
+            f"{count} entr{'y' if count == 1 else 'ies'}"
+            if count is not None and amount is not None
+            else None
+        )
+        right = (
+            _fmoney(amount)
+            if amount is not None
+            else (str(count) if count is not None else "—")
+        )
+        items.append(
+            [
+                _li_para(_esc(ln["label"]), _esc(meta) if meta else None),
+                _amt_para(right),
+            ]
+        )
+    footer = None
+    if (
+        book.get("key") in _KRA_TOTAL_FOOTER
+        and book.get("total") is not None
+    ):
+        footer = ("Total", _amt_para(_fmoney(book["total"])))
+    return _list_table(items, theme, footer=footer, compact=True)
+
+
+def _kra_postings(book, theme):
+    """A book's ledger postings — column labels and right-alignment come
+    from the payload's `columns`."""
+    cols = book.get("columns") or []
+    n = len(cols)
+    aligns = [
+        "RIGHT" if c.get("align") == "right" else "LEFT" for c in cols
+    ]
+    weights = [1.0 if a == "RIGHT" else 1.7 for a in aligns]
+    tot = sum(weights) or 1
+    widths = [w / tot for w in weights]
+    body = []
+    for r in book.get("rows") or []:
+        row = []
+        for i in range(n):
+            v = r[i] if i < len(r) else None
+            if aligns[i] == "RIGHT":
+                row.append(_fmoney(v))
+            elif v in (None, ""):
+                row.append("—")
+            else:
+                row.append(Paragraph(_esc(v), BODY))
+        body.append(row)
+    if not body:
+        body = [
+            [
+                Paragraph(
+                    f'<font color="{_h(SLATE_LIGHT)}">'
+                    "No entries in the period.</font>",
+                    BODY,
+                )
+            ]
+            + [""] * (n - 1)
+        ]
+    return _report_table(
+        [c["label"].upper() for c in cols],
+        body,
+        widths,
+        aligns,
+        [],
+        theme,
+    )
+
+
+def _kra_accounts_rows(payload, books):
+    """(dr_rows, cr_rows, tax_rows) of (label, sub, amount) — the same
+    debit/credit summary the KRA dashboard renders: Dr = money in
+    (collected + owed), Cr = money out (costs paid + taxes owed)."""
+    elines = {
+        l["label"]: l
+        for l in (books.get("expenses") or {}).get("lines") or []
+    }
+    tax = payload.get("tax") or {}
+    payroll_items = tax.get("payroll_items") or {}
+    coll = books.get("collections") or {}
+    debt = books.get("debtors") or {}
+
+    dr_rows = [
+        (
+            "Sales collected (cash)",
+            f"{coll.get('count') or 0} payments received",
+            _abs_num(coll.get("total")),
+        ),
+        (
+            "Sales on credit — still owed",
+            f"{debt.get('count') or 0} unpaid receipts",
+            _abs_num(debt.get("total")),
+        ),
+    ]
+    cr_rows = [
+        (
+            "Stock bought",
+            f"{(elines.get('Stock purchases') or {}).get('count') or 0} "
+            "purchases",
+            _abs_num((elines.get("Stock purchases") or {}).get("amount")),
+        ),
+        (
+            "Fixed costs (rent, bills)",
+            "monthly bills prorated to the period",
+            _abs_num((elines.get("Fixed costs") or {}).get("amount")),
+        ),
+        (
+            "Daily expenses",
+            None,
+            _abs_num((elines.get("Daily expenses") or {}).get("amount")),
+        ),
+        (
+            "Salaries & wages",
+            "monthly payroll prorated to the period",
+            _abs_num((elines.get("Salaries & wages") or {}).get("amount")),
+        ),
+        (
+            "Salary advances",
+            "cash advanced to staff",
+            _abs_num((elines.get("Salary advances") or {}).get("amount")),
+        ),
+        (
+            "Refunds to customers",
+            None,
+            _abs_num((elines.get("Returns & refunds") or {}).get("amount")),
+        ),
+    ]
+    tax_rows = [
+        (
+            f"VAT on sales — {float(tax.get('rate') or 16):g}%",
+            "Est. output on the period's sales",
+            _abs_num(tax.get("vat")),
+        )
+    ]
+    if tax.get("include_payroll", True):
+        amounts = tax.get("payroll_amounts") or {}
+        for key, label in (
+            ("paye", "PAYE"),
+            ("nssf", "NSSF"),
+            ("sha", "SHA"),
+            ("ahl", "Housing Levy (AHL)"),
+        ):
+            if payroll_items.get(key, True):
+                tax_rows.append(
+                    (
+                        label,
+                        "Payroll deduction — prorated to the period",
+                        _abs_num(amounts.get(key)),
+                    )
+                )
+
+    return dr_rows, cr_rows, tax_rows
+
+
+def _kra_accounts_table(payload, books, theme):
+    dr_rows, cr_rows, tax_rows = _kra_accounts_rows(payload, books)
+
+    section_style = ParagraphStyle(
+        "kra_acc_sec",
+        parent=BODY,
+        fontName="Helvetica-Bold",
+        fontSize=6.8,
+        textColor=SLATE_LIGHT,
+    )
+    body = []
+
+    def push(label, sub, dr, cr):
+        body.append(
+            [
+                _li_para(_esc(label), _esc(sub) if sub else None),
+                _fmoney(dr) if dr is not None else "",
+                _fmoney(cr) if cr is not None else "",
+            ]
+        )
+
+    def band(text):
+        body.append([Paragraph(_esc(text), section_style), "", ""])
+
+    band("MONEY IN")
+    for label, sub, dr in dr_rows:
+        push(label, sub, dr, None)
+    band("MONEY OUT")
+    for label, sub, cr in cr_rows:
+        push(label, sub, None, cr)
+    band("TAXES OWED TO KRA")
+    for label, sub, cr in tax_rows:
+        push(label, sub, None, cr)
+
+    dr_total = sum(r[2] for r in dr_rows)
+    cr_total = sum(r[2] for r in cr_rows) + sum(r[2] for r in tax_rows)
+    net = dr_total - cr_total
+    footers = [
+        (["TOTALS", _fmt_num(dr_total), _fmt_num(cr_total)], 0),
+        (
+            [
+                "NET POSITION",
+                "",
+                Paragraph(
+                    f'<font color="{_h(EMERALD if net >= 0 else ROSE)}">'
+                    f"<b>{'+' if net >= 0 else '-'}{_fmt_num(abs(net))}"
+                    "</b></font>",
+                    _KRA_CELL_R,
+                ),
+            ],
+            1,
+        ),
+    ]
+    return _report_table(
+        ["ACCOUNT", "DEBIT (DR)", "CREDIT (CR)"],
+        body,
+        [0.62, 0.19, 0.19],
+        ["LEFT", "RIGHT", "RIGHT"],
+        footers,
+        theme,
+    )
+
+
+def _kra_ledger_table(payload, theme):
+    body = []
+    for p in payload.get("ledger") or []:
+        body.append(
+            [
+                p.get("date") or "—",
+                Paragraph(_esc(p.get("book") or ""), BODY),
+                Paragraph(_esc(p.get("ref") or ""), BODY),
+                Paragraph(_esc(p.get("detail") or ""), BODY),
+                _fmoney(p.get("billed")),
+                _fmoney(p.get("in")),
+                _fmoney(p.get("out")),
+                _fmoney(p.get("balance")),
+            ]
+        )
+    if not body:
+        body = [
+            [
+                Paragraph(
+                    f'<font color="{_h(SLATE_LIGHT)}">'
+                    "No postings in the period.</font>",
+                    BODY,
+                )
+            ]
+            + [""] * 7
+        ]
+    return _report_table(
+        [
+            "DATE",
+            "BOOK",
+            "REF",
+            "DETAIL",
+            "BILLED",
+            "MONEY IN",
+            "MONEY OUT",
+            "BALANCE",
+        ],
+        body,
+        [0.09, 0.11, 0.26, 0.12, 0.10, 0.10, 0.11, 0.11],
+        ["LEFT", "LEFT", "LEFT", "LEFT", "RIGHT", "RIGHT", "RIGHT", "RIGHT"],
+        [],
+        theme,
+    )
+
+
+def _kra_filings_table(filings, theme):
+    body = [
+        [
+            Paragraph(f"<b>{_esc(f.get('title') or '')}</b>", BODY),
+            _esc(f.get("period") or "—"),
+            _fmt_d(f.get("due")),
+            _kra_status_para(f.get("status"), _KRA_FILING_STATUS),
+            _fmoney(f.get("amount")),
+            Paragraph(_esc(f.get("note") or "—"), BODY),
+        ]
+        for f in filings
+    ]
+    return _report_table(
+        ["OBLIGATION", "PERIOD", "DUE", "STATUS", "AMOUNT", "NOTE"],
+        body,
+        [0.16, 0.12, 0.11, 0.13, 0.12, 0.36],
+        ["LEFT", "LEFT", "LEFT", "LEFT", "RIGHT", "LEFT"],
+        [],
+        theme,
+    )
+
+
+def _kra_checks_table(checks, theme):
+    body = []
+    for c in checks:
+        detail = _esc(c.get("detail") or "")
+        body.append(
+            [
+                Paragraph(f"<b>{_esc(c.get('title') or '')}</b>", BODY),
+                Paragraph(_esc(c.get("reg") or ""), BODY),
+                _kra_status_para(c.get("status"), _KRA_CHECK_STATUS),
+                Paragraph(detail, BODY),
+            ]
+        )
+    return _report_table(
+        ["REQUIREMENT", "REGULATION", "STATUS", "DETAIL"],
+        body,
+        [0.24, 0.15, 0.11, 0.50],
+        ["LEFT", "LEFT", "LEFT", "LEFT"],
+        [],
+        theme,
+    )
+
+
+def build_kra_report_pdf(payload, sections=None, branch_name=None):
+    """Books of account audit report from the KRA compliance payload —
+    taxpayer identity, the debit/credit accounts summary, then each
+    picked book's category totals and ledger postings. `sections`
+    limits the report to those keys (the picker's checked boxes); None
+    renders every section."""
+    theme = THEMES["kra"]
+    keys = [k for k, _ in KRA_REPORT_SECTIONS]
+    show = set(keys) if sections is None else set(sections) & set(keys)
+    books = {b["key"]: b for b in payload.get("books") or []}
+    taxpayer = payload.get("taxpayer") or {}
+    rng = payload.get("range") or {}
+    frm, to = rng.get("from"), rng.get("to")
+    if frm and to:
+        period = f"{_fmt_d(frm)} – {_fmt_d(to)}"
+    elif to:
+        period = f"Up to {_fmt_d(to)}"
+    elif frm:
+        period = f"From {_fmt_d(frm)}"
+    else:
+        period = "All records"
+
+    company = (
+        taxpayer.get("name") or company_profile().get("name") or ""
+    ).strip()
+    heading = (
+        f"{company} — BOOKS OF ACCOUNT" if company else "BOOKS OF ACCOUNT"
+    ).upper()
+
+    # Four headline figures — the summary an auditor reads first. The
+    # Accounts table below breaks the same numbers down Dr/Cr.
+    dr_rows, cr_rows, tax_rows = _kra_accounts_rows(payload, books)
+    billed = _abs_num((books.get("sales") or {}).get("total"))
+    collected = _abs_num((books.get("collections") or {}).get("total"))
+    paid_out = _abs_num((books.get("expenses") or {}).get("total"))
+    net = sum(r[2] for r in dr_rows) - (
+        sum(r[2] for r in cr_rows) + sum(r[2] for r in tax_rows)
+    )
+    meta = [
+        ("BILLED", _fmt_num(billed)),
+        ("COLLECTED", _fmt_num(collected)),
+        ("PAID OUT", _fmt_num(paid_out)),
+        (
+            "NET POSITION",
+            f"{'+' if net >= 0 else '-'}{_fmt_num(abs(net))}",
+        ),
+    ]
+
+    context = " · ".join(
+        p
+        for p in (
+            f"Period: {period}",
+            f"Branch: {branch_name or 'All branches'}",
+            f"KRA PIN: {taxpayer.get('kra_pin') or 'not configured'}",
+            f"Prepared {_fmt_dtm(timezone.localtime())}",
+        )
+        if p
+    )
+    story = [
+        _meta_strip(meta, theme),
+        Spacer(1, 1.5 * mm),
+        Paragraph(
+            f'<font size="6.6" color="{_h(SLATE_LIGHT)}">'
+            f"{_esc(context)} — figures in KES · records retained five "
+            "years (TPA s.23).</font>",
+            FOOT,
+        ),
+    ]
+    first = True
+
+    def add(flow, gap=7 * mm):
+        nonlocal first
+        story.append(Spacer(1, 4 * mm if first else gap))
+        story.append(flow)
+        first = False
+
+    for key, _label in KRA_REPORT_SECTIONS:
+        if key not in show:
+            continue
+        if key == "accounts":
+            add(
+                _section_heading(
+                    "Accounts — debit & credit",
+                    None,
+                    None,
+                    theme,
+                    desc="Dr = money in · Cr = money out (costs + taxes)",
+                )
+            )
+            story.append(Spacer(1, 2 * mm))
+            story.append(_kra_accounts_table(payload, books, theme))
+        elif key == "ledger":
+            ledger = payload.get("ledger") or []
+            total = payload.get("ledger_total_postings") or len(ledger)
+            desc = f"{total} postings — running cash balance"
+            if len(ledger) < total:
+                desc += f" · latest {len(ledger)} shown"
+            add(
+                _section_heading(
+                    "General ledger", len(ledger), None, theme, desc=desc
+                )
+            )
+            story.append(Spacer(1, 2 * mm))
+            story.append(_kra_ledger_table(payload, theme))
+        elif key == "filings":
+            add(
+                _section_heading(
+                    "Statutory filings",
+                    len(payload.get("filings") or []),
+                    None,
+                    theme,
+                    desc="Return and remittance calendar",
+                )
+            )
+            story.append(Spacer(1, 2 * mm))
+            story.append(
+                _kra_filings_table(payload.get("filings") or [], theme)
+            )
+        elif key == "checks":
+            score = payload.get("score") or {}
+            add(
+                _section_heading(
+                    "Compliance checklist",
+                    None,
+                    None,
+                    theme,
+                    desc=(
+                        f"{score.get('passed', 0)} of "
+                        f"{score.get('total', 0)} checks passing"
+                    ),
+                )
+            )
+            story.append(Spacer(1, 2 * mm))
+            story.append(
+                _kra_checks_table(payload.get("checks") or [], theme)
+            )
+        else:
+            book = books.get(key)
+            if not book:
+                continue
+            desc = " · ".join(
+                p for p in (book.get("reg"), book.get("detail")) if p
+            )
+            add(
+                _section_heading(
+                    book.get("title") or key,
+                    book.get("count"),
+                    book.get("total"),
+                    theme,
+                    desc=desc or None,
+                )
+            )
+            story.append(Spacer(1, 1.5 * mm))
+            story.append(_kra_lines(book, theme))
+            story.append(Spacer(1, 3 * mm))
+            story.append(_kra_postings(book, theme))
+
+    story.append(Spacer(1, 9 * mm))
+    story.append(_signoff_row())
+
+    buf = io.BytesIO()
+    _themed_doc(
+        buf,
+        f"Books of Account — {company}" if company else "Books of Account",
+        theme,
+        heading,
+        right={"pill": "AUDIT", "pill_color": theme.deep},
     ).build([NextPageTemplate("later"), *story])
     buf.seek(0)
     return buf

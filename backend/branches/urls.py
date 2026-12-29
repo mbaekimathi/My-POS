@@ -60,6 +60,7 @@ from .views import (
     FixedExpenseDetailView,
     FixedExpenseListCreateView,
     KraAutomationRunView,
+    KraCompliancePdfView,
     KraComplianceView,
     KraGeneratedReceiptView,
     KraSampleView,
@@ -262,6 +263,11 @@ urlpatterns = [
         "kra/compliance/",
         KraComplianceView.as_view(),
         name="kra_compliance",
+    ),
+    path(
+        "kra/compliance/pdf/",
+        KraCompliancePdfView.as_view(),
+        name="kra_compliance_pdf",
     ),
     path(
         "kra/sample/",

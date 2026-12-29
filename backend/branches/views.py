@@ -84,7 +84,7 @@ from accounts.serializers import UserSerializer
 from accounts.views import tokens_for
 from accounts.utils import date_range, day_end, day_start, filter_date_range
 from inventory.views import _pdf_response
-from inventory.utils import phone_search_q
+from inventory.utils import normalize_phone, phone_search_q
 from inventory.serializers import (
     BranchTransferSendSerializer,
     BranchTransferSerializer,
@@ -9119,6 +9119,9 @@ class KraComplianceView(APIView):
     VAT_RATE = Decimal("0.16")
 
     def get(self, request):
+        return Response(self._payload(request))
+
+    def _payload(self, request, row_cap=8, ledger_cap=25):
         start, end = date_range(request)
         if end is None:
             end = timezone.localdate()
@@ -9611,7 +9614,7 @@ class KraComplianceView(APIView):
         chk(
             "invoice_issued",
             "pass",
-            "Invoice generated for every sale",
+            "Invoice issued for every sale",
             "Reg 4(2)(b)",
             f"{receipts} electronic invoice"
             f"{'s' if receipts != 1 else ''} issued — one per sale.",
@@ -9914,7 +9917,7 @@ class KraComplianceView(APIView):
         ]
 
         # ---- Ledger rows — the actual book entries, newest first ----
-        ROW_CAP = 8
+        ROW_CAP = row_cap
 
         def dstr(dt):
             return str(timezone.localtime(dt).date()) if dt else ""
@@ -10254,7 +10257,7 @@ class KraComplianceView(APIView):
         # (invoices issued), money in (collections) and money out
         # (expenses, purchases, salaries, refunds, drawings). Running
         # balance is cash-basis (in − out); billed rows don't move it.
-        LEDGER_CAP = 25
+        LEDGER_CAP = ledger_cap
         postings = []
 
         def post(dt, book, ref, detail, billed=None, money_in=None,
@@ -10598,67 +10601,119 @@ class KraComplianceView(APIView):
             },
         ]
 
-        return Response(
-            {
-                "range": {"from": start, "to": end},
-                "taxpayer": {
-                    "name": company_name,
-                    "kra_pin": kra_pin,
-                    "qr_enabled": qr_enabled,
-                    "registered": bool(kra_pin),
-                },
-                "counts": {
-                    "receipts": receipts,
-                    "cancelled": cancelled,
-                    "synced": stats["synced"],
-                    "stock_movements": movements,
-                    "expenses": expense_count,
-                },
-                "checks": checks,
-                "books": books,
-                "ledger": ledger,
-                "ledger_total_postings": len(postings),
-                "record_span": {
-                    "earliest": str(earliest.date()) if earliest else None,
-                },
-                "invoice_audit": {
-                    "checked": receipts,
-                    "violations": violations,
-                    "missing_lines": stats["missing_lines"],
-                    "zero_total": stats["zero_total"],
-                    "missing_client": stats["missing_client"],
-                },
-                "filings": filings,
-                "vat": {
-                    "rate": float(tax_rate_pct),
-                    "period": period_label,
-                    "output": output_vat,
-                    "input": input_vat,
-                    "net": net_vat,
-                },
-                "tax": {
-                    "rate": float(tax_rate_pct),
-                    "include_payroll": include_payroll_tax,
-                    "payroll_items": payroll_items,
-                    "payroll": payroll_tax_total,
-                    "payroll_amounts": payroll_items_prorated,
-                    "vat": output_vat_range,
-                    "vat_filing": net_vat,
-                    "total": (
-                        output_vat_range + payroll_tax_total
-                        if include_payroll_tax
-                        else output_vat_range
-                    ),
-                },
-                "score": {
-                    "passed": passed,
-                    "warn": warned,
-                    "failed": failed,
-                    "total": len(checks),
-                    "pct": round(passed * 100 / len(checks)) if checks else 0,
-                },
-            }
+        return {
+            "range": {"from": start, "to": end},
+            "taxpayer": {
+                "name": company_name,
+                "kra_pin": kra_pin,
+                "qr_enabled": qr_enabled,
+                "registered": bool(kra_pin),
+            },
+            "counts": {
+                "receipts": receipts,
+                "cancelled": cancelled,
+                "synced": stats["synced"],
+                "stock_movements": movements,
+                "expenses": expense_count,
+            },
+            "checks": checks,
+            "books": books,
+            "ledger": ledger,
+            "ledger_total_postings": len(postings),
+            "record_span": {
+                "earliest": str(earliest.date()) if earliest else None,
+            },
+            "invoice_audit": {
+                "checked": receipts,
+                "violations": violations,
+                "missing_lines": stats["missing_lines"],
+                "zero_total": stats["zero_total"],
+                "missing_client": stats["missing_client"],
+            },
+            "filings": filings,
+            "vat": {
+                "rate": float(tax_rate_pct),
+                "period": period_label,
+                "output": output_vat,
+                "input": input_vat,
+                "net": net_vat,
+            },
+            "tax": {
+                "rate": float(tax_rate_pct),
+                "include_payroll": include_payroll_tax,
+                "payroll_items": payroll_items,
+                "payroll": payroll_tax_total,
+                "payroll_amounts": payroll_items_prorated,
+                "vat": output_vat_range,
+                "vat_filing": net_vat,
+                "total": (
+                    output_vat_range + payroll_tax_total
+                    if include_payroll_tax
+                    else output_vat_range
+                ),
+            },
+            "score": {
+                "passed": passed,
+                "warn": warned,
+                "failed": failed,
+                "total": len(checks),
+                "pct": round(passed * 100 / len(checks)) if checks else 0,
+            },
+        }
+
+
+# Books in the PDF carry far more postings than the on-screen cards —
+# the web tables cap at a handful, an audit extract needs the period's
+# activity, not just a preview.
+KRA_PDF_ROW_CAP = 1000
+
+
+class KraCompliancePdfView(APIView):
+    """The books of account as a printable audit PDF — the same payload
+    the KRA dashboard renders, laid out server-side. `?sections=` lists
+    the blocks to include (the report picker's checked boxes); absent
+    renders every section."""
+
+    permission_classes = [SectionAccess("accounts")]
+
+    def get(self, request):
+        b = None
+        branch = request.query_params.get("branch")
+        if branch:
+            b = Branch.objects.filter(pk=branch).first()
+        assert_report_export(request, b)
+        sections = request.query_params.get("sections")
+        sections = (
+            [s.strip() for s in sections.split(",") if s.strip()]
+            if sections
+            else None
         )
+        payload = KraComplianceView()._payload(
+            request, row_cap=KRA_PDF_ROW_CAP, ledger_cap=KRA_PDF_ROW_CAP
+        )
+        rng = payload.get("range") or {}
+
+        def day(v):
+            if isinstance(v, datetime.datetime):
+                return v.date()
+            return v
+
+        frm, to = day(rng.get("from")), day(rng.get("to"))
+        fname = (
+            f"books-of-account-{frm or 'start'}_"
+            f"{to or timezone.localdate()}.pdf"
+        )
+
+        def build():
+            from inventory.pdf import build_kra_report_pdf
+
+            return build_kra_report_pdf(
+                payload,
+                sections=sections,
+                branch_name=b.name if b else None,
+            )
+
+        return _pdf_response(fname, build)
 
 
 class KraSampleView(APIView):
