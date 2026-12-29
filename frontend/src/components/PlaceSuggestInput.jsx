@@ -19,6 +19,8 @@ export default function PlaceSuggestInput({
   placeholder,
   inputCls,
   disabled,
+  id,
+  required,
 }) {
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -95,6 +97,8 @@ export default function PlaceSuggestInput({
         placeholder={placeholder}
         autoComplete="off"
         disabled={disabled}
+        id={id}
+        required={required}
         className={`${inputCls} pl-9`}
       />
       {loading && (

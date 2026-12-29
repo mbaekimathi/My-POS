@@ -563,9 +563,6 @@ export default function ReceiptDetailModal({
                     <tr className="border-b-2 border-slate-900 text-left uppercase">
                       <th className="py-0.5 font-extrabold">Item</th>
                       <th className="py-0.5 text-right font-extrabold">
-                        Qty
-                      </th>
-                      <th className="py-0.5 text-right font-extrabold">
                         Total
                       </th>
                     </tr>
@@ -589,9 +586,6 @@ export default function ReceiptDetailModal({
                               S/N: {l.serials.join(", ")}
                             </p>
                           )}
-                        </td>
-                        <td className="py-1 text-right font-extrabold tabular-nums">
-                          {fmtNum(l.qty)}
                         </td>
                         <td className="py-1 text-right font-extrabold tabular-nums">
                           {fmtMoney(l.line_total)}

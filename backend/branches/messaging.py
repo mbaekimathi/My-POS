@@ -24,10 +24,12 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from decimal import Decimal
 
 from django.db import connections, transaction
-from django.db.models import Q
+from django.db.models import DecimalField, Q, Sum
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 from inventory.utils import normalize_phone
@@ -38,7 +40,9 @@ from .models import (
     CommunicationTemplate,
     Delivery,
     Sale,
+    TillSession,
     pos_defaults,
+    sale_kinds_q,
 )
 
 logger = logging.getLogger(__name__)
@@ -93,6 +97,7 @@ TRIGGER_META = {
             "IN": "Stock received",
             "OUT": "Stock issued",
             "TRADE": "Trade out",
+            "TRANSFER": "Stock transferred",
             "LOW": "Low stock alert",
         },
         "placeholders": [
@@ -109,8 +114,30 @@ TRIGGER_META = {
             "TILL_CLOSE": "Till closed (daily report)",
         },
         "placeholders": [
-            "branch", "company", "date", "time", "collected", "sales",
+            "branch", "company", "date", "time", "collected",
+            "sales_collected", "pending", "credits", "gifts",
+            "total_sales", "expenses", "stock_bought", "sales",
             "expected", "counted", "variance", "closed_by",
+        ],
+    },
+    # Manual sends never fire — these rows are the Compose popup's
+    # drafts, and `event` carries the client group they were written
+    # for ("" reads as "any group").
+    Trigger.MANUAL: {
+        "label": "Manual send",
+        "hint": "Drafts the Communications page's Compose popup offers "
+        "— they only send when a staff member broadcasts them.",
+        "client": True,
+        "events": {
+            "": "Any client group",
+            "SALE": "Sales clients",
+            "CREDIT": "Credit clients",
+            "QUOTATION": "Quotation clients",
+            "GIFT": "Gift clients",
+        },
+        "placeholders": [
+            "client", "receipts", "total", "balance", "days", "item",
+            "company", "date", "time",
         ],
     },
 }
@@ -212,6 +239,39 @@ def _extra_recipients(raw):
     out = []
     for part in re.split(r"[,;]", raw or ""):
         num = normalize_phone(part.strip())
+        if num and num not in out:
+            out.append(num)
+    return out
+
+
+def _branch_staff_phones(branch):
+    """Phones of the branch's approved managers + store managers —
+    the low-stock alert's audience."""
+    if not branch:
+        return []
+    from accounts.models import User
+
+    out = []
+    for u in User.objects.filter(
+        branches=branch,
+        role__in=(User.Role.BRANCH_MANAGER, User.Role.BRANCH_STORE_MANAGER),
+        status=User.Status.APPROVED,
+    ):
+        num = normalize_phone(u.phone)
+        if num and num not in out:
+            out.append(num)
+    return out
+
+
+def _admin_phones():
+    """Phones of every approved admin — e.g. the till-close report."""
+    from accounts.models import User
+
+    out = []
+    for u in User.objects.filter(
+        role=User.Role.ADMIN, status=User.Status.APPROVED
+    ):
+        num = normalize_phone(u.phone)
         if num and num not in out:
             out.append(num)
     return out
@@ -388,9 +448,18 @@ def _send_templates(trigger, event, ctx, *, client_phone="", dedupe="",
     ).filter(Q(event="") | Q(event=event))
     for t in templates:
         recipients = []
+        sources = []
         if t.send_to_client and client_phone:
-            recipients.append(client_phone)
-        for r in _extra_recipients(t.recipients):
+            sources.append(client_phone)
+        if t.send_to_branch_phone:
+            sources += _extra_recipients(
+                branch.contact if branch else ""
+            )
+        if t.send_to_branch_staff:
+            sources += _branch_staff_phones(branch)
+        if t.send_to_admin:
+            sources += _admin_phones()
+        for r in sources + _extra_recipients(t.recipients):
             if r not in recipients:
                 recipients.append(r)
         message = render(t.message, ctx)
@@ -436,6 +505,161 @@ def _async(fn, *args):
             connections.close_all()
 
     threading.Thread(target=work, daemon=True).start()
+
+
+# ------------------------------------------------------------------
+# Compose — manual broadcasts to a picked client group
+# ------------------------------------------------------------------
+
+COMPOSE_KINDS = (
+    Sale.Kind.SALE,
+    Sale.Kind.CREDIT,
+    Sale.Kind.QUOTATION,
+    Sale.Kind.GIFT,
+)
+
+
+def compose_audience(
+    *,
+    kind,
+    item="",
+    branch_id=None,
+    start=None,
+    end=None,
+    followup=False,
+    days_min=None,
+    days_max=None,
+    amount_min=None,
+    amount_max=None,
+    preview=50,
+):
+    """Resolve the Compose popup's client group to phone-having
+    recipients, each carrying the ctx its message renders against.
+
+    Filters: `kind` bucket of uncancelled sales with a client; `item`
+    narrows to buyers of one product — matched on the receipt's
+    item_name snapshot because the same product is a different
+    StoreItem row per branch, so name-matching catches buyers across
+    every branch; start/end bound the sales window; a credit
+    `followup` keeps unpaid credits only; `days_*` bounds how long the
+    sale has stood and `amount_*` bounds its balance (credits) or
+    total (the rest). `preview` caps the client list for the audience
+    preview — pass None when the send needs everyone. Clients without
+    a usable number are counted in `no_phone` and excluded: a text
+    can't go to a number that isn't there.
+    """
+    qs = (
+        Sale.objects.filter(
+            kind=kind, cancelled_at__isnull=True, client__isnull=False
+        )
+        .select_related("client")
+        .prefetch_related("payments")
+    )
+    if branch_id:
+        qs = qs.filter(branch_id=branch_id)
+    from accounts.utils import filter_date_range
+
+    qs = filter_date_range(qs, start, end)
+    if item:
+        qs = qs.filter(lines__item_name__iexact=item).distinct()
+
+    now = timezone.now()
+    clients = {}
+    matched_sales = 0
+    for sale in qs:
+        balance = sale.balance
+        age = (now - sale.created_at).days
+        if kind == Sale.Kind.CREDIT and followup and balance <= 0:
+            continue
+        if days_min is not None and age < days_min:
+            continue
+        if days_max is not None and age > days_max:
+            continue
+        amount = balance if kind == Sale.Kind.CREDIT else sale.total
+        if amount_min is not None and amount < amount_min:
+            continue
+        if amount_max is not None and amount > amount_max:
+            continue
+        matched_sales += 1
+        row = clients.get(sale.client_id)
+        if row is None:
+            row = clients[sale.client_id] = {
+                "client_id": sale.client_id,
+                "name": sale.client.name,
+                "phone": sale.client.phone or "",
+                "receipts": 0,
+                "total": Decimal("0"),
+                "balance": Decimal("0"),
+                "oldest": sale.created_at,
+            }
+        row["receipts"] += 1
+        row["total"] += sale.total
+        row["balance"] += balance
+        if sale.created_at < row["oldest"]:
+            row["oldest"] = sale.created_at
+
+    out, no_phone = [], 0
+    for row in sorted(clients.values(), key=lambda r: r["name"].lower()):
+        phone = normalize_phone(row["phone"])
+        if not phone:
+            no_phone += 1
+            continue
+        row["phone"] = phone
+        row["days"] = (now - row["oldest"]).days
+        row["ctx"] = {
+            "client": row["name"],
+            "receipts": row["receipts"],
+            "total": _money(row["total"]),
+            "balance": _money(row["balance"]),
+            "days": row["days"],
+            "item": item,
+            "company": company_name(),
+            "date": _fmt_date(now),
+            "time": _fmt_time(now),
+        }
+        out.append(row)
+
+    return {
+        "kind": kind,
+        "matched_sales": matched_sales,
+        "count": len(out),
+        "no_phone": no_phone,
+        "clients": out if preview is None else out[:preview],
+        "sample_ctx": out[0]["ctx"] if out else {},
+    }
+
+
+def broadcast(audience, message, event, *, template_id=None):
+    """Queue a Compose send off the request thread — each recipient's
+    message renders against its own ctx, every attempt logs as
+    trigger=MANUAL so the Communications page can filter manual sends
+    apart from the automatic triggers. `batch` dedupes a replayed run
+    per client."""
+    batch = uuid.uuid4().hex[:12]
+
+    def run():
+        tpl = (
+            CommunicationTemplate.objects.filter(
+                pk=template_id, trigger=Trigger.MANUAL
+            ).first()
+            if template_id
+            else None
+        )
+        for r in audience:
+            msg = render(message, r["ctx"])
+            ok, detail = send_sms(r["phone"], msg)
+            _log(
+                tpl,
+                Trigger.MANUAL,
+                event,
+                r["phone"],
+                msg,
+                LogStatus.SENT if ok else LogStatus.FAILED,
+                detail,
+                dedupe=f"compose:{batch}:{r['client_id']}",
+            )
+
+    transaction.on_commit(lambda: _async(run))
 
 
 # ------------------------------------------------------------------
@@ -503,7 +727,64 @@ def _stock_ctx(movements, branch, actor_name):
     }
 
 
-def _till_ctx(session, flow_rows):
+def _till_paper_totals(session):
+    """Paper side of the till's coverage window — the same split the
+    session report's Confirmed/Pending/Credit/Gift rows reconcile to:
+    money collected on the window's sale receipts + the still-owed
+    balance + credit + gift receipt values = total sold. The close
+    view only computes the `rows_only` money flow, so the report text
+    resolves these itself (off-thread — no request cost)."""
+    end = session.closed_at or timezone.now()
+    prev = TillSession.objects.filter(closed_at__lt=session.opened_at)
+    if session.branch_id is None:
+        prev = prev.filter(branch__isnull=True)
+    else:
+        prev = prev.filter(branch_id=session.branch_id)
+    prev = prev.order_by("-closed_at").first()
+    start = prev.closed_at if prev else None
+    live_at_end = Q(cancelled_at__isnull=True) | Q(cancelled_at__gt=end)
+    qs = (
+        Sale.objects.filter(created_at__lte=end)
+        .filter(live_at_end)
+        .annotate(
+            paid_to=Coalesce(
+                Sum(
+                    "payments__amount",
+                    filter=Q(payments__created_at__lte=end),
+                ),
+                Decimal("0"),
+                output_field=DecimalField(),
+            )
+        )
+    )
+    if start is not None:
+        qs = qs.filter(created_at__gte=start)
+    if session.branch_id is not None:
+        qs = qs.filter(branch_id=session.branch_id)
+    qs = qs.filter(
+        sale_kinds_q(
+            list(Branch.objects.only("pos_settings")), pos_defaults()
+        )
+    )
+    collected = pending = credits = gifts = Decimal("0")
+    for s in qs:
+        if s.kind == Sale.Kind.SALE:
+            collected += s.paid_to
+            pending += max(s.total - s.paid_to, Decimal("0"))
+        elif s.kind == Sale.Kind.CREDIT:
+            credits += s.total
+        elif s.kind == Sale.Kind.GIFT:
+            gifts += s.total
+    return {
+        "sales_collected": collected,
+        "pending": pending,
+        "credits": credits,
+        "gifts": gifts,
+        "total_sales": collected + pending + credits + gifts,
+    }
+
+
+def _till_ctx(session, flow_rows, paper):
     def total(key):
         return sum(
             (Decimal(str(v)) for v in (flow_rows.get(key) or {}).values()),
@@ -522,6 +803,13 @@ def _till_ctx(session, flow_rows):
         "time": _fmt_time(session.closed_at),
         "collected": _money(total("collected")),
         "sales": _money(total("sales")),
+        "sales_collected": _money(paper["sales_collected"]),
+        "pending": _money(paper["pending"]),
+        "credits": _money(paper["credits"]),
+        "gifts": _money(paper["gifts"]),
+        "total_sales": _money(paper["total_sales"]),
+        "expenses": _money(total("expenses")),
+        "stock_bought": _money(total("stock_purchases")),
         "expected": _money(expected),
         "counted": _money(counted),
         "variance": _money(counted - expected),
@@ -709,15 +997,13 @@ def notify_till_close(session_id, flow_rows):
 
 
 def _till_messages(session_id, flow_rows):
-    from .models import TillSession
-
     session = TillSession.objects.select_related(
         "branch", "closed_by"
     ).get(pk=session_id)
     _send_templates(
         Trigger.REPORT,
         "TILL_CLOSE",
-        _till_ctx(session, flow_rows),
+        _till_ctx(session, flow_rows, _till_paper_totals(session)),
         dedupe=f"till:{session.pk}:close",
         branch=session.branch,
     )
@@ -783,6 +1069,7 @@ DEFAULT_TEMPLATES = [
         "trigger": Trigger.STOCK,
         "event": "IN",
         "name": "Stock received",
+        "send_to_branch_phone": True,
         "message": (
             "STOCK IN — {company} {branch}: {items} received on "
             "{date} at {time}, recorded by {served_by}. Stock levels "
@@ -793,6 +1080,7 @@ DEFAULT_TEMPLATES = [
         "trigger": Trigger.STOCK,
         "event": "OUT",
         "name": "Stock issued",
+        "send_to_branch_phone": True,
         "message": (
             "STOCK OUT — {company} {branch}: {items} issued on {date} "
             "at {time}. Reason: {reason}. Recorded by {served_by}. "
@@ -801,8 +1089,32 @@ DEFAULT_TEMPLATES = [
     },
     {
         "trigger": Trigger.STOCK,
+        "event": "TRADE",
+        "name": "Stock traded",
+        "send_to_branch_phone": True,
+        "message": (
+            "STOCK TRADE — {company} {branch}: {items} traded out on "
+            "{date} at {time} by {served_by}. {reason}. Stock levels "
+            "updated in My Accountant."
+        ),
+    },
+    {
+        "trigger": Trigger.STOCK,
+        "event": "TRANSFER",
+        "name": "Stock transferred",
+        "send_to_branch_phone": True,
+        "message": (
+            "STOCK TRANSFER — {company} {branch}: {items} transferred "
+            "on {date} at {time} by {served_by}. {reason}. Stock "
+            "levels updated in My Accountant."
+        ),
+    },
+    {
+        "trigger": Trigger.STOCK,
         "event": "LOW",
         "name": "Low stock alert",
+        "send_to_branch_staff": True,
+        "send_to_admin": True,
         "message": (
             "LOW STOCK ALERT — {company} {branch}: {items} on {date} "
             "at {time}. Please restock soon to avoid running out. "
@@ -813,11 +1125,78 @@ DEFAULT_TEMPLATES = [
         "trigger": Trigger.REPORT,
         "event": "TILL_CLOSE",
         "name": "End-of-day till report",
+        "send_to_admin": True,
         "message": (
             "{company} — {branch} daily report for {date}: collected "
-            "KES {collected} (sales KES {sales}); expected in drawer "
-            "KES {expected}; counted KES {counted}; variance KES "
-            "{variance}. Till closed by {closed_by} at {time}."
+            "KES {sales_collected} + credits KES {credits} + gifts "
+            "KES {gifts} + pending KES {pending} = total sales KES "
+            "{total_sales}. Expenses KES {expenses}; stock bought "
+            "KES {stock_bought}. Expected in drawer KES {expected}; "
+            "counted KES {counted}; variance KES {variance}. Till "
+            "closed by {closed_by} at {time}."
+        ),
+    },
+    # Compose drafts — the starting points the manual-send popup offers
+    # per client group; staff pick one, edit and broadcast.
+    {
+        "trigger": Trigger.MANUAL,
+        "event": "SALE",
+        "name": "Customer thank-you",
+        "message": (
+            "Dear {client}, thank you for shopping at {company}. We "
+            "appreciate your business and look forward to serving you "
+            "again — karibu tena!"
+        ),
+    },
+    {
+        "trigger": Trigger.MANUAL,
+        "event": "SALE",
+        "name": "Item restock offer",
+        "message": (
+            "Dear {client}, good news from {company} — {item} is back "
+            "in stock! Visit us soon or call to reserve yours. Thank "
+            "you for shopping with us."
+        ),
+    },
+    {
+        "trigger": Trigger.MANUAL,
+        "event": "CREDIT",
+        "name": "Payment reminder",
+        "message": (
+            "Dear {client}, a friendly reminder from {company}: your "
+            "credit balance of KES {balance} has been outstanding for "
+            "{days} days. Kindly settle at your earliest convenience. "
+            "Thank you."
+        ),
+    },
+    {
+        "trigger": Trigger.MANUAL,
+        "event": "CREDIT",
+        "name": "Credit account update",
+        "message": (
+            "Dear {client}, this is {company}. Your credit account "
+            "stands at KES {balance} across {receipts} receipt(s). "
+            "Reach us anytime — thank you for your business."
+        ),
+    },
+    {
+        "trigger": Trigger.MANUAL,
+        "event": "QUOTATION",
+        "name": "Quotation follow-up",
+        "message": (
+            "Dear {client}, thank you for your interest in {company}. "
+            "Your quotation (KES {total}) is still open — we would be "
+            "glad to serve you. Karibu!"
+        ),
+    },
+    {
+        "trigger": Trigger.MANUAL,
+        "event": "GIFT",
+        "name": "Gift follow-up",
+        "message": (
+            "Dear {client}, we hope you enjoyed your gift from "
+            "{company}. Thank you for being part of us — we look "
+            "forward to serving you again."
         ),
     },
 ]
@@ -835,6 +1214,13 @@ def seed_templates():
                 "message": spec["message"],
                 "status": TplStatus.DRAFT,
                 "send_to_client": spec.get("send_to_client", False),
+                "send_to_branch_phone": spec.get(
+                    "send_to_branch_phone", False
+                ),
+                "send_to_branch_staff": spec.get(
+                    "send_to_branch_staff", False
+                ),
+                "send_to_admin": spec.get("send_to_admin", False),
                 "recipients": "",
             },
         )
@@ -860,6 +1246,13 @@ def sample_ctx(trigger):
         "reason": "SUPPLIER DELIVERY",
         "collected": "45,800.00",
         "sales": "44,200.00",
+        "sales_collected": "44,200.00",
+        "pending": "2,400.00",
+        "credits": "5,000.00",
+        "gifts": "800.00",
+        "total_sales": "52,400.00",
+        "expenses": "3,000.00",
+        "stock_bought": "10,000.00",
         "expected": "46,300.00",
         "counted": "46,300.00",
         "variance": "0.00",
@@ -869,5 +1262,9 @@ def sample_ctx(trigger):
         "company": company_name(),
         "date": _fmt_date(timezone.now()),
         "time": _fmt_time(timezone.now()),
+        # Compose (manual sends)
+        "receipts": "3",
+        "days": "45",
+        "item": "Bread 400g",
     }
     return base

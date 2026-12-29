@@ -80,6 +80,45 @@ class TillPaidStockInTest(TestCase):
         assert mv.expense_id == exp.id
         assert mv.paid_from_till is True
 
+    def test_till_flow_reports_stock_purchase(self):
+        from branches.views import _session_flow
+
+        till = TillSession.objects.create(
+            branch=None, floats={"CASH": "1000"}
+        )
+        r = self.post(
+            paid=True, payment_mode="CASH", paid_from_till=True
+        )
+        assert r.status_code == 201, r.content
+        rows, tx, info, start, lists = _session_flow(till)
+        # The purchase leaves under its own Money out row, deducted
+        # from the CASH channel — not lumped into Expenses paid.
+        assert rows["stock_purchases"]["CASH"] == Decimal("100")
+        assert rows["expenses"]["CASH"] == 0
+        assert rows["revenue"]["CASH"] == Decimal("-100")
+        assert rows["expected"]["CASH"] == Decimal("900")
+        purchases = lists["stock_purchases"]
+        assert len(purchases) == 1
+        row = purchases[0]
+        assert row["supplier"] == "SUP"
+        assert row["mode"] == "CASH"
+        assert Decimal(str(row["amount"])) == Decimal("100")
+        assert row["items"][0]["name"] == "SUGAR"
+        assert Decimal(str(row["items"][0]["qty"])) == Decimal("2")
+
+    def test_external_purchase_stays_out_of_till_flow(self):
+        from branches.views import _session_flow
+
+        till = TillSession.objects.create(
+            branch=None, floats={"CASH": "1000"}
+        )
+        r = self.post(paid=True, payment_mode="MPESA")
+        assert r.status_code == 201, r.content
+        rows, tx, info, start, lists = _session_flow(till)
+        assert rows["stock_purchases"]["MPESA"] == 0
+        assert rows["expected"]["CASH"] == Decimal("1000")
+        assert lists["stock_purchases"] == []
+
     def test_custom_amount(self):
         TillSession.objects.create(branch=None)
         r = self.post(
@@ -107,9 +146,11 @@ class TillPaidStockInTest(TestCase):
         TillSession.objects.create(branch=None)
         r = self.post(paid=True, paid_from_till=True)
         assert r.status_code == 400
+        # The mode is only required for till money — a supplier paid
+        # outside the till needs none (it's shared out via WhatsApp).
         r = self.post(paid=True)
-        assert r.status_code == 400
-        assert StockMovement.objects.count() == 0
+        assert r.status_code == 201, r.content
+        assert StockMovement.objects.count() == 1
 
     def test_external_payment_no_expense(self):
         r = self.post(paid=True, payment_mode="MPESA")

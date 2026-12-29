@@ -31,6 +31,8 @@ from .views import (
     ClientDetailView,
     ClientListView,
     ClientPayView,
+    CommunicationAudienceView,
+    CommunicationBroadcastView,
     CommunicationListView,
     CommunicationTemplateDetailView,
     CommunicationTemplateListCreateView,
@@ -58,6 +60,7 @@ from .views import (
     KraComplianceView,
     KraGeneratedReceiptView,
     KraSampleView,
+    PosDefaultsApiTestView,
     PosDefaultsView,
     PosDefaultsVerifyCodeView,
     ReceiptCancelView,
@@ -104,6 +107,11 @@ urlpatterns = [
         "branches/pos-defaults/etims-test/",
         EtimsTestView.as_view(),
         name="etims_test",
+    ),
+    path(
+        "branches/pos-defaults/api-test/",
+        PosDefaultsApiTestView.as_view(),
+        name="pos_defaults_api_test",
     ),
     path(
         "branches/sales-summary/",
@@ -211,6 +219,16 @@ urlpatterns = [
         "communications/",
         CommunicationListView.as_view(),
         name="communications",
+    ),
+    path(
+        "communications/audience/",
+        CommunicationAudienceView.as_view(),
+        name="communications_audience",
+    ),
+    path(
+        "communications/broadcast/",
+        CommunicationBroadcastView.as_view(),
+        name="communications_broadcast",
     ),
     path(
         "communications/templates/",

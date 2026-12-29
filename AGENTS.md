@@ -58,11 +58,45 @@ The communications pages are ADMIN/IT_SUPPORT-only (sidebar `roles` +
 feature flag). Only `communications` is in `mainNav`; both comms pages
 share the scoped `commsNav` (`lib/commsNav.js`, Communications + Comm.
 Settings links), so Comm. Settings never sits on the global sidebar.
+The Communications page's **Compose** popup
+(`components/ComposeMessageModal.jsx`) broadcasts a manual SMS to a
+picked client group — SALE/CREDIT/QUOTATION/GIFT buyers, all or only
+buyers of one item (matched on the sale line's `item_name` so the same
+product counts across branches), over an optional period and branch;
+CREDIT adds a payment-follow-up toggle (unpaid only) with min-days and
+min-balance filters. `GET /api/communications/audience/` previews the
+resolved group (count + no-phone tally + first client's placeholder
+ctx for the live preview); `POST /api/communications/broadcast/`
+re-resolves and queues the send off-thread — every attempt logs as
+`trigger=MANUAL` (migration `0041`, `compose_audience`/`broadcast` in
+`branches/messaging.py`). Its drafts are `CommunicationTemplate` rows
+with `trigger=MANUAL` and `event`=the audience kind — managed on the
+Comm. Settings page under the Manual send group and saved straight
+from the popup.
 `communications` lists the SMS log
 (`CommunicationLog` — SENT/FAILED/SKIPPED per send attempt);
 `communication-settings` edits `CommunicationTemplate` rows
-(trigger CHECKOUT/DELIVERY/STOCK/REPORT + optional event, message with
-`{placeholders}`, DRAFT/ACTIVE — only ACTIVE sends). The SMS engine is
+(trigger CHECKOUT/DELIVERY/STOCK/REPORT/MANUAL + optional event,
+message with `{placeholders}`, DRAFT/ACTIVE — only ACTIVE sends).
+Recipients are structured picks, not just numbers: `send_to_client`
+(the receipt's client), `send_to_branch_phone` (the branch's `contact`
+number(s) — the transfer/trade texts), `send_to_branch_staff`
+(approved BRANCH_MANAGER + BRANCH_STORE_MANAGER members of the firing
+branch — the low-stock alert), `send_to_admin` (every approved admin —
+the till report), plus the comma-separated `recipients` extra numbers
+(all resolved + deduped in `_send_templates`). STOCK events are
+IN/OUT/TRADE/TRANSFER/LOW — transfers fire `notify_stock` with the
+*receiving* branch as ctx so `{branch}`/branch-phone land on the shop
+getting the stock. The seeds carry sensible flags (stock → branch
+phone, low stock → staff + admin, till report → admin — migration
+`0042`). The till-close report ctx (`_till_ctx`) carries the money
+figures (`collected`/`expected`/`counted`/`variance`) plus the
+paper-side split `_till_paper_totals` computes — `sales_collected`
+(money in on the window's own sale receipts), `pending` (still-owed
+on them), `credits`, `gifts` and `total_sales`, which reconcile
+(collected + pending + credits + gifts = total sold) — and the
+money-out `expenses`/`stock_bought`.
+The SMS engine is
 `branches/messaging.py` (`notify_sale`/`notify_delivery`/`notify_stock`/
 `notify_till_close` queue sends on-commit, off-thread); the gateway is
 the POS-defaults `apis` group (`sms_provider`/`sms_username`/
@@ -1317,12 +1351,30 @@ address, so a broken or match-less lookup can never deadlock checkout.
 first (the only Places surface keys created after March 2025 get) and
 falls back to legacy `AutocompleteService`/`PlacesService`. Once the
 pin lands, the cart
-estimates the route in the background (`currentPosition` →
-`estimateRoute`, this till's position standing in for the branch) and
+estimates the route in the background (`estimateRoute` from the
+shop's own Maps pin — `Branch.lat`/`Branch.lng` — falling back to
+`currentPosition`, this till's GPS, for an unpinned branch) and
 sends `eta_seconds`/`distance_meters` with the sale so every delivery
 carries its expected time/distance for the delivered-runs comparison
 (checkout waits ≤4 s for a still-running estimate, then just sends
 what it has; no key or no pin → free-text address and no estimate).
+
+The shop pin lives on `Branch` itself (`place_id`/`lat`/`lng`,
+migration `0043`, same shapes as `Delivery`'s destination fields —
+paired + range-checked in `BranchSerializer.validate`, serialized as
+`null` not DecimalField's `""`). The register/edit branch modals
+(`MyBranches.jsx` `BranchLocationField`) offer it three ways through
+one field: free text (no pin), a `PlaceSuggestInput` map-suggestion
+pick, or a **"Use current location"** button that captures the
+device's GPS — a pick retyping clears the pin, a GPS/saved pin
+survives label edits (coords don't come from the text), and the
+pinned chip's ✕ clears it explicitly. The modals read the Maps key
+from `/branches/pos-defaults/` once (`useMapsApiKey`, module-cached);
+edit always sends the pin fields so a cleared pin is deleted, and
+the branch tile shows a pinned check when `lat`/`lng` are set.
+`DeliverySerializer` echoes it as `branch_lat`/`branch_lng` so the
+rider portal prices the accepted run from the shop, not wherever the
+rider's phone happens to be.
 
 The `Delivery` model (`branches/models.py`, migration
 `branches/0027_delivery` + `0034` for the confirmation fields) is a
@@ -1338,8 +1390,9 @@ with no payment collected — pay-later, prepaid, gift — and staff-side
 completions still go straight to DELIVERED). Fields: `address`/
 `place_id`/`lat`/`lng`/`note`, `rider`, `eta_seconds`+`distance_meters`
 (the Google estimate — priced at the till when the pin lands, then
-re-priced from the rider's own position at accept when their phone
-can; a missing rider estimate keeps the dispatch-time one) and the
+re-priced at accept from the shop's `branch_lat`/`branch_lng` pin —
+the rider's own position is only the fallback for an unpinned branch;
+a missing rider estimate keeps the dispatch-time one) and the
 `accepted_at`/`started_at`/`delivered_at`/`cancelled_at` stamps —
 `actual_seconds`/`eta_delta_seconds` properties power the
 estimated-vs-actual comparison. Cancelling a receipt cancels its
@@ -1979,7 +2032,13 @@ an open `TillSession` for `stock_branch` (None = general till), then
 `create()` writes an `Expense` ("STOCK PURCHASE — <items>", supplier +
 branch + mode + amount) which is what deducts the money from the till's
 expected balance; the movement rows link it via `expense` FK and carry
-`paid_from_till`/`payment_amount` themselves. Out-kinds strip all four
+`paid_from_till`/`payment_amount` themselves. On the till-session
+report those expenses break out of "Expenses paid" into their own
+"Stock purchases" Money-out row (still deducted per payment channel)
+and a `lists.stock_purchases` section itemises each batch — supplier,
+the bought lines (name ×qty @price), paid-via mode, recorder and
+amount — on the page, the printout and the PDF (picker key
+`stock_purchases`). Out-kinds strip all four
 fields. A till-paid delivery can't be flipped back to unpaid by
 `StockMovementUpdateSerializer` (the expense would drift); the
 mark-paid-later endpoint (`/api/stock-movements/pay/`) still only sets
@@ -2484,9 +2543,13 @@ pending_collected [payments on SALE receipts issued OUTSIDE the
 window — under another open till, or floating before it — the
 "Pending receipts paid" row] / credits_collected [same but on CREDIT
 receipts — the "Credit receipts paid" row] / credits /
-prepayments / returns / expenses / banking, plus the derived bottom
+prepayments / returns / expenses / stock_purchases [stock-ins paid
+from the till — their Expense rows are split out of `expenses` so the
+Money out row shows the deduction per payment channel] / banking,
+plus the derived bottom
 lines `collected` [= the four money-in rows], `revenue` [= collected −
-returns − expenses — banking is a transfer, not a cost] and `expected`
+returns − expenses − stock_purchases — banking is a transfer, not a
+cost] and `expected`
 [= float + revenue − banking]), `info` (no-money issued values —
 the paper side reads Confirmed + Pending + Credits + Gifts = Total
 sold: confirmed_win / pending_win_total [window SALE receipts split

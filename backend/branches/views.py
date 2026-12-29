@@ -6,6 +6,7 @@ import random
 import secrets
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from bisect import bisect_left
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
@@ -582,6 +583,296 @@ class EtimsTestView(APIView):
                 {"ok": False, "detail": str(e)},
                 status=status.HTTP_502_BAD_GATEWAY,
             )
+
+
+class PosDefaultsApiTestView(APIView):
+    """POST {kind, values} — live-check a third-party credential set
+    straight from the API-keys form, before it is ever saved.
+
+    `kind` is sms | pay | maps; `values` carries the tab's fields.
+    Write-only secrets arriving masked (or empty) fall back to the
+    stored value — matching the PATCH keep-mask rule — so a saved key
+    still verifies without leaving the server. Each check hits the
+    provider's cheapest authenticated endpoint (Africa's Talking user
+    balance, Twilio account fetch, Daraja OAuth grant, Google
+    geocoder; a bare POST probe for a custom SMS gateway) and reports
+    ok/detail/latency like the eTIMS test."""
+
+    permission_classes = [IsAuthenticated]
+
+    DARAJA_BASES = {
+        "production": "https://api.safaricom.co.ke",
+        "sandbox": "https://sandbox.safaricom.co.ke",
+    }
+
+    def post(self, request):
+        if request.user.is_branch_role:
+            raise PermissionDenied(
+                "Only company staff can test API connections."
+            )
+        kind = str(request.data.get("kind") or "").strip()
+        values = request.data.get("values")
+        if not isinstance(values, dict):
+            values = {}
+        stored = pos_defaults().get("apis") or {}
+
+        def val(key):
+            v = str(values.get(key) or "").strip()
+            if key in SECRET_SETTING_GROUPS["apis"] and (
+                not v or v == ETIMS_MASK
+            ):
+                return str(stored.get(key) or "").strip()
+            return v
+
+        started = time.time()
+
+        def ok(detail, **extra):
+            return Response(
+                {
+                    "ok": True,
+                    "detail": detail,
+                    "latency_ms": int((time.time() - started) * 1000),
+                    **extra,
+                }
+            )
+
+        def fail(detail, code=status.HTTP_400_BAD_REQUEST, http=None):
+            payload = {"ok": False, "detail": detail}
+            if http is not None:
+                payload["status"] = http
+            return Response(payload, status=code)
+
+        def fetch(req):
+            """urlopen that returns (status, body) — 4xx/5xx land here
+            instead of raising, so the caller reads the real code."""
+            try:
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    return resp.status, resp.read() or b""
+            except urllib.error.HTTPError as e:
+                try:
+                    return e.code, e.read()[:400] or b""
+                except Exception:
+                    return e.code, b""
+
+        try:
+            if kind == "sms":
+                return self._sms(val, fetch, ok, fail)
+            if kind == "pay":
+                return self._pay(val, fetch, ok, fail)
+            if kind == "maps":
+                key = str(values.get("api_key") or "").strip()
+                return self._maps(key, fetch, ok, fail)
+            return fail("Unknown connection — expected sms, pay or maps.")
+        except Exception as e:
+            return fail(str(e)[:300], status.HTTP_502_BAD_GATEWAY)
+
+    def _sms(self, val, fetch, ok, fail):
+        provider = val("sms_provider")
+        if not provider:
+            return fail("Pick an SMS provider first.")
+        api_key = val("sms_api_key")
+        if not api_key:
+            return fail(
+                "API key missing — enter it above, or save it first."
+            )
+        username = val("sms_username")
+        sender = val("sms_sender_id")
+        api_url = val("sms_api_url")
+
+        if provider == "africastalking":
+            user = username or "sandbox"
+            base = api_url.rstrip("/") or (
+                "https://api.sandbox.africastalking.com"
+                if user == "sandbox"
+                else "https://api.africastalking.com"
+            )
+            code, raw = fetch(
+                urllib.request.Request(
+                    f"{base}/version1/user"
+                    f"?username={urllib.parse.quote(user)}",
+                    headers={
+                        "apiKey": api_key,
+                        "Accept": "application/json",
+                    },
+                )
+            )
+            if code == 200:
+                try:
+                    balance = (
+                        (json.loads(raw).get("UserData") or {}).get(
+                            "balance"
+                        )
+                        or ""
+                    ).strip()
+                except Exception:
+                    balance = ""
+                return ok(
+                    "Africa's Talking account verified"
+                    + (f" — balance {balance}" if balance else "")
+                    + "."
+                )
+            if code in (401, 403):
+                return fail(
+                    "Africa's Talking rejected the API key.",
+                    status.HTTP_502_BAD_GATEWAY,
+                    http=code,
+                )
+            return fail(
+                f"Africa's Talking returned HTTP {code}: "
+                f"{raw[:200].decode('utf-8', 'replace')}",
+                status.HTTP_502_BAD_GATEWAY,
+                http=code,
+            )
+
+        if provider == "twilio":
+            if not username:
+                return fail(
+                    "Twilio needs the account SID as the username."
+                )
+            code, raw = fetch(
+                urllib.request.Request(
+                    "https://api.twilio.com/2010-04-01/Accounts/"
+                    f"{urllib.parse.quote(username)}.json",
+                    headers={
+                        "Authorization": "Basic "
+                        + base64.b64encode(
+                            f"{username}:{api_key}".encode()
+                        ).decode(),
+                    },
+                )
+            )
+            if code == 200:
+                data = json.loads(raw or b"{}")
+                name = data.get("friendly_name") or username
+                return ok(
+                    f"Twilio account {name} is "
+                    f"{data.get('status') or 'reachable'}."
+                )
+            if code in (401, 403):
+                return fail(
+                    "Twilio rejected the account SID / auth token.",
+                    status.HTTP_502_BAD_GATEWAY,
+                    http=code,
+                )
+            return fail(
+                f"Twilio returned HTTP {code}: "
+                f"{raw[:200].decode('utf-8', 'replace')}",
+                status.HTTP_502_BAD_GATEWAY,
+                http=code,
+            )
+
+        if not api_url:
+            return fail("Provider 'other' needs an endpoint URL.")
+        code, raw = fetch(
+            urllib.request.Request(
+                api_url,
+                data=json.dumps(
+                    {
+                        "to": "",
+                        "from": sender,
+                        "message": "connection check",
+                    }
+                ).encode(),
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                },
+            )
+        )
+        if code in (401, 403):
+            return fail(
+                f"Gateway rejected the API key (HTTP {code}).",
+                status.HTTP_502_BAD_GATEWAY,
+                http=code,
+            )
+        if code < 500:
+            return ok(
+                f"Endpoint reachable — HTTP {code}. The first real SMS "
+                "confirms delivery."
+            )
+        return fail(
+            f"Gateway returned HTTP {code}: "
+            f"{raw[:200].decode('utf-8', 'replace')}",
+            status.HTTP_502_BAD_GATEWAY,
+            http=code,
+        )
+
+    def _pay(self, val, fetch, ok, fail):
+        provider = val("pay_provider")
+        if not provider:
+            return fail("Pick a payments provider first.")
+        if provider != "daraja":
+            return fail(
+                "A custom payments provider has no standard health "
+                "check — the first live request confirms it."
+            )
+        key = val("pay_consumer_key")
+        secret = val("pay_consumer_secret")
+        if not key or not secret:
+            return fail(
+                "Consumer key and consumer secret are required — "
+                "enter them above, or save them first."
+            )
+        base = self.DARAJA_BASES.get(
+            val("pay_environment"), self.DARAJA_BASES["sandbox"]
+        )
+        code, raw = fetch(
+            urllib.request.Request(
+                base + "/oauth/v1/generate?grant_type=client_credentials",
+                headers={
+                    "Authorization": "Basic "
+                    + base64.b64encode(f"{key}:{secret}".encode()).decode(),
+                },
+            )
+        )
+        try:
+            data = json.loads(raw or b"{}")
+        except json.JSONDecodeError:
+            data = {}
+        if code == 200 and data.get("access_token"):
+            return ok(
+                "Daraja access token issued.",
+                expires_in=data.get("expires_in"),
+            )
+        detail = data.get("errorMessage") or raw[:200].decode(
+            "utf-8", "replace"
+        )
+        return fail(
+            f"Daraja: {detail}" if detail else f"Daraja HTTP {code}",
+            status.HTTP_502_BAD_GATEWAY,
+            http=code,
+        )
+
+    def _maps(self, key, fetch, ok, fail):
+        if not key:
+            return fail("Paste the Google Maps API key first.")
+        code, raw = fetch(
+            urllib.request.Request(
+                "https://maps.googleapis.com/maps/api/geocode/json"
+                f"?address=Nairobi&key={urllib.parse.quote(key)}"
+            )
+        )
+        try:
+            data = json.loads(raw or b"{}")
+        except json.JSONDecodeError:
+            data = {}
+        if data.get("status") == "OK":
+            place = (
+                (data.get("results") or [{}])[0].get(
+                    "formatted_address"
+                )
+                or ""
+            )
+            return ok(
+                "Key verified" + (f" — {place}." if place else ".")
+            )
+        detail = data.get("error_message") or data.get("status")
+        return fail(
+            f"Google Maps: {detail}" if detail else f"HTTP {code}",
+            status.HTTP_502_BAD_GATEWAY,
+            http=code if code != 200 else None,
+        )
 
 
 class ReceiptEtimsInvoiceView(APIView):
@@ -4163,6 +4454,7 @@ def _session_flow(
             "prepayments",
             "returns",
             "expenses",
+            "stock_purchases",
             "banking",
         )
     }
@@ -4173,10 +4465,10 @@ def _session_flow(
     def _flow_totals():
         """The three bottom lines every renderer (page / print / PDF)
         shows: `collected` = all money in (receipt collections +
-        prepayments), `revenue` = collected − returns − expenses (the
-        window's earnings — banking stays company money, the float was
-        already there), `expected` = float + revenue − banking (what
-        the drawer should physically hold)."""
+        prepayments), `revenue` = collected − returns − expenses −
+        stock purchases (the window's earnings — banking stays company
+        money, the float was already there), `expected` = float +
+        revenue − banking (what the drawer should physically hold)."""
         collected = {
             m: (
                 rows["sales"][m]
@@ -4188,7 +4480,10 @@ def _session_flow(
             for m in modes
         }
         revenue = {
-            m: collected[m] - rows["returns"][m] - rows["expenses"][m]
+            m: collected[m]
+            - rows["returns"][m]
+            - rows["expenses"][m]
+            - rows["stock_purchases"][m]
             for m in modes
         }
         expected = {
@@ -4217,6 +4512,7 @@ def _session_flow(
         "collected_pending": [],
         "paid_later": [],
         "employees": [],
+        "stock_purchases": [],
     }
 
     # Till coverage lookups — `_open_till`/`_covering_till` semantics
@@ -4394,7 +4690,7 @@ def _session_flow(
     # Expenses, prepayments and drawings in the window.
     exp_qs = Expense.objects.filter(
         created_at__lte=end
-    ).select_related("supplier")
+    ).select_related("supplier", "created_by")
     pre_qs = CustomerPrepayment.objects.filter(
         created_at__lte=end
     ).select_related("client")
@@ -4409,14 +4705,31 @@ def _session_flow(
         exp_qs = exp_qs.filter(branch_id=branch_id)
         pre_qs = pre_qs.filter(branch_id=branch_id)
         drw_qs = drw_qs.filter(branch_id=branch_id)
+    # Stock-ins paid from the till post their payment as an Expense
+    # row — split them into their own money-out row (the channel is the
+    # payment method picked on the stock-in) and itemise them below so
+    # the report shows what was bought, not a lumped expense.
+    stock_expense_ids = set(
+        StockMovement.objects.filter(expense__in=exp_qs).values_list(
+            "expense_id", flat=True
+        )
+    )
+    stock_expenses = []
     for e in exp_qs:
-        rows["expenses"][e.mode] += e.amount
+        is_stock = e.id in stock_expense_ids
+        rows["stock_purchases" if is_stock else "expenses"][
+            e.mode
+        ] += e.amount
+        if is_stock:
+            stock_expenses.append(e)
         if rows_only:
             continue
         transactions.append(
             {
                 "type": "EXPENSE",
-                "label": "Expense paid",
+                "label": (
+                    "Stock purchase" if is_stock else "Expense paid"
+                ),
                 "ref": e.supplier.name if e.supplier_id else "EXPENSE",
                 "detail": e.description,
                 "mode": e.mode,
@@ -4485,6 +4798,42 @@ def _session_flow(
 
     if rows_only:
         return _flow_totals(), None, None, start, None
+
+    # The stock bought behind each till-paid purchase — one row per
+    # batch (its Expense), itemised with the stock-in movement lines.
+    if stock_expenses:
+        exp_items = {}
+        for mv in StockMovement.objects.filter(
+            expense__in=stock_expenses
+        ).select_related("item"):
+            exp_items.setdefault(mv.expense_id, []).append(mv)
+        for e in stock_expenses:
+            lists["stock_purchases"].append(
+                {
+                    "id": e.id,
+                    "supplier": (
+                        e.supplier.name if e.supplier_id else ""
+                    ),
+                    "items": [
+                        {
+                            "name": mv.item.name,
+                            "qty": mv.qty,
+                            "unit": mv.item.unit_of_measure,
+                            "price": mv.buying_price,
+                        }
+                        for mv in sorted(
+                            exp_items.get(e.id, ()), key=lambda m: m.id
+                        )
+                    ],
+                    "mode": e.mode,
+                    "amount": e.amount,
+                    "created_at": e.created_at,
+                    "by": (
+                        e.created_by.full_name if e.created_by else ""
+                    ),
+                    "carried": e.created_at < opened_at,
+                }
+            )
 
     # Receipts issued inside the coverage window — values, not money.
     sale_window = Sale.objects.filter(
@@ -10904,3 +11253,146 @@ class CommunicationTemplateTestView(APIView):
             detail=f"TEST — {detail}"[:300],
         )
         return Response({"ok": ok, "detail": detail, "message": message})
+
+
+def _compose_params(params):
+    """The Compose popup's audience filters — shared by the preview
+    (query params) and the broadcast (request body), so what the modal
+    previews is exactly what sends."""
+    from .messaging import COMPOSE_KINDS
+
+    kind = (params.get("kind") or "").strip().upper()
+    if kind not in COMPOSE_KINDS:
+        raise ValidationError(
+            {"kind": "Pick sales, credits, quotations or gifts."}
+        )
+
+    def _opt_int(key):
+        raw = params.get(key)
+        if raw in (None, ""):
+            return None
+        try:
+            return int(raw)
+        except (TypeError, ValueError):
+            raise ValidationError({key: "Enter a whole number."})
+
+    def _opt_amount(key):
+        raw = params.get(key)
+        if raw in (None, ""):
+            return None
+        try:
+            return Decimal(str(raw))
+        except InvalidOperation:
+            raise ValidationError({key: "Enter a number."})
+
+    def _opt_bound(key):
+        # Same semantics as date_range(): a date covers its whole local
+        # day, a full ISO datetime the exact instant.
+        raw = (params.get(key) or "").strip()
+        if not raw:
+            return None
+        try:
+            if "T" in raw or " " in raw:
+                dt = datetime.datetime.fromisoformat(raw)
+                return (
+                    timezone.make_aware(dt) if dt.tzinfo is None else dt
+                )
+            return datetime.date.fromisoformat(raw)
+        except ValueError:
+            raise ValidationError({key: "Invalid date. Use YYYY-MM-DD."})
+
+    start, end = _opt_bound("from"), _opt_bound("to")
+    if start and end:
+        s_key = (
+            start
+            if isinstance(start, datetime.datetime)
+            else day_start(start)
+        )
+        e_key = end if isinstance(end, datetime.datetime) else day_end(end)
+        if s_key > e_key:
+            start, end = end, start
+    return {
+        "kind": kind,
+        "item": (params.get("item") or "").strip(),
+        "branch_id": _opt_int("branch"),
+        "followup": str(params.get("followup") or "").strip().lower()
+        in ("1", "true", "yes"),
+        "days_min": _opt_int("days_min"),
+        "days_max": _opt_int("days_max"),
+        "amount_min": _opt_amount("amount_min"),
+        "amount_max": _opt_amount("amount_max"),
+        "start": start,
+        "end": end,
+    }
+
+
+class CommunicationAudienceView(APIView):
+    """GET — resolve the Compose popup's client group without sending.
+    Answers the recipient count the modal previews, how many matched
+    clients carry no phone, the first 50 recipients and the first
+    client's placeholder context (`sample_ctx`) for the live message
+    preview. Same filters as the broadcast — what you see is what
+    sends."""
+
+    permission_classes = [IsAdminOrItSupport]
+
+    def get(self, request):
+        from .messaging import compose_audience
+
+        data = compose_audience(**_compose_params(request.query_params))
+        clients = [
+            {
+                "id": r["client_id"],
+                "name": r["name"],
+                "phone": r["phone"],
+                "receipts": r["receipts"],
+                "total": f"{r['total']:,.2f}",
+                "balance": f"{r['balance']:,.2f}",
+                "days": r["days"],
+            }
+            for r in data["clients"]
+        ]
+        return Response({**data, "clients": clients})
+
+
+class CommunicationBroadcastView(APIView):
+    """POST — queue the composed broadcast. The body carries the same
+    audience filters as the preview plus `message` and an optional
+    `template` (the MANUAL draft it was built from — links the log
+    rows). Recipients re-resolve server-side, then the send runs
+    off-thread: the Communications log fills in as texts go out."""
+
+    permission_classes = [IsAdminOrItSupport]
+
+    def post(self, request):
+        from .messaging import broadcast, compose_audience
+
+        params = _compose_params(request.data)
+        message = (request.data.get("message") or "").strip()
+        if not message:
+            raise ValidationError(
+                {"message": "Write the message to send."}
+            )
+        template_id = request.data.get("template")
+        try:
+            template_id = int(template_id) if template_id else None
+        except (TypeError, ValueError):
+            template_id = None
+        data = compose_audience(preview=None, **params)
+        if not data["count"]:
+            return Response(
+                {
+                    "detail": "No clients with phone numbers match "
+                    "this audience — nothing was sent."
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        broadcast(
+            data["clients"],
+            message,
+            params["kind"],
+            template_id=template_id,
+        )
+        return Response(
+            {"queued": data["count"], "skipped_phone": data["no_phone"]}
+        )

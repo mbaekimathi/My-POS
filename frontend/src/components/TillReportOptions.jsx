@@ -15,6 +15,7 @@ export const TILL_REPORT_SECTIONS = [
   ["gifts", "Gifts"],
   ["cancelled", "Cancelled receipts (returned)"],
   ["banking", "Banking"],
+  ["stock_purchases", "Stock purchases — paid from the till"],
   ["items", "Items sold"],
   [
     "collected_credits",

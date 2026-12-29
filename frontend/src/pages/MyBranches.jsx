@@ -1,8 +1,11 @@
 import {
+  BadgeCheck,
   Ban,
   CalendarDays,
   ChevronRight,
   KeyRound,
+  Loader2,
+  LocateFixed,
   LogIn,
   Mail,
   MapPin,
@@ -19,6 +22,7 @@ import { useNavigate } from "react-router-dom";
 import CodeInput from "../components/CodeInput";
 import DashboardLayout from "../components/DashboardLayout";
 import PageHero from "../components/PageHero";
+import PlaceSuggestInput from "../components/PlaceSuggestInput";
 import {
   Badge,
   Button,
@@ -30,6 +34,7 @@ import {
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { api, BRANCH_ROLES, roleBase } from "../lib/api";
+import { currentPosition, mapsKey } from "../lib/gmaps";
 import { mainNav } from "../lib/mainNav";
 import {
   featureEnabled,
@@ -52,6 +57,133 @@ const EMPTY_FORM = {
   contact: "",
   password: "",
 };
+
+const locationInputCls =
+  "w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 shadow-sm transition-all placeholder:text-slate-400 hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-4 focus:ring-indigo-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:placeholder:text-slate-500 dark:hover:border-white/20 dark:focus:border-indigo-400";
+
+// The Google Maps key for the location picker's Places search — the
+// POS-defaults `maps.api_key` (or the VITE_GOOGLE_MAPS_KEY build env),
+// fetched once for both branch modals.
+let _mapsApiKey = null;
+let _mapsApiKeyInflight = null;
+function useMapsApiKey() {
+  const [key, setKey] = useState(_mapsApiKey ?? "");
+  useEffect(() => {
+    if (_mapsApiKey !== null) return;
+    _mapsApiKeyInflight ??= api("/branches/pos-defaults/")
+      .then((d) => (_mapsApiKey = mapsKey(d?.settings)))
+      .catch(() => (_mapsApiKey = mapsKey(null)));
+    _mapsApiKeyInflight.then(setKey);
+  }, []);
+  return key;
+}
+
+// Branch location field — free text, a Maps suggestion pick, or the
+// device's current GPS. Either pin ({lat, lng, place_id}) is saved on
+// the branch as the shop's coordinates — the origin riders' expected
+// delivery distance/time are priced from.
+function BranchLocationField({ apiKey, value, pin, onText, onPin, error }) {
+  const toast = useToast();
+  const [locating, setLocating] = useState(false);
+
+  const useCurrent = async () => {
+    if (locating) return;
+    setLocating(true);
+    const pos = await currentPosition();
+    setLocating(false);
+    if (!pos) {
+      toast.error(
+        "Couldn't get this device's location — allow location access, or pick the shop from the map suggestions."
+      );
+      return;
+    }
+    onPin({ lat: pos.lat, lng: pos.lng, place_id: "", source: "gps" });
+    if (!value.trim()) {
+      onText(`${pos.lat.toFixed(6)}, ${pos.lng.toFixed(6)}`);
+    }
+  };
+
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <label
+          htmlFor="location"
+          className="block text-sm font-semibold text-slate-700 dark:text-slate-300"
+        >
+          Branch location
+        </label>
+        <button
+          type="button"
+          onClick={useCurrent}
+          disabled={locating}
+          className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-indigo-600 transition hover:text-indigo-500 disabled:opacity-60 dark:text-indigo-400 dark:hover:text-indigo-300"
+        >
+          {locating ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <LocateFixed className="h-3.5 w-3.5" />
+          )}
+          {locating ? "Locating…" : "Use current location"}
+        </button>
+      </div>
+      <PlaceSuggestInput
+        apiKey={apiKey}
+        id="location"
+        required
+        value={value}
+        onChange={(v) => {
+          onText(v);
+          // A retyped address no longer matches a map-picked pin; a
+          // GPS/saved pin is independent of the label text.
+          if (pin?.source === "pick") onPin(null);
+        }}
+        onPick={(p) => {
+          onText(p.address || "");
+          onPin(
+            p.lat != null && p.lng != null
+              ? {
+                  lat: p.lat,
+                  lng: p.lng,
+                  place_id: p.placeId ?? "",
+                  source: "pick",
+                }
+              : null
+          );
+        }}
+        placeholder="e.g. Westlands, Nairobi"
+        inputCls={locationInputCls}
+      />
+      {error ? (
+        <p className="text-xs text-rose-500">{error}</p>
+      ) : pin ? (
+        <p className="flex items-center justify-between gap-2 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+          <span className="flex min-w-0 items-center gap-1.5">
+            <BadgeCheck className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">
+              Shop pinned — {Number(pin.lat).toFixed(5)},{" "}
+              {Number(pin.lng).toFixed(5)} · rider trips start here
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={() => onPin(null)}
+            aria-label="Clear location pin"
+            title="Clear pin"
+            className="shrink-0 rounded p-0.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-white/10"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </p>
+      ) : (
+        <p className="text-[11px] text-slate-400 dark:text-slate-500">
+          Type the location, pick a map suggestion, or use the current
+          location — a pin lets riders see the expected trip distance and
+          time.
+        </p>
+      )}
+    </div>
+  );
+}
 
 const TILE_TONES = [
   { grad: "from-indigo-500 to-violet-600", shadow: "shadow-indigo-600/30" },
@@ -185,6 +317,7 @@ const STOCK_SECTIONS = [
 function BranchRegisterModal({ onClose, onDone }) {
   const toast = useToast();
   const feats = useFeatureSections();
+  const mapsApiKey = useMapsApiKey();
   // A switched-off store half isn't offered for cloning at all.
   const stockOn = {
     COUNTER: featureEnabled(feats, "store_counter"),
@@ -192,6 +325,9 @@ function BranchRegisterModal({ onClose, onDone }) {
   };
   const productionOn = featureEnabled(feats, "production_management");
   const [form, setForm] = useState(EMPTY_FORM);
+  // The shop's pin — {lat, lng, place_id, source} — saved as the
+  // riders' route-estimate origin.
+  const [pin, setPin] = useState(null);
   const [sameStock, setSameStock] = useState({
     COUNTER: true,
     SHELF: true,
@@ -220,6 +356,9 @@ function BranchRegisterModal({ onClose, onDone }) {
         method: "POST",
         body: {
           ...form,
+          ...(pin
+            ? { place_id: pin.place_id, lat: pin.lat, lng: pin.lng }
+            : {}),
           same_stock: {
             COUNTER: stockOn.COUNTER && sameStock.COUNTER,
             SHELF: stockOn.SHELF && sameStock.SHELF,
@@ -279,14 +418,13 @@ function BranchRegisterModal({ onClose, onDone }) {
               autoFocus
               required
             />
-            <Input
-              label="Branch location"
-              name="location"
+            <BranchLocationField
+              apiKey={mapsApiKey}
               value={form.location}
-              onChange={setField("location")}
-              placeholder="e.g. Westlands, Nairobi"
+              pin={pin}
+              onText={setFieldValue("location")}
+              onPin={setPin}
               error={errors.location}
-              required
             />
             <Input
               label="Branch email"
@@ -401,6 +539,7 @@ function BranchRegisterModal({ onClose, onDone }) {
 
 function BranchEditModal({ branch, onClose, onDone }) {
   const toast = useToast();
+  const mapsApiKey = useMapsApiKey();
   const [form, setForm] = useState({
     name: branch.name,
     location: branch.location,
@@ -408,6 +547,18 @@ function BranchEditModal({ branch, onClose, onDone }) {
     contact: branch.contact ?? "",
     password: "",
   });
+  // The saved shop pin, or a fresh one — "saved" keeps it through label
+  // edits like a GPS pin does; clearing or re-pinning replaces it.
+  const [pin, setPin] = useState(() =>
+    branch.lat != null && branch.lng != null
+      ? {
+          lat: Number(branch.lat),
+          lng: Number(branch.lng),
+          place_id: branch.place_id ?? "",
+          source: "saved",
+        }
+      : null
+  );
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
 
@@ -430,6 +581,10 @@ function BranchEditModal({ branch, onClose, onDone }) {
     try {
       const body = { ...form };
       if (!body.password) delete body.password;
+      // Always sent so a cleared pin genuinely clears the stored one.
+      body.place_id = pin?.place_id ?? "";
+      body.lat = pin?.lat ?? null;
+      body.lng = pin?.lng ?? null;
       const updated = await api(`/branches/${branch.id}/`, {
         method: "PATCH",
         body,
@@ -487,14 +642,13 @@ function BranchEditModal({ branch, onClose, onDone }) {
               autoFocus
               required
             />
-            <Input
-              label="Branch location"
-              name="location"
+            <BranchLocationField
+              apiKey={mapsApiKey}
               value={form.location}
-              onChange={setField("location")}
-              placeholder="e.g. Westlands, Nairobi"
+              pin={pin}
+              onText={setFieldValue("location")}
+              onPin={setPin}
               error={errors.location}
-              required
             />
             <Input
               label="Branch email"
@@ -715,6 +869,12 @@ function BranchTile({
           <p className="mt-0.5 flex items-center gap-1 truncate text-xs text-slate-500 dark:text-slate-400">
             <MapPin className="h-3 w-3 shrink-0" />
             <span className="truncate">{b.location}</span>
+            {b.lat != null && b.lng != null && (
+              <BadgeCheck
+                className="h-3.5 w-3.5 shrink-0 text-emerald-500"
+                aria-label="Shop location pinned"
+              />
+            )}
           </p>
         </div>
       </div>

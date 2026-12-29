@@ -3,6 +3,7 @@ import {
   Bike,
   ChartColumn,
   KeyRound,
+  Megaphone,
   MessageSquareText,
   Pencil,
   Plus,
@@ -28,13 +29,20 @@ import { useToast } from "../context/ToastContext";
 import { api } from "../lib/api";
 import { commsNav } from "../lib/commsNav";
 
-const TRIGGER_ORDER = ["CHECKOUT", "DELIVERY", "STOCK", "REPORT"];
+const TRIGGER_ORDER = [
+  "CHECKOUT",
+  "DELIVERY",
+  "STOCK",
+  "REPORT",
+  "MANUAL",
+];
 
 const TRIGGER_ICONS = {
   CHECKOUT: ShoppingBasket,
   DELIVERY: Bike,
   STOCK: Warehouse,
   REPORT: ChartColumn,
+  MANUAL: Megaphone,
 };
 
 const TRIGGER_TONES = {
@@ -42,6 +50,7 @@ const TRIGGER_TONES = {
   DELIVERY: "sky",
   STOCK: "amber",
   REPORT: "violet",
+  MANUAL: "fuchsia",
 };
 
 const fieldCls =
@@ -101,6 +110,23 @@ function StatusToggle({ active, onChange, disabled }) {
 // The edit/new-message popup — trigger + event pickers, the message
 // body with clickable placeholder chips, recipients and the
 // Active/Draft status, plus a test-send row.
+function RecipientToggle({ label, hint, checked, onChange }) {
+  return (
+    <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-200/80 px-4 py-3 dark:border-white/10">
+      <span>
+        <span className="block text-sm font-semibold">{label}</span>
+        <span className="block text-xs text-slate-400">{hint}</span>
+      </span>
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={onChange}
+        className="h-4.5 w-4.5 accent-indigo-600"
+      />
+    </label>
+  );
+}
+
 function TemplateModal({ tpl, meta, onClose, onSaved }) {
   const toast = useToast();
   const isNew = !tpl?.id;
@@ -111,6 +137,9 @@ function TemplateModal({ tpl, meta, onClose, onSaved }) {
     message: tpl?.message ?? "",
     status: tpl?.status ?? "DRAFT",
     send_to_client: tpl?.send_to_client ?? false,
+    send_to_branch_phone: tpl?.send_to_branch_phone ?? false,
+    send_to_branch_staff: tpl?.send_to_branch_staff ?? false,
+    send_to_admin: tpl?.send_to_admin ?? false,
     recipients: tpl?.recipients ?? "",
   });
   const [saving, setSaving] = useState(false);
@@ -120,6 +149,7 @@ function TemplateModal({ tpl, meta, onClose, onSaved }) {
 
   const metaFor = meta?.[form.trigger] ?? {};
   const clientTrigger = Boolean(metaFor.client);
+  const manual = form.trigger === "MANUAL";
   const events = metaFor.events ?? [];
 
   const set = (key) => (e) =>
@@ -152,7 +182,15 @@ function TemplateModal({ tpl, meta, onClose, onSaved }) {
     setSaving(true);
     try {
       const body = { ...form };
-      if (!clientTrigger) body.send_to_client = false;
+      if (!clientTrigger || manual) body.send_to_client = false;
+      // Manual drafts pick their own audience in the Compose popup —
+      // the trigger-recipient fields don't apply.
+      if (manual) {
+        body.send_to_branch_phone = false;
+        body.send_to_branch_staff = false;
+        body.send_to_admin = false;
+        body.recipients = "";
+      }
       const saved = await api(
         isNew
           ? "/communications/templates/"
@@ -279,37 +317,54 @@ function TemplateModal({ tpl, meta, onClose, onSaved }) {
           ))}
         </div>
 
-        <div className="grid gap-4 sm:grid-cols-2">
-          {clientTrigger ? (
-            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-200/80 px-4 py-3 dark:border-white/10">
-              <span>
-                <span className="block text-sm font-semibold">
-                  Send to the client
-                </span>
-                <span className="block text-xs text-slate-400">
-                  Texts the phone on the receipt/delivery.
-                </span>
-              </span>
-              <input
-                type="checkbox"
-                checked={form.send_to_client}
-                onChange={set("send_to_client")}
-                className="h-4.5 w-4.5 accent-indigo-600"
+        {/* Manual drafts pick their audience in the Compose popup —
+            trigger recipients don't apply to them. */}
+        {!manual && (
+          <div className="space-y-3">
+            <span className="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Send to
+            </span>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {clientTrigger && (
+                <RecipientToggle
+                  label="The client"
+                  hint="Texts the phone on the receipt/delivery."
+                  checked={form.send_to_client}
+                  onChange={set("send_to_client")}
+                />
+              )}
+              <RecipientToggle
+                label="Branch's number"
+                hint="The shop's contact number — e.g. for transfers and trades."
+                checked={form.send_to_branch_phone}
+                onChange={set("send_to_branch_phone")}
               />
-            </label>
-          ) : null}
-          <Field
-            label="Extra recipients"
-            hint="Comma-separated numbers — e.g. +2547…, +2541…. Needed for stock and report alerts."
-          >
-            <input
-              value={form.recipients}
-              onChange={set("recipients")}
-              placeholder="+254712345678, +254798765432"
-              className={fieldCls}
-            />
-          </Field>
-        </div>
+              <RecipientToggle
+                label="Branch staff"
+                hint="Managers & store managers allocated to the branch — e.g. low stock."
+                checked={form.send_to_branch_staff}
+                onChange={set("send_to_branch_staff")}
+              />
+              <RecipientToggle
+                label="Admins"
+                hint="Every approved admin's phone — e.g. the till report."
+                checked={form.send_to_admin}
+                onChange={set("send_to_admin")}
+              />
+            </div>
+            <Field
+              label="Extra numbers"
+              hint="Comma-separated — texted in addition to the picks above."
+            >
+              <input
+                value={form.recipients}
+                onChange={set("recipients")}
+                placeholder="+254712345678, +254798765432"
+                className={fieldCls}
+              />
+            </Field>
+          </div>
+        )}
 
         {!isNew && (
           <div className="flex items-end gap-2 rounded-xl border border-slate-100 bg-slate-50/60 p-3 dark:border-white/5 dark:bg-white/[0.03]">
@@ -519,6 +574,15 @@ export default function CommunicationSettings() {
                           {tpl.send_to_client && (
                             <Badge tone="blue">To client</Badge>
                           )}
+                          {tpl.send_to_branch_phone && (
+                            <Badge tone="emerald">Branch phone</Badge>
+                          )}
+                          {tpl.send_to_branch_staff && (
+                            <Badge tone="amber">Branch staff</Badge>
+                          )}
+                          {tpl.send_to_admin && (
+                            <Badge tone="violet">Admins</Badge>
+                          )}
                           <span className="ml-auto">
                             <StatusToggle
                               active={tpl.status === "ACTIVE"}
@@ -532,9 +596,19 @@ export default function CommunicationSettings() {
                         </p>
                         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-400">
                           <span>
-                            {tpl.send_to_client
-                              ? "Client's phone"
-                              : "No client number"}
+                            {tpl.trigger === "MANUAL"
+                              ? "Compose draft"
+                              : [
+                                  tpl.send_to_client && "Client's phone",
+                                  tpl.send_to_branch_phone &&
+                                    "Branch phone",
+                                  tpl.send_to_branch_staff &&
+                                    "Branch staff",
+                                  tpl.send_to_admin && "Admins",
+                                ]
+                                  .filter(Boolean)
+                                  .join(" · ") ||
+                                "No recipients set"}
                             {tpl.recipients
                               ? ` + ${tpl.recipients}`
                               : ""}

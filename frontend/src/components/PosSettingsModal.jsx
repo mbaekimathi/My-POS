@@ -191,6 +191,72 @@ const PAY_PROVIDERS = [
   ["other", "Other"],
 ];
 
+// The form fields each API-keys card ships to the live check endpoint.
+const API_TEST_FIELDS = {
+  sms: [
+    "sms_provider",
+    "sms_username",
+    "sms_api_key",
+    "sms_sender_id",
+    "sms_api_url",
+  ],
+  pay: [
+    "pay_provider",
+    "pay_environment",
+    "pay_consumer_key",
+    "pay_consumer_secret",
+    "pay_shortcode",
+    "pay_passkey",
+    "pay_callback_url",
+  ],
+};
+
+// Which connection card a settings key belongs to — used to drop a
+// stale check result the moment its card's fields change.
+const API_FIELD_CARD = (group, key) =>
+  group === "maps"
+    ? "maps"
+    : key.startsWith("sms_")
+      ? "sms"
+      : key.startsWith("pay_")
+        ? "pay"
+        : null;
+
+// The Connect button + inline verdict for one API-keys card.
+function ConnectRow({ result, onTest }) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+      <Button
+        type="button"
+        variant="secondary"
+        size="sm"
+        onClick={onTest}
+        loading={result?.testing}
+      >
+        {!result?.testing && <Wifi className="h-4 w-4" />}
+        Connect
+      </Button>
+      {result && !result.testing && result.detail && (
+        <p
+          className={`min-w-0 flex-1 text-xs font-semibold leading-relaxed ${
+            result.ok
+              ? "text-emerald-600 dark:text-emerald-400"
+              : "text-rose-500 dark:text-rose-400"
+          }`}
+        >
+          {result.ok
+            ? `Connected — ${result.detail}${
+                result.latency_ms != null ? ` (${result.latency_ms} ms)` : ""
+              }`
+            : `Connection failed${
+                result.status ? ` (HTTP ${result.status})` : ""
+              } — ${result.detail}`}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function ToggleRow({ label, hint, checked, onChange }) {
   return (
     <label className="group flex cursor-pointer select-none items-center justify-between gap-4 rounded-xl border border-slate-200/80 px-4 py-3 transition-colors hover:border-slate-300 hover:bg-slate-50/70 dark:border-white/10 dark:hover:border-white/20 dark:hover:bg-white/[0.03]">
@@ -298,13 +364,46 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved, defa
   const [error, setError] = useState(null);
   const [pickMsg, setPickMsg] = useState(null);
   const [testing, setTesting] = useState(false);
+  // Per-card live-check results on the API keys tab:
+  // {sms|pay|maps: {testing?, ok, detail, status?, latency_ms?}}
+  const [apiTests, setApiTests] = useState({});
   // The tax and till toggles are gated — flipping either asks for a
   // 6-digit code of an approved user before the change lands in the form.
   const [taxConfirm, setTaxConfirm] = useState(null);
   const [tillConfirm, setTillConfirm] = useState(null);
 
-  const setGroup = (group, key, value) =>
+  const setGroup = (group, key, value) => {
     setCfg((c) => ({ ...c, [group]: { ...c[group], [key]: value } }));
+    // Editing an API-keys field invalidates that card's last check.
+    const card = API_FIELD_CARD(group, key);
+    if (card) setApiTests((s) => ({ ...s, [card]: null }));
+  };
+
+  // Live connection check — the backend probes the provider with the
+  // form values (masked saved secrets resolve server-side).
+  const testConnection = async (kind) => {
+    const fields = API_TEST_FIELDS[kind];
+    const values = fields
+      ? Object.fromEntries(fields.map((k) => [k, cfg.apis?.[k] ?? ""]))
+      : { api_key: cfg.maps?.api_key ?? "" };
+    setApiTests((s) => ({ ...s, [kind]: { testing: true } }));
+    try {
+      const data = await api("/branches/pos-defaults/api-test/", {
+        method: "POST",
+        body: { kind, values },
+      });
+      setApiTests((s) => ({ ...s, [kind]: data }));
+    } catch (err) {
+      setApiTests((s) => ({
+        ...s,
+        [kind]: {
+          ok: false,
+          detail: err.data?.detail || err.message,
+          status: err.data?.status || err.status,
+        },
+      }));
+    }
+  };
 
   const toggleMethod = (m) =>
     setCfg((c) => ({
@@ -1497,6 +1596,10 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved, defa
                       The SMS gateway for client and staff notifications —
                       receipts, delivery updates and payment alerts.
                     </p>
+                    <ConnectRow
+                      result={apiTests.sms}
+                      onTest={() => testConnection("sms")}
+                    />
                   </div>
 
                   {/* Payments API */}
@@ -1597,6 +1700,10 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved, defa
                       requests and automatic payment confirmations at the
                       till.
                     </p>
+                    <ConnectRow
+                      result={apiTests.pay}
+                      onTest={() => testConnection("pay")}
+                    />
                   </div>
 
                   {/* Google Maps */}
@@ -1614,6 +1721,10 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved, defa
                       placeholder="AIza…"
                       autoComplete="off"
                       hint="Needs Places API + Directions API — powers the checkout address live search and the rider's journey ETA. Also editable under Checkout → Delivery."
+                    />
+                    <ConnectRow
+                      result={apiTests.maps}
+                      onTest={() => testConnection("maps")}
                     />
                   </div>
 

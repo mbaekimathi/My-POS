@@ -11,6 +11,15 @@ class Branch(models.Model):
     email = models.EmailField(unique=True)
     contact = models.CharField(max_length=100, blank=True, default="")
     password = models.CharField(max_length=128)
+    # Google Maps pin for the shop — the origin riders' expected
+    # distance/time estimates are priced from.
+    place_id = models.CharField(max_length=120, blank=True, default="")
+    lat = models.DecimalField(
+        max_digits=9, decimal_places=6, null=True, blank=True
+    )
+    lng = models.DecimalField(
+        max_digits=9, decimal_places=6, null=True, blank=True
+    )
     pos_settings = models.JSONField(default=dict, blank=True)
     suspended_at = models.DateTimeField(
         null=True,
@@ -1236,6 +1245,9 @@ class CommunicationTemplate(models.Model):
         DELIVERY = "DELIVERY", "Delivery"
         STOCK = "STOCK", "Stock"
         REPORT = "REPORT", "Report"
+        # Never fires on its own — MANUAL rows are the Compose popup's
+        # message drafts; `event` carries the audience kind (SALE…GIFT).
+        MANUAL = "MANUAL", "Manual send"
 
     class Status(models.TextChoices):
         DRAFT = "DRAFT", "Draft"
@@ -1253,6 +1265,13 @@ class CommunicationTemplate(models.Model):
     # comma-separated list of extra numbers (staff phones for the
     # stock and report alerts, which have no client).
     send_to_client = models.BooleanField(default=False)
+    # Structured staff recipients, resolved from the firing record's
+    # branch: the shop's own contact number(s), the branch's managers
+    # + store managers (e.g. the low-stock alert), or every approved
+    # admin (e.g. the end-of-day till report).
+    send_to_branch_phone = models.BooleanField(default=False)
+    send_to_branch_staff = models.BooleanField(default=False)
+    send_to_admin = models.BooleanField(default=False)
     recipients = models.CharField(max_length=500, blank=True, default="")
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,

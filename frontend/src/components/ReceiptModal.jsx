@@ -147,7 +147,6 @@ function ReceiptCopy({ sale, branch, rc, copy, label, reprinted, payThrough }) {
         <thead>
           <tr className="border-b-2 border-slate-900 text-left uppercase">
             <th className="py-0.5 font-extrabold">Item</th>
-            <th className="py-0.5 text-right font-extrabold">Qty</th>
             {!minimal && (
               <th className="py-0.5 text-right font-extrabold">Total</th>
             )}
@@ -161,20 +160,15 @@ function ReceiptCopy({ sale, branch, rc, copy, label, reprinted, payThrough }) {
             >
               <td className="py-1 pr-1.5">
                 <p className="font-extrabold leading-tight">{l.item_name}</p>
-                {!minimal && (
-                  <p className="font-extrabold text-slate-900">
-                    {fmtNum(l.qty)} {l.unit_of_measure} x{" "}
-                    {fmtMoney(l.unit_price)}
-                  </p>
-                )}
+                <p className="font-extrabold text-slate-900">
+                  {fmtNum(l.qty)} {l.unit_of_measure}
+                  {!minimal && ` x ${fmtMoney(l.unit_price)}`}
+                </p>
                 {l.serials?.length > 0 && (
                   <p className="font-extrabold text-slate-900">
                     S/N: {l.serials.join(", ")}
                   </p>
                 )}
-              </td>
-              <td className="py-1 text-right font-extrabold tabular-nums">
-                {fmtNum(l.qty)} {minimal ? l.unit_of_measure : ""}
               </td>
               {!minimal && (
                 <td className="py-1 text-right font-extrabold tabular-nums">
@@ -382,7 +376,6 @@ function DeliveryCopy({ sale, delivery, branch, rc }) {
         <thead>
           <tr className="border-b-2 border-slate-900 text-left uppercase">
             <th className="py-0.5 font-extrabold">Item</th>
-            <th className="py-0.5 text-right font-extrabold">Qty</th>
           </tr>
         </thead>
         <tbody>
@@ -393,14 +386,14 @@ function DeliveryCopy({ sale, delivery, branch, rc }) {
             >
               <td className="py-1 pr-1.5">
                 <p className="font-extrabold leading-tight">{l.item_name}</p>
+                <p className="font-extrabold text-slate-900">
+                  {fmtNum(l.qty)} {l.unit_of_measure}
+                </p>
                 {l.serials?.length > 0 && (
                   <p className="font-extrabold text-slate-900">
                     S/N: {l.serials.join(", ")}
                   </p>
                 )}
-              </td>
-              <td className="py-1 text-right font-extrabold tabular-nums">
-                {fmtNum(l.qty)} {l.unit_of_measure}
               </td>
             </tr>
           ))}

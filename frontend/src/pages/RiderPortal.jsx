@@ -419,14 +419,22 @@ export default function RiderPortal() {
   const accept = async (d) => {
     setBusy(d.id);
     try {
-      // Price the trip from the rider's current position so the
-      // estimated-vs-actual comparison is meaningful.
-      const pos = await currentPosition();
+      // Price the trip from the shop's pinned location — the run starts
+      // there — falling back to the rider's own position for an
+      // unpinned branch, so the estimated-vs-actual comparison is
+      // meaningful.
+      const pos =
+        d.branch_lat != null && d.branch_lng != null
+          ? { lat: Number(d.branch_lat), lng: Number(d.branch_lng) }
+          : await currentPosition();
+      // An unpinned destination serializes as "" — treat it as none.
+      const destLat = d.lat === "" || d.lat == null ? null : Number(d.lat);
+      const destLng = d.lng === "" || d.lng == null ? null : Number(d.lng);
       let route = null;
-      if (pos && d.lat != null && d.lng != null) {
+      if (pos && destLat != null && destLng != null) {
         route = await estimateRoute(data?.maps_key, pos, {
-          lat: Number(d.lat),
-          lng: Number(d.lng),
+          lat: destLat,
+          lng: destLng,
         });
       }
       await api(`/deliveries/${d.id}/accept/`, {

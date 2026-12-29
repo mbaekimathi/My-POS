@@ -76,6 +76,9 @@ class BranchSerializer(serializers.ModelSerializer):
             "id",
             "name",
             "location",
+            "place_id",
+            "lat",
+            "lng",
             "email",
             "contact",
             "password",
@@ -107,6 +110,11 @@ class BranchSerializer(serializers.ModelSerializer):
         data["settings"] = merged_pos_settings(
             instance, self._pos_defaults_cache
         )
+        # DecimalField serializes an unpinned shop as "" — emit null so
+        # clients can't coerce it into a 0,0 origin.
+        for key in ("lat", "lng"):
+            if data.get(key) == "":
+                data[key] = None
         return data
 
     def validate_settings(self, value):
@@ -161,6 +169,26 @@ class BranchSerializer(serializers.ModelSerializer):
         if self.instance is None and not attrs.get("password"):
             raise serializers.ValidationError(
                 {"password": "A login password is required."}
+            )
+        # The shop pin travels as a pair — half a pin can't price a
+        # rider's trip.
+        lat = attrs.get(
+            "lat", self.instance.lat if self.instance else None
+        )
+        lng = attrs.get(
+            "lng", self.instance.lng if self.instance else None
+        )
+        if (lat is None) != (lng is None):
+            raise serializers.ValidationError(
+                {"lat": "Latitude and longitude are set together."}
+            )
+        if lat is not None and not (-90 <= lat <= 90):
+            raise serializers.ValidationError(
+                {"lat": "Latitude must be between -90 and 90."}
+            )
+        if lng is not None and not (-180 <= lng <= 180):
+            raise serializers.ValidationError(
+                {"lng": "Longitude must be between -180 and 180."}
             )
         return attrs
 
@@ -1110,6 +1138,11 @@ class DeliverySerializer(serializers.ModelSerializer):
     branch_name = serializers.CharField(
         source="branch.name", read_only=True
     )
+    # The shop's Maps pin — the rider's accept-estimate prices the run
+    # from here rather than wherever their phone happens to be. Method
+    # fields so an unpinned shop reads null, not DecimalField's "".
+    branch_lat = serializers.SerializerMethodField()
+    branch_lng = serializers.SerializerMethodField()
     rider_name = serializers.CharField(
         source="rider.full_name", read_only=True, default=None
     )
@@ -1186,6 +1219,12 @@ class DeliverySerializer(serializers.ModelSerializer):
     def get_payment_status(self, d):
         return d.sale.payment_status
 
+    def get_branch_lat(self, d):
+        return d.branch.lat
+
+    def get_branch_lng(self, d):
+        return d.branch.lng
+
     def get_maps_url(self, d):
         if d.lat is None or d.lng is None:
             return None
@@ -1213,6 +1252,8 @@ class DeliverySerializer(serializers.ModelSerializer):
             "payments",
             "branch",
             "branch_name",
+            "branch_lat",
+            "branch_lng",
             "rider",
             "rider_name",
             "rider_phone",
@@ -2285,6 +2326,9 @@ class CommunicationTemplateSerializer(serializers.ModelSerializer):
             "message",
             "status",
             "send_to_client",
+            "send_to_branch_phone",
+            "send_to_branch_staff",
+            "send_to_admin",
             "recipients",
             "created_at",
             "updated_at",

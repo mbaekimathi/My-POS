@@ -130,7 +130,6 @@ function SupplierCopy({ doc }) {
         <thead>
           <tr className="border-b-2 border-slate-900 text-left uppercase">
             <th className="py-0.5 font-extrabold">Item</th>
-            <th className="py-0.5 text-right font-extrabold">Qty</th>
             {doc.hasPrices && (
               <th className="py-0.5 text-right font-extrabold">Total</th>
             )}
@@ -141,15 +140,11 @@ function SupplierCopy({ doc }) {
             <tr key={i} className="border-b border-slate-700 align-top">
               <td className="py-1 pr-1.5">
                 <p className="font-extrabold leading-tight">{l.name}</p>
-                {doc.hasPrices && (
-                  <p className="font-extrabold text-slate-900">
-                    {fmtNum(l.qty)} {l.uom} x{" "}
-                    {l.price != null ? fmtMoney(l.price) : "—"}
-                  </p>
-                )}
-              </td>
-              <td className="py-1 text-right font-extrabold tabular-nums">
-                {fmtNum(l.qty)} {doc.hasPrices ? "" : l.uom}
+                <p className="font-extrabold text-slate-900">
+                  {fmtNum(l.qty)} {l.uom}
+                  {doc.hasPrices &&
+                    ` x ${l.price != null ? fmtMoney(l.price) : "—"}`}
+                </p>
               </td>
               {doc.hasPrices && (
                 <td className="py-1 text-right font-extrabold tabular-nums">

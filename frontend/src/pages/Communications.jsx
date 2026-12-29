@@ -1,5 +1,6 @@
 import {
   CheckCircle2,
+  Megaphone,
   MessageSquareText,
   MessagesSquare,
   MinusCircle,
@@ -10,6 +11,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import ComposeMessageModal from "../components/ComposeMessageModal";
 import DashboardLayout from "../components/DashboardLayout";
 import ModalShell from "../components/ModalShell";
 import PageHero from "../components/PageHero";
@@ -31,6 +33,7 @@ const TRIGGER_META = {
   DELIVERY: { label: "Delivery", tone: "sky" },
   STOCK: { label: "Stock", tone: "amber" },
   REPORT: { label: "Report", tone: "violet" },
+  MANUAL: { label: "Manual", tone: "fuchsia" },
 };
 
 const STATUS_META = {
@@ -52,6 +55,7 @@ const EVENT_LABELS = {
   TEST: "Test send",
   SALE: "Sale",
   CREDIT: "Credit sale",
+  QUOTATION: "Quotation",
   GIFT: "Gift",
 };
 
@@ -157,6 +161,7 @@ export default function Communications() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState(null);
   const [detail, setDetail] = useState(null);
+  const [compose, setCompose] = useState(false);
   const [trigger, setTrigger] = useState("");
   const [statusF, setStatusF] = useState("");
   const [q, setQ] = useState("");
@@ -221,6 +226,14 @@ export default function Communications() {
           sub="SMS messages sent to clients and staff — with their delivery status."
           actions={
             <>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => setCompose(true)}
+              >
+                <Megaphone className="h-4 w-4" />
+                Compose
+              </Button>
               <Button
                 variant="secondary"
                 size="sm"
@@ -438,6 +451,12 @@ export default function Communications() {
       </div>
       {detail && (
         <LogDetailModal log={detail} onClose={() => setDetail(null)} />
+      )}
+      {compose && (
+        <ComposeMessageModal
+          onClose={() => setCompose(false)}
+          onSent={refresh}
+        />
       )}
     </DashboardLayout>
   );

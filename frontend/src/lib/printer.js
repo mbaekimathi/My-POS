@@ -405,26 +405,19 @@ export function buildTicket(
     fl(row("Cancelled:", new Date(sale.cancelled_at).toLocaleString(), iw));
     fl(row("Cancelled by:", ascii(sale.cancelled_by_name ?? "-"), iw));
   }
+  fl(minimal ? "ITEM" : row("ITEM", "TOTAL", iw));
   rule();
   for (const l of sale.lines ?? []) {
-    if (minimal) {
-      fl(
-        row(
-          ascii(l.item_name),
-          `${num(l.qty)} ${ascii(l.unit_of_measure)}`,
-          iw
-        )
-      );
-    } else {
-      fl(ascii(l.item_name));
-      fl(
-        row(
-          `  ${num(l.qty)} ${ascii(l.unit_of_measure)} x ${money(l.unit_price)}`,
-          money(l.line_total),
-          iw
-        )
-      );
-    }
+    fl(ascii(l.item_name));
+    fl(
+      minimal
+        ? `  ${num(l.qty)} ${ascii(l.unit_of_measure)}`
+        : row(
+            `  ${num(l.qty)} ${ascii(l.unit_of_measure)} x ${money(l.unit_price)}`,
+            money(l.line_total),
+            iw
+          )
+    );
     if (l.serials?.length) fl(`  S/N: ${l.serials.map(ascii).join(", ")}`);
   }
   rule();
@@ -566,15 +559,11 @@ export function buildDeliveryTicket(sale, delivery, branch, cols = 48) {
   fl("Deliver to:");
   fl(ascii(delivery.address));
   if (delivery.note) fl(ascii(delivery.note));
+  fl("ITEM");
   rule();
   for (const l of sale.lines ?? []) {
-    fl(
-      row(
-        ascii(l.item_name),
-        `${num(l.qty)} ${ascii(l.unit_of_measure)}`,
-        iw
-      )
-    );
+    fl(ascii(l.item_name));
+    fl(`  ${num(l.qty)} ${ascii(l.unit_of_measure)}`);
     if (l.serials?.length) fl(`  S/N: ${l.serials.map(ascii).join(", ")}`);
   }
   rule();
@@ -663,22 +652,21 @@ export function buildSupplierTicket(doc, cols = 48) {
     fl(row("Phone:", ascii(doc.supplier.contact), iw));
   if (doc.store) fl(row("Store:", ascii(doc.store), iw));
   if (doc.servedBy) fl(row("Received by:", ascii(doc.servedBy), iw));
+  fl(doc.hasPrices ? row("ITEM", "TOTAL", iw) : "ITEM");
   rule();
   for (const l of doc.items ?? []) {
     fl(ascii(l.name));
-    if (doc.hasPrices) {
-      fl(
-        row(
-          `  ${num(l.qty)} ${ascii(l.uom)} x ${
-            l.price != null ? money(l.price) : "-"
-          }`,
-          l.lineTotal != null ? money(l.lineTotal) : "-",
-          iw
-        )
-      );
-    } else {
-      fl(row("", `${num(l.qty)} ${ascii(l.uom)}`, iw));
-    }
+    fl(
+      doc.hasPrices
+        ? row(
+            `  ${num(l.qty)} ${ascii(l.uom)} x ${
+              l.price != null ? money(l.price) : "-"
+            }`,
+            l.lineTotal != null ? money(l.lineTotal) : "-",
+            iw
+          )
+        : `  ${num(l.qty)} ${ascii(l.uom)}`
+    );
   }
   rule();
   const tw = Math.floor(cols / 2) - 2;

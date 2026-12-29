@@ -1242,7 +1242,8 @@ export default function BranchDashboard() {
   }, [kind, cfg.cart.kinds]);
 
   // Price the trip in the background — once the destination is pinned,
-  // estimate the ride from this till's position so the delivery starts
+  // estimate the ride from the shop's pinned location (device GPS is
+  // only the fallback for an unpinned branch) so the delivery starts
   // with an expected time/distance before a rider even sees the ticket.
   useEffect(() => {
     if (!deliver || !mapsApiKey || dest?.lat == null) {
@@ -1253,13 +1254,17 @@ export default function BranchDashboard() {
     }
     const lat = Number(dest.lat);
     const lng = Number(dest.lng);
+    const shop =
+      branch?.lat != null && branch?.lng != null
+        ? { lat: Number(branch.lat), lng: Number(branch.lng) }
+        : null;
     let cancelled = false;
     setRouteEst(null);
     setRouteBusy(true);
     const job = {
       pin: `${lat},${lng}`,
       promise: (async () => {
-        const pos = await currentPosition();
+        const pos = shop ?? (await currentPosition());
         if (!pos) return null;
         return estimateRoute(mapsApiKey, pos, { lat, lng });
       })(),
@@ -1277,7 +1282,7 @@ export default function BranchDashboard() {
     return () => {
       cancelled = true;
     };
-  }, [deliver, dest, mapsApiKey]);
+  }, [deliver, dest, mapsApiKey, branch?.lat, branch?.lng]);
 
   // Delivery needs a destination — a pinned Maps pick when a key is
   // configured (the coordinates are what the background route estimate

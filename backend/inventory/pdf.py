@@ -2593,6 +2593,7 @@ _TILL_MONEY_IN = [
 _TILL_MONEY_OUT = [
     ("returns", "Returns paid"),
     ("expenses", "Expenses paid"),
+    ("stock_purchases", "Stock purchases"),
 ]
 # Paper side — this window's issued receipts split by status:
 # Confirmed + Pending + Credits + Gifts = Total sold.
@@ -2752,6 +2753,7 @@ TILL_REPORT_SECTIONS = (
     "gifts",
     "cancelled",
     "banking",
+    "stock_purchases",
     "items",
     "collected_credits",
     "collected_pending",
@@ -3528,9 +3530,10 @@ def build_till_session_pdf(
                     "= Total sold for every receipt "
                     "issued this window. Money in adds up to Total "
                     "collected; Revenue = collected − returns − "
-                    "expenses (banking isn't a cost — it's money moved "
-                    "to the bank, still yours). Expected in till = "
-                    "float + revenue − banked. The amber columns show "
+                    "expenses − stock purchases (banking isn't a cost "
+                    "— it's money moved to the bank, still yours). "
+                    "Expected in till = float + revenue − banked. "
+                    "The amber columns show "
                     "money still to collect — each paper row's unpaid "
                     "slice, and on the collection rows everything owed "
                     "from all days."
@@ -3688,6 +3691,43 @@ def build_till_session_pdf(
             ncp(f"<b>{_fmt_num(r.get('amount'))}</b>", _TT_CELL_R),
         ]
 
+    def stock_purchase_row(r):
+        items = "<br/>".join(
+            f"<b>{_esc(it.get('name'))}</b> "
+            f'<font color="{_h(SLATE_LIGHT)}">'
+            f"×{_fmt_num(it.get('qty'))}"
+            f"{_esc(' ' + it['unit']) if it.get('unit') else ''}"
+            f"{' @ ' + _fmt_num(it['price']) if it.get('price') is not None else ''}"
+            "</font>"
+            for it in r.get("items") or []
+        )
+        return [
+            cp(dtm(r.get("created_at"))),
+            cp(r.get("supplier")),
+            Paragraph(items or "—", _TT_CELL),
+            cp(mode_labels.get(r.get("mode"), r.get("mode"))),
+            cp(r.get("by")),
+            ncp(f"<b>{_fmt_num(r.get('amount'))}</b>", _TT_CELL_R),
+        ]
+
+    def stock_purchases_footer(rl):
+        if not rl:
+            return None
+        total = sum(_num(r.get("amount")) for r in rl)
+        by_mode = {}
+        for r in rl:
+            m = r.get("mode")
+            by_mode[m] = by_mode.get(m, 0) + _num(r.get("amount"))
+        parts = [
+            f"Paid from the till: "
+            f'<font color="{_h(ROSE)}"><b>{_fmt_num(total)}</b></font>'
+        ]
+        parts += [
+            f"{_esc(mode_labels.get(m, m))}: <b>{_fmt_num(v)}</b>"
+            for m, v in by_mode.items()
+        ]
+        return "&nbsp;&nbsp;·&nbsp;&nbsp;".join(parts)
+
     def item_row(r):
         sold = _fmt_num(r.get("qty"))
         if _num(r.get("returned")):
@@ -3795,6 +3835,7 @@ def build_till_session_pdf(
     gifts = lists.get("gifts") or []
     cancelled = lists.get("cancelled") or []
     banking = lists.get("banking") or []
+    stock_purchases = lists.get("stock_purchases") or []
     items = lists.get("items") or []
     combos = lists.get("combos") or []
     collected_credits = lists.get("collected_credits") or []
@@ -3839,6 +3880,17 @@ def build_till_session_pdf(
         ["LEFT", "LEFT", "LEFT", "LEFT", "LEFT", "LEFT", "RIGHT"],
         [0.13, 0.09, 0.22, 0.13, 0.19, 0.10, 0.14],
         banking_row, "No banking or drawings in this window.",
+    )
+    section(
+        "stock_purchases",
+        "Stock purchases — paid from the till",
+        stock_purchases,
+        ["Time", "Supplier", "Items", "Paid via", "By", "Amount"],
+        ["LEFT", "LEFT", "LEFT", "LEFT", "LEFT", "RIGHT"],
+        [0.13, 0.17, 0.36, 0.11, 0.10, 0.13],
+        stock_purchase_row,
+        "No stock was bought with till money in this window.",
+        stock_purchases_footer(stock_purchases),
     )
     if prod_on:
         item_heads = [

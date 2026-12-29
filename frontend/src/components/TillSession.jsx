@@ -52,9 +52,12 @@ const MONEY_IN = [
 
 // Revenue costs — banking is NOT one: moving cash to the bank/owner
 // is still company money, so it sits between Revenue and Expected.
+// Stock purchases are the stock-ins paid from the till — split out of
+// expenses so the deduction shows per payment method.
 const MONEY_OUT = [
   ["returns", "Returns paid", -1],
   ["expenses", "Expenses paid", -1],
+  ["stock_purchases", "Stock purchases", -1],
 ];
 
 // Paper side — this window's issued receipts split by status:
@@ -972,6 +975,28 @@ export function TillSessionBody({
     { label: "By", render: (r) => r.by || dash },
     { label: "Amount", right: true, render: numCell("amount") },
   ];
+  const stockItemsCell = (r) => (
+    <ul className="space-y-0.5">
+      {(r.items ?? []).map((it, i) => (
+        <li key={i} className="whitespace-nowrap text-xs">
+          <span className="font-medium">{it.name}</span>{" "}
+          <span className="text-slate-500 dark:text-slate-400">
+            ×{fmtNum(it.qty)}
+            {it.unit ? ` ${it.unit}` : ""}
+            {it.price != null ? ` @ ${fmtNum(it.price)}` : ""}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+  const stockPurchaseCols = [
+    { label: "Time", render: dtCell("created_at") },
+    { label: "Supplier", render: (r) => r.supplier || dash },
+    { label: "Items", render: stockItemsCell },
+    { label: "Paid via", render: (r) => MODE_LABELS[r.mode] ?? r.mode },
+    { label: "By", render: (r) => r.by || dash },
+    { label: "Amount", right: true, render: numCell("amount") },
+  ];
   const itemCols = [
     {
       label: "Item",
@@ -1097,6 +1122,19 @@ export function TillSessionBody({
       r.received_by ? ` · to ${r.received_by}` : ""
     }`,
   });
+  const stockPurchaseMob = (r) => ({
+    title: r.supplier || "Stock purchase",
+    amount: fmtNum(r.amount),
+    meta: `${MODE_LABELS[r.mode] ?? r.mode} · ${fmtDT(r.created_at)}${
+      r.by ? ` · ${r.by}` : ""
+    }`,
+    sub: (r.items ?? []).map(
+      (it) =>
+        `${it.name} ×${fmtNum(it.qty)}${it.unit ? ` ${it.unit}` : ""}${
+          it.price != null ? ` @ ${fmtNum(it.price)}` : ""
+        }`
+    ),
+  });
   const itemMob = (r) => ({
     title: r.item,
     amount: fmtNum(r.total),
@@ -1195,6 +1233,26 @@ export function TillSessionBody({
         )}
       </div>
     );
+  const stockPurchasesFooter = (rows) => {
+    if (!rows.length) return null;
+    const byMode = {};
+    rows.forEach((r) => {
+      const m = r.mode;
+      byMode[m] = (byMode[m] ?? 0) + Number(r.amount);
+    });
+    return (
+      <div className="flex flex-wrap gap-x-6 gap-y-1 border-t border-slate-200/80 px-5 py-3 text-xs dark:border-white/10">
+        {footStat(
+          "Paid from the till:",
+          sumRows(rows, (r) => Number(r.amount)),
+          "text-rose-600 dark:text-rose-400"
+        )}
+        {Object.entries(byMode).map(([m, v]) =>
+          footStat(`${MODE_LABELS[m] ?? m}:`, v, "")
+        )}
+      </div>
+    );
+  };
   const storeFooter = (rows) =>
     rows.length > 0 && (
       <div className="flex flex-wrap gap-x-6 gap-y-1 border-t border-slate-200/80 px-5 py-3 text-xs dark:border-white/10">
@@ -1829,8 +1887,9 @@ export function TillSessionBody({
           collected on them did come in, which is why it shows under
           Money in and back out under Returns paid. Money in adds up
           to Total collected; Revenue = collected − returns − expenses
-          (banking isn't a cost — it's money moved to the bank, still
-          yours). Expected in till = float + revenue − banked.
+          − stock purchases (banking isn't a cost — it's money moved
+          to the bank, still yours). Expected in till = float +
+          revenue − banked.
           Difference is counted minus expected — a channel left
           uncounted at close is treated as zero.
           {amberCols.length > 0 &&
@@ -1884,6 +1943,16 @@ export function TillSessionBody({
         rows={lists.banking ?? []}
         mob={bankingMob}
         empty="No banking or drawings in this window."
+      />
+      )}
+      {show("stock_purchases") && (
+      <ListSection
+        title="Stock purchases — paid from the till"
+        cols={stockPurchaseCols}
+        rows={lists.stock_purchases ?? []}
+        mob={stockPurchaseMob}
+        footer={stockPurchasesFooter(lists.stock_purchases ?? [])}
+        empty="No stock was bought with till money in this window."
       />
       )}
       {show("collected_credits") && (

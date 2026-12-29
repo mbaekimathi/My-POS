@@ -2336,6 +2336,7 @@ class BranchTransferSendSerializer(serializers.Serializer):
             send_note=(validated_data.get("note") or "").strip().upper(),
             sent_by=sent_by,
         )
+        movements = []
         for line in validated_data["lines"]:
             item = line["item"]
             serials = line["serials"]
@@ -2356,14 +2357,24 @@ class BranchTransferSendSerializer(serializers.Serializer):
             else:
                 item.stock_qty = (item.stock_qty or Decimal("0")) - qty
             item.save(update_fields=["stock_qty"])
-            StockMovement.objects.create(
-                item=item,
-                kind=StockMovement.Kind.TRANSFER,
-                qty=qty,
-                serials=serials,
-                reason=f"TRANSFER OUT {transfer.reference}",
-                transfer=transfer,
-                created_by=sent_by,
+            movements.append(
+                StockMovement.objects.create(
+                    item=item,
+                    kind=StockMovement.Kind.TRANSFER,
+                    qty=qty,
+                    serials=serials,
+                    reason=f"TRANSFER OUT {transfer.reference}",
+                    transfer=transfer,
+                    created_by=sent_by,
+                )
             )
         drop_item_caches()
+        # The TRANSFER stock text — queued on commit; the receiving
+        # branch's number(s) get it (send_to_branch_phone resolves
+        # against the target branch).
+        notify_stock(
+            [m.pk for m in movements],
+            transfer.target_branch_id,
+            getattr(sent_by, "full_name", "") or "",
+        )
         return transfer
