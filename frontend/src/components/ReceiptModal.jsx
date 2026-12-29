@@ -682,9 +682,6 @@ export default function ReceiptModal({
                       >
                         {l.item_name}
                       </span>
-                      <span className="shrink-0 tabular-nums text-slate-400">
-                        of {fmtNum(l.qty)}
-                      </span>
                       {l.serials?.length ? (
                         <button
                           type="button"
@@ -708,21 +705,26 @@ export default function ReceiptModal({
                           {l.serials.length}
                         </button>
                       ) : (
-                        <input
-                          type="number"
-                          min="0"
-                          max={Number(l.qty)}
-                          step="any"
-                          disabled={!on}
-                          value={returnQty[l.id] ?? qtyInput(l.qty)}
-                          onChange={(e) =>
-                            setReturnQty((m) => ({
-                              ...m,
-                              [l.id]: e.target.value,
-                            }))
-                          }
-                          className="w-16 shrink-0 rounded-lg border border-slate-200 bg-white px-2 py-1 text-right text-xs font-bold tabular-nums text-slate-900 focus:border-rose-400 focus:outline-none disabled:opacity-40 dark:border-white/10 dark:bg-white/5 dark:text-slate-100"
-                        />
+                        <>
+                          <input
+                            type="number"
+                            min="0"
+                            max={Number(l.qty)}
+                            step="any"
+                            disabled={!on}
+                            value={returnQty[l.id] ?? qtyInput(l.qty)}
+                            onChange={(e) =>
+                              setReturnQty((m) => ({
+                                ...m,
+                                [l.id]: e.target.value,
+                              }))
+                            }
+                            className="w-16 shrink-0 rounded-lg border border-slate-200 bg-white px-2 py-1 text-right text-xs font-bold tabular-nums text-slate-900 focus:border-rose-400 focus:outline-none disabled:opacity-40 dark:border-white/10 dark:bg-white/5 dark:text-slate-100"
+                          />
+                          <span className="shrink-0 tabular-nums text-slate-400">
+                            of {fmtNum(l.qty)}
+                          </span>
+                        </>
                       )}
                     </div>
                   );
