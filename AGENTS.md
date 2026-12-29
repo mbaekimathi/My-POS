@@ -205,7 +205,16 @@ no `from`, the window starts at the earliest sale.
 `SectionAccess("accounts")` + `assert_report_export`, same
 `?from/&to=&branch=` plus `?sections=a,b,c`) — the books as a
 printable **audit PDF** (reportlab `build_kra_report_pdf`, crimson "KA"
-theme). The page's **Report** button opens `KraReportModal.jsx`
+theme). `?view=generated` follows the page's Actual | Generated
+toggle: `_sample_payload` reshapes the `KraSampleView` categories into
+the same books/tax/ledger shape (accounts, ledger, sales, collections,
+expenses, cashbook, debtors, payroll, VAT, stock — filings/checks/
+audit-trail need live data and are dropped from both the picker and
+the response), pins a `?seed=` derived from the scope so repeated
+exports of the same period produce identical picks, and the PDF is
+marked with a GENERATED SAMPLE pill + "illustrative generated data —
+not a statutory record" caption. The page's **Report** button opens
+`KraReportModal.jsx`
 (checkbox picker + Open/Share/Download/Print via `lib/pdf.js`);
 `KRA_REPORT_SECTIONS` is mirrored in `inventory/pdf.py` — default
 ticks are `accounts,sales,expenses`, the rest unchecked. Sections:

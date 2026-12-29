@@ -3,6 +3,7 @@ import calendar
 import datetime
 import json
 import random
+import re
 import secrets
 import time
 import urllib.error
@@ -10672,9 +10673,432 @@ class KraCompliancePdfView(APIView):
     """The books of account as a printable audit PDF — the same payload
     the KRA dashboard renders, laid out server-side. `?sections=` lists
     the blocks to include (the report picker's checked boxes); absent
-    renders every section."""
+    renders every section. `?view=generated` builds the report from the
+    labelled sample instead, matching the page's Actual | Generated
+    toggle — filings/checks need live data so generated mode drops
+    them."""
 
     permission_classes = [SectionAccess("accounts")]
+
+    # Sections the generated-data report can fill — the statutory
+    # filings calendar and the compliance checklist evaluate the live
+    # books, so generated mode drops them (plus the audit trail, which
+    # the sample doesn't carry).
+    SAMPLE_SECTIONS = {
+        "accounts",
+        "ledger",
+        "sales",
+        "collections",
+        "expenses",
+        "cashbook",
+        "debtors",
+        "payroll",
+        "vat",
+        "stock",
+    }
+
+    def _sample_payload(self, request):
+        """Compliance-shaped payload built from the labelled sample —
+        same book keys, columns and tax block the builder renders, fed
+        by the sample's picked records."""
+        # The sample's picks are random per call — pin a seed derived
+        # from the scope so Open/Share/Download/Print of the same
+        # period all produce the same document.
+        if not request.query_params.get("seed"):
+            q = request.query_params.copy()
+            q["seed"] = "|".join(
+                str(q.get(k) or "") for k in ("from", "to", "branch")
+            )
+            request._request.GET = q
+        data = KraSampleView().get(request).data
+        cats = {c["key"]: c for c in data.get("categories") or []}
+
+        def picked(key):
+            return list((cats.get(key) or {}).get("rows") or [])
+
+        def num(v):
+            try:
+                return Decimal(str(v or 0))
+            except (InvalidOperation, ValueError):
+                return Decimal("0")
+
+        def day(at):
+            s = str(at or "")
+            return s[:10] if len(s) >= 10 and s[4] == "-" else s
+
+        def sdt(r):
+            """Sortable ISO date — payroll rows carry a 'Month Year'
+            label rather than a timestamp."""
+            s = day(r.get("at"))
+            try:
+                return datetime.datetime.strptime(s, "%B %Y").date().isoformat()
+            except ValueError:
+                return s
+
+        def total(rows):
+            return sum((num(r.get("amount")) for r in rows), Decimal("0"))
+
+        line = lambda label, amount=None, count=None: {
+            "label": label,
+            "amount": amount,
+            "count": count,
+        }
+        col = lambda label, align=None: {"label": label, "align": align}
+
+        def desc(r):
+            s = (
+                " · ".join(
+                    p
+                    for p in (r.get("detail"), r.get("party"))
+                    if p and p != "—"
+                )
+                or "—"
+            )
+            # "item × 11.000000" — sample details carry raw Decimals.
+            return re.sub(
+                r"\d+\.\d+", lambda m: f"{float(m.group(0)):g}", s
+            )
+
+        def by_at(rows):
+            return sorted(
+                rows, key=lambda r: str(r.get("at") or ""), reverse=True
+            )
+
+        sales = picked("sales") + picked("gifts")
+        cash = [r for r in sales if r.get("kind") == "SALE"]
+        credit = [r for r in sales if r.get("kind") == "CREDIT"]
+        gifts = [r for r in sales if r.get("kind") == "GIFT"]
+        exps, stks = picked("expenses"), picked("stock")
+        slips, drws = picked("payroll"), picked("drawings")
+
+        stax = data.get("tax") or {}
+        rate = num(stax.get("rate", 16))
+        out_vat = total(picked("sales")) * rate / (rate + 100)
+        in_vat = (total(stks) + total(exps)) * rate / (rate + 100)
+        net_vat = out_vat - in_vat
+        payroll_amounts = {
+            k: sum((num(r.get(k)) for r in slips), Decimal("0"))
+            for k in ("paye", "nssf", "sha", "ahl")
+        }
+        period_label = (
+            f'{data.get("from") or "earliest"} – {data.get("to")}'
+        )
+
+        def snet(r):
+            return num(r.get("amount")) - sum(
+                (num(r.get(k)) for k in payroll_amounts), Decimal("0")
+            )
+
+        postings = []
+
+        def post(r, book, detail, billed=None, money_in=None,
+                 money_out=None):
+            postings.append(
+                {
+                    "dt": sdt(r),
+                    "date": day(r.get("at")),
+                    "book": book,
+                    "ref": r.get("ref") or "—",
+                    "detail": detail,
+                    "billed": billed,
+                    "in": money_in,
+                    "out": money_out,
+                }
+            )
+
+        for r in sales:
+            amt = num(r.get("amount"))
+            post(
+                r,
+                "Sales",
+                f'{r.get("detail")} issued · {r.get("party")}',
+                billed=amt,
+                money_in=amt if r.get("kind") == "SALE" else None,
+            )
+        for r in stks:
+            post(r, "Purchases", desc(r), money_out=num(r.get("amount")))
+        for r in exps:
+            post(r, "Expenses", desc(r), money_out=num(r.get("amount")))
+        for r in slips:
+            post(
+                r,
+                "Payroll",
+                f'Net pay · {r.get("party")}',
+                money_out=num(r.get("amount")),
+            )
+        for r in drws:
+            post(r, "Cashbook", desc(r), money_out=num(r.get("amount")))
+
+        postings.sort(key=lambda p: p["dt"])
+        balance = Decimal("0")
+        for p in postings:
+            balance += (p["in"] or Decimal("0")) - (
+                p["out"] or Decimal("0")
+            )
+            p["balance"] = balance
+        postings.reverse()
+        ledger = [
+            {k: v for k, v in p.items() if k != "dt"} for p in postings
+        ]
+
+        expense_postings = by_at(
+            [
+                dict(r, _cat="Stock purchase") for r in stks
+            ]
+            + [dict(r, _cat="Daily expense") for r in exps]
+            + [dict(r, _cat="Salary") for r in slips]
+        )
+
+        books = [
+            {
+                "key": "sales",
+                "title": "Sales book",
+                "reg": "Reg 4(2) · TPA s.23",
+                "count": len(sales),
+                "total": total(sales),
+                "detail": f"{len(sales)} invoices issued",
+                "lines": [
+                    line("Cash sales", total(cash), len(cash)),
+                    line("Credit sales", total(credit), len(credit)),
+                    line("Gifts issued", total(gifts), len(gifts)),
+                ],
+                "columns": [
+                    col("Date"),
+                    col("Receipt"),
+                    col("Type"),
+                    col("Client"),
+                    col("Amount", "right"),
+                ],
+                "rows": [
+                    [
+                        day(r.get("at")),
+                        r.get("ref"),
+                        r.get("detail"),
+                        r.get("party"),
+                        r.get("amount"),
+                    ]
+                    for r in by_at(sales)
+                ],
+            },
+            {
+                "key": "collections",
+                "title": "Collections book",
+                "reg": "TPA s.23",
+                "count": len(cash),
+                "total": total(cash),
+                "detail": "Money received on cash receipts",
+                "lines": [
+                    line("Collected receipts", total(cash), len(cash))
+                ],
+                "columns": [
+                    col("Date"),
+                    col("Receipt"),
+                    col("Client"),
+                    col("Amount", "right"),
+                ],
+                "rows": [
+                    [
+                        day(r.get("at")),
+                        r.get("ref"),
+                        r.get("party"),
+                        r.get("amount"),
+                    ]
+                    for r in by_at(cash)
+                ],
+            },
+            {
+                "key": "expenses",
+                "title": "Payments book — money out",
+                "reg": "FA 2023 · eTIMS-backed",
+                "count": None,
+                "total": total(stks) + total(exps) + total(slips),
+                "detail": "Stock purchases, daily spend and salaries",
+                "lines": [
+                    line("Stock purchases", total(stks), len(stks)),
+                    line("Daily expenses", total(exps), len(exps)),
+                    line("Salaries & wages", total(slips), len(slips)),
+                ],
+                "columns": [
+                    col("Date"),
+                    col("Description"),
+                    col("Category"),
+                    col("Amount", "right"),
+                ],
+                "rows": [
+                    [
+                        day(r.get("at")),
+                        desc(r),
+                        r["_cat"],
+                        r.get("amount"),
+                    ]
+                    for r in expense_postings
+                ],
+            },
+            {
+                "key": "cashbook",
+                "title": "Cashbook — till & banking",
+                "reg": "TPA s.23",
+                "count": len(drws),
+                "total": total(drws),
+                "detail": "Money banked and owner drawings",
+                "lines": [line("Drawings", total(drws), len(drws))],
+                "columns": [
+                    col("Date"),
+                    col("Entry"),
+                    col("Detail"),
+                    col("Amount", "right"),
+                ],
+                "rows": [
+                    [
+                        day(r.get("at")),
+                        r.get("ref"),
+                        desc(r),
+                        r.get("amount"),
+                    ]
+                    for r in by_at(drws)
+                ],
+            },
+            {
+                "key": "debtors",
+                "title": "Debtors ledger",
+                "reg": "TPA s.23",
+                "count": len(credit),
+                "total": total(credit),
+                "detail": "Unpaid balances on credit receipts",
+                "lines": [
+                    line(
+                        "Unpaid credit receipts",
+                        total(credit),
+                        len(credit),
+                    )
+                ],
+                "columns": [
+                    col("Receipt"),
+                    col("Client"),
+                    col("Invoiced", "right"),
+                    col("Paid", "right"),
+                    col("Outstanding", "right"),
+                ],
+                "rows": [
+                    [
+                        r.get("ref"),
+                        r.get("party"),
+                        r.get("amount"),
+                        0,
+                        r.get("amount"),
+                    ]
+                    for r in by_at(credit)
+                ],
+            },
+            {
+                "key": "payroll",
+                "title": "Payroll & statutory book",
+                "reg": "P9 · P10 · due 9th",
+                "count": len(slips),
+                "total": sum(payroll_amounts.values(), Decimal("0")),
+                "detail": (
+                    f"{len(slips)} payslips — withholdings prorated "
+                    "to the period"
+                ),
+                "lines": [
+                    line("PAYE withheld", payroll_amounts["paye"]),
+                    line("NSSF", payroll_amounts["nssf"]),
+                    line("SHA", payroll_amounts["sha"]),
+                    line("Housing Levy (AHL)", payroll_amounts["ahl"]),
+                ],
+                "columns": [
+                    col("Period"),
+                    col("Employee"),
+                    col("Gross", "right"),
+                    col("PAYE", "right"),
+                    col("NSSF", "right"),
+                    col("SHA", "right"),
+                    col("AHL", "right"),
+                    col("Net", "right"),
+                ],
+                "rows": [
+                    [
+                        str(r.get("at") or "—"),
+                        r.get("party"),
+                        r.get("amount"),
+                        r.get("paye"),
+                        r.get("nssf"),
+                        r.get("sha"),
+                        r.get("ahl"),
+                        snet(r),
+                    ]
+                    for r in slips
+                ],
+            },
+            {
+                "key": "vat",
+                "title": "VAT ledger",
+                "reg": "VAT 3 · due 20th",
+                "count": None,
+                "total": net_vat,
+                "detail": f"{period_label} ({rate:g}% est.)",
+                "lines": [
+                    line("Output VAT", out_vat),
+                    line("Input VAT", -in_vat),
+                    line("Net payable", net_vat),
+                ],
+                "columns": [
+                    col("Period"),
+                    col("Output", "right"),
+                    col("Input", "right"),
+                    col("Net payable", "right"),
+                ],
+                "rows": [[period_label, out_vat, -in_vat, net_vat]],
+            },
+            {
+                "key": "stock",
+                "title": "Stock book",
+                "reg": "Reg 4(3)(c)",
+                "count": len(stks),
+                "total": None,
+                "detail": "Stock in/out records",
+                "lines": [line("Stock in", None, len(stks))],
+                "columns": [
+                    col("Date"),
+                    col("Ref"),
+                    col("Item"),
+                    col("Amount", "right"),
+                ],
+                "rows": [
+                    [
+                        day(r.get("at")),
+                        r.get("ref"),
+                        desc(r),
+                        r.get("amount"),
+                    ]
+                    for r in by_at(stks)
+                ],
+            },
+        ]
+
+        defaults = pos_defaults()
+        company = defaults.get("company") or {}
+
+        return {
+            "sample": True,
+            "range": {"from": data.get("from"), "to": data.get("to")},
+            "taxpayer": {
+                "name": str(company.get("name") or "").strip(),
+                "kra_pin": str(company.get("kra_pin") or "").strip(),
+            },
+            "tax": {
+                "rate": float(rate),
+                "vat": out_vat,
+                "include_payroll": bool(
+                    stax.get("include_payroll", True)
+                ),
+                "payroll_items": stax.get("payroll_items") or {},
+                "payroll_amounts": payroll_amounts,
+            },
+            "books": books,
+            "ledger": ledger,
+            "ledger_total_postings": len(postings),
+        }
 
     def get(self, request):
         b = None
@@ -10688,9 +11112,19 @@ class KraCompliancePdfView(APIView):
             if sections
             else None
         )
-        payload = KraComplianceView()._payload(
-            request, row_cap=KRA_PDF_ROW_CAP, ledger_cap=KRA_PDF_ROW_CAP
-        )
+        generated = request.query_params.get("view") == "generated"
+        if generated:
+            allowed = self.SAMPLE_SECTIONS
+            sections = [
+                s for s in (sections or allowed) if s in allowed
+            ]
+            payload = self._sample_payload(request)
+        else:
+            payload = KraComplianceView()._payload(
+                request,
+                row_cap=KRA_PDF_ROW_CAP,
+                ledger_cap=KRA_PDF_ROW_CAP,
+            )
         rng = payload.get("range") or {}
 
         def day(v):
@@ -10700,8 +11134,8 @@ class KraCompliancePdfView(APIView):
 
         frm, to = day(rng.get("from")), day(rng.get("to"))
         fname = (
-            f"books-of-account-{frm or 'start'}_"
-            f"{to or timezone.localdate()}.pdf"
+            f"books-of-account{'-sample' if generated else ''}-"
+            f"{frm or 'start'}_{to or timezone.localdate()}.pdf"
         )
 
         def build():

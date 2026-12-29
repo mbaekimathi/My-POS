@@ -4537,6 +4537,14 @@ def _fmoney(v):
         return _esc(v)
 
 
+def _rnum(v):
+    """Whole-KES _fmt_num — the KRA books show no decimal fractions."""
+    try:
+        return _fmt_num(round(float(v)))
+    except (TypeError, ValueError):
+        return _esc(v)
+
+
 def _abs_num(v):
     try:
         return abs(float(v))
@@ -4750,14 +4758,14 @@ def _kra_accounts_table(payload, books, theme):
     cr_total = sum(r[2] for r in cr_rows) + sum(r[2] for r in tax_rows)
     net = dr_total - cr_total
     footers = [
-        (["TOTALS", _fmt_num(dr_total), _fmt_num(cr_total)], 0),
+        (["TOTALS", _rnum(dr_total), _rnum(cr_total)], 0),
         (
             [
                 "NET POSITION",
                 "",
                 Paragraph(
                     f'<font color="{_h(EMERALD if net >= 0 else ROSE)}">'
-                    f"<b>{'+' if net >= 0 else '-'}{_fmt_num(abs(net))}"
+                    f"<b>{'+' if net >= 0 else '-'}{_rnum(abs(net))}"
                     "</b></font>",
                     _KRA_CELL_R,
                 ),
@@ -4903,15 +4911,16 @@ def build_kra_report_pdf(payload, sections=None, branch_name=None):
         sum(r[2] for r in cr_rows) + sum(r[2] for r in tax_rows)
     )
     meta = [
-        ("BILLED", _fmt_num(billed)),
-        ("COLLECTED", _fmt_num(collected)),
-        ("PAID OUT", _fmt_num(paid_out)),
+        ("BILLED", _rnum(billed)),
+        ("COLLECTED", _rnum(collected)),
+        ("PAID OUT", _rnum(paid_out)),
         (
             "NET POSITION",
-            f"{'+' if net >= 0 else '-'}{_fmt_num(abs(net))}",
+            f"{'+' if net >= 0 else '-'}{_rnum(abs(net))}",
         ),
     ]
 
+    sample = bool(payload.get("sample"))
     context = " · ".join(
         p
         for p in (
@@ -4922,13 +4931,17 @@ def build_kra_report_pdf(payload, sections=None, branch_name=None):
         )
         if p
     )
+    context_note = (
+        "illustrative generated data — not a statutory record"
+        if sample
+        else "figures in KES · records retained five years (TPA s.23)"
+    )
     story = [
         _meta_strip(meta, theme),
         Spacer(1, 1.5 * mm),
         Paragraph(
             f'<font size="6.6" color="{_h(SLATE_LIGHT)}">'
-            f"{_esc(context)} — figures in KES · records retained five "
-            "years (TPA s.23).</font>",
+            f"{_esc(context)} — {context_note}.</font>",
             FOOT,
         ),
     ]
@@ -5011,7 +5024,11 @@ def build_kra_report_pdf(payload, sections=None, branch_name=None):
                 _section_heading(
                     book.get("title") or key,
                     book.get("count"),
-                    book.get("total"),
+                    (
+                        round(float(book["total"]))
+                        if book.get("total") is not None
+                        else None
+                    ),
                     theme,
                     desc=desc or None,
                 )
@@ -5030,7 +5047,10 @@ def build_kra_report_pdf(payload, sections=None, branch_name=None):
         f"Books of Account — {company}" if company else "Books of Account",
         theme,
         heading,
-        right={"pill": "AUDIT", "pill_color": theme.deep},
+        right={
+            "pill": "GENERATED SAMPLE" if sample else "AUDIT",
+            "pill_color": AMBER if sample else theme.deep,
+        },
     ).build([NextPageTemplate("later"), *story])
     buf.seek(0)
     return buf

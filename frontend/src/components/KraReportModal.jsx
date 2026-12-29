@@ -32,18 +32,40 @@ export const KRA_REPORT_SECTIONS = [
 // The picker's default ticks — the rest start unchecked.
 export const KRA_REPORT_DEFAULT = ["accounts", "sales", "expenses"];
 
+// Sections the generated-data report can fill — filings, the
+// compliance checklist and the audit trail need live data, so the
+// picker hides them when the page's Generated data toggle is on.
+export const KRA_REPORT_SAMPLE_SECTIONS = new Set([
+  "accounts",
+  "ledger",
+  "sales",
+  "collections",
+  "expenses",
+  "cashbook",
+  "debtors",
+  "payroll",
+  "vat",
+  "stock",
+]);
+
 /** Checkbox picker + Open/Share/Download/Print for the books-of-account
  *  PDF. `pathFor(sections)` returns the endpoint URL for the checked
  *  keys (in list order); `filename` names the downloaded file (or is a
  *  function returning it, evaluated when the action runs). */
 export default function KraReportModal({
   open,
+  generated = false,
   pathFor,
   filename,
   onClose,
 }) {
   const toast = useToast();
-  const keys = KRA_REPORT_SECTIONS.map(([k]) => k);
+  const sections_offered = generated
+    ? KRA_REPORT_SECTIONS.filter(([k]) =>
+        KRA_REPORT_SAMPLE_SECTIONS.has(k)
+      )
+    : KRA_REPORT_SECTIONS;
+  const keys = sections_offered.map(([k]) => k);
   const [checked, setChecked] = useState(() => new Set(KRA_REPORT_DEFAULT));
   const [busy, setBusy] = useState(null);
 
@@ -82,7 +104,11 @@ export default function KraReportModal({
       icon={FileText}
       iconCls="bg-gradient-to-br from-red-700 to-rose-700 shadow-rose-700/25"
       title="Books of account report"
-      sub="Pick the sections to include — audit-ready PDF"
+      sub={
+        generated
+          ? "Pick the sections to include — built from generated data"
+          : "Pick the sections to include — audit-ready PDF"
+      }
       onClose={onClose}
       wide
     >
@@ -110,7 +136,7 @@ export default function KraReportModal({
             </div>
           </div>
           <ul className="divide-y divide-slate-100 rounded-xl border border-slate-200 dark:divide-white/5 dark:border-white/10">
-            {KRA_REPORT_SECTIONS.map(([k, label]) => (
+            {sections_offered.map(([k, label]) => (
               <li key={k}>
                 <label className="flex cursor-pointer items-center gap-3 px-4 py-2.5 text-sm font-medium transition-colors hover:bg-slate-50 dark:hover:bg-white/5">
                   <input
@@ -193,7 +219,9 @@ export default function KraReportModal({
           </Button>
         </div>
         <p className="text-center text-xs text-slate-400 dark:text-slate-500">
-          The report covers the period and branch picked on the page.
+          {generated
+            ? "Generated data — the report is marked as a sample."
+            : "The report covers the period and branch picked on the page."}
         </p>
       </div>
     </ModalShell>

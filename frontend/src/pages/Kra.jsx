@@ -43,12 +43,15 @@ export default function Kra() {
     const params = withRange(range);
     if (branch) params.set("branch", branch);
     params.set("sections", sections.join(","));
+    // Follow the page's Actual | Generated toggle — the endpoint builds
+    // the report from the labelled sample when generated is picked.
+    if (view === "sample") params.set("view", "generated");
     return `/kra/compliance/pdf/?${params.toString()}`;
   };
   const reportName = () =>
-    `books-of-account-${range?.from || "start"}_${
-      range?.to || new Date().toISOString().slice(0, 10)
-    }.pdf`;
+    `books-of-account${view === "sample" ? "-sample" : ""}-${
+      range?.from || "start"
+    }_${range?.to || new Date().toISOString().slice(0, 10)}.pdf`;
 
   // Generated view — the labelled sample tallied to the settings
   // target over the same shared date filter.
@@ -433,6 +436,7 @@ export default function Kra() {
       </div>
       <KraReportModal
         open={reportOpen}
+        generated={view === "sample"}
         pathFor={reportPath}
         filename={reportName}
         onClose={() => setReportOpen(false)}
