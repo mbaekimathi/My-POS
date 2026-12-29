@@ -293,8 +293,18 @@ def sms_cfg():
     }
 
 
+GATEWAY_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+
 def _post(url, *, body, headers, timeout=15):
-    req = urllib.request.Request(url, data=body, headers=headers)
+    # urllib's default UA is Cloudflare-1010-banned on gateways like
+    # BlessedTexts — send a browser signature on every request.
+    req = urllib.request.Request(
+        url, data=body, headers={"User-Agent": GATEWAY_UA, **headers}
+    )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.status, resp.read()
 

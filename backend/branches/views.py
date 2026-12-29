@@ -129,6 +129,7 @@ from .models import (
     till_required,
 )
 from .messaging import (
+    GATEWAY_UA,
     notify_delivery,
     notify_sale,
     notify_till_close,
@@ -771,7 +772,10 @@ class PosDefaultsApiTestView(APIView):
                 urllib.request.Request(
                     f"{base}/credit-balance"
                     f"?api_key={urllib.parse.quote(api_key)}",
-                    headers={"Accept": "application/json"},
+                    headers={
+                        "Accept": "application/json",
+                        "User-Agent": GATEWAY_UA,
+                    },
                 )
             )
             try:
@@ -817,6 +821,7 @@ class PosDefaultsApiTestView(APIView):
                     "Authorization": f"Bearer {api_key}",
                     "Content-Type": "application/json",
                     "Accept": "application/json",
+                    "User-Agent": GATEWAY_UA,
                 },
             )
         )
