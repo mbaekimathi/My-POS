@@ -183,6 +183,7 @@ const SECTION_GROUPS = ["Branch", "Checkout", "Layout", "System"];
 const SMS_PROVIDERS = [
   ["africastalking", "Africa's Talking"],
   ["twilio", "Twilio"],
+  ["blessedtexts", "BlessedTexts"],
   ["other", "Other"],
 ];
 

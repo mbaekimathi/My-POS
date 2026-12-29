@@ -361,6 +361,36 @@ def _send_twilio(cfg, to, message):
     return False, data.get("message") or "Twilio rejected the message"
 
 
+def _send_blessedtexts(cfg, to, message):
+    if not cfg["sender_id"]:
+        return False, "BlessedTexts needs the sender ID."
+    base = (
+        cfg["api_url"].rstrip("/").removesuffix("/sendsms")
+        or "https://sms.blessedtexts.com/api/sms/v1"
+    )
+    _, raw = _post(
+        base + "/sendsms",
+        body=json.dumps(
+            {
+                "api_key": cfg["api_key"],
+                "sender_id": cfg["sender_id"],
+                "message": message,
+                "phone": to.lstrip("+"),
+            }
+        ).encode(),
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+    )
+    data = json.loads(raw or b"{}")
+    if str(data.get("status_code")) == "1000":
+        return True, data.get("status_desc") or "Sent"
+    return False, (
+        data.get("status_desc") or "BlessedTexts rejected the message"
+    )
+
+
 def _send_generic(cfg, to, message):
     if not cfg["api_url"]:
         return (
@@ -405,6 +435,8 @@ def send_sms(to, message):
             return _send_africastalking(cfg, to, message)
         if cfg["provider"] == "twilio":
             return _send_twilio(cfg, to, message)
+        if cfg["provider"] == "blessedtexts":
+            return _send_blessedtexts(cfg, to, message)
         return _send_generic(cfg, to, message)
     except urllib.error.HTTPError as e:
         try:

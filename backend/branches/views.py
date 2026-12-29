@@ -594,8 +594,9 @@ class PosDefaultsApiTestView(APIView):
     stored value — matching the PATCH keep-mask rule — so a saved key
     still verifies without leaving the server. Each check hits the
     provider's cheapest authenticated endpoint (Africa's Talking user
-    balance, Twilio account fetch, Daraja OAuth grant, Google
-    geocoder; a bare POST probe for a custom SMS gateway) and reports
+    balance, Twilio account fetch, BlessedTexts credit balance,
+    Daraja OAuth grant, Google geocoder; a bare POST probe for a
+    custom SMS gateway) and reports
     ok/detail/latency like the eTIMS test."""
 
     permission_classes = [IsAuthenticated]
@@ -756,6 +757,45 @@ class PosDefaultsApiTestView(APIView):
                 )
             return fail(
                 f"Twilio returned HTTP {code}: "
+                f"{raw[:200].decode('utf-8', 'replace')}",
+                status.HTTP_502_BAD_GATEWAY,
+                http=code,
+            )
+
+        if provider == "blessedtexts":
+            base = (
+                api_url.rstrip("/").removesuffix("/sendsms")
+                or "https://sms.blessedtexts.com/api/sms/v1"
+            )
+            code, raw = fetch(
+                urllib.request.Request(
+                    f"{base}/credit-balance"
+                    f"?api_key={urllib.parse.quote(api_key)}",
+                    headers={"Accept": "application/json"},
+                )
+            )
+            try:
+                data = json.loads(raw or b"{}")
+            except json.JSONDecodeError:
+                data = {}
+            if str(data.get("status_code")) == "1000" or (
+                code == 200 and "balance" in data
+            ):
+                balance = str(data.get("balance") or "").strip()
+                return ok(
+                    "BlessedTexts account verified"
+                    + (f" — balance {balance}" if balance else "")
+                    + "."
+                )
+            detail = data.get("status_desc") or ""
+            if detail:
+                return fail(
+                    f"BlessedTexts: {detail}",
+                    status.HTTP_502_BAD_GATEWAY,
+                    http=code,
+                )
+            return fail(
+                f"BlessedTexts returned HTTP {code}: "
                 f"{raw[:200].decode('utf-8', 'replace')}",
                 status.HTTP_502_BAD_GATEWAY,
                 http=code,
