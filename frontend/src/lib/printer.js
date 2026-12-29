@@ -488,11 +488,12 @@ export function buildTicket(
   // print head, then GS V 65 feeds to the printer's own cutting
   // position (+3 motion units) and full-cuts — the slip ends right
   // after the last line whatever the head-to-blade distance is.
-  // GS V 0 stays as the plain full-cut fallback for printers that
-  // don't know function 65.
+  // A second cut command is deliberately NOT sent: on printers that
+  // feed before every cut it would eject another blank stretch of
+  // roll, and on printers that don't know function 65 an immediate
+  // GS V 0 would cut the last lines short anyway.
   line("\n");
   cmd(GS, 0x56, 65, 3); // feed to cutting position, full cut
-  cmd(GS, 0x56, 0); // full cut fallback — separates each copy
 
   const total = chunks.reduce((n, c) => n + c.length, 0);
   const out = new Uint8Array(total);
@@ -582,7 +583,6 @@ export function buildDeliveryTicket(sale, delivery, branch, cols = 48) {
   rule();
   line("\n");
   cmd(GS, 0x56, 65, 3); // feed to cutting position, full cut
-  cmd(GS, 0x56, 0); // full cut fallback
 
   const total = chunks.reduce((n, c) => n + c.length, 0);
   const out = new Uint8Array(total);
@@ -698,7 +698,6 @@ export function buildSupplierTicket(doc, cols = 48) {
   rule();
   line("\n");
   cmd(GS, 0x56, 65, 3);
-  cmd(GS, 0x56, 0);
 
   const total = chunks.reduce((n, c) => n + c.length, 0);
   const out = new Uint8Array(total);
@@ -1055,15 +1054,27 @@ export function printReceiptHtml() {
       document.head.appendChild(tag);
     }
     if (copies.length > 1) {
-      tag.textContent = [...copies]
-        .map((c, i) => {
-          const extra =
-            (i === 0 ? pad : 0) + (i === copies.length - 1 ? pad : 0);
-          return `@page rcp-${i} { size: ${paper}mm ${mm(c.scrollHeight, extra)}mm; }`;
-        })
-        .join("\n");
+      tag.textContent =
+        [...copies]
+          .map((c, i) => {
+            const extra =
+              (i === 0 ? pad : 0) + (i === copies.length - 1 ? pad : 0);
+            return `@page rcp-${i} { size: ${paper}mm ${mm(c.scrollHeight, extra)}mm; }`;
+          })
+          .join("\n") +
+        // #pos-receipt itself still declares `page: receipt-80/58` —
+        // the 297mm defaults in index.css. Any fragment of its own
+        // (its vertical padding) would emit a blank 297mm slip before
+        // and after the copies, so pin it to the first copy's page
+        // and strip the vertical padding — the +pad extras above
+        // carry the clearance instead.
+        "\n#pos-receipt { page: rcp-0 !important; padding-top: 0 !important; padding-bottom: 0 !important; }";
       copies.forEach((c, i) => c.style.setProperty("page", `rcp-${i}`));
     } else {
+      // Clear `page: rcp-i` names left on the copies by an earlier
+      // multi-copy print — with no @page rcp-i defined they'd land on
+      // the driver's default sheet (a long blank slip).
+      copies.forEach((c) => c.style.removeProperty("page"));
       tag.textContent = `@page receipt-${paper} { size: ${paper}mm ${mm(el.scrollHeight)}mm; }`;
     }
     zoomed.forEach((n, i) => (n.style.zoom = zoomVals[i]));

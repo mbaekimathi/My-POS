@@ -1176,26 +1176,28 @@ replace the old `-----` dividers; the double-size TOTAL uses tight
 `floor(cols/2) - 2` chars instead of truncating).
 `printSaleTicket` sends one ticket per copy (`buildTicket`
 `opts.label`/`opts.minimal`), each ending in a **full cut** so copies
-detach — a 2-line feed, then `GS V 65 3` (feed to the printer's own
+detach — a 1-line feed, then `GS V 65 3` (feed to the printer's own
 cutting position + full cut → the slip ends right after the last
-line), then `GS V 0` as the plain full-cut fallback for printers that
-don't know function 65. The ~5–10mm blank at the top of each slip is
+line). No second cut command follows: on firmware that feeds before
+every cut an extra `GS V 0` ejects another blank stretch of roll, and
+on printers that don't know function 65 an immediate cut severs the
+last lines short anyway. The ~5–10mm blank at the top of each slip is
 the physical print-head-to-blade distance, not margin — it can't be
 removed in software. The POS print path (`BranchDashboard` auto-print —
 which mounts an off-screen `#pos-receipt` inside `h-0 overflow-hidden`
 instead of opening `ReceiptModal` — and the modal's `onPrint`) falls
-back to `printReceiptHtml()` — per-copy `@page` injection +
-`window.print()` straight on the live DOM — so the system dialog opens
-the instant the sale lands: no PDF rasterize, nothing between the
-success toast and the dialog. The trade-off is the one the PDF path
-was built for: Chrome drops `@page size` whenever the dialog's margins
-aren't "Default", centring the slip on the driver's sheet — the fix is
-setting the dialog margins back to Default once. `BranchReceipts`
+back to `printReceipt()` — the **PDF** path below — whose exact-height
+page box is authoritative (Chrome drops `@page size` whenever the
+dialog's margins/paper aren't on the defaults, centring the slip on a
+full 297mm driver sheet — the "long empty roll" symptom); the POS
+warms `warmReceiptPdfLibs()` on mount so the rasterize doesn't stall
+the first print, and `printReceiptHtml()` stays only as the
+last-resort fallback inside `printReceipt()` when rasterizing itself
+fails. `BranchReceipts`
 reprints and the other system-dialog callers keep `printReceipt()` —
 the **PDF** path below — which holds page size authoritatively, and
 that page still calls `warmReceiptPdfLibs()` on mount so the lazy
-`receipt-print` chunk is already in before the first print (the POS no
-longer warms it — it never rasterizes). **`printTicket` must
+`receipt-print` chunk is already in before the first print. **`printTicket` must
 return/await the fallback print promise** — the auto-print effect
 clears `receipt` (unmounting the hidden `#pos-receipt`) the moment it
 settles; `printReceiptHtml` is synchronous, captures the DOM at call
@@ -1235,7 +1237,12 @@ w>h) — pick `orientation` per page so short copies don't get rotated.
 Callers must `return`/`await printReceipt()` — rasterization needs the
 modal still mounted. The old `@page` sizing stays as fallback: it gives
 each `.receipt-copy` its own named `@page` sized to its real height +
-`break-before: page`, so driver printers cut between copies too.
+`break-before: page`, so driver printers cut between copies too. For
+multi-copy prints `#pos-receipt` itself is pinned to the first copy's
+page (`page: rcp-0`) with its vertical padding stripped — otherwise its
+`page: receipt-80/58` (the 297mm defaults) emits a blank 297mm slip
+before and after the copies — and a single-copy print clears the stale
+`page: rcp-i` names so nothing lands on the driver's default sheet.
 Measurement gotchas: `el.style.height = "max-content"` while measuring
 (flex stretch inflates `scrollHeight`), inline `zoom` (staff copy 0.8)
 is stripped for measuring AND forced `zoom: 1 !important` in print —

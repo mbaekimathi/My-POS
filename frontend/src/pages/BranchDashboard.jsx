@@ -94,11 +94,12 @@ import {
   onPrinterPlug,
   pickBluetoothPrinter,
   pickUsbPrinter,
-  printReceiptHtml,
+  printReceipt,
   printSaleTicket,
   probePrinter,
   savedPrinterAvailable,
 } from "../lib/printer";
+import { warmReceiptPdfLibs } from "../lib/receiptPdf";
 import {
   currentPosition,
   estimateRoute,
@@ -738,9 +739,10 @@ export default function BranchDashboard() {
 
   // Print through the configured printer when "Connect to printer" is
   // on and the device answers (raw ESC/POS bytes — no dialog at all);
-  // otherwise the system print dialog opens straight on the live
-  // #pos-receipt — no PDF rasterize step, so it appears the instant the
-  // sale lands instead of a second or two later.
+  // otherwise go through the PDF print path — its exact-height page
+  // box is authoritative, so the slip ends where the receipt ends
+  // (the @page-size fallback gets dropped to a full driver sheet
+  // whenever the dialog's margins/paper aren't on the defaults).
   const printTicket = (sale) =>
     printSaleTicket(
       cfg.printer,
@@ -749,10 +751,15 @@ export default function BranchDashboard() {
       cfg.receipt,
       payThrough
     // Keep the promise shape — the auto-print effect clears `receipt`
-    // (unmounting the hidden #pos-receipt) once this settles.
-    // window.print() captures the DOM at call time and blocks while the
-    // dialog is open, so the element stays mounted through printing.
-    ).then((sent) => sent || printReceiptHtml());
+    // (unmounting the hidden #pos-receipt) once this settles; the
+    // rasterize + iframe print both need it mounted through the call.
+    ).then((sent) => sent || printReceipt());
+
+  // Preload the PDF-print chunk + font-embed CSS while the POS idles so
+  // a dialog print rasterizes without a ~400KB lazy-import stall.
+  useEffect(() => {
+    warmReceiptPdfLibs();
+  }, []);
 
   const openSettings = async () => {
     if (session === "offline") {
