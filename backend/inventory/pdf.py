@@ -4532,7 +4532,7 @@ def _fmoney(v):
     if v is None or v == "":
         return "—"
     try:
-        return _fmt_num(v)
+        return _fmt_num(round(float(v)))
     except (TypeError, ValueError):
         return _esc(v)
 

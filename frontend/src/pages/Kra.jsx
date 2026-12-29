@@ -94,6 +94,7 @@ export default function Kra() {
   const amt = (key, label) =>
     Math.abs(Number(blines(key)[label]?.amount ?? 0));
   const num = (v) => Number(v ?? 0);
+  const fmtKes = (v) => fmtNum(Math.round(num(v)));
 
   // Simple trial balance — Debit = money in (received + owed to you),
   // Credit = money out (costs paid + taxes owed to KRA). The tax rows
@@ -392,7 +393,7 @@ export default function Kra() {
                           }`}
                         >
                           {r.net >= 0 ? "+" : "−"}
-                          {fmtNum(Math.abs(r.net))}
+                          {fmtKes(Math.abs(r.net))}
                         </td>
                       ) : (
                         <>
@@ -401,14 +402,14 @@ export default function Kra() {
                               r.strong ? "font-bold" : "font-semibold"
                             }`}
                           >
-                            {r.dr == null ? "" : fmtNum(r.dr)}
+                            {r.dr == null ? "" : fmtKes(r.dr)}
                           </td>
                           <td
                             className={`whitespace-nowrap py-2 pl-3 pr-5 text-right text-sm tabular-nums text-rose-600 dark:text-rose-400 ${
                               r.strong ? "font-bold" : "font-semibold"
                             }`}
                           >
-                            {r.cr == null ? "" : fmtNum(r.cr)}
+                            {r.cr == null ? "" : fmtKes(r.cr)}
                           </td>
                         </>
                       )}
