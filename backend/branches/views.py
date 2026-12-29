@@ -785,6 +785,10 @@ class PosDefaultsApiTestView(APIView):
                 data = json.loads(raw or b"{}")
             except json.JSONDecodeError:
                 data = {}
+            # Same gateway family answers some endpoints with a
+            # one-item array — unwrap it like the sender does.
+            if isinstance(data, list):
+                data = data[0] if data else {}
             if str(data.get("status_code")) == "1000" or (
                 code == 200 and "balance" in data
             ):

@@ -395,6 +395,12 @@ def _send_blessedtexts(cfg, to, message):
         },
     )
     data = json.loads(raw or b"{}")
+    # A real send answers a per-message array ([{status_code, ...}]);
+    # auth/validation failures come back as a bare object.
+    if isinstance(data, list):
+        data = data[0] if data else {}
+    if not isinstance(data, dict):
+        data = {}
     if str(data.get("status_code")) == "1000":
         return True, data.get("status_desc") or "Sent"
     return False, (
