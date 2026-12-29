@@ -412,8 +412,18 @@ export function featureKeyForPath(pathname) {
   }
 }
 
+// Nodes that also depend on a sibling section — store requests and
+// returns are raised exclusively by the production pages, so they're
+// dead while production management is switched off even though they
+// live under the store tree.
+const EXTRA_PARENT = {
+  store_requests: "production_management",
+  store_returns: "production_management",
+};
+
 // A node is off when itself or any ancestor is switched off.
 export function featureEnabled(feats, key) {
+  if (feats?.[EXTRA_PARENT[key]] === false) return false;
   for (let k = key; k; k = PARENT_OF[k]) {
     if (feats?.[k] === false) return false;
   }

@@ -38,6 +38,10 @@ import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { tillActionsNav } from "../lib/accountsNav";
 import { api, hasPerm, roleBase } from "../lib/api";
+import {
+  featureEnabled,
+  useFeatureSections,
+} from "../lib/sections";
 import { withStockBranch } from "../lib/stockBranch";
 
 export default function AccountsTillSession() {
@@ -45,6 +49,9 @@ export default function AccountsTillSession() {
   const toast = useToast();
   const { id } = useParams();
   const base = roleBase(user);
+  const feats = useFeatureSections();
+  // The shelf store ledger only exists while shelf management is on.
+  const shelfOn = featureEnabled(feats, "store_shelf");
 
   // No initial range: "all time" IS the till's coverage window —
   // _session_flow already bounds everything to the previous till's
@@ -95,12 +102,14 @@ export default function AccountsTillSession() {
       }
       if (winTo) sp.set("to", winTo);
       const sQs = sp.toString();
-      const stockRows = await api(
-        withStockBranch(
-          `/stock-report/${sQs ? `?${sQs}` : ""}`,
-          sess?.branch
-        )
-      ).catch(() => null);
+      const stockRows = shelfOn
+        ? await api(
+            withStockBranch(
+              `/stock-report/${sQs ? `?${sQs}` : ""}`,
+              sess?.branch
+            )
+          ).catch(() => null)
+        : null;
       setData(sessionData);
       setStock(
         stockRows?.filter((i) => i.section === "SHELF") ?? null
@@ -112,7 +121,7 @@ export default function AccountsTillSession() {
     } finally {
       setLoading(false);
     }
-  }, [id, range, toast]);
+  }, [id, range, toast, shelfOn]);
 
   useEffect(() => {
     load();

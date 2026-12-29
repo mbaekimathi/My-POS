@@ -18,6 +18,10 @@ import { useToast } from "../context/ToastContext";
 import StockBranchPicker from "../components/StockBranchPicker";
 import { api, roleBase } from "../lib/api";
 import { downloadPdf, openPdf, printPdf, sharePdf } from "../lib/pdf";
+import {
+  featureEnabled,
+  useFeatureSections,
+} from "../lib/sections";
 import { useStockBranch, withStockBranch } from "../lib/stockBranch";
 import { reportNav } from "../lib/storeNav";
 
@@ -84,6 +88,10 @@ export default function RequisitionsReport() {
   const toast = useToast();
   const base = roleBase(user);
   const nav = reportNav(base);
+  const feats = useFeatureSections();
+  // Production requisitions vanish from the report while the company
+  // has the production section switched off.
+  const productionOn = featureEnabled(feats, "production_management");
   const [stockBranch, setStockBranch] = useStockBranch(user);
 
   const { range, onRange } = useDateRange();
@@ -116,6 +124,10 @@ export default function RequisitionsReport() {
   useEffect(() => {
     load();
   }, [load]);
+
+  const visible = productionOn
+    ? requisitions
+    : requisitions.filter((r) => !r.is_production);
 
   const run = (key, fn, messages = {}) => async () => {
     setBusy(key);
@@ -237,7 +249,7 @@ export default function RequisitionsReport() {
           <Card>
             <ErrorState message={loadError} onRetry={load} />
           </Card>
-        ) : requisitions.length === 0 ? (
+        ) : visible.length === 0 ? (
           <Card className="flex flex-col items-center gap-2 px-6 py-16 text-center">
             <FileText className="h-10 w-10 text-slate-300 dark:text-slate-600" />
             <p className="text-sm font-medium text-slate-500 dark:text-slate-400">
@@ -262,7 +274,7 @@ export default function RequisitionsReport() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-white/5">
-                  {requisitions.map((req) => (
+                  {visible.map((req) => (
                     <tr
                       key={req.id}
                       onClick={() =>

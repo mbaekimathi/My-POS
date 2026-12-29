@@ -36,6 +36,10 @@ import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { api, roleBase } from "../lib/api";
 import { downloadPdf, openPdf, printPdf, sharePdf } from "../lib/pdf";
+import {
+  featureEnabled,
+  useFeatureSections,
+} from "../lib/sections";
 import { reportNav } from "../lib/storeNav";
 
 const SECTION_TABS = [
@@ -85,6 +89,7 @@ export default function PdfReport({
   emptyLabel = "No entries yet.",
   listLimit = 2000,
   typeOptions = null,
+  rowFilter = null,
   rowClickable = null,
   defaultDateMode = "all",
   groupByDay = false,
@@ -97,6 +102,7 @@ export default function PdfReport({
   const toast = useToast();
   const base = roleBase(user);
   const nav = reportNav(base);
+  const feats = useFeatureSections();
   const [busy, setBusy] = useState(null);
   const [section, setSection] = useState("");
   const [type, setType] = useState("");
@@ -107,7 +113,13 @@ export default function PdfReport({
   );
   const { range, onRange } = useDateRange(initialRange);
   const [stockBranch, setStockBranch] = useStockBranch(user);
-  const [rows, setRows] = useState([]);
+  const [rowsRaw, setRows] = useState([]);
+  // Rows a switched-off company feature makes irrelevant drop out —
+  // totals, grouping and selection all follow the filtered view.
+  const rows = useMemo(
+    () => (rowFilter ? rowsRaw.filter(rowFilter) : rowsRaw),
+    [rowsRaw, rowFilter]
+  );
   const [loading, setLoading] = useState(Boolean(listEndpoint));
   const [loadError, setLoadError] = useState(null);
   const [selected, setSelected] = useState(() => new Set()); // rowKey values
@@ -184,6 +196,17 @@ export default function PdfReport({
   useEffect(() => {
     load();
   }, [load]);
+
+  // A store half switched off can't stay selected on the section tabs —
+  // fall back to the enabled one (or keep the pick when both are off;
+  // the route guard handles that case).
+  useEffect(() => {
+    if (!section) return;
+    const key = section === "SHELF" ? "store_shelf" : "store_counter";
+    if (!featureEnabled(feats, key)) {
+      setSection(featureEnabled(feats, "store_shelf") ? "SHELF" : "COUNTER");
+    }
+  }, [feats, section]);
 
   // Day-categorised view — rows grouped under the UTC day they were
   // recorded (the same day basis `?from/&to=` filter on), first-seen
@@ -344,7 +367,14 @@ export default function PdfReport({
             onChange={setStockBranch}
           />
           <TabStrip
-            tabs={SECTION_TABS}
+            tabs={SECTION_TABS.filter(
+              (t) =>
+                !t.key ||
+                featureEnabled(
+                  feats,
+                  t.key === "SHELF" ? "store_shelf" : "store_counter"
+                )
+            )}
             value={section}
             onChange={setSection}
           />

@@ -23,6 +23,10 @@ import { api, roleBase } from "../lib/api";
 import { iso } from "../lib/dateRange";
 import { downloadPdf, sharePdf } from "../lib/pdf";
 import { posSettingsOf } from "../lib/posSettings";
+import {
+  featureEnabled,
+  useFeatureSections,
+} from "../lib/sections";
 import { withStockBranch } from "../lib/stockBranch";
 
 // Till-session report preview — the same components the session page
@@ -42,6 +46,9 @@ export default function AccountsTillSessionReport() {
   const { id } = useParams();
   const [params, setParams] = useSearchParams();
   const base = roleBase(user);
+  const feats = useFeatureSections();
+  // The shelf store ledger only exists while shelf management is on.
+  const shelfOn = featureEnabled(feats, "store_shelf");
   const from = params.get("from") ?? "";
   const to = params.get("to") ?? "";
   const act = params.get("act");
@@ -105,7 +112,7 @@ export default function AccountsTillSessionReport() {
   // when the picker excluded the store section, and roles without
   // store access get a 403 (the section then just hides).
   useEffect(() => {
-    if (only && !only.has("store")) {
+    if ((only && !only.has("store")) || !shelfOn) {
       setStock(null);
       return;
     }
@@ -121,7 +128,7 @@ export default function AccountsTillSessionReport() {
         setStock(rows?.filter((i) => i.section === "SHELF") ?? null)
       )
       .catch(() => setStock(null));
-  }, [id, from, to, sectionsParam, data]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [id, from, to, sectionsParam, data, shelfOn]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const session = data?.session;
   const day = session

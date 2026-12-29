@@ -23,6 +23,7 @@ import { useToast } from "../context/ToastContext";
 import { api } from "../lib/api";
 import { downloadPdf, printPdf, sharePdf } from "../lib/pdf";
 import {
+  featureEnabled,
   preferredStoreSection,
   useFeatureSections,
 } from "../lib/sections";
@@ -140,6 +141,13 @@ export default function Requisitions({ production = false }) {
   // production docs; on the store page each row follows its flag, so a
   // submitted production requisition still shows as one (qty-only, no money).
   const isProdReq = (req) => production || req.is_production;
+  // With the production section switched off, production requisitions
+  // drop out of the store list entirely.
+  const productionOn = featureEnabled(feats, "production_management");
+  const visible =
+    production || productionOn
+      ? requisitions
+      : requisitions.filter((r) => !r.is_production);
 
   const nav = [
     {
@@ -507,7 +515,7 @@ export default function Requisitions({ production = false }) {
         <DateFilter onChange={onRange} />
       </div>
 
-      {requisitions.length === 0 ? (
+      {visible.length === 0 ? (
         <Card className="flex flex-col items-center gap-2 px-6 py-16 text-center">
           <ClipboardList className="h-10 w-10 text-slate-300 dark:text-slate-600" />
           <p className="text-sm font-medium text-slate-500 dark:text-slate-400">
@@ -522,7 +530,7 @@ export default function Requisitions({ production = false }) {
         <Card className="overflow-hidden p-0">
           {/* Mobile: cards */}
           <ul className="divide-y divide-slate-100 md:hidden dark:divide-white/5">
-            {requisitions.map((req) => (
+            {visible.map((req) => (
               <li key={req.id}>
                 <button
                   type="button"
@@ -570,7 +578,7 @@ export default function Requisitions({ production = false }) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-white/5">
-                {requisitions.map((req) => (
+                {visible.map((req) => (
                   <tr
                     key={req.id}
                     onClick={() => setSelected(req)}

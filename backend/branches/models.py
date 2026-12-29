@@ -101,6 +101,98 @@ def pos_defaults():
     return data if isinstance(data, dict) else {}
 
 
+# Ancestor map for the company feature switches (the `sections` group in
+# the POS defaults — mirrors SECTION_TREE in frontend lib/sections.js;
+# keep the keys in sync). A node is off when itself or an ancestor is.
+_SECTION_PARENT = {
+    "my_branches_dashboard": "my_branches",
+    "hr_payroll": "hr_management",
+    "hr_permissions": "hr_management",
+    "store_counter": "store_management",
+    "counter_items": "store_counter",
+    "counter_stock": "store_counter",
+    "counter_suppliers": "store_counter",
+    "counter_report": "store_counter",
+    "store_shelf": "store_management",
+    "shelf_items": "store_shelf",
+    "shelf_stock": "store_shelf",
+    "shelf_suppliers": "store_shelf",
+    "shelf_report": "store_shelf",
+    "store_requisitions": "store_management",
+    "store_requests": "store_management",
+    "store_returns": "store_management",
+    "store_suppliers": "store_management",
+    "store_reports": "store_management",
+    "production_store": "production_management",
+    "production_requests": "production_management",
+    "production_returns": "production_management",
+    "production_requisitions": "production_management",
+    "production_analytics": "production_management",
+    "production_report": "production_management",
+    "production_settings": "production_management",
+    "accounts_till": "accounts",
+    "accounts_receipts": "accounts",
+    "accounts_clients": "accounts",
+    "accounts_suppliers": "accounts",
+    "accounts_traders": "accounts",
+    "accounts_credits": "accounts",
+    "accounts_expenses": "accounts",
+    "kra": "accounts",
+    "kra_sales": "kra",
+    "kra_revenue": "kra",
+    "kra_receipts": "kra",
+    "kra_expenses": "kra",
+    "kra_employees": "kra",
+    "kra_settings": "kra",
+    "kra_data_settings": "kra",
+    "analytics_sales": "analytics",
+    "analytics_revenue": "analytics",
+    "analytics_credits": "analytics",
+    "analytics_expenses": "analytics",
+    "analytics_items": "analytics",
+    "analytics_employees": "analytics",
+    "analytics_time": "analytics",
+}
+
+# Nodes that also depend on a sibling section — store requests/returns
+# are raised exclusively by the production pages, so they're dead while
+# production management is off (mirrors EXTRA_PARENT in
+# frontend lib/sections.js).
+_SECTION_EXTRA_PARENT = {
+    "store_requests": "production_management",
+    "store_returns": "production_management",
+}
+
+
+def section_enabled(key, defaults=None):
+    """Whether a company feature switch is on — the `sections` group of
+    the POS defaults, walked up through its ancestors (same rule as the
+    frontend `featureEnabled()`). Missing group or key means on — the
+    defaults are all-on."""
+    cfg = (defaults if defaults is not None else pos_defaults()).get(
+        "sections"
+    )
+    if not isinstance(cfg, dict):
+        return True
+    extra = _SECTION_EXTRA_PARENT.get(key)
+    if extra and cfg.get(extra) is False:
+        return False
+    while key:
+        if cfg.get(key) is False:
+            return False
+        key = _SECTION_PARENT.get(key)
+    return True
+
+
+# Company-level defaults blocks that are never part of a branch's
+# effective settings — `etims`/`apis` carry write-only-style secrets and
+# `automation` holds the cron key. Staff read them through
+# /pos-defaults/ (secrets masked); the server reads pos_defaults()
+# directly. Scrubbing here keeps them out of every serialized branch
+# `settings` payload (incl. branch-token responses).
+_BRANCH_PRIVATE_SETTINGS = ("etims", "automation", "apis")
+
+
 def merged_pos_settings(branch, defaults=None):
     """A branch's effective POS settings: the global defaults merged
     under the branch's own pos_settings (custom settings win)."""
@@ -110,6 +202,8 @@ def merged_pos_settings(branch, defaults=None):
     if not isinstance(stored, dict):
         stored = {}
     merged = {**defaults, **stored}
+    for key in _BRANCH_PRIVATE_SETTINGS:
+        merged.pop(key, None)
     for key in _POS_SETTING_GROUPS:
         merged[key] = {
             **(defaults.get(key) or {}),

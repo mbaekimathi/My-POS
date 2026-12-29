@@ -23,6 +23,10 @@ import {
   posSettingsOf,
 } from "../lib/posSettings";
 import { printReceipt, printSupplierTicket } from "../lib/printer";
+import {
+  featureEnabled,
+  useFeatureSections,
+} from "../lib/sections";
 import CodeInput from "./CodeInput";
 import LiveSuggestInput from "./LiveSuggestInput";
 import SupplierReceiptModal, {
@@ -420,9 +424,8 @@ export default function BranchStockModal({
   const [formError, setFormError] = useState(null);
 
   const posCfg = posSettingsOf(branch);
-  const productionOn = Boolean(
-    posCfg.sections?.production_management
-  );
+  const feats = useFeatureSections();
+  const productionOn = featureEnabled(feats, "production_management");
   // The branch's activated payment channels — the "Paid via" list and
   // the till channels a till-paid stock-in can leave through.
   const payMethods = posCfg.payment_methods ?? [];
@@ -1005,7 +1008,9 @@ export default function BranchStockModal({
                     <act.icon className={`h-5 w-5 ${act.iconCls}`} />
                     <span className="text-sm font-bold">{act.label}</span>
                     <span className="text-[11px] leading-snug text-slate-400">
-                      {act.blurb}
+                      {key === "TRADE" && !productionOn
+                        ? "Trade stock out to another party."
+                        : act.blurb}
                     </span>
                   </button>
                 ))}

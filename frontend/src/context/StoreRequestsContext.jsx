@@ -10,6 +10,10 @@ import {
 import { useLocation } from "react-router-dom";
 import StoreRequestPopup from "../components/StoreRequestPopup";
 import { api, canAccessSection } from "../lib/api";
+import {
+  featureEnabled,
+  useFeatureSections,
+} from "../lib/sections";
 import { stockBranchToken, withStockBranch } from "../lib/stockBranch";
 import { useAuth } from "./AuthContext";
 import { useToast } from "./ToastContext";
@@ -49,6 +53,7 @@ export function StoreRequestsProvider({ children }) {
   const { user } = useAuth();
   const toast = useToast();
   const location = useLocation();
+  const feats = useFeatureSections();
   const [pending, setPending] = useState([]);
   const [pendingReturns, setPendingReturns] = useState([]);
   const [transfers, setTransfers] = useState({
@@ -65,25 +70,47 @@ export function StoreRequestsProvider({ children }) {
   const ringTimer = useRef(null);
   const loadingNow = useRef(false);
 
-  const canSeeStore = user && canAccessSection(user, "store-management");
+  const canSeeStore =
+    user &&
+    canAccessSection(user, "store-management") &&
+    featureEnabled(feats, "store_management");
 
   const load = useCallback(async () => {
-    if (!user || !canAccessSection(user, "store-management")) return;
+    if (
+      !user ||
+      !canAccessSection(user, "store-management") ||
+      !featureEnabled(feats, "store_management")
+    )
+      return;
+    // Only poll the feeds whose features are still on — a switched-off
+    // section can neither create nor clear its queue.
+    const wantReq = featureEnabled(feats, "store_requests");
+    const wantRet = featureEnabled(feats, "store_returns");
+    const wantTrf =
+      featureEnabled(feats, "counter_stock") ||
+      featureEnabled(feats, "shelf_stock");
+    if (!wantReq && !wantRet && !wantTrf) return;
     // Skip overlapping polls — a slow response must not stack requests.
     if (loadingNow.current) return;
     loadingNow.current = true;
     try {
       const scope = stockBranchToken(user);
       const [list, retList, trf] = await Promise.all([
-        api(
-          withStockBranch("/store-requests/?status=PENDING", scope)
-        ),
-        api(
-          withStockBranch("/store-returns/?status=PENDING", scope)
-        ),
-        api(withStockBranch("/transfers/summary/", scope)).catch(
-          () => null
-        ),
+        wantReq
+          ? api(
+              withStockBranch("/store-requests/?status=PENDING", scope)
+            )
+          : Promise.resolve([]),
+        wantRet
+          ? api(
+              withStockBranch("/store-returns/?status=PENDING", scope)
+            )
+          : Promise.resolve([]),
+        wantTrf
+          ? api(withStockBranch("/transfers/summary/", scope)).catch(
+              () => null
+            )
+          : Promise.resolve(null),
       ]);
       const trfSummary = {
         incoming: trf?.incoming ?? 0,
@@ -172,7 +199,7 @@ export function StoreRequestsProvider({ children }) {
     } finally {
       loadingNow.current = false;
     }
-  }, [user, toast]);
+  }, [user, toast, feats]);
 
   useEffect(() => {
     if (!canSeeStore) {

@@ -24,6 +24,11 @@ import { useToast } from "../context/ToastContext";
 import StockBranchPicker from "../components/StockBranchPicker";
 import { api, roleBase } from "../lib/api";
 import { cleanQty, qtyInput } from "../lib/num";
+import {
+  featureEnabled,
+  preferredStoreSection,
+  useFeatureSections,
+} from "../lib/sections";
 import { useStockBranch, withStockBranch } from "../lib/stockBranch";
 import { downloadPdf, printPdf, sharePdf } from "../lib/pdf";
 import { productionNav } from "../lib/storeNav";
@@ -76,7 +81,11 @@ export default function ProductionSettings() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
 
-  const [tab, setTab] = useState("SHELF");
+  const [tabPick, setTab] = useState("SHELF");
+  const feats = useFeatureSections();
+  // A switched-off store half can't be a link side — its tab hides and
+  // the pick falls back to the enabled section.
+  const tab = preferredStoreSection(feats, tabPick);
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState({ SHELF: null, COUNTER: null });
   const [drafts, setDrafts] = useState({});
@@ -510,7 +519,12 @@ export default function ProductionSettings() {
             onChange={setStockBranch}
           />
           <div className="inline-flex gap-1 rounded-xl border border-slate-200 p-1 dark:border-white/10">
-          {TABS.map((t) => (
+          {TABS.filter((t) =>
+            featureEnabled(
+              feats,
+              t.key === "SHELF" ? "store_shelf" : "store_counter"
+            )
+          ).map((t) => (
             <button
               key={t.key}
               onClick={() => {

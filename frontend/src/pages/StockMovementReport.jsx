@@ -4,6 +4,10 @@ import MovementEditModal from "../components/MovementEditModal";
 import { Badge } from "../components/ui";
 import { useStockFeed } from "../context/StockFeedContext";
 import { useToast } from "../context/ToastContext";
+import {
+  featureEnabled,
+  useFeatureSections,
+} from "../lib/sections";
 import PdfReport from "./PdfReport";
 
 const fmtNum = (v) =>
@@ -168,6 +172,10 @@ const totals = (rows) => {
 export default function StockMovementReport() {
   const toast = useToast();
   const feed = useStockFeed();
+  const feats = useFeatureSections();
+  // Production movements vanish from the report while the company has
+  // the production section switched off — filter option and rows alike.
+  const productionOn = featureEnabled(feats, "production_management");
   const [editing, setEditing] = useState(null);
   const [refreshKey, setRefreshKey] = useState(0);
 
@@ -186,7 +194,12 @@ export default function StockMovementReport() {
         listEndpoint="/stock-movements/"
         columns={COLUMNS}
         totals={totals}
-        typeOptions={TYPE_OPTIONS}
+        typeOptions={TYPE_OPTIONS.filter(
+          (t) => productionOn || t.key !== "PRODUCED"
+        )}
+        rowFilter={
+          productionOn ? null : (m) => (m.type ?? m.kind) !== "PRODUCED"
+        }
         defaultDateMode="day"
         groupByDay
         groupSummary={(rows) => {

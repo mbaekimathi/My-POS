@@ -6,7 +6,10 @@ import {
   ChevronRight,
   Clock,
   CreditCard,
+  KeyRound,
   LayoutGrid,
+  MapPin,
+  MessageSquare,
   Palette,
   Percent,
   PanelLeft,
@@ -164,9 +167,29 @@ const SECTIONS = [
     description:
       "Company-wide switches — hide the parts of the app the company doesn't use.",
   },
+  {
+    id: "apis",
+    label: "API keys",
+    icon: KeyRound,
+    group: "System",
+    description:
+      "Third-party credentials — the SMS gateway, the payments provider and the Google Maps key. Company-wide; secrets are write-only.",
+  },
 ];
 
-const SECTION_GROUPS = ["Branch", "Checkout", "Layout"];
+const SECTION_GROUPS = ["Branch", "Checkout", "Layout", "System"];
+
+// Payment/communication API providers offered on the API keys tab.
+const SMS_PROVIDERS = [
+  ["africastalking", "Africa's Talking"],
+  ["twilio", "Twilio"],
+  ["other", "Other"],
+];
+
+const PAY_PROVIDERS = [
+  ["daraja", "M-Pesa (Safaricom Daraja)"],
+  ["other", "Other"],
+];
 
 function ToggleRow({ label, hint, checked, onChange }) {
   return (
@@ -246,12 +269,15 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved, defa
   // dashboard-level defaults every branch inherits until it saves
   // custom settings (no branch identity tab, staff JWT).
   const isDefaults = defaults != null;
-  // `details` is per-branch (hidden in defaults mode); `company` and
-  // `sections` are company-global (hidden in branch mode so a branch
-  // save can't pin a stale copy over the shared ones).
+  // `details` is per-branch (hidden in defaults mode); `company`,
+  // `sections` and `apis` are company-global (hidden in branch mode so
+  // a branch save can't pin a stale copy over the shared ones — the
+  // API keys never belong on a till anyway).
   const sections = isDefaults
     ? SECTIONS.filter((s) => s.id !== "details")
-    : SECTIONS.filter((s) => s.id !== "company" && s.id !== "sections");
+    : SECTIONS.filter(
+        (s) => s.id !== "company" && s.id !== "sections" && s.id !== "apis"
+      );
   const [tab, setTab] = useState(isDefaults ? "theme" : "details");
   const [details, setDetails] = useState({
     name: branch?.name ?? "",
@@ -264,6 +290,7 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved, defa
     if (!isDefaults) {
       delete c.company;
       delete c.sections;
+      delete c.apis;
     }
     return c;
   });
@@ -567,14 +594,16 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved, defa
           <div className="flex min-h-0 flex-1">
             {/* section nav */}
             <nav className="scroll-slim w-14 shrink-0 space-y-5 overflow-y-auto border-r border-slate-200/80 bg-slate-50/60 p-2 sm:w-60 sm:p-3.5 dark:border-white/5 dark:bg-white/[0.02]">
-              {SECTION_GROUPS.map((g) => (
+              {SECTION_GROUPS.map((g) => {
+                const items = sections.filter((s) => s.group === g);
+                if (!items.length) return null;
+                return (
                 <div key={g}>
                   <p className="hidden px-3 pb-1.5 text-[10px] font-bold uppercase tracking-[0.15em] text-slate-400 sm:block dark:text-slate-500">
                     {g}
                   </p>
                   <div className="space-y-1">
-                    {sections.filter((s) => s.group === g).map(
-                      ({ id, label, icon: Icon }) => (
+                    {items.map(({ id, label, icon: Icon }) => (
                         <button
                           key={id}
                           type="button"
@@ -595,7 +624,8 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved, defa
                     )}
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </nav>
 
             {/* section body */}
@@ -1388,6 +1418,197 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved, defa
                     section — expand a row to switch its sublinks off
                     individually. The data is kept and everything comes
                     back when it is switched on again.
+                  </p>
+                </>
+              )}
+
+              {tab === "apis" && (
+                <>
+                  {/* Communication API */}
+                  <div className="space-y-3">
+                    <p className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-slate-400">
+                      <MessageSquare className="h-3.5 w-3.5" />
+                      Communication API
+                    </p>
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <div className="space-y-1.5">
+                        <label className="block text-sm font-semibold text-slate-700 dark:text-slate-300">
+                          Provider
+                        </label>
+                        <select
+                          value={cfg.apis?.sms_provider ?? ""}
+                          onChange={(e) =>
+                            setGroup("apis", "sms_provider", e.target.value)
+                          }
+                          className={inputCls}
+                        >
+                          <option value="">Not configured</option>
+                          {SMS_PROVIDERS.map(([v, label]) => (
+                            <option key={v} value={v}>
+                              {label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <Input
+                        label="Username / account SID"
+                        value={cfg.apis?.sms_username ?? ""}
+                        onChange={(e) =>
+                          setGroup("apis", "sms_username", e.target.value)
+                        }
+                        placeholder="e.g. sandbox / AC…"
+                        autoComplete="off"
+                      />
+                      <Input
+                        label="API key / auth token"
+                        type="password"
+                        value={cfg.apis?.sms_api_key ?? ""}
+                        onChange={(e) =>
+                          setGroup("apis", "sms_api_key", e.target.value)
+                        }
+                        placeholder="••••••••"
+                        autoComplete="new-password"
+                        hint="Write-only — a saved key shows masked; type a new one to rotate."
+                      />
+                      <Input
+                        label="Sender ID / from number"
+                        value={cfg.apis?.sms_sender_id ?? ""}
+                        onChange={(e) =>
+                          setGroup("apis", "sms_sender_id", e.target.value)
+                        }
+                        placeholder="e.g. MYCOMPANY"
+                        autoComplete="off"
+                      />
+                    </div>
+                    <p className="text-xs leading-relaxed text-slate-400">
+                      The SMS gateway for client and staff notifications —
+                      receipts, delivery updates and payment alerts.
+                    </p>
+                  </div>
+
+                  {/* Payments API */}
+                  <div className="space-y-3 border-t border-slate-100 pt-4 dark:border-white/5">
+                    <p className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-slate-400">
+                      <CreditCard className="h-3.5 w-3.5" />
+                      Payments API
+                    </p>
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <div className="space-y-1.5">
+                        <label className="block text-sm font-semibold text-slate-700 dark:text-slate-300">
+                          Provider
+                        </label>
+                        <select
+                          value={cfg.apis?.pay_provider ?? ""}
+                          onChange={(e) =>
+                            setGroup("apis", "pay_provider", e.target.value)
+                          }
+                          className={inputCls}
+                        >
+                          <option value="">Not configured</option>
+                          {PAY_PROVIDERS.map(([v, label]) => (
+                            <option key={v} value={v}>
+                              {label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="space-y-1.5">
+                        <label className="block text-sm font-semibold text-slate-700 dark:text-slate-300">
+                          Environment
+                        </label>
+                        <select
+                          value={cfg.apis?.pay_environment ?? "sandbox"}
+                          onChange={(e) =>
+                            setGroup("apis", "pay_environment", e.target.value)
+                          }
+                          className={inputCls}
+                        >
+                          <option value="sandbox">Sandbox</option>
+                          <option value="production">Production</option>
+                        </select>
+                      </div>
+                      <Input
+                        label="Consumer key"
+                        value={cfg.apis?.pay_consumer_key ?? ""}
+                        onChange={(e) =>
+                          setGroup("apis", "pay_consumer_key", e.target.value)
+                        }
+                        placeholder="From the Daraja app"
+                        autoComplete="off"
+                      />
+                      <Input
+                        label="Consumer secret"
+                        type="password"
+                        value={cfg.apis?.pay_consumer_secret ?? ""}
+                        onChange={(e) =>
+                          setGroup("apis", "pay_consumer_secret", e.target.value)
+                        }
+                        placeholder="••••••••"
+                        autoComplete="new-password"
+                        hint="Write-only — a saved secret shows masked; type a new one to rotate."
+                      />
+                      <Input
+                        label="Business shortcode"
+                        value={cfg.apis?.pay_shortcode ?? ""}
+                        onChange={(e) =>
+                          setGroup("apis", "pay_shortcode", e.target.value)
+                        }
+                        placeholder="e.g. 174379"
+                        autoComplete="off"
+                      />
+                      <Input
+                        label="Passkey"
+                        type="password"
+                        value={cfg.apis?.pay_passkey ?? ""}
+                        onChange={(e) =>
+                          setGroup("apis", "pay_passkey", e.target.value)
+                        }
+                        placeholder="••••••••"
+                        autoComplete="new-password"
+                        hint="Write-only — the Lipa Na M-Pesa passkey for STK push."
+                      />
+                      <Input
+                        label="Callback URL"
+                        value={cfg.apis?.pay_callback_url ?? ""}
+                        onChange={(e) =>
+                          setGroup("apis", "pay_callback_url", e.target.value)
+                        }
+                        placeholder="https://…"
+                        autoComplete="off"
+                        className="sm:col-span-2"
+                        hint="Where payment confirmations are posted (STK push / C2B)."
+                      />
+                    </div>
+                    <p className="text-xs leading-relaxed text-slate-400">
+                      The payment provider credentials — used for STK push
+                      requests and automatic payment confirmations at the
+                      till.
+                    </p>
+                  </div>
+
+                  {/* Google Maps */}
+                  <div className="space-y-3 border-t border-slate-100 pt-4 dark:border-white/5">
+                    <p className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-slate-400">
+                      <MapPin className="h-3.5 w-3.5" />
+                      Google Maps API
+                    </p>
+                    <Input
+                      label="API key"
+                      value={cfg.maps?.api_key ?? ""}
+                      onChange={(e) =>
+                        setGroup("maps", "api_key", e.target.value.trim())
+                      }
+                      placeholder="AIza…"
+                      autoComplete="off"
+                      hint="Needs Places API + Directions API — powers the checkout address live search and the rider's journey ETA. Also editable under Checkout → Delivery."
+                    />
+                  </div>
+
+                  <p className="flex items-center gap-2 rounded-xl border border-slate-200/80 bg-slate-50/60 px-4 py-3 text-xs leading-relaxed text-slate-500 dark:border-white/10 dark:bg-white/[0.03] dark:text-slate-400">
+                    <KeyRound className="h-3.5 w-3.5 shrink-0" />
+                    Secrets are write-only — saved keys come back masked and
+                    are never returned in full. These credentials apply
+                    company-wide; they are never sent to branch tills.
                   </p>
                 </>
               )}

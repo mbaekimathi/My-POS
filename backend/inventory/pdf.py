@@ -2782,13 +2782,18 @@ def build_till_session_pdf(
     stock_report_rows() (None for roles without store access, mirroring
     the page). `sections` limits the report to those keys (the picker's
     checked boxes); None renders everything."""
-    from branches.models import Sale, SalePayment
+    from branches.models import Sale, SalePayment, section_enabled
 
     show = (
         set(TILL_REPORT_SECTIONS)
         if sections is None
         else set(sections) & set(TILL_REPORT_SECTIONS)
     )
+    # Company feature switches — the items table's production columns
+    # and the shelf store section only exist while their feature is on.
+    prod_on = section_enabled("production_management")
+    if not section_enabled("store_shelf"):
+        show.discard("store")
     # Transaction kinds still enabled in the till's scope — the payload
     # carries them so the report can drop every row/column/section
     # bound to a switched-off kind (absent = everything shows, same as
@@ -3690,21 +3695,27 @@ def build_till_session_pdf(
                 f' <font color="{_h(ROSE)}">−'
                 f'{_fmt_num(r["returned"])}</font>'
             )
-        return [
+        cells = [
             Paragraph(f"<b>{_esc(r['item'])}</b>", _TT_CELL),
             cp(r.get("unit")),
             ncp(_fmt_num(r.get("opening")), _TT_CELL_R),
-            ncp(_fmt_num(r.get("stock_in")), _TT_CELL_R),
-            ncp(
-                _fmt_num(
-                    _num(r.get("opening")) + _num(r.get("stock_in"))
+        ]
+        if prod_on:
+            cells += [
+                ncp(_fmt_num(r.get("stock_in")), _TT_CELL_R),
+                ncp(
+                    _fmt_num(
+                        _num(r.get("opening")) + _num(r.get("stock_in"))
+                    ),
+                    _TT_CELL_R,
                 ),
-                _TT_CELL_R,
-            ),
+            ]
+        cells += [
             ncp(sold, _TT_CELL_R),
             ncp(_fmt_num(r.get("closing")), _TT_CELL_R),
             ncp(f"<b>{_fmt_num(r.get('total'))}</b>", _TT_CELL_R),
         ]
+        return cells
 
     def collected_row(r):
         ct = r.get("cleared_till")
@@ -3829,17 +3840,26 @@ def build_till_session_pdf(
         [0.13, 0.09, 0.22, 0.13, 0.19, 0.10, 0.14],
         banking_row, "No banking or drawings in this window.",
     )
-    section(
-        "items", "Items sold", items,
-        [
+    if prod_on:
+        item_heads = [
             "Item", "Unit", "Opening", "Production", "Total production",
             "Sold", "Closing balance", "Value",
-        ],
-        [
+        ]
+        item_aligns = [
             "LEFT", "LEFT", "RIGHT", "RIGHT", "RIGHT", "RIGHT", "RIGHT",
             "RIGHT",
-        ],
-        [0.22, 0.07, 0.11, 0.12, 0.14, 0.11, 0.13, 0.10],
+        ]
+        item_w = [0.22, 0.07, 0.11, 0.12, 0.14, 0.11, 0.13, 0.10]
+    else:
+        item_heads = [
+            "Item", "Unit", "Opening", "Sold", "Closing balance",
+            "Value",
+        ]
+        item_aligns = ["LEFT", "LEFT", "RIGHT", "RIGHT", "RIGHT", "RIGHT"]
+        item_w = [0.24, 0.08, 0.16, 0.14, 0.22, 0.16]
+    section(
+        "items", "Items sold", items,
+        item_heads, item_aligns, item_w,
         item_row, "No items sold in this window.",
     )
     if combos and "items" in show:

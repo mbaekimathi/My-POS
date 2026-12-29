@@ -18,6 +18,11 @@ import { useStockFeed } from "../context/StockFeedContext";
 import { useToast } from "../context/ToastContext";
 import StockBranchPicker from "../components/StockBranchPicker";
 import { api, roleBase } from "../lib/api";
+import {
+  featureEnabled,
+  preferredStoreSection,
+  useFeatureSections,
+} from "../lib/sections";
 import { useStockBranch, withStockBranch } from "../lib/stockBranch";
 import { productionNav } from "../lib/storeNav";
 
@@ -56,6 +61,10 @@ export default function ProductionManagement() {
   const [loadError, setLoadError] = useState(null);
 
   const [tab, setTab] = useState("COUNTER");
+  const feats = useFeatureSections();
+  // A switched-off store half can't be a matrix side — its tab hides
+  // and the pick falls back to the enabled section.
+  const effTab = preferredStoreSection(feats, tab);
   const [search, setSearch] = useState("");
   const [expanded, setExpanded] = useState({});
   const today = iso(new Date());
@@ -152,17 +161,17 @@ export default function ProductionManagement() {
   }, [links, soldMap]);
 
   const linkCounts = useMemo(() => {
-    const key = tab === "SHELF" ? "shelf_item" : "counter_item";
+    const key = effTab === "SHELF" ? "shelf_item" : "counter_item";
     const counts = {};
     for (const l of links) {
       counts[l[key]] = (counts[l[key]] ?? 0) + 1;
     }
     return counts;
-  }, [links, tab]);
+  }, [links, effTab]);
 
   const query = search.trim().toUpperCase();
   const visible = items
-    .filter((i) => i.section === tab && (linkCounts[i.id] ?? 0) > 0)
+    .filter((i) => i.section === effTab && (linkCounts[i.id] ?? 0) > 0)
     .filter(
       (i) =>
         !query ||
@@ -170,7 +179,7 @@ export default function ProductionManagement() {
         (i.category?.name ?? "").includes(query)
     );
 
-  const isShelf = tab === "SHELF";
+  const isShelf = effTab === "SHELF";
 
   // Report rows: per-item stock, movement and sales figures for the period.
   const rows = visible.map((item) => {
@@ -246,7 +255,12 @@ export default function ProductionManagement() {
 
         <div className="mb-5 flex flex-wrap items-center gap-3">
           <div className="inline-flex gap-1 rounded-xl border border-slate-200 p-1 dark:border-white/10">
-            {TABS.map((t) => (
+            {TABS.filter((t) =>
+              featureEnabled(
+                feats,
+                t.key === "SHELF" ? "store_shelf" : "store_counter"
+              )
+            ).map((t) => (
               <button
                 key={t.key}
                 onClick={() => {
@@ -254,7 +268,7 @@ export default function ProductionManagement() {
                   setSearch("");
                 }}
                 className={`flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors ${
-                  tab === t.key
+                  effTab === t.key
                     ? "bg-gradient-to-r from-amber-500 to-orange-600 text-white shadow-md shadow-amber-600/30"
                     : "text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/10"
                 }`}
@@ -270,7 +284,7 @@ export default function ProductionManagement() {
               value={search}
               onChange={(e) => setSearch(e.target.value.toUpperCase())}
               placeholder={
-                tab === "SHELF"
+                effTab === "SHELF"
                   ? "SEARCH SHELF ITEMS"
                   : "SEARCH COUNTER ITEMS"
               }

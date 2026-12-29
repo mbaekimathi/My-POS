@@ -8,6 +8,10 @@ import {
   phoneDraft,
   PHONE_PLACEHOLDER,
 } from "../lib/phone";
+import {
+  featureEnabled,
+  useFeatureSections,
+} from "../lib/sections";
 import { stockSettingsOf } from "../lib/stockSettings";
 import { stockBranchToken, withStockBranch } from "../lib/stockBranch";
 import { useAuth } from "../context/AuthContext";
@@ -55,6 +59,11 @@ export default function MovementEditModal({
   onSaved,
 }) {
   const { user } = useAuth();
+  const feats = useFeatureSections();
+  // "Production" is a trade reason only while the company uses the
+  // production section — a movement already recorded as one keeps the
+  // option so its reason survives an edit.
+  const productionOn = featureEnabled(feats, "production_management");
   const kind = movement?.kind;
   const meta = KIND_META[kind] ?? { label: kind, tone: "slate" };
 
@@ -489,7 +498,9 @@ export default function MovementEditModal({
                     className={inputCls}
                   >
                     <option value="">Select…</option>
-                    <option value="PRODUCTION">Production</option>
+                    {(productionOn || tradeReason === "PRODUCTION") && (
+                      <option value="PRODUCTION">Production</option>
+                    )}
                     <option value="OTHER">Other</option>
                   </select>
                   {fieldError(formError, "trade_reason") && (

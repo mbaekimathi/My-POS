@@ -6,6 +6,10 @@ import {
   Vault,
 } from "lucide-react";
 import { PAYMENT_METHOD_MODES, SALE_KINDS } from "../lib/posSettings";
+import {
+  featureEnabled,
+  useFeatureSections,
+} from "../lib/sections";
 import { TILL_SECTION_KINDS } from "./TillReportOptions";
 import { Badge, Card } from "./ui";
 
@@ -450,6 +454,10 @@ export function TillSessionBody({
   targetAction = null,
   sections = null,
 }) {
+  const feats = useFeatureSections();
+  // The items table's production columns only exist while the company
+  // uses the production section — they drop out entirely when it's off.
+  const productionOn = featureEnabled(feats, "production_management");
   const kinds = data?.kinds ?? SALE_KINDS;
   const hasKind = (k) => kinds.includes(k);
   const show = (k) =>
@@ -981,14 +989,22 @@ export function TillSessionBody({
         ),
     },
     { label: "Opening", right: true, render: numCell("opening") },
-    { label: "Production", right: true, render: numCell("stock_in") },
-    {
-      // Stock on hand for the window — opening balance + produced in.
-      label: "Total production",
-      right: true,
-      render: (r) =>
-        fmtNum(Number(r.opening ?? 0) + Number(r.stock_in ?? 0)),
-    },
+    ...(productionOn
+      ? [
+          {
+            label: "Production",
+            right: true,
+            render: numCell("stock_in"),
+          },
+          {
+            // Stock on hand for the window — opening balance + produced in.
+            label: "Total production",
+            right: true,
+            render: (r) =>
+              fmtNum(Number(r.opening ?? 0) + Number(r.stock_in ?? 0)),
+          },
+        ]
+      : []),
     {
       label: "Sold",
       right: true,
@@ -1087,11 +1103,13 @@ export function TillSessionBody({
     meta: `sold ${fmtNum(r.qty)}${r.unit ? ` ${r.unit}` : ""}${
       Number(r.returned) ? ` (−${fmtNum(r.returned)})` : ""
     } · bal ${fmtNum(r.closing)}`,
-    sub: [
-      `opening ${fmtNum(r.opening)} + production ${fmtNum(
-        r.stock_in
-      )} = ${fmtNum(Number(r.opening ?? 0) + Number(r.stock_in ?? 0))}`,
-    ],
+    sub: productionOn
+      ? [
+          `opening ${fmtNum(r.opening)} + production ${fmtNum(
+            r.stock_in
+          )} = ${fmtNum(Number(r.opening ?? 0) + Number(r.stock_in ?? 0))}`,
+        ]
+      : [],
   });
   const storeMob = (r) => ({
     title: r.name,

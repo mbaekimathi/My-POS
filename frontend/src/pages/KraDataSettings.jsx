@@ -130,6 +130,9 @@ export default function KraDataSettings() {
   const [sampleMode, setSampleMode] = useState("amount");
   const [samplePercent, setSamplePercent] = useState("10");
   const [percents, setPercents] = useState({});
+  // How many receipts the generated sales split into
+  // (`sample.receipt_count`) — blank samples real receipts at random.
+  const [receiptCount, setReceiptCount] = useState("");
   const [savingSample, setSavingSample] = useState(false);
 
   // Filings automation — `automation` group in the POS defaults
@@ -183,6 +186,11 @@ export default function KraDataSettings() {
               catPcts[c.key] != null ? String(catPcts[c.key]) : "",
             ])
           )
+        );
+        setReceiptCount(
+          settings.sample?.receipt_count != null
+            ? String(settings.sample.receipt_count)
+            : ""
         );
         const auto = settings.automation ?? {};
         setAutoGen(auto.enabled === true);
@@ -330,6 +338,32 @@ export default function KraDataSettings() {
     const prev = sampleMode;
     setSampleMode(mode);
     saveSample({ mode }, () => setSampleMode(prev));
+  };
+
+  const commitReceiptCount = () => {
+    const stored = defaults?.sample?.receipt_count;
+    const raw = receiptCount.trim();
+    if (!raw) {
+      if (stored == null) {
+        setReceiptCount("");
+        return;
+      }
+      setReceiptCount("");
+      saveSample({ receipt_count: null }, () =>
+        setReceiptCount(String(stored))
+      );
+      return;
+    }
+    const v = parseInt(raw, 10);
+    if (!Number.isFinite(v) || v < 1 || v > 500) {
+      setReceiptCount(stored != null ? String(stored) : "");
+      return;
+    }
+    setReceiptCount(String(v));
+    if (stored === v) return;
+    saveSample({ receipt_count: v }, () =>
+      setReceiptCount(stored != null ? String(stored) : "")
+    );
   };
 
   const commitSamplePercent = () => {
@@ -762,6 +796,43 @@ export default function KraDataSettings() {
                 <span className="text-sm font-semibold text-slate-400">
                   %
                 </span>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-3.5 rounded-xl border border-slate-200/80 p-4 dark:border-white/10">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-amber-500 to-orange-600 text-white shadow-md shadow-amber-600/25">
+                <ReceiptText className="h-5 w-5" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <label
+                  htmlFor="receipt-count"
+                  className="block text-sm font-semibold"
+                >
+                  Receipts to generate
+                </label>
+                <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
+                  Split the generated sales into this many receipts —
+                  each carries mixed items plus walk-in or client
+                  details. Leave empty to pick real receipts at random.
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <input
+                  id="receipt-count"
+                  type="number"
+                  min="1"
+                  max="500"
+                  step="1"
+                  value={receiptCount}
+                  placeholder="Auto"
+                  disabled={!canEdit || savingSample}
+                  onChange={(e) => setReceiptCount(e.target.value)}
+                  onBlur={commitReceiptCount}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") e.currentTarget.blur();
+                  }}
+                  className="w-20 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-right text-sm font-semibold tabular-nums disabled:opacity-60 dark:border-white/10 dark:bg-white/5"
+                />
               </div>
             </div>
 

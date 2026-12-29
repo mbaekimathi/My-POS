@@ -114,6 +114,10 @@ export default function ReceiptDetailModal({
   // /receipts/<id>/ — the payload then carries `generated: true` and
   // every mutation control below is hidden.
   detailUrl = null,
+  // Synthesized sample receipts (the generated-data "receipts to
+  // generate" count) aren't DB rows — the sample payload embeds their
+  // full detail, which renders directly without a fetch.
+  inlineSale = null,
 }) {
   const { user: me } = useAuth();
   const toast = useToast();
@@ -158,7 +162,9 @@ export default function ReceiptDetailModal({
     if (!saleId) return;
     setLoading(true);
     try {
-      applySale(await api(detailUrl || `/receipts/${saleId}/`));
+      applySale(
+        inlineSale ?? (await api(detailUrl || `/receipts/${saleId}/`))
+      );
       setLoadError(null);
     } catch (err) {
       setLoadError(err.message);
@@ -166,7 +172,7 @@ export default function ReceiptDetailModal({
     } finally {
       setLoading(false);
     }
-  }, [saleId, detailUrl, applySale, toast]);
+  }, [saleId, detailUrl, inlineSale, applySale, toast]);
 
   useEffect(() => {
     setSale(null);

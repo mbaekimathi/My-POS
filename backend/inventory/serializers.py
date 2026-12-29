@@ -41,6 +41,7 @@ from branches.models import (
     Expense,
     SalePayment,
     TillSession,
+    section_enabled,
     till_required,
 )
 
@@ -1232,6 +1233,14 @@ class StockMovementBatchSerializer(serializers.Serializer):
                     {"trade_reason": "Select the reason for the trade."}
                 )
             if (
+                attrs["trade_reason"]
+                == StockMovement.TradeReason.PRODUCTION
+                and not section_enabled("production_management")
+            ):
+                raise serializers.ValidationError(
+                    {"trade_reason": "Production is switched off."}
+                )
+            if (
                 required("trade_party")
                 or (
                     attrs["trade_reason"] == StockMovement.TradeReason.OTHER
@@ -1556,6 +1565,16 @@ class StockMovementUpdateSerializer(serializers.Serializer):
             if not trade_reason:
                 raise serializers.ValidationError(
                     {"trade_reason": "Select the reason for the trade."}
+                )
+            # A legacy production trade keeps its reason on edit; switching
+            # a row TO production is blocked while the section is off.
+            if (
+                trade_reason == StockMovement.TradeReason.PRODUCTION
+                and mv.trade_reason != StockMovement.TradeReason.PRODUCTION
+                and not section_enabled("production_management")
+            ):
+                raise serializers.ValidationError(
+                    {"trade_reason": "Production is switched off."}
                 )
             if (
                 cfg["trade_party"] != "OFF"

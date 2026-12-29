@@ -662,7 +662,11 @@ export default function Stock({ action = "STOCK_IN", section = "COUNTER" }) {
           icon={ThemeIcon}
           tone={theme.iconBox}
           title={`${sectionName} ${theme.label}`}
-          sub={theme.blurb}
+          sub={
+            tab === "TRADE" && !productionOn
+              ? "Trade stock out to another party."
+              : theme.blurb
+          }
           className="mb-5"
         />
 

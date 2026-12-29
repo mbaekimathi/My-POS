@@ -171,6 +171,7 @@ function BranchRegisterModal({ onClose, onDone }) {
     COUNTER: featureEnabled(feats, "store_counter"),
     SHELF: featureEnabled(feats, "store_shelf"),
   };
+  const productionOn = featureEnabled(feats, "production_management");
   const [form, setForm] = useState(EMPTY_FORM);
   const [sameStock, setSameStock] = useState({
     COUNTER: true,
@@ -312,7 +313,9 @@ function BranchRegisterModal({ onClose, onDone }) {
                   <div className="min-w-0">
                     <p className="text-sm font-medium">{label}</p>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                      {hint}
+                      {key === "SHELF" && !productionOn
+                        ? "Back-store items."
+                        : hint}
                     </p>
                   </div>
                   <div className="flex shrink-0 rounded-lg bg-slate-100 p-0.5 dark:bg-white/5">

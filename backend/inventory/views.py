@@ -244,12 +244,16 @@ class RequisitionsReportPdfView(APIView):
     def get(self, request):
         branch = request_stock_branch(request)
         assert_report_export(request, branch)
+        from branches.models import section_enabled
+
         reqs = (
             Requisition.objects.select_related("requested_by")
             .prefetch_related("lines")
             .exclude(status=Requisition.Status.DRAFT)
             .filter(branch=branch)
         )
+        if not section_enabled("production_management"):
+            reqs = reqs.exclude(is_production=True)
         start, end = date_range(request)
         reqs = filter_date_range(reqs, start, end)
 
@@ -307,11 +311,15 @@ class StockMovementReportPdfView(APIView):
     permission_classes = [SectionAccess("store")]
 
     def get(self, request):
+        from branches.models import section_enabled
+
         branch = request_stock_branch(request)
         assert_report_export(request, branch)
         qs = StockMovement.objects.select_related(
             "item", "supplier", "trade_party", "created_by"
         ).filter(item__branch=branch)
+        if not section_enabled("production_management"):
+            qs = qs.exclude(kind=StockMovement.Kind.PRODUCED)
         qs = filter_movement_type(qs, request)
         section = request.query_params.get("section")
         if section:
@@ -1916,9 +1924,14 @@ class StockMovementListCreateView(APIView):
     permission_classes = [SectionAccess("store", read=("production",))]
 
     def get(self, request):
+        from branches.models import section_enabled
+
         qs = StockMovement.objects.select_related(
             "item", "supplier", "trade_party", "created_by"
         ).filter(item__branch=request_stock_branch(request))
+        # Production runs vanish while the production section is off.
+        if not section_enabled("production_management"):
+            qs = qs.exclude(kind=StockMovement.Kind.PRODUCED)
         kind = request.query_params.get("kind")
         if kind:
             qs = qs.filter(kind=kind.upper())
@@ -2748,12 +2761,16 @@ class RequisitionListCreateView(generics.ListCreateAPIView):
         return ctx
 
     def get_queryset(self):
-        return filter_date_range(
-            Requisition.objects.prefetch_related("lines__item").filter(
-                branch=request_stock_branch(self.request)
-            ),
-            *date_range(self.request),
+        from branches.models import section_enabled
+
+        qs = Requisition.objects.prefetch_related("lines__item").filter(
+            branch=request_stock_branch(self.request)
         )
+        # With the production section switched off, production
+        # requisitions vanish from lists instead of showing up dead.
+        if not section_enabled("production_management"):
+            qs = qs.exclude(is_production=True)
+        return filter_date_range(qs, *date_range(self.request))
 
     def perform_create(self, serializer):
         serializer.save(branch=request_stock_branch(self.request))

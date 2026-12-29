@@ -89,8 +89,11 @@ const ACTIVITY_KEYS = [
   "stocked_out",
   "production_qty",
 ];
-const rowActive = (r) =>
-  ACTIVITY_KEYS.some((k) => Number(r[k] ?? 0) !== 0);
+// Ledger columns/buckets that only exist while the company uses the
+// production section — they drop out entirely when it's switched off.
+const PRODUCTION_COLS = new Set(["produced_in", "production_qty"]);
+const rowActive = (r, keys = ACTIVITY_KEYS) =>
+  keys.some((k) => Number(r[k] ?? 0) !== 0);
 
 function stockStatus(item) {
   const q = Number(item.closing ?? 0);
@@ -106,6 +109,8 @@ export default function StockReport({ section = "COUNTER" }) {
   const { user } = useAuth();
   const toast = useToast();
   const base = roleBase(user);
+  const feats = useFeatureSections();
+  const productionOn = featureEnabled(feats, "production_management");
   const sectionName = section === "SHELF" ? "Shelf" : "Counter";
   const nav = reportNav(base, section);
   const [stockBranch, setStockBranch] = useStockBranch(user);
@@ -150,7 +155,13 @@ export default function StockReport({ section = "COUNTER" }) {
     sessionStorage.setItem(LAST_STORE_SECTION_KEY, section);
   }, [section]);
 
-  const columns = section === "SHELF" ? SHELF_COLUMNS : MOVEMENT_COLUMNS;
+  const allCols = section === "SHELF" ? SHELF_COLUMNS : MOVEMENT_COLUMNS;
+  const columns = productionOn
+    ? allCols
+    : allCols.filter((c) => !PRODUCTION_COLS.has(c.key));
+  const activeKeys = productionOn
+    ? ACTIVITY_KEYS
+    : ACTIVITY_KEYS.filter((k) => !PRODUCTION_COLS.has(k));
   const visibleDays = days.map((d) => ({
     ...d,
     rows: d.rows.filter((i) => i.section === section),
@@ -158,7 +169,7 @@ export default function StockReport({ section = "COUNTER" }) {
   // A lone-day report always renders its day; over a range, only days
   // where this section actually moved show up.
   const activeDays = visibleDays.filter(
-    (d) => days.length === 1 || d.rows.some(rowActive)
+    (d) => days.length === 1 || d.rows.some((r) => rowActive(r, activeKeys))
   );
   // The most recent day's closing = the balance at the end of the
   // range — that's what the stat cards describe.
@@ -254,7 +265,9 @@ export default function StockReport({ section = "COUNTER" }) {
               </Card>
             ) : (
               activeDays.map((d) => {
-                const moved = d.rows.filter(rowActive).length;
+                const moved = d.rows.filter((r) =>
+                  rowActive(r, activeKeys)
+                ).length;
                 return (
                   <Card key={d.date} className="overflow-hidden">
                     <div className="flex items-center gap-2 border-b border-slate-200/80 px-5 py-4 dark:border-white/5">
@@ -291,6 +304,7 @@ function MovementTable({ items, columns, section }) {
   const { user } = useAuth();
   const base = roleBase(user);
   const feats = useFeatureSections();
+  const productionOn = featureEnabled(feats, "production_management");
   const navigate = useNavigate();
   const totals = columns.reduce((acc, col) => {
     acc[col.key] = items.reduce((s, i) => s + colValue(col, i), 0);
@@ -336,7 +350,7 @@ function MovementTable({ items, columns, section }) {
                             {col.label}
                           </th>
                         ))}
-                        {section === "SHELF" && (
+                        {section === "SHELF" && productionOn && (
                           <th
                             className="sticky top-0 z-20 border-b border-slate-200/80 bg-slate-50 px-3 py-3.5 text-right font-semibold dark:border-white/5 dark:bg-[#0a0f1e]"
                             title="FIFO cost of the estimated shelf units sold through production in range — 'owed' is the part still owed to unpaid supplier deliveries"
@@ -390,27 +404,22 @@ function MovementTable({ items, columns, section }) {
                               {fmtNum(colValue(col, item))}
                             </td>
                           ))}
-                          {section === "SHELF" && (
+                          {section === "SHELF" && productionOn && (
                             <td className="px-3 py-3 text-right">
                               <div className="flex items-center justify-end gap-1.5">
-                                {featureEnabled(
-                                  feats,
-                                  "production_management"
-                                ) && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      navigate(
-                                        `${base}/production-management/shelf/${item.id}`
-                                      )
-                                    }
-                                    title="View production detail"
-                                    aria-label={`View production detail for ${item.name}`}
-                                    className="rounded-md p-1 text-slate-400 transition-colors hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-indigo-500/10 dark:hover:text-indigo-400"
-                                  >
-                                    <Eye className="h-4 w-4" />
-                                  </button>
-                                )}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    navigate(
+                                      `${base}/production-management/shelf/${item.id}`
+                                    )
+                                  }
+                                  title="View production detail"
+                                  aria-label={`View production detail for ${item.name}`}
+                                  className="rounded-md p-1 text-slate-400 transition-colors hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-indigo-500/10 dark:hover:text-indigo-400"
+                                >
+                                  <Eye className="h-4 w-4" />
+                                </button>
                                 <div>
                                   <span className="font-display font-bold tabular-nums">
                                     {fmtMoney(item.production_cost ?? 0)}
@@ -467,7 +476,7 @@ function MovementTable({ items, columns, section }) {
                             {fmtNum(totals[col.key])}
                           </td>
                         ))}
-                        {section === "SHELF" && (
+                        {section === "SHELF" && productionOn && (
                           <td className="sticky bottom-0 z-20 border-t border-slate-200/80 bg-slate-100 px-3 py-3.5 text-right font-display font-bold tabular-nums dark:border-white/10 dark:bg-[#0a0f1e]">
                             {fmtMoney(totalProdCost)}
                             {totalProdOwed > 0 && (

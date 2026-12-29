@@ -97,6 +97,7 @@ from .automation import (
     generated_detail_payload,
     generated_summary_row,
     run_automation,
+    sample_receipts,
 )
 from .models import (
     Branch,
@@ -118,6 +119,7 @@ from .models import (
     delivery_enabled,
     pos_defaults,
     sale_kinds_q,
+    section_enabled,
     scope_sale_kinds,
     till_required,
 )
@@ -382,11 +384,16 @@ class BranchEmployeeSwitchView(APIView):
         )
 
 
-# eTIMS API credentials (kra/settings) — secrets are write-only: the
-# GET masks them and the PATCH keeps the stored value when the mask (or
-# an empty value) comes back, so they are never readable via this
-# endpoint (it is open to every authenticated user).
-ETIMS_SECRET_KEYS = ("consumer_secret", "cmc_key")
+# Write-only settings secrets — the GET masks them and the PATCH keeps
+# the stored value when the mask (or an empty value) comes back, so they
+# are never readable via this endpoint (it is open to every
+# authenticated user). `etims` = KRA eTIMS credentials (kra/settings);
+# `apis` = the third-party keys edited on the defaults modal's
+# System → API keys section.
+SECRET_SETTING_GROUPS = {
+    "etims": ("consumer_secret", "cmc_key"),
+    "apis": ("sms_api_key", "pay_consumer_secret", "pay_passkey"),
+}
 ETIMS_MASK = "••••••••"
 
 
@@ -408,13 +415,14 @@ class PosDefaultsView(APIView):
         ):
             ensure_cron_key()
             data = dict(PosDefaultSettings.get().data or {})
-        etims = data.get("etims")
-        if isinstance(etims, dict):
-            etims = dict(etims)
-            for k in ETIMS_SECRET_KEYS:
-                if etims.get(k):
-                    etims[k] = ETIMS_MASK
-            data["etims"] = etims
+        for group, keys in SECRET_SETTING_GROUPS.items():
+            block = data.get(group)
+            if isinstance(block, dict):
+                block = dict(block)
+                for k in keys:
+                    if block.get(k):
+                        block[k] = ETIMS_MASK
+                data[group] = block
         return Response({"settings": data})
 
     def patch(self, request):
@@ -429,16 +437,17 @@ class PosDefaultsView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         obj = PosDefaultSettings.get()
-        stored_etims = (obj.data or {}).get("etims") or {}
-        new_etims = data.get("etims")
-        if isinstance(new_etims, dict):
-            for k in ETIMS_SECRET_KEYS:
-                v = new_etims.get(k)
-                if not v or v == ETIMS_MASK:
-                    if stored_etims.get(k):
-                        new_etims[k] = stored_etims[k]
-                    else:
-                        new_etims.pop(k, None)
+        for group, keys in SECRET_SETTING_GROUPS.items():
+            stored_block = (obj.data or {}).get(group) or {}
+            new_block = data.get(group)
+            if isinstance(new_block, dict):
+                for k in keys:
+                    v = new_block.get(k)
+                    if not v or v == ETIMS_MASK:
+                        if stored_block.get(k):
+                            new_block[k] = stored_block[k]
+                        else:
+                            new_block.pop(k, None)
         obj.data = data
         obj.updated_by = request.user
         obj.save()
@@ -5379,10 +5388,13 @@ class TillSessionPdfView(APIView):
         )
         # Shelf stock mirrors the page's optional section — only roles
         # that can see the store section get it (same as /stock-report/),
-        # and only when the picker kept the section ticked.
+        # only while shelf management is switched on, and only when the
+        # picker kept the section ticked.
         stock_rows = None
-        if section_allowed(request.user, "store") and (
-            sections is None or "store" in sections
+        if (
+            section_allowed(request.user, "store")
+            and section_enabled("store_shelf")
+            and (sections is None or "store" in sections)
         ):
             from inventory.views import stock_report_rows
 
@@ -10077,6 +10089,23 @@ class KraSampleView(APIView):
         seed = request.query_params.get("seed")
         rng = random.Random(seed) if seed is not None else random.Random()
 
+        # Receipt count — `sample.receipt_count` (KRA Data Setting →
+        # "Receipts to generate"; `?count=` overrides per request). When
+        # set, the sales category is SYNTHESIZED as exactly that many
+        # receipts tallying the resolved target — cloned real-sale
+        # baskets (mixed items + client or walk-in details) — instead
+        # of sampling live sales.
+        try:
+            receipt_count = int(
+                request.query_params.get("count")
+                or cfg.get("receipt_count")
+                or 0
+            )
+        except (TypeError, ValueError):
+            receipt_count = 0
+        if not 1 <= receipt_count <= 500:
+            receipt_count = 0
+
         # Automation-generated receipts — when the filtered window
         # already holds generated records they ARE the sales/gifts
         # data (the whole generated set, not a _pick subset), so
@@ -10174,6 +10203,77 @@ class KraSampleView(APIView):
                 (a for _, a in gen_sale_rows), Decimal("0")
             ).quantize(Decimal("0.01"))
             sale_pool = gen_sale_rows
+        elif receipt_count and not self_only:
+            # A configured count synthesises the receipts outright —
+            # `receipt_count` rows tallying the resolved target,
+            # cloned from real sales (mixed items, real/walk-in buyer,
+            # what they bought) or built from counter items.
+            synth_target = resolved_target("sales", sale_rows)
+            now = timezone.now()
+            we = min(
+                (
+                    end
+                    if isinstance(end, datetime.datetime)
+                    else day_end(end)
+                ),
+                now,
+            )
+            if isinstance(start, datetime.datetime):
+                ws = start
+            elif start:
+                ws = day_start(start)
+            else:
+                ws = sale_qs.order_by("created_at").values_list(
+                    "created_at", flat=True
+                ).first() or (we - datetime.timedelta(days=30))
+            synth_branches = list(
+                branches.filter(suspended_at__isnull=True)
+            )
+            if branch_id:
+                synth_branches = [
+                    b
+                    for b in synth_branches
+                    if str(b.pk) == str(branch_id)
+                ]
+            virtuals = sample_receipts(
+                synth_branches,
+                receipt_count,
+                synth_target,
+                ws,
+                we,
+                seed=(
+                    f"{start}:{end}:{branch_id}:{receipt_count}:"
+                    f"{synth_target}:{seed or ''}"
+                ),
+                now=now,
+            )
+            kind_labels = dict(GeneratedReceipt.Kind.choices)
+            sales_picked = []
+            sales_total = Decimal("0")
+            for seq, g in enumerate(virtuals, start=1):
+                receipt = generated_summary_row(g, seq=seq)
+                # No DB row — the detail payload rides inline so the
+                # receipts modal renders it without a
+                # /kra/generated/<id>/ fetch.
+                receipt["detail"] = generated_detail_payload(g, seq=seq)
+                sales_total += g.total
+                sales_picked.append(
+                    {
+                        "id": g.pk,
+                        "at": timezone.localtime(
+                            g.created_at
+                        ).isoformat(),
+                        "ref": receipt["receipt_no"],
+                        "party": g.client_name or "Walk-in",
+                        "branch": g.branch.name,
+                        "kind": g.kind,
+                        "detail": kind_labels.get(g.kind, g.kind),
+                        "amount": g.total,
+                        "receipt": receipt,
+                    }
+                )
+            sales_total = sales_total.quantize(Decimal("0.01"))
+            sale_pool = sale_rows
         else:
             sales_picked, sales_total = self._pick(
                 sale_rows, resolved_target("sales", sale_rows), tol, rng

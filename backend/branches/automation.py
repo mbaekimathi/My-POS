@@ -27,6 +27,7 @@ import random
 import secrets
 import string
 from decimal import Decimal, InvalidOperation
+from types import SimpleNamespace
 
 from django.db import IntegrityError
 from django.utils import timezone
@@ -67,6 +68,13 @@ MODE_WEIGHTS = (
     ("MPESA_TILL", 12),
     ("MPESA_PAYBILL", 5),
     ("VISA", 5),
+)
+
+# Sample-synthesis kind mix — the "sales" sample category only holds
+# paid + credit receipts (gifts are their own category).
+SYNTH_KIND_WEIGHTS = (
+    (GeneratedReceipt.Kind.SALE, 85),
+    (GeneratedReceipt.Kind.CREDIT, 15),
 )
 
 
@@ -214,6 +222,16 @@ def _client_names():
     )
 
 
+def _client_rows():
+    """(id, name, phone) for real clients — buyer details for
+    synthesized receipts whose source sale had no client."""
+    return list(
+        Client.objects.order_by("-id").values_list("id", "name", "phone")[
+            :200
+        ]
+    )
+
+
 def _branch_sales(branch):
     """Recent real, uncancelled sales for the branch — the pool
     generated receipts clone. Each entry carries the actual lines,
@@ -267,15 +285,17 @@ def _branch_sales(branch):
     return out
 
 
-def _pick_source(pool, kind, amount, walk_in, rng):
+def _pick_source(pool, kind, amount, walk_in, rng, used=None):
     """Choose the real sale a generated receipt clones.
 
     Candidates prefer the generated kind, then plain sales, then
     anything in the pool. For a walk-in, a client-less sale is used
     when available; otherwise a real client is picked first and the
     generated receipt reproduces the actual items that client bought.
-    The slot's share of the daily target picks *which* of the
-    client's sales — the one whose total comes closest."""
+    The slot's share of the daily target steers the pick toward sales
+    whose totals come closest — one of the closest few, so a day's
+    receipts don't all clone the same sale, and `used` (a set of
+    already-cloned pool entries) pushes variety further."""
     if not pool:
         return None
     cands = [c for c in pool if c["kind"] == kind]
@@ -294,7 +314,16 @@ def _pick_source(pool, kind, amount, walk_in, rng):
             for c in with_client:
                 by_client.setdefault(c["client_id"], []).append(c)
             cands = by_client[rng.choice(list(by_client))]
-    return min(cands, key=lambda c: abs(c["total"] - amount))
+    if used is not None:
+        fresh = [c for c in cands if id(c) not in used]
+        if fresh:
+            cands = fresh
+    ranked = sorted(cands, key=lambda c: abs(c["total"] - amount))
+    top = ranked[: min(5, len(ranked))]
+    pick = rng.choice(top)
+    if used is not None:
+        used.add(id(pick))
+    return pick
 
 
 def _copy_payments(payments, rng):
@@ -365,6 +394,230 @@ def _gen_lines(items, amount, rng):
     return lines
 
 
+def _scale_lines(lines, amount):
+    """Rescale a cloned sale's lines so the receipt lands on `amount`
+    exactly — item names and quantities stay as the buyer bought."""
+    src_total = sum(
+        (Decimal(str(l["line_total"])) for l in lines), Decimal("0")
+    )
+    if src_total <= 0:
+        return list(lines)
+    factor = amount / src_total
+    out, acc = [], Decimal("0")
+    last = len(lines) - 1
+    for i, l in enumerate(lines):
+        qty = Decimal(str(l.get("qty") or 1)) or Decimal("1")
+        if i == last:
+            lt = amount - acc
+        else:
+            lt = (Decimal(str(l["line_total"])) * factor).quantize(
+                Decimal("0.01")
+            )
+            lt = min(
+                lt, amount - acc - Decimal("0.01") * (last - i)
+            )
+        if lt <= 0:
+            lt = Decimal("0.01")
+        acc += lt
+        out.append(
+            {
+                **l,
+                "unit_price": str((lt / qty).quantize(Decimal("0.01"))),
+                "line_total": str(lt),
+            }
+        )
+    return out
+
+
+def _scale_payments(payments, total, rng):
+    """A cloned sale's payment rows scaled to `total`, with fresh
+    M-Pesa codes — actual transaction refs are never reused."""
+    src = sum(
+        (Decimal(str(p["amount"])) for p in payments), Decimal("0")
+    )
+    if src <= 0:
+        return []
+    factor = total / src
+    out, acc = [], Decimal("0")
+    last = len(payments) - 1
+    for i, p in enumerate(payments):
+        amt = (
+            total - acc
+            if i == last
+            else (Decimal(str(p["amount"])) * factor).quantize(
+                Decimal("0.01")
+            )
+        )
+        if amt <= 0:
+            amt = Decimal("0.01")
+        acc += amt
+        out.append(
+            {
+                "mode": p["mode"],
+                "amount": str(amt),
+                "mpesa_code": (
+                    _mpesa_code(rng)
+                    if p["mode"] in SalePayment.MOBILE_MODES
+                    else ""
+                ),
+            }
+        )
+    return out
+
+
+def _spread_times(n, window_start, window_end, seed, now):
+    """`n` sorted instants strided across the window's days, stamped
+    inside business hours — receipts at 3am look wrong, and anything
+    past `now` is pulled back to it."""
+    days = []
+    day = window_start.date()
+    last_day = window_end.date()
+    while day <= last_day:
+        days.append(day)
+        day += datetime.timedelta(days=1)
+    if not days:
+        days = [last_day]
+    tz = window_end.tzinfo or timezone.get_current_timezone()
+    out = []
+    for i in range(n):
+        d = days[(i * len(days)) // n]
+        secs = random.Random(f"{seed}:t{i}").randint(7 * 3600, 21 * 3600)
+        stamp = datetime.datetime.combine(
+            d, datetime.time.min, tzinfo=tz
+        ) + datetime.timedelta(seconds=secs)
+        out.append(min(stamp, now))
+    return sorted(out)
+
+
+def sample_receipts(
+    branches, count, target, window_start, window_end, seed, now=None
+):
+    """Synthesise `count` receipts tallying `target` for the sample
+    report — the generated views' receipt set when a receipt count is
+    configured on the KRA Data Setting page (`sample.receipt_count`).
+
+    Each receipt clones a real sale from the branch's recent history —
+    the actual items the buyer bought (scaled to its share so the set
+    hits the target exactly), real client or walk-in details, till
+    staff and the sale's tax stamp — falling back to counter items
+    when the branch has no sales history. Returns
+    GeneratedReceipt-shaped SimpleNamespaces; nothing is persisted.
+    """
+    now = now or timezone.now()
+    branches = list(branches)
+    if not branches or count < 1 or target <= 0:
+        return []
+    totals = _split_amount(target, count, f"{seed}:amt")
+    times = _spread_times(count, window_start, window_end, seed, now)
+    item_cache, user_cache, sale_cache, used_cache = {}, {}, {}, {}
+    clients = _client_rows()
+    receipts = []
+    for i in range(count):
+        rng = random.Random(f"{seed}:{i}")
+        branch = branches[i % len(branches)]
+        kind = _weighted(rng, SYNTH_KIND_WEIGHTS)
+        share = totals[i]
+        walk_in = (
+            kind == GeneratedReceipt.Kind.SALE and rng.random() < 0.5
+        )
+        src = _pick_source(
+            sale_cache.setdefault(branch.pk, _branch_sales(branch)),
+            kind,
+            share,
+            walk_in,
+            rng,
+            used_cache.setdefault(branch.pk, set()),
+        )
+        if src is not None:
+            lines = _scale_lines(src["lines"], share)
+            served_by = src["served_by"]
+            tax_applied = src["tax_applied"]
+            tax_rate = src["tax_rate"]
+            if kind == GeneratedReceipt.Kind.SALE and src["payments"]:
+                payments = _scale_payments(src["payments"], share, rng)
+            elif kind == GeneratedReceipt.Kind.CREDIT:
+                # A credit cloned from a real credit keeps its
+                # (scaled) collections; from a paid sale it starts
+                # unpaid.
+                payments = (
+                    _scale_payments(src["payments"], share, rng)
+                    if src["kind"] == kind
+                    else []
+                )
+            else:
+                payments = []
+        else:
+            items = item_cache.setdefault(
+                branch.pk, _branch_items(branch)
+            )
+            lines = _gen_lines(items, share, rng)
+            served_by = ""
+            tax_cfg = merged_pos_settings(branch).get("tax") or {}
+            tax_applied = bool(tax_cfg.get("enabled"))
+            try:
+                tax_rate = Decimal(str(tax_cfg.get("rate", 16)))
+            except (InvalidOperation, ValueError, TypeError):
+                tax_rate = Decimal("16")
+            payments = []
+        if kind == GeneratedReceipt.Kind.SALE and not payments:
+            mode = _weighted(rng, MODE_WEIGHTS)
+            payments = [
+                {
+                    "mode": mode,
+                    "amount": str(share),
+                    "mpesa_code": (
+                        _mpesa_code(rng)
+                        if mode in SalePayment.MOBILE_MODES
+                        else ""
+                    ),
+                }
+            ]
+        # Buyer details — credits always name a buyer; sales keep the
+        # cloned client or go walk-in about half the time. A source
+        # sale without a client (or no sales history) borrows a real
+        # client's name/phone without linking the row.
+        client_id, client_name, client_phone = None, "", ""
+        if kind != GeneratedReceipt.Kind.SALE or not walk_in:
+            if src is not None:
+                client_id = src["client_id"]
+                client_name = src["client_name"]
+                client_phone = src["client_phone"]
+            if not client_name and clients:
+                _, client_name, client_phone = rng.choice(clients)
+                client_name = client_name or ""
+                client_phone = client_phone or ""
+        if not served_by:
+            users = user_cache.setdefault(
+                branch.pk, _branch_users(branch)
+            )
+            served_by = rng.choice(users) if users else "System"
+        paid = sum(
+            (Decimal(str(p["amount"])) for p in payments), Decimal("0")
+        )
+        receipts.append(
+            SimpleNamespace(
+                pk=-(i + 1),
+                branch=SimpleNamespace(pk=branch.pk, name=branch.name),
+                branch_id=branch.pk,
+                kind=kind,
+                client_id=client_id,
+                client_name=client_name,
+                client_phone=client_phone,
+                served_by_name=served_by,
+                total=share,
+                lines=lines,
+                payments=payments,
+                tax_applied=tax_applied,
+                tax_rate=tax_rate if tax_applied else None,
+                created_at=times[i],
+                amount_paid=paid,
+                balance=max(share - paid, Decimal("0")),
+                receipt_no="",
+            )
+        )
+    return receipts
+
+
 def run_automation(now=None, day=None):
     """Fill the day's due receipt slots — the hourly runner.
 
@@ -429,7 +682,7 @@ def run_automation(now=None, day=None):
         return {"enabled": True, "created": 0, "day": str(day), "due": 0}
 
     totals = _split_amount(_daily_target(), n, f"{day}:amt")
-    item_cache, user_cache, sale_cache = {}, {}, {}
+    item_cache, user_cache, sale_cache, used_cache = {}, {}, {}, {}
     client_names = _client_names()
     created = 0
     for i in due:
@@ -446,6 +699,7 @@ def run_automation(now=None, day=None):
             target,
             walk_in,
             rng,
+            used_cache.setdefault(branch.pk, set()),
         )
         if src is not None:
             # Clone a sale that really happened — actual items, prices,

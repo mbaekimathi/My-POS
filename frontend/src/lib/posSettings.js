@@ -76,6 +76,28 @@ export const DEFAULT_POS_SETTINGS = {
   // Google Maps — powers the checkout delivery picker (Places live
   // search → lat/lng) and the rider portal's journey ETA (Directions).
   maps: { api_key: "" },
+  // Third-party API credentials — company-level keys for the external
+  // services the app talks to: a communication (SMS) gateway and a
+  // payments provider. Edited only from the defaults modal's System
+  // group (branches inherit nothing — the block never reaches branch
+  // settings); the *_api_key/*_secret/passkey fields are write-only —
+  // the pos-defaults endpoint masks them on read and keeps the stored
+  // value when the mask or an empty value is saved back.
+  apis: {
+    // Communication — SMS notifications (Africa's Talking / Twilio / …).
+    sms_provider: "",
+    sms_username: "",
+    sms_api_key: "",
+    sms_sender_id: "",
+    // Payments — Safaricom M-Pesa Daraja-style credentials.
+    pay_provider: "",
+    pay_environment: "sandbox",
+    pay_consumer_key: "",
+    pay_consumer_secret: "",
+    pay_shortcode: "",
+    pay_passkey: "",
+    pay_callback_url: "",
+  },
   // Company letterhead — printed on PDF reports and documents. Edited
   // from the dashboard-level defaults modal (global, not per-branch).
   company: {
@@ -113,6 +135,7 @@ const GROUP_KEYS = [
   "delivery",
   "till",
   "sections",
+  "apis",
 ];
 
 export const PRINTER_CONNECTIONS = ["usb", "wifi", "bluetooth"];

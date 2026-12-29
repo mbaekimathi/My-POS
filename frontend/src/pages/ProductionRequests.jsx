@@ -20,7 +20,11 @@ import StockBranchPicker from "../components/StockBranchPicker";
 import { api, roleBase } from "../lib/api";
 import { cleanQty } from "../lib/num";
 import { useStockBranch, withStockBranch } from "../lib/stockBranch";
-import { useFeatureSections } from "../lib/sections";
+import {
+  featureEnabled,
+  preferredStoreSection,
+  useFeatureSections,
+} from "../lib/sections";
 import { productionNav, productionStoreActions } from "../lib/storeNav";
 
 const fmtNum = (v) =>
@@ -87,6 +91,9 @@ export default function ProductionRequests() {
   const [loadError, setLoadError] = useState(null);
 
   const [section, setSection] = useState("SHELF");
+  // A switched-off store half can't be the target — its tab hides and
+  // the pick falls back to the enabled section.
+  const effSection = preferredStoreSection(feats, section);
   const [search, setSearch] = useState("");
   const [qty, setQty] = useState({});
   const [notes, setNotes] = useState("");
@@ -122,7 +129,7 @@ export default function ProductionRequests() {
 
   const query = search.trim().toUpperCase();
   const visible = items
-    .filter((i) => i.section === section)
+    .filter((i) => i.section === effSection)
     .filter(
       (i) =>
         !query ||
@@ -208,12 +215,17 @@ export default function ProductionRequests() {
                 actions={productionStoreActions(base, feats)}
               />
               <div className="flex gap-1 rounded-xl border border-slate-200 p-1 dark:border-white/10">
-                {SECTIONS.map((t) => (
+                {SECTIONS.filter((t) =>
+                  featureEnabled(
+                    feats,
+                    t.key === "SHELF" ? "store_shelf" : "store_counter"
+                  )
+                ).map((t) => (
                   <button
                     key={t.key}
                     onClick={() => setSection(t.key)}
                     className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
-                      section === t.key
+                      effSection === t.key
                         ? "bg-gradient-to-r from-amber-500 to-orange-600 text-white shadow-md shadow-amber-600/30"
                         : "text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/10"
                     }`}

@@ -5,14 +5,16 @@ import {
   CreditCard,
   FileText,
   Gift,
+  Loader2,
   ReceiptText,
   ScanBarcode,
   Search,
   ShoppingBag,
   Smartphone,
   TriangleAlert,
+  Undo2,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import DashboardLayout from "../components/DashboardLayout";
 import DateFilter from "../components/DateFilter";
@@ -31,6 +33,7 @@ import {
 } from "../lib/dateRange";
 import { useKraSample, useKraView } from "../lib/kraView";
 import { useRequestGate } from "../lib/requestGate";
+import ModalShell from "../components/ModalShell";
 import PageHero from "../components/PageHero";
 import ReceiptDetailModal from "../components/ReceiptDetailModal";
 import ScanConfirmModal from "../components/ScanConfirmModal";
@@ -213,6 +216,122 @@ function MoneyInCard({ payTotals, session }) {
   );
 }
 
+const codeInputCls =
+  "w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-center text-lg font-bold tracking-[0.4em] text-slate-900 shadow-sm transition-all hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-4 focus:ring-indigo-500/15 disabled:opacity-60 dark:border-white/10 dark:bg-white/5 dark:text-slate-100 dark:hover:border-white/20 dark:focus:border-indigo-400";
+
+// Bulk-action prompt over the ticked rows. The cash run needs no extra
+// sign-off — the staff session records the payments, same as the
+// payment form inside a receipt; the revert run refunds collected
+// money, so the 6-digit code of an employee allowed to void receipts
+// authorises the batch (like the detail modal's status change). The
+// progress line and per-receipt failure list render the same either
+// way.
+function BulkRunModal({
+  open,
+  icon,
+  iconCls,
+  title,
+  sub,
+  hint,
+  needsCode = false,
+  running,
+  progress,
+  failures,
+  onSubmit,
+  submitLabel,
+  submitVariant = "primary",
+  onClose,
+}) {
+  const [code, setCode] = useState("");
+  const [err, setErr] = useState(null);
+  useEffect(() => {
+    if (!open) return;
+    setCode("");
+    setErr(null);
+  }, [open]);
+  if (!open) return null;
+  const attempt = (v) => {
+    if (running) return;
+    if (needsCode && !/^\d{6}$/.test(v)) {
+      setErr("Enter the 6-digit code.");
+      return;
+    }
+    setErr(null);
+    onSubmit(v);
+  };
+  return (
+    <ModalShell
+      icon={icon}
+      iconCls={iconCls}
+      title={title}
+      sub={sub}
+      onClose={running ? () => {} : onClose}
+    >
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          attempt(code);
+        }}
+        className="space-y-4"
+      >
+        <p className="text-xs text-slate-500 dark:text-slate-400">{hint}</p>
+        {needsCode && (
+          <input
+            type="password"
+            inputMode="numeric"
+            maxLength={6}
+            value={code}
+            onChange={(e) => {
+              const v = e.target.value.replace(/\D/g, "");
+              setCode(v);
+              if (v.length === 6) attempt(v);
+            }}
+            placeholder="——————"
+            autoComplete="one-time-code"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            autoFocus
+            disabled={running}
+            className={codeInputCls}
+          />
+        )}
+        {running && (
+          <p className="flex items-center gap-2 text-xs font-semibold text-indigo-600 dark:text-indigo-300">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            Updating{" "}
+            {Math.min(
+              progress.done + failures.length + 1,
+              progress.total
+            )}{" "}
+            of {progress.total}…
+          </p>
+        )}
+        {failures.length > 0 && (
+          <ul className="scroll-slim max-h-32 space-y-1 overflow-y-auto rounded-xl bg-rose-50/60 px-3 py-2 dark:bg-rose-500/10">
+            {failures.map((f) => (
+              <li
+                key={f.receipt_no}
+                className="text-xs font-medium text-rose-600 dark:text-rose-300"
+              >
+                {f.receipt_no} — {f.message}
+              </li>
+            ))}
+          </ul>
+        )}
+        {err && <p className="text-sm text-rose-500">{err}</p>}
+        <Button
+          type="submit"
+          variant={submitVariant}
+          loading={running}
+          className="w-full"
+        >
+          {submitLabel}
+        </Button>
+      </form>
+    </ModalShell>
+  );
+}
+
 export {
   DeliveryBadge,
   KIND_TONES,
@@ -306,6 +425,10 @@ export default function Receipts({
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
   const [scanOpen, setScanOpen] = useState(false);
+  const [picked, setPicked] = useState(() => new Set());
+  const [bulkOpen, setBulkOpen] = useState(null); // "cash" | "pending"
+  const [bulk, setBulk] = useState(null);
+  const bulkRunning = useRef(false);
 
   useEffect(() => {
     api("/branches/")
@@ -364,6 +487,12 @@ export default function Receipts({
     if (!sampleMode && (!sessionFilter || sessionsReady)) load();
   }, [sampleMode, sessionFilter, sessionsReady, load]);
 
+  // Tick boxes don't survive a filter change — the new list may not
+  // hold the picked rows at all.
+  useEffect(() => {
+    setPicked(new Set());
+  }, [effBranch, kind, status, conflictOnly, qLive, range, sampleMode]);
+
   const sampleReceipts = (
     sample?.categories.find((c) => c.key === "sales")?.rows ?? []
   )
@@ -408,6 +537,157 @@ export default function Receipts({
   const genParams = withRange(range);
   if (branch) genParams.set("branch", branch);
   const genDetailQs = `?${genParams.toString()}`;
+
+  /* ---------- multi-select: confirm as cash / revert to pending ---------- */
+
+  // An unpaid payable row can take a bulk CASH payment for its full
+  // balance; a confirmed row (stamped, or carrying collected money —
+  // the backend's `receipt_status`) can be reverted to pending, which
+  // refunds the money through its own channels. Generated sample rows
+  // never mutate.
+  const confirmable = (r) =>
+    !r.generated &&
+    PAYABLE_KINDS.has(r.kind) &&
+    !r.is_cancelled &&
+    Number(r.balance ?? 0) > 0;
+  const revertible = (r) =>
+    !r.generated &&
+    !r.is_cancelled &&
+    r.kind !== "QUOTATION" &&
+    (r.is_confirmed || Number(r.amount_paid ?? 0) > 0);
+  const selectable = (r) => confirmable(r) || revertible(r);
+  const eligibleIds = visible.filter(selectable).map((r) => r.id);
+  // The checkbox column only renders while the filtered list actually
+  // holds a row an action can run on — sample data stays read-only.
+  const bulkMode = !sampleMode && eligibleIds.length > 0;
+  const pickedRows = visible.filter(
+    (r) => picked.has(r.id) && selectable(r)
+  );
+  const selCash = pickedRows.filter(confirmable);
+  const selRevert = pickedRows.filter(revertible);
+  const allSelected =
+    eligibleIds.length > 0 && eligibleIds.every((id) => picked.has(id));
+  const toggleSelect = (r) =>
+    setPicked((prev) => {
+      const next = new Set(prev);
+      if (next.has(r.id)) next.delete(r.id);
+      else next.add(r.id);
+      return next;
+    });
+  const toggleAll = () =>
+    setPicked(allSelected ? new Set() : new Set(eligibleIds));
+
+  // One pass over the ticked rows — each posts its own mutation and
+  // its row updates in place. A receipt-specific error is collected
+  // and the run continues; a `fatal` error (lost session, bad code,
+  // network down) aborts the rest. Done rows leave the selection and
+  // the list reloads afterwards — every change moves the money-in
+  // totals.
+  const runBulk = async (targets, call, fatal, okToast) => {
+    if (bulkRunning.current) return;
+    bulkRunning.current = true;
+    const failures = [];
+    const doneIds = new Set();
+    setBulk({ done: 0, total: targets.length, failures, running: true });
+    try {
+      for (const r of targets) {
+        try {
+          const updated = await call(r);
+          doneIds.add(r.id);
+          setReceipts((prev) =>
+            prev.map((x) =>
+              x.id === updated.id ? { ...x, ...updated } : x
+            )
+          );
+        } catch (err) {
+          failures.push({ receipt_no: r.receipt_no, message: err.message });
+          if (fatal(err)) {
+            targets
+              .slice(targets.indexOf(r) + 1)
+              .forEach((t) =>
+                failures.push({
+                  receipt_no: t.receipt_no,
+                  message: "Not attempted — " + err.message,
+                })
+              );
+            break;
+          }
+        } finally {
+          setBulk((b) =>
+            b
+              ? {
+                  done: doneIds.size,
+                  total: b.total,
+                  failures: [...failures],
+                  running: true,
+                }
+              : b
+          );
+        }
+      }
+    } finally {
+      bulkRunning.current = false;
+    }
+    setPicked((prev) =>
+      new Set([...prev].filter((id) => !doneIds.has(id)))
+    );
+    if (failures.length === 0) {
+      setBulkOpen(null);
+      setBulk(null);
+      toast.success(okToast(doneIds.size));
+    } else {
+      setBulk({
+        done: doneIds.size,
+        total: targets.length,
+        failures,
+        running: false,
+      });
+      toast.error(
+        `${doneIds.size} of ${targets.length} updated — review the failed receipts.`
+      );
+    }
+    load();
+  };
+
+  // Each ticked unpaid receipt gets a CASH payment for its full
+  // balance, recorded under the signed-in staff account — exactly
+  // like the payment form inside the receipt. A closed-till refusal
+  // is per-branch, so only auth/network failures abort the run.
+  const runBulkCash = () =>
+    runBulk(
+      selCash,
+      (r) =>
+        api(`/receipts/${r.id}/`, {
+          method: "POST",
+          body: {
+            payments: [
+              { mode: "CASH", amount: String(Number(r.balance ?? 0)) },
+            ],
+          },
+        }),
+      (err) => err.network || err.status === 401 || err.status === 403,
+      (n) =>
+        `${n} receipt${n === 1 ? "" : "s"} confirmed — cash recorded.`
+    );
+
+  // Reverting to pending refunds whatever each receipt collected (one
+  // compensating payment per channel) and clears the stamp — void
+  // rights are needed, so the authorising code applies to the whole
+  // batch. A branch-scoped approver may lack rights on some branches —
+  // those rows fail individually; an invalid code stops the run.
+  const runBulkRevert = (code) =>
+    runBulk(
+      selRevert,
+      (r) =>
+        api(`/receipts/${r.id}/status/`, {
+          method: "POST",
+          body: { status: "PENDING", code },
+        }),
+      (err) =>
+        err.network || err.status === 401 || Boolean(err.data?.code),
+      (n) =>
+        `${n} receipt${n === 1 ? "" : "s"} reverted to pending — collected money returned.`
+    );
 
   return (
     <DashboardLayout nav={nav} title="Receipts">
@@ -561,14 +841,27 @@ export default function Receipts({
                   onClick={() =>
                     setSelected({
                       id: r.id,
-                      url: r.generated
-                        ? `/kra/generated/${r.id}/${genDetailQs}`
-                        : null,
+                      url:
+                        r.generated && !r.detail
+                          ? `/kra/generated/${r.id}/${genDetailQs}`
+                          : null,
+                      inline: r.detail ?? null,
                     })
                   }
                   className="cursor-pointer px-4 py-3.5 transition-colors hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
                 >
                   <div className="flex items-center gap-2">
+                    {bulkMode && (
+                      <input
+                        type="checkbox"
+                        checked={picked.has(r.id)}
+                        disabled={!selectable(r)}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={() => toggleSelect(r)}
+                        aria-label={`Select ${r.receipt_no}`}
+                        className="h-4 w-4 shrink-0 accent-indigo-600 disabled:opacity-30"
+                      />
+                    )}
                     <p className="font-display text-sm font-bold">
                       {r.receipt_no}
                     </p>
@@ -642,6 +935,19 @@ export default function Receipts({
               <table className="w-full min-w-[68rem] text-sm">
                 <thead>
                   <tr className="border-b border-slate-200/80 bg-slate-50/60 text-left text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
+                    {bulkMode && (
+                      <th className="w-10 px-3 py-3">
+                        <input
+                          type="checkbox"
+                          checked={allSelected}
+                          onChange={toggleAll}
+                          onClick={(e) => e.stopPropagation()}
+                          aria-label="Select all receipts"
+                          title="Select all receipts"
+                          className="h-4 w-4 accent-indigo-600"
+                        />
+                      </th>
+                    )}
                     <th className="px-5 py-3">Receipt</th>
                     <th className="px-4 py-3">Type</th>
                     <th className="px-4 py-3">Branch</th>
@@ -662,13 +968,28 @@ export default function Receipts({
                       onClick={() =>
                         setSelected({
                           id: r.id,
-                          url: r.generated
-                            ? `/kra/generated/${r.id}/${genDetailQs}`
-                            : null,
+                          url:
+                            r.generated && !r.detail
+                              ? `/kra/generated/${r.id}/${genDetailQs}`
+                              : null,
+                          inline: r.detail ?? null,
                         })
                       }
                       className="cursor-pointer transition-colors hover:bg-indigo-50/60 dark:hover:bg-indigo-500/5"
                     >
+                      {bulkMode && (
+                        <td className="px-3 py-3.5">
+                          <input
+                            type="checkbox"
+                            checked={picked.has(r.id)}
+                            disabled={!selectable(r)}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={() => toggleSelect(r)}
+                            aria-label={`Select ${r.receipt_no}`}
+                            className="h-4 w-4 accent-indigo-600 disabled:opacity-30"
+                          />
+                        </td>
+                      )}
                       <td className="px-5 py-3.5">
                         <span className="font-display font-bold">
                           {r.receipt_no}
@@ -774,6 +1095,83 @@ export default function Receipts({
         )}
       </div>
 
+      {bulkMode && pickedRows.length > 0 && (
+        <div className="pointer-events-none fixed inset-x-0 bottom-4 z-40 flex justify-center px-4">
+          <div className="pointer-events-auto flex w-full max-w-xl flex-wrap items-center gap-3 rounded-2xl border border-slate-200 bg-white/95 px-4 py-3 shadow-xl shadow-slate-900/10 backdrop-blur dark:border-white/10 dark:bg-slate-900/95">
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                {pickedRows.length} receipt
+                {pickedRows.length === 1 ? "" : "s"}
+              </p>
+              <p className="text-[11px] text-slate-400 dark:text-slate-500">
+                {selCash.length > 0 && selRevert.length > 0
+                  ? `${selCash.length} can confirm as cash · ${selRevert.length} can revert to pending`
+                  : selRevert.length > 0
+                    ? "Reverting refunds collected money — a void code authorises"
+                    : "Confirm as cash — recorded under your account"}
+              </p>
+            </div>
+            <Button
+              variant="secondary"
+              onClick={() => setPicked(new Set())}
+            >
+              Clear
+            </Button>
+            {selCash.length > 0 && (
+              <Button onClick={() => setBulkOpen("cash")}>
+                <Banknote className="h-4 w-4" />
+                Confirm {selCash.length} as cash
+              </Button>
+            )}
+            {selRevert.length > 0 && (
+              <Button
+                variant="danger"
+                onClick={() => setBulkOpen("pending")}
+              >
+                <Undo2 className="h-4 w-4" />
+                Revert {selRevert.length} to pending
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+
+      <BulkRunModal
+        open={bulkOpen === "cash"}
+        icon={Banknote}
+        title="Confirm cash payments"
+        sub={`${selCash.length} receipt${selCash.length === 1 ? "" : "s"}`}
+        hint="Each ticked receipt gets a cash payment for its full balance — recorded under your account, like confirming it from the receipt itself."
+        running={bulk?.running ?? false}
+        progress={bulk ?? { done: 0, total: selCash.length }}
+        failures={bulk?.failures ?? []}
+        onSubmit={runBulkCash}
+        submitLabel={`Confirm ${selCash.length} receipt${selCash.length === 1 ? "" : "s"} as cash`}
+        onClose={() => {
+          setBulkOpen(null);
+          setBulk(null);
+        }}
+      />
+      <BulkRunModal
+        open={bulkOpen === "pending"}
+        icon={Undo2}
+        iconCls="bg-gradient-to-br from-amber-500 to-rose-500 shadow-rose-600/25"
+        title="Revert receipts to pending"
+        sub={`${selRevert.length} receipt${selRevert.length === 1 ? "" : "s"}`}
+        hint="Each ticked receipt goes back to unpaid — money it collected is returned through the same channel and the confirmation stamp is removed. Enter the 6-digit code of an employee allowed to void receipts."
+        needsCode
+        running={bulk?.running ?? false}
+        progress={bulk ?? { done: 0, total: selRevert.length }}
+        failures={bulk?.failures ?? []}
+        onSubmit={runBulkRevert}
+        submitLabel={`Revert ${selRevert.length} receipt${selRevert.length === 1 ? "" : "s"} to pending`}
+        submitVariant="danger"
+        onClose={() => {
+          setBulkOpen(null);
+          setBulk(null);
+        }}
+      />
+
       {scanOpen && (
         <ScanConfirmModal
           onClose={() => setScanOpen(false)}
@@ -797,6 +1195,7 @@ export default function Receipts({
       <ReceiptDetailModal
         saleId={selected?.id ?? null}
         detailUrl={selected?.url ?? null}
+        inlineSale={selected?.inline ?? null}
         onClose={() => setSelected(null)}
         onChanged={sampleMode ? loadSample : load}
         etimsInvoice={etimsInvoice}
