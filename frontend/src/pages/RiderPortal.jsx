@@ -11,6 +11,7 @@ import {
   PackageCheck,
   Phone,
   Smartphone,
+  User,
   Wallet,
   X,
 } from "lucide-react";
@@ -604,6 +605,30 @@ export default function RiderPortal() {
                         <MapPin className="h-3.5 w-3.5 shrink-0" />
                         <span className="truncate">{d.address}</span>
                       </p>
+                      {(d.client_name || d.client_phone) && (
+                        <p className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                          <User className="h-3 w-3 shrink-0" />
+                          <span className="truncate">
+                            {d.client_name || "Client"}
+                            {d.client_phone && (
+                              <>
+                                {" · "}
+                                <a
+                                  href={`tel:${d.client_phone}`}
+                                  className="font-semibold text-indigo-500 hover:underline dark:text-indigo-400"
+                                >
+                                  {d.client_phone}
+                                </a>
+                              </>
+                            )}
+                          </span>
+                        </p>
+                      )}
+                      {d.note && (
+                        <p className="mt-0.5 truncate text-xs italic text-slate-400">
+                          &ldquo;{d.note}&rdquo;
+                        </p>
+                      )}
                       <p className="mt-0.5 text-xs text-slate-400">
                         {d.branch_name} · {fmtMoney(d.total)}
                         {Number(d.balance) > 0 &&
