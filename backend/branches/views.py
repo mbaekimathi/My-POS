@@ -11442,6 +11442,28 @@ class CommunicationListView(APIView):
         )
 
 
+class CommunicationResendView(APIView):
+    """POST {ids: […]} — retry failed sends. Each retry lands as a
+    fresh log row marked `resend:<id>`; the texts run off-thread like
+    the broadcast, so the list refills as they go out."""
+
+    permission_classes = [IsAdminOrItSupport]
+
+    def post(self, request):
+        from .messaging import resend_logs
+
+        ids = request.data.get("ids")
+        if not isinstance(ids, list) or not ids:
+            raise ValidationError(
+                {"ids": "Pick the failed messages to resend."}
+            )
+        try:
+            ids = [int(i) for i in ids][:100]
+        except (TypeError, ValueError):
+            raise ValidationError({"ids": "Invalid message ids."})
+        return Response(resend_logs(ids))
+
+
 class CommunicationTemplateListCreateView(APIView):
     """The message templates behind the Communication Settings page.
 

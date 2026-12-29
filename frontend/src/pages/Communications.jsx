@@ -5,6 +5,7 @@ import {
   MessagesSquare,
   MinusCircle,
   RefreshCw,
+  RotateCw,
   Search,
   Send,
   XCircle,
@@ -86,7 +87,7 @@ function TriggerBadge({ trigger, event }) {
   );
 }
 
-function LogDetailModal({ log, onClose }) {
+function LogDetailModal({ log, onClose, onResend, resending }) {
   const meta = STATUS_META[log.status] ?? STATUS_META.SKIPPED;
   const StatusIcon = meta.icon;
   return (
@@ -95,6 +96,21 @@ function LogDetailModal({ log, onClose }) {
       title={`${TRIGGER_META[log.trigger]?.label ?? log.trigger} message`}
       sub={`${log.template_name || "Message"} · ${fmtTime(log.created_at)}`}
       onClose={onClose}
+      actions={
+        log.status === "FAILED" && log.recipient ? (
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={onResend}
+            disabled={resending}
+          >
+            <RotateCw
+              className={`h-4 w-4 ${resending ? "animate-spin" : ""}`}
+            />
+            Resend
+          </Button>
+        ) : null
+      }
     >
       <div className="space-y-4">
         <div className="flex flex-wrap items-center gap-2">
@@ -162,6 +178,7 @@ export default function Communications() {
   const [error, setError] = useState(null);
   const [detail, setDetail] = useState(null);
   const [compose, setCompose] = useState(false);
+  const [resending, setResending] = useState(() => new Set());
   const [trigger, setTrigger] = useState("");
   const [statusF, setStatusF] = useState("");
   const [q, setQ] = useState("");
@@ -217,6 +234,41 @@ export default function Communications() {
     }
   };
 
+  // Failed rows resend off-thread — each retry lands as a fresh log
+  // row, so pull the list a few times as the texts go out.
+  const resend = async (ids) => {
+    setResending((s) => new Set([...s, ...ids]));
+    try {
+      const data = await api("/communications/resend/", {
+        method: "POST",
+        body: { ids },
+      });
+      if (data?.queued) {
+        toast.success(
+          `Resending ${data.queued} message${data.queued === 1 ? "" : "s"} — the list updates as they go out.`
+        );
+      } else {
+        toast.error(
+          "Nothing to resend — only failed messages with a recipient can be retried."
+        );
+      }
+      setTimeout(refresh, 3000);
+      setTimeout(refresh, 12000);
+      setTimeout(refresh, 30000);
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setResending((s) => {
+        const next = new Set(s);
+        ids.forEach((i) => next.delete(i));
+        return next;
+      });
+    }
+  };
+
+  const resendAllFailed = () =>
+    resend(logs.filter((l) => l.status === "FAILED" && l.recipient).map((l) => l.id));
+
   return (
     <DashboardLayout nav={commsNav(user)} title="Communications">
       <div className="mx-auto max-w-6xl space-y-6">
@@ -226,6 +278,19 @@ export default function Communications() {
           sub="SMS messages sent to clients and staff — with their delivery status."
           actions={
             <>
+              {logs.some((l) => l.status === "FAILED" && l.recipient) && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={resendAllFailed}
+                  disabled={resending.size > 0}
+                >
+                  <RotateCw
+                    className={`h-4 w-4 ${resending.size ? "animate-spin" : ""}`}
+                  />
+                  Resend failed
+                </Button>
+              )}
               <Button
                 variant="secondary"
                 size="sm"
@@ -347,17 +412,35 @@ export default function Communications() {
                   const meta = STATUS_META[log.status] ?? STATUS_META.SKIPPED;
                   const StatusIcon = meta.icon;
                   return (
-                    <button
+                    <div
                       key={log.id}
                       onClick={() => setDetail(log)}
-                      className="block w-full space-y-1.5 px-4 py-3 text-left transition-colors hover:bg-slate-50 dark:hover:bg-white/5"
+                      className="block w-full cursor-pointer space-y-1.5 px-4 py-3 text-left transition-colors hover:bg-slate-50 dark:hover:bg-white/5"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <TriggerBadge trigger={log.trigger} event={log.event} />
-                        <Badge tone={meta.tone}>
-                          <StatusIcon className="h-3.5 w-3.5" />
-                          {meta.label}
-                        </Badge>
+                        <span className="inline-flex items-center gap-1.5">
+                          {log.status === "FAILED" && log.recipient && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                resend([log.id]);
+                              }}
+                              disabled={resending.has(log.id)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-0.5 text-[11px] font-semibold text-slate-600 transition-colors hover:bg-white disabled:opacity-50 dark:border-white/10 dark:text-slate-300 dark:hover:bg-white/10"
+                            >
+                              <RotateCw
+                                className={`h-3 w-3 ${resending.has(log.id) ? "animate-spin" : ""}`}
+                              />
+                              Resend
+                            </button>
+                          )}
+                          <Badge tone={meta.tone}>
+                            <StatusIcon className="h-3.5 w-3.5" />
+                            {meta.label}
+                          </Badge>
+                        </span>
                       </div>
                       <p className="line-clamp-2 text-xs text-slate-600 dark:text-slate-300">
                         {log.message}
@@ -367,7 +450,7 @@ export default function Communications() {
                         {fmtTime(log.created_at)}
                         {log.branch_name ? ` · ${log.branch_name}` : ""}
                       </p>
-                    </button>
+                    </div>
                   );
                 })}
               </div>
@@ -381,6 +464,9 @@ export default function Communications() {
                       <th className="px-4 py-3">Message</th>
                       <th className="px-4 py-3">Recipient</th>
                       <th className="px-4 py-3">Status</th>
+                      <th className="px-4 py-3">
+                        <span className="sr-only">Actions</span>
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-50 dark:divide-white/5">
@@ -427,6 +513,24 @@ export default function Communications() {
                               {meta.label}
                             </Badge>
                           </td>
+                          <td className="whitespace-nowrap px-4 py-3">
+                            {log.status === "FAILED" && log.recipient && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  resend([log.id]);
+                                }}
+                                disabled={resending.has(log.id)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-0.5 text-[11px] font-semibold text-slate-600 transition-colors hover:bg-white disabled:opacity-50 dark:border-white/10 dark:text-slate-300 dark:hover:bg-white/10"
+                              >
+                                <RotateCw
+                                  className={`h-3 w-3 ${resending.has(log.id) ? "animate-spin" : ""}`}
+                                />
+                                Resend
+                              </button>
+                            )}
+                          </td>
                         </tr>
                       );
                     })}
@@ -450,7 +554,12 @@ export default function Communications() {
         </Card>
       </div>
       {detail && (
-        <LogDetailModal log={detail} onClose={() => setDetail(null)} />
+        <LogDetailModal
+          log={detail}
+          onClose={() => setDetail(null)}
+          onResend={() => resend([detail.id])}
+          resending={resending.has(detail.id)}
+        />
       )}
       {compose && (
         <ComposeMessageModal

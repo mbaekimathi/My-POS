@@ -74,7 +74,12 @@ with `trigger=MANUAL` and `event`=the audience kind — managed on the
 Comm. Settings page under the Manual send group and saved straight
 from the popup.
 `communications` lists the SMS log
-(`CommunicationLog` — SENT/FAILED/SKIPPED per send attempt);
+(`CommunicationLog` — SENT/FAILED/SKIPPED per send attempt); a FAILED
+row with a recipient gets a Resend action (per-row, in the detail
+popup, and a "Resend failed" bulk button for the loaded page) —
+`POST /api/communications/resend/` `{ids}` → `resend_logs()` retries
+them off-thread, each retry logging a fresh attempt marked
+`dedupe_key=resend:<orig id>` with a `RESEND —` detail prefix;
 `communication-settings` edits `CommunicationTemplate` rows
 (trigger CHECKOUT/DELIVERY/STOCK/REPORT/MANUAL + optional event,
 message with `{placeholders}`, DRAFT/ACTIVE — only ACTIVE sends).

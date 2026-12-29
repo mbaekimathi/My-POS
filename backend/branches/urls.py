@@ -36,6 +36,7 @@ from .views import (
     CommunicationAudienceView,
     CommunicationBroadcastView,
     CommunicationListView,
+    CommunicationResendView,
     CommunicationTemplateDetailView,
     CommunicationTemplateListCreateView,
     CommunicationTemplateTestView,
@@ -226,6 +227,11 @@ urlpatterns = [
         "communications/",
         CommunicationListView.as_view(),
         name="communications",
+    ),
+    path(
+        "communications/resend/",
+        CommunicationResendView.as_view(),
+        name="communications_resend",
     ),
     path(
         "communications/audience/",
