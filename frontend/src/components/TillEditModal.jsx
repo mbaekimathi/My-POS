@@ -153,13 +153,6 @@ export default function TillEditModal({
     e.preventDefault();
     setFormError(null);
     const nextFloats = positiveOnly(floats);
-    if (!Object.keys(nextFloats).length) {
-      fail(
-        "floats",
-        "Enter a float amount for at least one channel."
-      );
-      return;
-    }
     const sessionChanged =
       normMap(floats) !== normMap(session.floats) ||
       normMap(counts) !== normMap(session.closing_counts) ||

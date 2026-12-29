@@ -1983,7 +1983,9 @@ class TillSessionOpenSerializer(serializers.Serializer):
     floats = serializers.DictField(
         child=serializers.DecimalField(
             max_digits=14, decimal_places=2, min_value=Decimal("0")
-        )
+        ),
+        required=False,
+        default=dict,
     )
     note = serializers.CharField(
         required=False, allow_blank=True, max_length=255
@@ -2008,16 +2010,12 @@ class TillSessionOpenSerializer(serializers.Serializer):
         return value.strip().upper()
 
     def validate_floats(self, value):
-        cleaned = {
-            k: v
+        # All-zero is a legal open — a till may start with no float.
+        return {
+            k: str(v)
             for k, v in value.items()
             if k in SalePayment.Mode.values and v > 0
         }
-        if not cleaned:
-            raise serializers.ValidationError(
-                "Enter a float amount for at least one channel."
-            )
-        return {k: str(v) for k, v in cleaned.items()}
 
     def validate(self, attrs):
         branch = attrs.get("branch")
@@ -2101,16 +2099,12 @@ class TillSessionUpdateSerializer(serializers.Serializer):
     )
 
     def validate_floats(self, value):
-        cleaned = {
-            k: v
+        # Zeroing every channel is allowed — a till may carry no float.
+        return {
+            k: str(v)
             for k, v in value.items()
             if k in SalePayment.Mode.values and v > 0
         }
-        if not cleaned:
-            raise serializers.ValidationError(
-                "Enter a float amount for at least one channel."
-            )
-        return {k: str(v) for k, v in cleaned.items()}
 
     def validate_closing_counts(self, value):
         bad = [k for k in value if k not in SalePayment.Mode.values]

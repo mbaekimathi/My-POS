@@ -143,12 +143,6 @@ export default function TillOpenModal({ open, onClose, onSaved }) {
   const submit = (e) => {
     e.preventDefault();
     setError(null);
-    if (Object.keys(filledFloats()).length === 0) {
-      setError({
-        message: "Enter a float amount for at least one channel.",
-      });
-      return;
-    }
     // With a previous close to compare against, the opener confirms the
     // starting variance (and may note a reason) before the till opens.
     if (prev && !confirming) {
