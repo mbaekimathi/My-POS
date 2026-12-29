@@ -820,6 +820,15 @@ local digits).
   `SaleCreateSerializer.validate` rejects them otherwise, and the POS
   blocks completion + tells a verified non-accountant to untick
   "Add payment" or use an accountant's code.
+  Checkout gating (all silent-fail-safe now — `checkoutBlock` in
+  `BranchDashboard` renders the first unmet gate under the code input as
+  "Still needed: …", so a blocked signature no longer looks dead):
+  non-SALE kinds need `clientFilled` (name **and** a phone that
+  normalizes, `phoneOk`); a plain SALE needs the client block
+  all-or-nothing (`clientFilled || clientEmpty` — a lone name or phone
+  would be dropped on submit); a partial phone shows an inline error on
+  the field; a 6-digit code that was never keyed (autofill) shows
+  "wasn't typed in this field".
 - `POST sales/<sale_id>/cancel/` — `{code}` verifies an approved user's
   6-digit code (`user_from_code`) then cancels (never deletes) the receipt
   via the shared `_cancel_sale()` helper — same stock restore as the

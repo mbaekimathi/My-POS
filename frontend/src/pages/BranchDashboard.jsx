@@ -1111,10 +1111,15 @@ export default function BranchDashboard() {
   // 9 local digits (or be cleared) before the sale can go through.
   const phoneOk =
     client.phone.trim() === "" || normalizePhone(client.phone) !== "";
+  const clientFilled =
+    client.name.trim() !== "" && client.phone.trim() !== "";
+  const clientEmpty =
+    client.name.trim() === "" && client.phone.trim() === "";
+  // For kinds that need a client, both fields must be filled; for a
+  // plain sale the block must be all-or-nothing — a name with no phone
+  // would otherwise be dropped silently when the sale completes.
   const clientReady =
-    phoneOk &&
-    (!needsClient ||
-      (client.name.trim() !== "" && client.phone.trim() !== ""));
+    phoneOk && (needsClient ? clientFilled : clientFilled || clientEmpty);
   const cartValid =
     cart.length > 0 &&
     cart.every((l) =>
@@ -1278,6 +1283,26 @@ export default function BranchDashboard() {
     !saleBlocked &&
     !printerBlocked &&
     !completing;
+
+  // Why checkout can't complete yet, in words — shown under the code
+  // input so a blocked sale never looks like a dead signature field.
+  const checkoutBlock = !cartValid
+    ? cart.length === 0
+      ? "the cart is empty"
+      : "a cart line needs a quantity or serial numbers"
+    : !clientReady
+      ? !phoneOk
+        ? "the client phone is unfinished — +254 plus 9 digits"
+        : needsClient
+          ? `${
+              KINDS.find((k) => k.id === kind)?.label
+            } needs the client's name and phone number`
+          : "the client details are half-filled — add the phone or clear them"
+      : !paymentReady
+        ? "the payment isn't confirmed — fix it or untick Add payment"
+        : !deliveryReady
+          ? "delivery is ticked but has no destination"
+          : null;
 
   const complete = async () => {
     if (printerBlocked) return;
@@ -2513,6 +2538,18 @@ export default function BranchDashboard() {
                     placeholder={PHONE_PLACEHOLDER}
                     inputCls={`${inputCls} uppercase`}
                     phone
+                    error={
+                      client.phone.trim() !== "" && !phoneOk
+                        ? "Unfinished — +254 plus 9 digits"
+                        : undefined
+                    }
+                    hint={
+                      needsClient &&
+                      client.phone.trim() === "" &&
+                      client.name.trim() !== ""
+                        ? "Required — this transaction needs a phone number"
+                        : undefined
+                    }
                   />
                   <LiveSuggestInput
                     endpoint={`/branches/${branchId}/clients/`}
@@ -2534,6 +2571,13 @@ export default function BranchDashboard() {
                     pickValue={(s) => s.name}
                     placeholder="CLIENT NAME"
                     inputCls={`${inputCls} uppercase`}
+                    hint={
+                      needsClient &&
+                      client.name.trim() === "" &&
+                      client.phone.trim() !== ""
+                        ? "Required — this transaction needs the client name"
+                        : undefined
+                    }
                   />
                 </div>
               </div>
@@ -2746,6 +2790,24 @@ export default function BranchDashboard() {
                       Not authorised to record a payment — untick Add
                       payment above or use an authorised code.
                     </span>
+                  ) : code.length === 6 && !codeKeyed.current ? (
+                    <span className="text-amber-600 dark:text-amber-400">
+                      The code wasn't typed in this field — clear it and
+                      type it to sign the sale.
+                    </span>
+                  ) : codeState.status === "bad" ? (
+                    <span className="text-rose-500">
+                      Invalid code. Enter your 6-digit code.
+                    </span>
+                  ) : checkoutBlock ? (
+                    <span className="text-amber-600 dark:text-amber-400">
+                      {codeState.status === "ok"
+                        ? `Verified — ${codeState.name}${
+                            codeState.offline ? " (offline)" : ""
+                          }. Still needed: `
+                        : "Still needed: "}
+                      {checkoutBlock}.
+                    </span>
                   ) : codeState.status === "ok" ? (
                     <span className="text-emerald-600 dark:text-emerald-400">
                       Verified — {codeState.name}
@@ -2754,14 +2816,6 @@ export default function BranchDashboard() {
                   ) : codeState.status === "unverified" ? (
                     <span className="text-amber-600 dark:text-amber-400">
                       Offline — code verified when the sale syncs
-                    </span>
-                  ) : codeState.status === "bad" ? (
-                    <span className="text-rose-500">
-                      Invalid code. Enter your 6-digit code.
-                    </span>
-                  ) : payable && payOpen && !payments ? (
-                    <span className="text-amber-600 dark:text-amber-400">
-                      Confirm the payment above, then enter your code.
                     </span>
                   ) : (
                     <span className="text-slate-400">
