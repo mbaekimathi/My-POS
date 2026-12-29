@@ -30,6 +30,11 @@ export const SESSION_FILTER_KEY = "ma_session_filter";
  *  the others. */
 export const ANALYTICS_FILTER_KEY = "ma_analytics_filter";
 
+/** localStorage key for the analytics pages' filter mode —
+ *  "sessions" (till-session picker) or "dates" (the shared calendar).
+ *  A mode picked on one analytics page follows to the others. */
+export const ANALYTICS_MODE_KEY = "ma_analytics_filter_mode";
+
 /** localStorage key the supplier pages' DateFilters share — a range
  *  picked on a suppliers list follows to the supplier/item account
  *  views and the other supplier pages. */

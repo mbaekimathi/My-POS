@@ -5,6 +5,7 @@ import {
   FileCheck2,
   Printer,
   ReceiptText,
+  ScanBarcode,
   Vault,
   X,
 } from "lucide-react";
@@ -32,6 +33,7 @@ import Barcode from "./Barcode";
 import CodePromptModal from "./CodePromptModal";
 import PaymentForm, { MODE_LABELS } from "./PaymentForm";
 import LiveSuggestInput from "./LiveSuggestInput";
+import SerialPickModal from "./SerialPickModal";
 import {
   KIND_TONES,
   PAYABLE_KINDS,
@@ -131,6 +133,8 @@ export default function ReceiptDetailModal({
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [returnSel, setReturnSel] = useState({});
   const [returnQty, setReturnQty] = useState({});
+  const [returnSerials, setReturnSerials] = useState({});
+  const [serialFor, setSerialFor] = useState(null);
   const [cancelling, setCancelling] = useState(false);
   const [kindOpen, setKindOpen] = useState(false);
   const [targetKind, setTargetKind] = useState(null);
@@ -150,6 +154,8 @@ export default function ReceiptDetailModal({
     setConfirmCancel(false);
     setReturnSel({});
     setReturnQty({});
+    setReturnSerials({});
+    setSerialFor(null);
     setKindOpen(false);
     setTargetKind(null);
     setTargetStatus(null);
@@ -259,34 +265,51 @@ export default function ReceiptDetailModal({
   // Per-line pick + qty marked for return — every line is ticked at
   // its full qty by default, which keeps the plain "cancel the whole
   // receipt" behaviour; untick a line to keep it sold, or lower the
-  // qty to keep part of it.
+  // qty to keep part of it. Serial-tracked lines return by scanned
+  // serial instead — the scanned count is the qty, and the serials go
+  // with the request so the backend can match them against what the
+  // receipt sold.
+  const hasSerialLines = (sale?.lines ?? []).some(
+    (l) => l.serials?.length
+  );
+  const lineReturnQty = (l) =>
+    l.serials?.length
+      ? (returnSerials[l.id] ?? []).length
+      : Number(returnQty[l.id] ?? l.qty);
   const returnItems = () =>
     (sale?.lines ?? [])
       .filter((l) => returnSel[l.id] ?? true)
       .map((l) => ({
         line: l.id,
-        qty: Number(returnQty[l.id] ?? l.qty),
+        qty: lineReturnQty(l),
+        ...(l.serials?.length
+          ? { serials: returnSerials[l.id] ?? [] }
+          : {}),
       }))
       .filter((i) => i.qty > 0);
   const cancelAll =
     sale &&
     (sale.lines ?? []).every(
-      (l) =>
-        (returnSel[l.id] ?? true) &&
-        Number(returnQty[l.id] ?? l.qty) >= Number(l.qty)
+      (l) => (returnSel[l.id] ?? true) && lineReturnQty(l) >= Number(l.qty)
     );
 
   const cancel = async () => {
     const items = returnItems();
-    if (!cancelAll && items.length === 0) {
-      toast.error("Pick at least one item to return.");
+    if ((!cancelAll || hasSerialLines) && items.length === 0) {
+      toast.error(
+        hasSerialLines
+          ? "Scan the serial numbers being returned."
+          : "Pick at least one item to return."
+      );
       return;
     }
     setCancelling(true);
     try {
       const updated = await api(`/receipts/${saleId}/cancel/`, {
         method: "POST",
-        body: cancelAll ? {} : { items },
+        // Serial-held receipts always ride the items path — the
+        // scanned serials must be verified against the receipt.
+        body: cancelAll && !hasSerialLines ? {} : { items },
       });
       const refunded = paid - Number(updated.amount_paid);
       applySale(updated);
@@ -970,7 +993,12 @@ export default function ReceiptDetailModal({
                       </p>
                       <div className="mt-1.5 grid grid-cols-2 gap-1.5">
                         {CHANGE_STATUSES.filter(
-                          (k) => k.key !== curStatus
+                          // Serial-held receipts cancel through the
+                          // cancel card — the serials being returned
+                          // must be scanned there.
+                          (k) =>
+                            k.key !== curStatus &&
+                            (k.key !== "CANCELLED" || !hasSerialLines)
                         ).map((k) => (
                           <button
                             key={k.key}
@@ -1101,6 +1129,8 @@ export default function ReceiptDetailModal({
                           <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400 dark:text-slate-500">
                             Items to cancel — untick to keep a line,
                             lower a qty to keep part of it
+                            {hasSerialLines &&
+                              "; scan the serials being returned"}
                           </p>
                           <div className="mt-1.5 space-y-1.5">
                             {sale.lines.map((l) => {
@@ -1134,23 +1164,50 @@ export default function ReceiptDetailModal({
                                   <span className="shrink-0 tabular-nums text-slate-400">
                                     of {fmtNum(l.qty)}
                                   </span>
-                                  <input
-                                    type="number"
-                                    min="0"
-                                    max={Number(l.qty)}
-                                    step="any"
-                                    disabled={!on}
-                                    value={
-                                      returnQty[l.id] ?? String(l.qty)
-                                    }
-                                    onChange={(e) =>
-                                      setReturnQty((m) => ({
-                                        ...m,
-                                        [l.id]: e.target.value,
-                                      }))
-                                    }
-                                    className="w-16 shrink-0 rounded-lg border border-slate-200 bg-white px-2 py-1 text-right text-xs font-bold tabular-nums text-slate-900 focus:border-rose-400 focus:outline-none disabled:opacity-40 dark:border-white/10 dark:bg-white/5 dark:text-slate-100"
-                                  />
+                                  {l.serials?.length ? (
+                                    <button
+                                      type="button"
+                                      disabled={!on}
+                                      title="Scan the serial numbers being returned"
+                                      onClick={() =>
+                                        setSerialFor({
+                                          lineId: l.id,
+                                          name: l.item_name,
+                                          unit_of_measure:
+                                            l.unit_of_measure,
+                                          category: {
+                                            name: sale.receipt_no,
+                                          },
+                                          serials: l.serials,
+                                          available_serials: l.serials,
+                                          section: "RETURN",
+                                        })
+                                      }
+                                      className="flex w-20 shrink-0 items-center justify-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50/60 px-2 py-1 text-xs font-bold tabular-nums text-indigo-600 transition-colors hover:border-indigo-400 disabled:opacity-40 dark:border-indigo-400/30 dark:bg-indigo-500/10 dark:text-indigo-300 dark:hover:border-indigo-400/60"
+                                    >
+                                      <ScanBarcode className="h-3.5 w-3.5" />
+                                      {(returnSerials[l.id] ?? []).length}/
+                                      {l.serials.length}
+                                    </button>
+                                  ) : (
+                                    <input
+                                      type="number"
+                                      min="0"
+                                      max={Number(l.qty)}
+                                      step="any"
+                                      disabled={!on}
+                                      value={
+                                        returnQty[l.id] ?? String(l.qty)
+                                      }
+                                      onChange={(e) =>
+                                        setReturnQty((m) => ({
+                                          ...m,
+                                          [l.id]: e.target.value,
+                                        }))
+                                      }
+                                      className="w-16 shrink-0 rounded-lg border border-slate-200 bg-white px-2 py-1 text-right text-xs font-bold tabular-nums text-slate-900 focus:border-rose-400 focus:outline-none disabled:opacity-40 dark:border-white/10 dark:bg-white/5 dark:text-slate-100"
+                                    />
+                                  )}
                                 </div>
                               );
                             })}
@@ -1267,6 +1324,29 @@ export default function ReceiptDetailModal({
                     );
                   }
                 }}
+              />
+              <SerialPickModal
+                open={!!serialFor}
+                mode="out"
+                title="RETURN"
+                item={serialFor}
+                serials={
+                  serialFor
+                    ? returnSerials[serialFor.lineId] ?? []
+                    : []
+                }
+                onChange={(v) =>
+                  setReturnSerials((m) => ({
+                    ...m,
+                    [serialFor.lineId]: v,
+                  }))
+                }
+                onClose={() => setSerialFor(null)}
+                zClass="z-[75]"
+                poolLabel="Sold on this receipt — tap to return"
+                invalidSerialMsg={(s) =>
+                  `"${s}" was not sold on this receipt.`
+                }
               />
             </>
           ) : null}

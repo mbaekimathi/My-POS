@@ -61,12 +61,6 @@ export function useTillSessionRange(
   const [sessions, setSessions] = useState([]);
   const [sessionId, setSessionId] = useState("");
   const [ready, setReady] = useState(false);
-  // The last explicit pick shared via persistKey — "" = "All
-  // sessions", null = nothing stored. Read once at mount; the fetch
-  // below applies it.
-  const [stored] = useState(() =>
-    enabled && persistKey ? localStorage.getItem(persistKey) : null
-  );
 
   useEffect(() => {
     if (!enabled) return;
@@ -77,6 +71,13 @@ export function useTillSessionRange(
         const list = Array.isArray(d) ? d : [];
         setSessions(list);
         if (autoPick) {
+          // The last explicit pick shared via persistKey — "" = "All
+          // sessions", null = nothing stored. Read here rather than at
+          // mount so a hook parked on `enabled = false` still applies
+          // the stored pick once the fetch is allowed to run.
+          const stored = persistKey
+            ? localStorage.getItem(persistKey)
+            : null;
           if (stored === "") {
             // Persisted "All sessions" — same as a manual empty pick.
             onRange(EMPTY_RANGE);
@@ -112,7 +113,7 @@ export function useTillSessionRange(
     return () => {
       alive = false;
     };
-  }, [onRange, enabled, autoPick, branchId, persistKey, stored]);
+  }, [onRange, enabled, autoPick, branchId, persistKey]);
 
   const session =
     sessions.find((s) => String(s.id) === sessionId) ?? null;

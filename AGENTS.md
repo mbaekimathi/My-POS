@@ -632,6 +632,23 @@ out per user:
   belongs to a user without the flag, and `ReceiptStatusChangeView`
   (`POST /api/receipts/<id>/status/`) 403s the code owner for PENDING
   and CANCELLED targets (see the status-change bullet below).
+  Both cancel endpoints take an optional `items` body
+  (`[{"line": id, "qty": n, "serials": [...]}]`) for partial
+  returns (`_return_sale_items`): a line still holding serials
+  (`SaleLine.serials`) must send the `serials` being handed back —
+  each is matched against what the receipt sold and the scanned count
+  IS the returned qty (no `qty` accepted for those lines); the scanned
+  serials are exactly what `_restock_line` puts back in the pool.
+  A bare full-cancel body 400s while serials remain on the receipt
+  (`_sale_holds_serials`) — serial receipts always ride the items
+  path, scanning every held serial to void the whole receipt —
+  and a status → CANCELLED change is rejected for them too, so the
+  serials can't be skipped via "Change type or status" (the modal
+  hides that option when `hasSerialLines`). Quotations are exempt
+  (their serial picks never moved stock). Both cancel cards swap the
+  qty input for a scan/count button on serial lines, opening
+  `SerialPickModal` (mode `out`, `zClass` for stacking over the
+  receipt modals' z-[70]) seeded with the line's sold serials.
 - `can_record_payments` — gates POS sale-time payments only:
   `SaleCreateSerializer` rejects `payments[]` unless the signature
   code belongs to a toggled user, and `verify-code` returns
@@ -719,7 +736,9 @@ out per user:
   in the till flow as a negative collection in its own window (money
   out through the channel it came in). The confirmation stamp is
   cleared. → CANCELLED runs the normal `_cancel_sale` (stock restored,
-  payments become returns) with `cancelled_by` = the code owner.
+  payments become returns) with `cancelled_by` = the code owner —
+  rejected when the receipt still holds serials (the serials being
+  returned must be scanned through the cancel flow instead).
   Quotations and cancelled receipts can't change. Every change writes
   a `SaleStatusChange` audit row (`changed_by` + `approved_by`),
   exposed as `status_changes` on `SaleSerializer` (a "Status changes"
@@ -3025,7 +3044,19 @@ response can never overwrite the newest filter's data. When the `/till/sessions/
 BRANCH_EMPLOYEE, whose only section is `analytics` and gets a 403 —
 the shell falls back to the `DateFilter` (`ready` flag on the hook) —
 that fallback also shares one selection across the analytics pages
-via `ANALYTICS_FILTER_KEY` (`"ma_analytics_filter"`).
+via `ANALYTICS_FILTER_KEY` (`"ma_analytics_filter"`). When the company
+switches till sessions off entirely (pos-defaults `till.enabled`,
+read via `useTillSessionsEnabled()` in `lib/sections.js` — cached off
+the same `/branches/pos-defaults/` payload as the section flags, so
+`null` until it lands) the sessions fetch is skipped and the shell
+uses the `DateFilter` with a **today** fresh-visit default instead of
+the trailing-30-day period (a stored `ANALYTICS_FILTER_KEY` pick still
+wins — it's only the default that changes). While till is on, a
+**"Till sessions | Dates"** pill sits next to the picker so arbitrary
+days/periods/months/years are reachable too — the mode persists across
+the analytics pages via `ANALYTICS_MODE_KEY`
+(`"ma_analytics_filter_mode"`); dates mode suppresses the session
+auto-pick, and flipping back re-applies the stored/freshest session.
 KRA pages pass `filterPersistKey` to `AnalyticsShell` (only
 `kra/sales`) and keep the shared calendar; `useTillSessionRange`'s
 `enabled` arg skips the fetch for them — + branch filter +

@@ -1,10 +1,6 @@
-import { PackageOpen } from "lucide-react";
+import { CalendarDays, PackageOpen } from "lucide-react";
 import { AnalyticsShell } from "../components/analytics";
-import {
-  CategoryRaw,
-  CategoryVisual,
-  ItemsPanel,
-} from "../components/itemAnalytics";
+import { DailyItems } from "../components/itemAnalytics";
 import { useAuth } from "../context/AuthContext";
 
 export default function AnalyticsItems() {
@@ -16,21 +12,14 @@ export default function AnalyticsItems() {
       title="Item Analytics"
       blurb={
         selfOnly
-          ? "Items sold on receipts you've served."
-          : "Every item in the period — all sales, credits and gifts, paid or not."
+          ? "Items sold each day on confirmed receipts you've served."
+          : "Items sold each day on confirmed receipts, and what they generated."
       }
       tone="from-violet-600 to-purple-600 shadow-violet-600/25"
-      visual={(d) => (
-        <>
-          <CategoryVisual categories={d.items?.by_category} items={d.items} />
-          <ItemsPanel items={d.items} />
-        </>
-      )}
-      raw={(d) => (
-        <>
-          <CategoryRaw categories={d.items?.by_category} items={d.items} />
-          <ItemsPanel items={d.items} />
-        </>
+      fixedStatus="CONFIRMED"
+      tabs={[{ key: "days", label: "Per day", icon: CalendarDays }]}
+      renderTab={(tab, d, drill) => (
+        <DailyItems items={d.items} drill={drill} />
       )}
     />
   );

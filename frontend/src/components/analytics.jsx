@@ -20,6 +20,7 @@ import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { analyticsNav } from "../lib/analyticsNav";
 import { api, canAccessSection, roleBase } from "../lib/api";
+import { useTillSessionsEnabled } from "../lib/sections";
 import { useBranchPick } from "../lib/branchPick";
 import DashboardLayout from "./DashboardLayout";
 import DateFilter from "./DateFilter";
@@ -32,6 +33,7 @@ import {
 } from "./TillSessionFilter";
 import {
   ANALYTICS_FILTER_KEY,
+  ANALYTICS_MODE_KEY,
   EMPTY_RANGE,
   iso,
   SESSION_FILTER_KEY,
@@ -1091,7 +1093,12 @@ export function MoneyMovementTable({ revenue, query, kinds }) {
  *  access likewise shares `ANALYTICS_FILTER_KEY`). KRA pages pass
  *  `filterPersistKey` and keep the shared calendar —
  *  as does any role that can't list till sessions (empty/denied fetch
- *  falls back to the DateFilter). */
+ *  falls back to the DateFilter). When the company switches till
+ *  sessions off (pos-defaults `till.enabled`) the picker is skipped
+ *  entirely and the calendar defaults to today. While till is on a
+ *  "Till sessions | Dates" pill (`ANALYTICS_MODE_KEY` persists the
+ *  pick across pages) swaps the picker for the same calendar, so
+ *  arbitrary days/periods/months/years are always reachable. */
 export function AnalyticsShell({
   icon: Icon,
   title,
@@ -1109,6 +1116,9 @@ export function AnalyticsShell({
   renderTab = null,
   endpoint = "/analytics/",
   statusFilter = true,
+  // Pins ?status= and hides the select — the items page locks to
+  // confirmed receipts.
+  fixedStatus = null,
   nav: navProp = null,
   filterPersistKey = null,
   sampleView = false,
@@ -1137,6 +1147,14 @@ export function AnalyticsShell({
       { replace: true },
     );
 
+  // Till sessions off company-wide (pos-defaults `till.enabled`) —
+  // the session picker is pointless, so the calendar takes over and
+  // its fresh-visit default becomes today, same as the KRA pages.
+  // `tillOn` stays null until the pos-defaults payload lands; the
+  // sessions fetch and the first load both wait for it.
+  const tillOn = useTillSessionsEnabled();
+  const sessionFilter = !filterPersistKey && tillOn !== false;
+  const tillOff = !filterPersistKey && tillOn === false;
   const [defaultPeriod] = useState(() => {
     // KRA pages (filterPersistKey) default to today, not a seed period.
     if (filterPersistKey || !defaultRangeDays) return null;
@@ -1146,35 +1164,73 @@ export function AnalyticsShell({
     return { from: iso(from), to: iso(to) };
   });
   const { range, onRange } = useDateRange(
-    filterPersistKey ? todayRange() : (defaultPeriod ?? EMPTY_RANGE)
+    filterPersistKey || tillOff
+      ? todayRange()
+      : (defaultPeriod ?? EMPTY_RANGE)
   );
+  // "sessions" = the till-session picker; "dates" = the shared
+  // calendar (Day/Period/Month/Year/All time). The mode pick persists
+  // across analytics pages, same as each mode's own selection.
+  const [filterMode, setFilterMode] = useState(() => {
+    try {
+      return localStorage.getItem(ANALYTICS_MODE_KEY) === "dates"
+        ? "dates"
+        : "sessions";
+    } catch {
+      return "sessions";
+    }
+  });
+  const pickFilterMode = useCallback((m) => {
+    setFilterMode(m);
+    try {
+      localStorage.setItem(ANALYTICS_MODE_KEY, m);
+    } catch {
+      /* storage unavailable — the mode still works per page */
+    }
+  }, []);
+  const datesModePick = tillOff || filterMode === "dates";
+  // The defaults can resolve after mount — when they report till off,
+  // seed today up front so the first fetch is already day-scoped (a
+  // stored calendar pick still wins when the DateFilter mounts; a
+  // dates-mode user already has their own selection).
+  const [seededToday, setSeededToday] = useState(tillOff);
+  if (tillOff && !seededToday && filterMode !== "dates") {
+    setSeededToday(true);
+    onRange(todayRange());
+  }
   const { view, selectView } = useKraView();
   const [branch, setBranch] = useBranchPick(user);
-  // Analytics pages filter by till session; KRA pages pass
-  // filterPersistKey and keep the shared calendar (the sessions fetch
-  // is skipped for them entirely).
-  const sessionFilter = !filterPersistKey;
   const {
     sessions,
-    session,
+    session: pickedSession,
     sessionId,
     pickSession,
     ready: sessionsReady,
   } = useTillSessionRange(
     onRange,
-    sessionFilter,
-    true,
+    sessionFilter && tillOn === true,
+    // In dates mode the calendar owns the range — the session list
+    // still loads (the toggle stays live) but never auto-picks over
+    // the user's date selection. Flipping back to sessions refires
+    // the effect and the stored/freshest session applies.
+    !datesModePick,
     "",
     // The pick is shared: a session selected on one analytics page
     // stays selected on every other analytics page.
     SESSION_FILTER_KEY
   );
+  // Dates mode is forced when till is off, chosen explicitly, or the
+  // sessions list comes back empty (roles the endpoint denies).
+  const datesMode =
+    datesModePick || (sessionsReady && sessions.length === 0);
+  // A stale pick is ignored while the calendar drives the range.
+  const session = sessionFilter && !datesMode ? pickedSession : null;
   // A session's coverage window belongs to its branch — while one is
   // picked the branch filter follows it (a branch-less "general" till
   // scopes to all branches).
   const effBranch = session ? String(session.branch ?? "") : branch;
   const drill = useDayDrill(effBranch);
-  const [status, setStatus] = useState("");
+  const [status, setStatus] = useState(fixedStatus || "");
   const [branches, setBranches] = useState([]);
   const sampleMode = sampleView && view === "sample";
   const {
@@ -1216,8 +1272,15 @@ export function AnalyticsShell({
   useEffect(() => {
     // Wait for the session auto-pick before the first fetch — the
     // unfiltered mount query is pure waste once the window applies.
-    if (!sampleMode && (!sessionFilter || sessionsReady)) load();
-  }, [sampleMode, sessionFilter, sessionsReady, load]);
+    // A till-off company never lists sessions; its calendar fires the
+    // moment the pos-defaults payload says so.
+    if (
+      !sampleMode &&
+      (!sessionFilter || datesMode || sessionsReady)
+    ) {
+      load();
+    }
+  }, [sampleMode, sessionFilter, sessionsReady, datesMode, load]);
 
   const dateCls =
     "rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium shadow-sm focus:outline-none focus:ring-4 focus:ring-indigo-500/15 focus:border-indigo-500 dark:bg-white/5 dark:border-white/10 dark:text-slate-200";
@@ -1243,7 +1306,29 @@ export function AnalyticsShell({
 
         <Card className="mb-6 overflow-hidden p-0">
           <div className="flex flex-wrap items-center gap-3 p-4">
-            {sessionFilter && (!sessionsReady || sessions.length > 0) ? (
+            {sessionFilter &&
+              (!sessionsReady || sessions.length > 0) && (
+                <div className="flex rounded-xl bg-slate-100 p-1 dark:bg-white/5">
+                  {[
+                    ["sessions", "Till sessions", !datesMode],
+                    ["dates", "Dates", datesMode],
+                  ].map(([key, label, active]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => pickFilterMode(key)}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-bold transition-all ${
+                        active
+                          ? "bg-white text-indigo-600 shadow-sm dark:bg-white/10 dark:text-indigo-300"
+                          : "text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            {sessionFilter && !datesMode ? (
               <TillSessionSelect
                 sessions={sessions}
                 value={sessionId}
@@ -1254,7 +1339,7 @@ export function AnalyticsShell({
                 onChange={onRange}
                 persistKey={filterPersistKey || ANALYTICS_FILTER_KEY}
                 defaultMode={
-                  filterPersistKey
+                  filterPersistKey || tillOff
                     ? "day"
                     : defaultPeriod
                       ? "period"
@@ -1285,7 +1370,7 @@ export function AnalyticsShell({
                     </button>
                   ))}
                 </div>
-                {statusFilter && (
+                {statusFilter && !fixedStatus && (
                   <select
                     value={status}
                     onChange={(e) => setStatus(e.target.value)}

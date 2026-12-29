@@ -257,6 +257,9 @@ export const DEFAULT_SECTIONS = {};
 
 let _flags = null; // resolved map once loaded (null = not fetched yet)
 let _inflight = null;
+// The company-wide `till.enabled` switch — read off the same
+// pos-defaults payload (null until one lands).
+let _tillOn = null;
 const _listeners = new Set();
 const _notify = () => _listeners.forEach((l) => l());
 
@@ -270,6 +273,10 @@ export function featureSections() {
 export function applyFeatureSections(settings) {
   const src = settings?.sections;
   if (!src || typeof src !== "object" || Array.isArray(src)) return;
+  // The `till` group rides the same payload — only trust it here,
+  // where the company-level `sections` group is present (a
+  // branch-settings payload carries a branch-scoped `till`).
+  _tillOn = settings.till?.enabled !== false;
   _flags = Object.fromEntries(
     Object.keys(DEFAULT_SECTIONS).map((k) => [k, src[k] !== false])
   );
@@ -289,10 +296,21 @@ export function loadFeatureSections(force = false) {
   if (!force && (_flags || _inflight)) return _inflight ?? Promise.resolve();
   _flags = null;
   _inflight = api("/branches/pos-defaults/")
-    .then((d) => applyFeatureSections(d?.settings))
+    .then((d) => {
+      applyFeatureSections(d?.settings);
+      // A defaults payload without a `sections` group never lands via
+      // applyFeatureSections — still resolve all-on (and till-on) so
+      // consumers waiting on either flag don't hang.
+      if (_flags === null) {
+        _flags = { ...DEFAULT_SECTIONS };
+        _tillOn = true;
+        _notify();
+      }
+    })
     .catch(() => {
       // Till devices carry no staff JWT — treat as all-on and move on.
       _flags = { ...DEFAULT_SECTIONS };
+      _tillOn = true;
       _notify();
     })
     .finally(() => {
@@ -312,6 +330,19 @@ export function useFeatureSections() {
     if (flags === null) loadFeatureSections();
   }, [flags]);
   return flags ?? DEFAULT_SECTIONS;
+}
+
+/** Whether the company runs till sessions (pos-defaults `till.enabled`)
+ *  — null until the first pos-defaults payload lands. Shares the
+ *  feature-sections fetch; the analytics shell swaps its till-session
+ *  picker for a calendar defaulting to today when this resolves
+ *  false. */
+export function useTillSessionsEnabled() {
+  const tillOn = useSyncExternalStore(_subscribe, () => _tillOn);
+  useEffect(() => {
+    if (tillOn === null) loadFeatureSections();
+  }, [tillOn]);
+  return tillOn;
 }
 
 // Second-segment → flag lookups for sections whose children map

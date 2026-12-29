@@ -1873,13 +1873,24 @@ class BranchSaleCancelView(BranchScopedView):
                 {"detail": "This receipt is already cancelled."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        # `items` ([{"line": id, "qty": n}]) makes it a partial cancel —
-        # those units come back and the receipt stays alive shrunk to
-        # what stayed sold. No items → the usual full void.
+        # `items` ([{"line": id, "qty": n, "serials": [...]}]) makes it
+        # a partial cancel — those units come back and the receipt
+        # stays alive shrunk to what stayed sold. No items → the usual
+        # full void, unless serial-tracked units are still on the
+        # receipt: those must be scanned back through `items`.
         items = request.data.get("items")
         if items:
             retry_on_db_lock(
                 lambda: _return_sale_items(sale, items, user)
+            )
+        elif _sale_holds_serials(sale):
+            return Response(
+                {
+                    "detail": "This receipt holds serial-tracked items "
+                    "— scan the serial numbers being returned (pick the "
+                    "items and scan each serial)."
+                },
+                status=status.HTTP_400_BAD_REQUEST,
             )
         else:
             retry_on_db_lock(lambda: _cancel_sale(sale, user))
@@ -3657,15 +3668,16 @@ def _sale_pos_reasons(sale):
     return {f"POS {k} {n}" for k in Sale.Kind.values for n in numbers}
 
 
-def _restock_line(sale, line, qty, user, verb):
+def _restock_line(sale, line, qty, user, verb, serials=None):
     """Put `qty` units of one sale line back on the shelf — the sold
     item (and its combo components) only when the sale actually
     deducted stock, serials straight back into the tracked pool.
 
     `verb` is the movement-reason prefix: "CANCELLED" on a full void,
-    "RETURNED" on a partial cancel. Returning the whole line sends back
-    every serial the line holds; a partial return sends back the last
-    `qty` serials and trims them off the line.
+    "RETURNED" on a partial cancel. `serials` names the exact units
+    coming back (validated against `line.serials` by the caller) — a
+    partial return without it sends back the last `qty` serials and
+    trims them off the line.
     """
     item = line.item
     pos_reasons = _sale_pos_reasons(sale)
@@ -3679,18 +3691,27 @@ def _restock_line(sale, line, qty, user, verb):
     ).exists():
         restored_serials = []
         if item.track_serials:
-            take = (
-                len(line.serials)
-                if qty >= line.qty
-                else min(int(qty), len(line.serials))
-            )
-            if take:
-                restored_serials = line.serials[-take:]
-                for serial_number in restored_serials:
-                    ItemSerial.objects.get_or_create(
-                        item=item, serial_number=serial_number
-                    )
-                line.serials = line.serials[:-take]
+            if serials is not None:
+                picked = set(serials)
+                restored_serials = [
+                    s for s in line.serials if s in picked
+                ]
+                line.serials = [
+                    s for s in line.serials if s not in picked
+                ]
+            else:
+                take = (
+                    len(line.serials)
+                    if qty >= line.qty
+                    else min(int(qty), len(line.serials))
+                )
+                if take:
+                    restored_serials = line.serials[-take:]
+                    line.serials = line.serials[:-take]
+            for serial_number in restored_serials:
+                ItemSerial.objects.get_or_create(
+                    item=item, serial_number=serial_number
+                )
             item.stock_qty = item.serials.count()
         else:
             item.stock_qty = (item.stock_qty or Decimal("0")) + qty
@@ -3739,6 +3760,18 @@ def _restock_line(sale, line, qty, user, verb):
 
 
 @transaction.atomic
+def _sale_holds_serials(sale):
+    """True while the receipt still carries serial-tracked units — those
+    may only come back through the serial-verified `items` cancel path
+    (each returned serial is scanned and matched against the receipt).
+    Quotations never moved stock, so their serial picks aren't stock
+    the till has to account for.
+    """
+    return sale.kind != Sale.Kind.QUOTATION and any(
+        l.serials for l in sale.lines.all()
+    )
+
+
 def _cancel_sale(sale, user):
     """Restore the stock a sale moved and mark it cancelled by `user`.
 
@@ -3802,22 +3835,44 @@ def _refund_overage(sale, user):
 def _return_sale_items(sale, items, user):
     """Partial-cancel a receipt: take back a qty of the picked lines.
 
-    `items` is `[{"line": <line id>, "qty": <units>}]`. The returned
-    stock goes back on the shelf (`RETURNED <receipt>` movements — the
-    audit trail), the line shrinks or drops, the sale total recomputes
-    to what stayed sold and any over-collection is refunded through the
+    `items` is `[{"line": <line id>, "qty": <units>, "serials": [...]}]`.
+    Lines still holding serials must send the `serials` being handed
+    back — each one is checked against what the receipt actually sold
+    and the scanned count is the returned qty. The returned stock goes
+    back on the shelf (`RETURNED <receipt>` movements — the audit
+    trail), the line shrinks or drops, the sale total recomputes to
+    what stayed sold and any over-collection is refunded through the
     channels it came in. Returning every line whole is a plain cancel.
     """
     sale = Sale.objects.select_for_update().get(pk=sale.pk)
     if sale.is_cancelled:
         raise ValidationError("This receipt is already cancelled.")
     wanted = {}
+    scanned = {}
     try:
         for row in items or []:
-            wanted[int(row["line"])] = Decimal(str(row["qty"]))
+            pk = int(row["line"])
+            raw_serials = row.get("serials")
+            if raw_serials is not None:
+                scanned[pk] = [
+                    s
+                    for s in (
+                        str(v).strip().upper() for v in raw_serials
+                    )
+                    if s
+                ]
+                if row.get("qty") is None:
+                    wanted[pk] = Decimal(len(scanned[pk]))
+                    continue
+            wanted[pk] = Decimal(str(row["qty"]))
     except (KeyError, TypeError, ValueError, InvalidOperation):
         raise ValidationError(
-            {"items": 'Each item needs {"line": <id>, "qty": <units>}.'}
+            {
+                "items": (
+                    'Each item needs {"line": <id>, "qty": <units>} — '
+                    'serial-tracked lines take "serials": [...] instead.'
+                )
+            }
         )
     if not wanted:
         raise ValidationError({"items": "No items were picked to return."})
@@ -3828,8 +3883,45 @@ def _return_sale_items(sale, items, user):
             {"items": "A picked line does not belong to this receipt."}
         )
     for line in lines:
-        qty = wanted.get(line.pk)
-        if qty is not None and (qty <= 0 or qty > line.qty):
+        if line.pk not in wanted:
+            continue
+        held = line.serials or []
+        if held:
+            # A serial-tracked line can only take back the serials the
+            # receipt actually sold — the scanned list IS the qty.
+            picked = scanned.get(line.pk)
+            if not picked:
+                raise ValidationError(
+                    {
+                        "items": (
+                            f"Scan the serial numbers being returned "
+                            f"for {line.item_name}."
+                        )
+                    }
+                )
+            if len(set(picked)) != len(picked):
+                raise ValidationError(
+                    {
+                        "items": (
+                            f"A serial number was scanned twice for "
+                            f"{line.item_name}."
+                        )
+                    }
+                )
+            held_set = {str(s).strip().upper() for s in held}
+            bad = [s for s in picked if s not in held_set]
+            if bad:
+                raise ValidationError(
+                    {
+                        "items": (
+                            f'Serial "{bad[0]}" was not sold on this '
+                            f"receipt ({line.item_name})."
+                        )
+                    }
+                )
+            wanted[line.pk] = Decimal(len(picked))
+        qty = wanted[line.pk]
+        if qty <= 0 or qty > line.qty:
             raise ValidationError(
                 {
                     "items": (
@@ -3845,7 +3937,14 @@ def _return_sale_items(sale, items, user):
         qty = wanted.get(line.pk)
         if not qty:
             continue
-        _restock_line(sale, line, qty, user, "RETURNED")
+        _restock_line(
+            sale,
+            line,
+            qty,
+            user,
+            "RETURNED",
+            serials=scanned.get(line.pk),
+        )
         line.qty -= qty
         if line.qty <= 0:
             line.delete()
@@ -3940,10 +4039,13 @@ class ReceiptCancelView(APIView):
     """Cancel a receipt: restores its stock and turns any payments
     already received into returns (money paid back out of the till).
 
-    An optional `items` body (`[{"line": <id>, "qty": <units>}]`) makes
-    it a partial cancel — those units come back, the receipt stays
-    alive shrunk to what stayed sold, and over-collected money is
-    refunded through its original channels."""
+    An optional `items` body (`[{"line": <id>, "qty": <units>,
+    "serials": [...]}]`) makes it a partial cancel — those units come
+    back, the receipt stays alive shrunk to what stayed sold, and
+    over-collected money is refunded through its original channels.
+    Lines still holding serials must name the `serials` being handed
+    back (scanned — the count is the qty), and a bare cancel is refused
+    while serials remain on the receipt."""
 
     permission_classes = [SectionAccess("accounts")]
 
@@ -3969,6 +4071,15 @@ class ReceiptCancelView(APIView):
         if items:
             retry_on_db_lock(
                 lambda: _return_sale_items(sale, items, request.user)
+            )
+        elif _sale_holds_serials(sale):
+            return Response(
+                {
+                    "detail": "This receipt holds serial-tracked items "
+                    "— scan the serial numbers being returned (pick the "
+                    "items and scan each serial)."
+                },
+                status=status.HTTP_400_BAD_REQUEST,
             )
         else:
             retry_on_db_lock(
@@ -4172,6 +4283,18 @@ class ReceiptStatusChangeView(APIView):
             raise PermissionDenied(
                 f"{approver.full_name} is not allowed to void "
                 "receipts."
+            )
+        if (
+            target == Sale.ReceiptStatus.CANCELLED
+            and _sale_holds_serials(sale)
+        ):
+            return Response(
+                {
+                    "detail": "This receipt holds serial-tracked items "
+                    "— cancel it from the receipt view so the serial "
+                    "numbers being returned can be scanned."
+                },
+                status=status.HTTP_400_BAD_REQUEST,
             )
         retry_on_db_lock(
             lambda: _change_sale_status(
@@ -7599,11 +7722,35 @@ class AnalyticsView(APIView):
                         "sold": sold,
                         "closing": closing,
                     }
+        # Per-day rows for the items page's "sold per day" list — the
+        # receipt's day groups its lines (a combination stays its own
+        # row: the money sits on the combination line). `combo` flags
+        # combination lines for the chip.
+        by_day = [
+            {
+                "day": str(r["day"]),
+                "item": r["item"],
+                "item_name": r["item_name"],
+                "combo": r["item"] in combo_ids,
+                "sold_qty": r["sold_qty"],
+                "amount": r["amount"],
+            }
+            for r in item_lines.annotate(day=TruncDate("sale__created_at"))
+            .values("day", "item", "item_name")
+            .annotate(
+                sold_qty=Sum("qty"),
+                amount=Sum(
+                    F("qty") * F("unit_price"), output_field=DecimalField()
+                ),
+            )
+            .order_by("-day", "-amount", "item_name")
+        ]
         items_block = {
             "all": all_items,
             "top_amount": top_amount,
             "top_qty": top_qty,
             "by_category": by_category,
+            "by_day": by_day,
             "combos": combos,
         }
 

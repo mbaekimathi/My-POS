@@ -17,6 +17,9 @@ export default function SerialPickModal({
   serials,
   onChange,
   onClose,
+  zClass = "z-50",
+  poolLabel = "In stock — tap to add",
+  invalidSerialMsg = null,
 }) {
   const [serialInput, setSerialInput] = useState("");
   const [formError, setFormError] = useState(null);
@@ -82,7 +85,10 @@ export default function SerialPickModal({
     } else {
       const bad = parts.find((s) => !available.includes(s));
       if (bad) {
-        fail(`"${bad}" is not available on ${item.name}.`);
+        fail(
+          invalidSerialMsg?.(bad) ??
+            `"${bad}" is not available on ${item.name}.`
+        );
         return;
       }
       const next = [...serials];
@@ -102,7 +108,9 @@ export default function SerialPickModal({
     onChange(serials.filter((x) => x !== s));
 
   return createPortal(
-    <div className="fixed inset-x-0 top-0 z-50 flex h-dvh items-center justify-center p-4">
+    <div
+      className={`fixed inset-x-0 top-0 ${zClass} flex h-dvh items-center justify-center p-4`}
+    >
       <div
         className="absolute inset-0 bg-slate-950/50 backdrop-blur-sm"
         onClick={onClose}
@@ -213,7 +221,7 @@ export default function SerialPickModal({
             {mode !== "in" && rest.length > 0 && (
               <div className="space-y-1.5">
                 <p className="text-[11px] font-bold uppercase tracking-wide text-slate-400">
-                  In stock — tap to add
+                  {poolLabel}
                 </p>
                 <div className="scroll-slim flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
                   {rest.map((s) => (

@@ -1,5 +1,11 @@
 import { useState } from "react";
-import { ChevronDown, ChevronUp, PackageOpen, Tags } from "lucide-react";
+import {
+  CalendarDays,
+  ChevronDown,
+  ChevronUp,
+  PackageOpen,
+  Tags,
+} from "lucide-react";
 import {
   Empty,
   fmtNum,
@@ -348,6 +354,108 @@ export function ItemsPanel({ items }) {
         empty="No items sold in this range."
         minWidth={hasMovement ? "64rem" : "26rem"}
         columns={hasMovement ? MOVEMENT_COLUMNS : COLUMNS}
+        rows={rows}
+      />
+    </Panel>
+  );
+}
+
+const fmtDayFull = (d) =>
+  new Date(`${d}T00:00:00`).toLocaleDateString("en-GB", {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+
+// The items page's list — confirmed-receipt lines tallied per
+// (day, item), newest day first (`items.by_day` arrives ordered). A
+// bold day header row carries the date, its item count and the day's
+// totals, and drills into that day's confirmed receipts when the role
+// can open the receipts list; item rows sit indented beneath it and a
+// floating Total row closes the table.
+export function DailyItems({ items, drill }) {
+  if (!items) return null;
+  const groups = [];
+  for (const r of items.by_day ?? []) {
+    let g = groups[groups.length - 1];
+    if (!g || g.day !== r.day) {
+      g = { day: r.day, n: 0, sold_qty: 0, amount: 0, lines: [] };
+      groups.push(g);
+    }
+    g.lines.push(r);
+    g.n += 1;
+    g.sold_qty += Number(r.sold_qty);
+    g.amount += Number(r.amount);
+  }
+  const rows = [];
+  for (const g of groups) {
+    rows.push({ ...g, lines: undefined, _key: `d-${g.day}`, _day: true });
+    g.lines.forEach((r, j) =>
+      rows.push({ ...r, _combo: r.combo, _key: `d-${g.day}-${j}` })
+    );
+  }
+  if (groups.length)
+    rows.push({
+      _key: "total",
+      sold_qty: groups.reduce((s, g) => s + g.sold_qty, 0),
+      amount: groups.reduce((s, g) => s + g.amount, 0),
+    });
+  const num = (key) => (r) =>
+    r._day || r._key === "total" ? (
+      <span className="font-bold">{fmtNum(r[key])}</span>
+    ) : (
+      <span className="text-slate-500 dark:text-slate-400">
+        {fmtNum(r[key])}
+      </span>
+    );
+  const dayLink = (r) =>
+    r._day && drill ? drill.receipts(r.day, "&status=CONFIRMED") : null;
+  return (
+    <Panel
+      icon={CalendarDays}
+      title="Items sold per day"
+      sub={`${fmtNum(groups.length)} days · confirmed receipts only`}
+      tone="from-violet-500 to-purple-600"
+    >
+      <RawTable
+        empty="No confirmed sales in this range."
+        minWidth="26rem"
+        columns={[
+          {
+            key: "item_name",
+            label: "Item",
+            to: dayLink,
+            render: (r) =>
+              r._key === "total" ? (
+                <span className="font-bold">Total</span>
+              ) : r._day ? (
+                <span className="font-bold leading-tight">
+                  {fmtDayFull(r.day)}
+                  <span className="ml-2 text-[11px] font-medium text-slate-400">
+                    {fmtNum(r.n)} {r.n === 1 ? "item" : "items"}
+                  </span>
+                </span>
+              ) : (
+                <span className="block pl-5 leading-tight">
+                  <ItemName r={r} />
+                </span>
+              ),
+          },
+          {
+            key: "sold_qty",
+            label: "Qty sold",
+            right: true,
+            render: num("sold_qty"),
+          },
+          {
+            key: "amount",
+            label: "Amount",
+            right: true,
+            to: dayLink,
+            render: num("amount"),
+          },
+        ]}
         rows={rows}
       />
     </Panel>
