@@ -3891,7 +3891,6 @@ def _restock_line(sale, line, qty, user, verb, serials=None):
         )
 
 
-@transaction.atomic
 def _sale_holds_serials(sale):
     """True while the receipt still carries serial-tracked units — those
     may only come back through the serial-verified `items` cancel path
@@ -3904,6 +3903,7 @@ def _sale_holds_serials(sale):
     )
 
 
+@transaction.atomic
 def _cancel_sale(sale, user):
     """Restore the stock a sale moved and mark it cancelled by `user`.
 
