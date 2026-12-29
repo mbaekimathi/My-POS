@@ -11385,6 +11385,41 @@ class KraGeneratedReceiptView(APIView):
         return Response(generated_detail_payload(gr, seq=seq))
 
 
+def _recipient_directory(rows):
+    """phone → {"name", "kind"} — who each loaded log's recipient
+    number belongs to, so the Communications page can name the person
+    behind the digits: the sale's client, a staff user, a client
+    account, or a branch's own contact line."""
+    from .messaging import _extra_recipients
+
+    User = get_user_model()
+    phones = set()
+    directory = {}
+    for r in rows:
+        num = normalize_phone(r.recipient)
+        if num:
+            phones.add(num)
+        # The sale's own client first — a checkout/delivery text names
+        # them even if the number also sits on a staff account.
+        client = getattr(getattr(r, "sale", None), "client", None)
+        if client and num and normalize_phone(client.phone) == num:
+            directory[num] = {"name": client.name, "kind": "Client"}
+    for u in User.objects.exclude(phone=""):
+        num = normalize_phone(u.phone)
+        if num in phones and num not in directory:
+            directory[num] = {
+                "name": u.full_name or u.email,
+                "kind": u.get_role_display(),
+            }
+    for c in Client.objects.filter(phone__in=phones):
+        directory.setdefault(c.phone, {"name": c.name, "kind": "Client"})
+    for b in Branch.objects.exclude(contact=""):
+        for num in _extra_recipients(b.contact):
+            if num in phones and num not in directory:
+                directory[num] = {"name": b.name, "kind": "Branch phone"}
+    return directory
+
+
 class CommunicationListView(APIView):
     """GET — the outbound-message log behind the Communications page.
 
@@ -11392,14 +11427,16 @@ class CommunicationListView(APIView):
     updates, stock and report alerts) lands here with its verdict —
     SENT / FAILED / SKIPPED with the gateway's reply or the skip
     reason. Filters: ?trigger=&status=&event=&q=&from=&to=&branch=
-    plus ?offset= paging (100-row pages)."""
+    plus ?dedupe= (one batch's rows — the detail popup's recipient
+    list) and ?offset= paging (100-row pages). Each row also carries
+    recipient_name/recipient_kind — who the number belongs to."""
 
     permission_classes = [IsAdminOrItSupport]
     PAGE_SIZE = 100
 
     def get(self, request):
         qs = CommunicationLog.objects.select_related(
-            "template", "branch", "sale", "delivery"
+            "template", "branch", "sale__client", "delivery"
         )
         trigger = request.query_params.get("trigger")
         if trigger in CommunicationTemplate.Trigger.values:
@@ -11413,6 +11450,9 @@ class CommunicationListView(APIView):
         branch_id = request.query_params.get("branch")
         if branch_id:
             qs = qs.filter(branch_id=branch_id)
+        dedupe = request.query_params.get("dedupe", "").strip()
+        if dedupe:
+            qs = qs.filter(dedupe_key=dedupe)
         q = request.query_params.get("q", "").strip()
         if q:
             qs = qs.filter(
@@ -11431,10 +11471,13 @@ class CommunicationListView(APIView):
             offset = 0
         rows = list(qs[offset : offset + self.PAGE_SIZE + 1])
         has_more = len(rows) > self.PAGE_SIZE
+        page = rows[: self.PAGE_SIZE]
         return Response(
             {
                 "logs": CommunicationLogSerializer(
-                    rows[: self.PAGE_SIZE], many=True
+                    page,
+                    many=True,
+                    context={"recipients": _recipient_directory(page)},
                 ).data,
                 "stats": stats,
                 "has_more": has_more,

@@ -686,8 +686,9 @@ def broadcast(audience, message, event, *, template_id=None):
     """Queue a Compose send off the request thread — each recipient's
     message renders against its own ctx, every attempt logs as
     trigger=MANUAL so the Communications page can filter manual sends
-    apart from the automatic triggers. `batch` dedupes a replayed run
-    per client."""
+    apart from the automatic triggers. `batch` groups the run's rows
+    under one dedupe key so the log detail can list every recipient
+    the broadcast went to."""
     batch = uuid.uuid4().hex[:12]
 
     def run():
@@ -709,7 +710,7 @@ def broadcast(audience, message, event, *, template_id=None):
                 msg,
                 LogStatus.SENT if ok else LogStatus.FAILED,
                 detail,
-                dedupe=f"compose:{batch}:{r['client_id']}",
+                dedupe=f"compose:{batch}",
             )
 
     transaction.on_commit(lambda: _async(run))

@@ -79,7 +79,17 @@ row with a recipient gets a Resend action (per-row, in the detail
 popup, and a "Resend failed" bulk button for the loaded page) —
 `POST /api/communications/resend/` `{ids}` → `resend_logs()` retries
 them off-thread, each retry logging a fresh attempt marked
-`dedupe_key=resend:<orig id>` with a `RESEND —` detail prefix;
+`dedupe_key=resend:<orig id>` with a `RESEND —` detail prefix.
+One batch's sends share a `dedupe_key` (`till:<id>:close`,
+`stock:<id>`, `sale:<id>:checkout`, `compose:<batch>`…) — the list
+folds them into a single row (`groupLogs`) showing "N recipients" +
+an aggregate badge (uniform → that status, mixed → amber
+"X/Y sent"), and the detail popup fetches
+`/api/communications/?dedupe=<key>` to list every recipient with
+their own Sent/Failed badge plus a delivered count; each row also
+serialises `recipient_name`/`recipient_kind` — who the number
+belongs to, resolved per page in `_recipient_directory` (sale
+client → staff user → client account → branch `contact` line);
 `communication-settings` edits `CommunicationTemplate` rows
 (trigger CHECKOUT/DELIVERY/STOCK/REPORT/MANUAL + optional event,
 message with `{placeholders}`, DRAFT/ACTIVE — only ACTIVE sends).

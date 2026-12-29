@@ -2391,6 +2391,21 @@ class CommunicationLogSerializer(serializers.ModelSerializer):
     receipt_no = serializers.CharField(
         source="sale.receipt_no", read_only=True, default=""
     )
+    # Who the recipient number belongs to — resolved per page by the
+    # view (`context["recipients"]`: phone → {"name", "kind"}) so a
+    # 100-row page doesn't run a lookup per row.
+    recipient_name = serializers.SerializerMethodField()
+    recipient_kind = serializers.SerializerMethodField()
+
+    def _recipient(self, obj):
+        num = normalize_phone(obj.recipient) or obj.recipient
+        return (self.context.get("recipients") or {}).get(num) or {}
+
+    def get_recipient_name(self, obj):
+        return self._recipient(obj).get("name", "")
+
+    def get_recipient_kind(self, obj):
+        return self._recipient(obj).get("kind", "")
 
     class Meta:
         model = CommunicationLog
@@ -2401,6 +2416,8 @@ class CommunicationLogSerializer(serializers.ModelSerializer):
             "trigger",
             "event",
             "recipient",
+            "recipient_name",
+            "recipient_kind",
             "message",
             "status",
             "detail",
@@ -2409,5 +2426,6 @@ class CommunicationLogSerializer(serializers.ModelSerializer):
             "sale",
             "receipt_no",
             "delivery",
+            "dedupe_key",
             "created_at",
         ]

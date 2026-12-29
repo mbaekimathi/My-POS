@@ -10,7 +10,13 @@ import {
   Send,
   XCircle,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Link } from "react-router-dom";
 import ComposeMessageModal from "../components/ComposeMessageModal";
 import DashboardLayout from "../components/DashboardLayout";
@@ -73,6 +79,53 @@ const fmtTime = (iso) =>
 const inputCls =
   "rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-4 focus:ring-indigo-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-200";
 
+// One trigger batch (till report to every admin, a broadcast…) logs a
+// row per recipient under a shared dedupe_key — the list folds those
+// into a single message row with an aggregate status.
+const groupLogs = (logs) => {
+  const order = [];
+  const map = new Map();
+  for (const log of logs) {
+    const key = log.dedupe_key || `log:${log.id}`;
+    let g = map.get(key);
+    if (!g) {
+      g = { key, rows: [] };
+      map.set(key, g);
+      order.push(g);
+    }
+    g.rows.push(log);
+  }
+  return order;
+};
+
+const groupStatus = (rows) => {
+  if (new Set(rows.map((r) => r.status)).size === 1) {
+    return STATUS_META[rows[0].status] ?? STATUS_META.SKIPPED;
+  }
+  const sent = rows.filter((r) => r.status === "SENT").length;
+  return {
+    label: `${sent}/${rows.length} sent`,
+    tone: "amber",
+    icon: Send,
+  };
+};
+
+const recipientLine = (rows) => {
+  if (rows.length === 1) {
+    const r = rows[0];
+    return (
+      [r.recipient_name, r.recipient].filter(Boolean).join(" · ") ||
+      "No recipient"
+    );
+  }
+  const names = rows
+    .map((r) => r.recipient_name || r.recipient)
+    .filter(Boolean);
+  const preview = names.slice(0, 2).join(" · ");
+  const extra = names.length > 2 ? ` +${names.length - 2} more` : "";
+  return `${rows.length} recipients${names.length ? ` — ${preview}${extra}` : ""}`;
+};
+
 function TriggerBadge({ trigger, event }) {
   const meta = TRIGGER_META[trigger] ?? { label: trigger, tone: "slate" };
   return (
@@ -90,6 +143,37 @@ function TriggerBadge({ trigger, event }) {
 function LogDetailModal({ log, onClose, onResend, resending }) {
   const meta = STATUS_META[log.status] ?? STATUS_META.SKIPPED;
   const StatusIcon = meta.icon;
+  const [batch, setBatch] = useState(null);
+
+  // A batch send (till report to every admin, a broadcast…) stamps its
+  // rows with one dedupe_key — pull the siblings so the popup can name
+  // everyone the message went to and how each send fared.
+  useEffect(() => {
+    let live = true;
+    if (log.dedupe_key) {
+      api(`/communications/?dedupe=${encodeURIComponent(log.dedupe_key)}`)
+        .then((d) => {
+          if (live) setBatch(d?.logs ?? []);
+        })
+        .catch(() => {
+          if (live) setBatch([]);
+        });
+    }
+    return () => {
+      live = false;
+    };
+  }, [log.id, log.dedupe_key]);
+
+  const batchRows = (batch ?? []).filter(
+    (s) => s.dedupe_key === log.dedupe_key
+  );
+  const batchDelivered = batchRows.filter(
+    (s) => s.status === "SENT"
+  ).length;
+  const failedIds = (batchRows.length ? batchRows : [log])
+    .filter((s) => s.status === "FAILED" && s.recipient)
+    .map((s) => s.id);
+
   return (
     <ModalShell
       icon={MessagesSquare}
@@ -97,17 +181,19 @@ function LogDetailModal({ log, onClose, onResend, resending }) {
       sub={`${log.template_name || "Message"} · ${fmtTime(log.created_at)}`}
       onClose={onClose}
       actions={
-        log.status === "FAILED" && log.recipient ? (
+        failedIds.length ? (
           <Button
             variant="secondary"
             size="sm"
-            onClick={onResend}
+            onClick={() => onResend(failedIds)}
             disabled={resending}
           >
             <RotateCw
               className={`h-4 w-4 ${resending ? "animate-spin" : ""}`}
             />
-            Resend
+            {failedIds.length > 1
+              ? `Resend ${failedIds.length} failed`
+              : "Resend"}
           </Button>
         ) : null
       }
@@ -128,7 +214,16 @@ function LogDetailModal({ log, onClose, onResend, resending }) {
             <dt className="text-xs font-semibold uppercase tracking-wider text-slate-400">
               Recipient
             </dt>
-            <dd className="font-medium">{log.recipient || "—"}</dd>
+            <dd className="font-medium">
+              {log.recipient_name || log.recipient || "—"}
+              {log.recipient_name && (
+                <span className="block text-xs font-normal text-slate-400">
+                  {[log.recipient, log.recipient_kind]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </span>
+              )}
+            </dd>
           </div>
           <div>
             <dt className="text-xs font-semibold uppercase tracking-wider text-slate-400">
@@ -149,6 +244,48 @@ function LogDetailModal({ log, onClose, onResend, resending }) {
             <dd className="font-medium">{fmtTime(log.created_at)}</dd>
           </div>
         </dl>
+        {batchRows.length > 1 && (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                Sent to
+              </h4>
+              <span className="text-[11px] font-medium text-slate-400">
+                {batchDelivered} of {batchRows.length} delivered
+              </span>
+            </div>
+            <ul className="divide-y divide-slate-100 rounded-xl border border-slate-100 dark:divide-white/5 dark:border-white/10">
+              {batchRows.map((s) => {
+                const sm = STATUS_META[s.status] ?? STATUS_META.SKIPPED;
+                const SIcon = sm.icon;
+                return (
+                  <li
+                    key={s.id}
+                    className="flex items-center justify-between gap-3 px-3.5 py-2"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium">
+                        {s.recipient_name || s.recipient || "No recipient"}
+                      </p>
+                      <p className="truncate text-[11px] text-slate-400">
+                        {[
+                          s.recipient_name ? s.recipient : "",
+                          s.recipient_kind,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </p>
+                    </div>
+                    <Badge tone={sm.tone}>
+                      <SIcon className="h-3.5 w-3.5" />
+                      {sm.label}
+                    </Badge>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
         {log.detail && (
           <p
             className={`rounded-xl px-3.5 py-2.5 text-xs font-medium ${
@@ -268,6 +405,10 @@ export default function Communications() {
 
   const resendAllFailed = () =>
     resend(logs.filter((l) => l.status === "FAILED" && l.recipient).map((l) => l.id));
+
+  // Rows of one send batch share a dedupe_key — fold them into a
+  // single message row (recipients + aggregate status).
+  const groups = useMemo(() => groupLogs(logs), [logs]);
 
   return (
     <DashboardLayout nav={commsNav(user)} title="Communications">
@@ -408,30 +549,36 @@ export default function Communications() {
             <>
               {/* Mobile cards */}
               <div className="divide-y divide-slate-100 md:hidden dark:divide-white/5">
-                {logs.map((log) => {
-                  const meta = STATUS_META[log.status] ?? STATUS_META.SKIPPED;
+                {groups.map((g) => {
+                  const log = g.rows[0];
+                  const meta = groupStatus(g.rows);
                   const StatusIcon = meta.icon;
+                  const failedInGroup = g.rows.filter(
+                    (r) => r.status === "FAILED" && r.recipient
+                  );
                   return (
                     <div
-                      key={log.id}
+                      key={g.key}
                       onClick={() => setDetail(log)}
                       className="block w-full cursor-pointer space-y-1.5 px-4 py-3 text-left transition-colors hover:bg-slate-50 dark:hover:bg-white/5"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <TriggerBadge trigger={log.trigger} event={log.event} />
                         <span className="inline-flex items-center gap-1.5">
-                          {log.status === "FAILED" && log.recipient && (
+                          {failedInGroup.length > 0 && (
                             <button
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                resend([log.id]);
+                                resend(failedInGroup.map((r) => r.id));
                               }}
-                              disabled={resending.has(log.id)}
+                              disabled={failedInGroup.some((r) =>
+                                resending.has(r.id)
+                              )}
                               className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-0.5 text-[11px] font-semibold text-slate-600 transition-colors hover:bg-white disabled:opacity-50 dark:border-white/10 dark:text-slate-300 dark:hover:bg-white/10"
                             >
                               <RotateCw
-                                className={`h-3 w-3 ${resending.has(log.id) ? "animate-spin" : ""}`}
+                                className={`h-3 w-3 ${failedInGroup.some((r) => resending.has(r.id)) ? "animate-spin" : ""}`}
                               />
                               Resend
                             </button>
@@ -446,8 +593,7 @@ export default function Communications() {
                         {log.message}
                       </p>
                       <p className="text-[11px] text-slate-400">
-                        {log.recipient || "No recipient"} ·{" "}
-                        {fmtTime(log.created_at)}
+                        {recipientLine(g.rows)} · {fmtTime(log.created_at)}
                         {log.branch_name ? ` · ${log.branch_name}` : ""}
                       </p>
                     </div>
@@ -470,13 +616,24 @@ export default function Communications() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-50 dark:divide-white/5">
-                    {logs.map((log) => {
-                      const meta =
-                        STATUS_META[log.status] ?? STATUS_META.SKIPPED;
+                    {groups.map((g) => {
+                      const log = g.rows[0];
+                      const meta = groupStatus(g.rows);
                       const StatusIcon = meta.icon;
+                      const failedInGroup = g.rows.filter(
+                        (r) => r.status === "FAILED" && r.recipient
+                      );
+                      const names = g.rows
+                        .map((r) => r.recipient_name || r.recipient)
+                        .filter(Boolean);
+                      const namesPreview =
+                        names.slice(0, 3).join(" · ") +
+                        (names.length > 3
+                          ? ` +${names.length - 3} more`
+                          : "");
                       return (
                         <tr
-                          key={log.id}
+                          key={g.key}
                           onClick={() => setDetail(log)}
                           className="cursor-pointer transition-colors hover:bg-slate-50/70 dark:hover:bg-white/5"
                         >
@@ -500,11 +657,36 @@ export default function Communications() {
                             )}
                           </td>
                           <td className="whitespace-nowrap px-4 py-3 text-xs font-medium">
-                            {log.recipient || "—"}
-                            {log.branch_name && (
-                              <span className="block text-[11px] font-normal text-slate-400">
-                                {log.branch_name}
-                              </span>
+                            {g.rows.length > 1 ? (
+                              <>
+                                {g.rows.length} recipients
+                                {(namesPreview || log.branch_name) && (
+                                  <span className="block text-[11px] font-normal text-slate-400">
+                                    {[namesPreview, log.branch_name]
+                                      .filter(Boolean)
+                                      .join(" · ")}
+                                  </span>
+                                )}
+                              </>
+                            ) : (
+                              <>
+                                {log.recipient_name ||
+                                  log.recipient ||
+                                  "—"}
+                                {(log.recipient_name ||
+                                  log.branch_name) && (
+                                  <span className="block text-[11px] font-normal text-slate-400">
+                                    {[
+                                      log.recipient_name
+                                        ? log.recipient
+                                        : "",
+                                      log.branch_name,
+                                    ]
+                                      .filter(Boolean)
+                                      .join(" · ")}
+                                  </span>
+                                )}
+                              </>
                             )}
                           </td>
                           <td className="px-4 py-3">
@@ -514,18 +696,20 @@ export default function Communications() {
                             </Badge>
                           </td>
                           <td className="whitespace-nowrap px-4 py-3">
-                            {log.status === "FAILED" && log.recipient && (
+                            {failedInGroup.length > 0 && (
                               <button
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  resend([log.id]);
+                                  resend(failedInGroup.map((r) => r.id));
                                 }}
-                                disabled={resending.has(log.id)}
+                                disabled={failedInGroup.some((r) =>
+                                  resending.has(r.id)
+                                )}
                                 className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-0.5 text-[11px] font-semibold text-slate-600 transition-colors hover:bg-white disabled:opacity-50 dark:border-white/10 dark:text-slate-300 dark:hover:bg-white/10"
                               >
                                 <RotateCw
-                                  className={`h-3 w-3 ${resending.has(log.id) ? "animate-spin" : ""}`}
+                                  className={`h-3 w-3 ${failedInGroup.some((r) => resending.has(r.id)) ? "animate-spin" : ""}`}
                                 />
                                 Resend
                               </button>
@@ -557,7 +741,7 @@ export default function Communications() {
         <LogDetailModal
           log={detail}
           onClose={() => setDetail(null)}
-          onResend={() => resend([detail.id])}
+          onResend={(ids) => resend(ids)}
           resending={resending.has(detail.id)}
         />
       )}
