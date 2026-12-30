@@ -68,6 +68,7 @@ from .views import (
     PosDefaultsView,
     PosDefaultsVerifyCodeView,
     ReceiptCancelView,
+    ReceiptDeliveryView,
     ReceiptDetailView,
     ReceiptEtimsInvoiceView,
     ReceiptKindChangeView,
@@ -330,6 +331,11 @@ urlpatterns = [
         "receipts/<int:pk>/etims-invoice/",
         ReceiptEtimsInvoiceView.as_view(),
         name="receipt_etims_invoice",
+    ),
+    path(
+        "receipts/<int:pk>/delivery/",
+        ReceiptDeliveryView.as_view(),
+        name="receipt_delivery_change",
     ),
     path(
         "receipts/<int:pk>/kind/",

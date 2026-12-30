@@ -157,6 +157,7 @@ from .serializers import (
     FixedExpenseWriteSerializer,
     GiftReceiptSerializer,
     OfflineReceiptNoSerializer,
+    ReceiptDeliveryUpdateSerializer,
     ReceiptKindUpdateSerializer,
     ReceiptStatusUpdateSerializer,
     SaleCreateSerializer,
@@ -303,7 +304,7 @@ class BranchLoginView(APIView):
         serializer.is_valid(raise_exception=True)
         if branch.is_suspended:
             return Response(
-                {"password": "This branch is suspended."},
+                {"password": ["This branch is suspended."]},
                 status=status.HTTP_403_FORBIDDEN,
             )
         # Users allocated to the branch switch straight in — the
@@ -313,7 +314,7 @@ class BranchLoginView(APIView):
             serializer.validated_data.get("password") or ""
         ):
             return Response(
-                {"password": "Incorrect branch password."},
+                {"password": ["Incorrect branch password."]},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         return Response(
@@ -2170,9 +2171,11 @@ class DeliveryListView(APIView):
 
 class DeliveryRidersView(APIView):
     """Approved riders allocated to a branch — the staff assign
-    dropdown's options (`?branch=<id>` required)."""
+    dropdown's options (`?branch=<id>` required). Accounts staff may
+    read it too — the receipt editor's delivery panel picks a rider
+    from the same list."""
 
-    permission_classes = [SectionAccess("deliveries")]
+    permission_classes = [SectionAccess("deliveries", "accounts")]
 
     def get(self, request):
         raw = request.query_params.get("branch", "").strip()
@@ -4468,6 +4471,141 @@ class ReceiptStatusChangeView(APIView):
                 sale, target, request.user, approver
             )
         )
+        return Response(
+            SaleSerializer(receipt_queryset().get(pk=pk)).data
+        )
+
+
+@transaction.atomic
+def _change_sale_delivery(sale, data, rider, approver):
+    """Apply the receipt editor's delivery toggle under a row lock.
+
+    `data` is the validated DeliveryInputSerializer payload — ``None``
+    removes the ticket (cancelled like the board's cancel, so the run's
+    history and the receipt's cancelled-delivery badge survive); a
+    payload creates the ticket, updates it while it is still pending,
+    or re-opens a cancelled one. Returns ``(delivery_pk, event)`` so
+    the caller can fire the SMS hooks once committed.
+    """
+    sale = Sale.objects.select_for_update().get(pk=sale.pk)
+    # Re-checked under the lock — a cancel that raced the request is
+    # only visible now.
+    if sale.is_cancelled:
+        raise ValidationError("A cancelled receipt cannot be changed.")
+    delivery = Delivery.objects.filter(sale=sale).first()
+    live = (
+        delivery is not None
+        and delivery.status != Delivery.Status.CANCELLED
+    )
+    if data is None:
+        # An identical retry or a receipt that was never dispatched —
+        # nothing to remove.
+        if not live:
+            return None, None
+        # Re-checked under the lock — a collection confirmed between
+        # validation and here closes the run for good.
+        if delivery.status in (
+            Delivery.Status.PENDING,
+            Delivery.Status.DELIVERED,
+        ):
+            raise ValidationError(
+                "This delivery already ended — it can't be removed."
+            )
+        delivery.status = Delivery.Status.CANCELLED
+        delivery.cancelled_at = timezone.now()
+        delivery.save(update_fields=["status", "cancelled_at"])
+        return delivery.pk, "CANCELLED"
+    if live and delivery.status not in (
+        Delivery.Status.OPEN,
+        Delivery.Status.ASSIGNED,
+    ):
+        raise ValidationError(
+            "This delivery already started — it can't be changed."
+        )
+    status_value = (
+        Delivery.Status.ASSIGNED if rider else Delivery.Status.OPEN
+    )
+    if delivery is None:
+        delivery = Delivery.objects.create(
+            sale=sale,
+            branch=sale.branch,
+            rider=rider,
+            status=status_value,
+            address=data["address"],
+            lat=data.get("lat"),
+            lng=data.get("lng"),
+            place_id=data.get("place_id") or "",
+            note=data.get("note") or "",
+            eta_seconds=data.get("eta_seconds"),
+            distance_meters=data.get("distance_meters"),
+            created_by=approver,
+        )
+        return delivery.pk, None
+    # Update in place — a cancelled ticket re-opens as a fresh run:
+    # the journey stamps and pay-later flag from the closed attempt
+    # reset so rider analytics don't inherit them.
+    delivery.rider = rider
+    delivery.status = status_value
+    delivery.address = data["address"]
+    delivery.lat = data.get("lat")
+    delivery.lng = data.get("lng")
+    delivery.place_id = data.get("place_id") or ""
+    delivery.note = data.get("note") or ""
+    if "eta_seconds" in data:
+        delivery.eta_seconds = data["eta_seconds"]
+    if "distance_meters" in data:
+        delivery.distance_meters = data["distance_meters"]
+    delivery.accepted_at = None
+    delivery.started_at = None
+    delivery.delivered_at = None
+    delivery.cancelled_at = None
+    delivery.confirmed_by = None
+    delivery.confirmed_at = None
+    delivery.pay_later = False
+    delivery.save()
+    return delivery.pk, None
+
+
+class ReceiptDeliveryView(APIView):
+    """Attach, update or remove a receipt's delivery — the receipt
+    detail modal's "Deliver this order" tick. Any accounts user may
+    request it; the 6-digit `code` of an employee allowed to change
+    receipt kinds authorises the change (same flag as the type/status
+    axes) and is recorded as `created_by` on a fresh dispatch."""
+
+    permission_classes = [SectionAccess("accounts")]
+
+    def post(self, request, pk):
+        qs = receipt_queryset()
+        ids = branch_scope_ids(request.user)
+        if ids is not None:
+            qs = qs.filter(branch_id__in=ids)
+        try:
+            sale = qs.get(pk=pk)
+        except Sale.DoesNotExist:
+            raise Http404
+        serializer = ReceiptDeliveryUpdateSerializer(
+            data=request.data, context={"sale": sale}
+        )
+        serializer.is_valid(raise_exception=True)
+        approver = user_from_code(serializer.validated_data["code"])
+        if not approver.can_authorize(
+            "can_change_receipt_kind", sale.branch
+        ):
+            raise PermissionDenied(
+                f"{approver.full_name} is not allowed to change "
+                "receipt types."
+            )
+        delivery_pk, event = retry_on_db_lock(
+            lambda: _change_sale_delivery(
+                sale,
+                serializer.validated_data["delivery"],
+                serializer.validated_data.get("delivery_rider"),
+                approver,
+            )
+        )
+        if event == "CANCELLED":
+            notify_delivery(delivery_pk, "CANCELLED")
         return Response(
             SaleSerializer(receipt_queryset().get(pk=pk)).data
         )

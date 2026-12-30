@@ -680,7 +680,17 @@ class DeliverySlipSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Delivery
-        fields = ["status", "address", "note", "rider_name", "delivered_at"]
+        fields = [
+            "status",
+            "address",
+            "place_id",
+            "lat",
+            "lng",
+            "note",
+            "rider",
+            "rider_name",
+            "delivered_at",
+        ]
 
 
 class SaleSerializer(serializers.ModelSerializer):
@@ -1350,6 +1360,76 @@ def _resolve_rider(rider_id, branch):
             }
         )
     return rider
+
+
+class ReceiptDeliveryUpdateSerializer(serializers.Serializer):
+    """Attach, update or remove the delivery on a receipt — the receipt
+    editor's "Deliver this order" tick. `delivery` carries the dispatch
+    details in the checkout shape (DeliveryInputSerializer);
+    `delivery: null` removes the ticket (cancelled, the same way the
+    deliveries board cancels a run). The `code` of an employee allowed
+    to change receipt types authorises the change — the flag is checked
+    in the view."""
+
+    code = serializers.CharField(max_length=6)
+    delivery = DeliveryInputSerializer(allow_null=True)
+
+    def validate(self, attrs):
+        sale = self.context["sale"]
+        if sale.is_cancelled:
+            raise serializers.ValidationError(
+                "A cancelled receipt cannot be changed."
+            )
+        data = attrs["delivery"]
+        current = getattr(sale, "delivery", None)
+        live = (
+            current is not None
+            and current.status != Delivery.Status.CANCELLED
+        )
+        if data is None:
+            if live and current.status in (
+                Delivery.Status.PENDING,
+                Delivery.Status.DELIVERED,
+            ):
+                raise serializers.ValidationError(
+                    {
+                        "delivery": (
+                            "This delivery already ended — it can't "
+                            "be removed."
+                        )
+                    }
+                )
+            return attrs
+        if sale.kind == Sale.Kind.QUOTATION:
+            raise serializers.ValidationError(
+                {"delivery": "A quotation cannot be delivered."}
+            )
+        if not delivery_enabled(sale.branch):
+            raise serializers.ValidationError(
+                {
+                    "delivery": (
+                        "Delivery is switched off in this branch's "
+                        "POS settings."
+                    )
+                }
+            )
+        if live and current.status not in (
+            Delivery.Status.OPEN,
+            Delivery.Status.ASSIGNED,
+        ):
+            raise serializers.ValidationError(
+                {
+                    "delivery": (
+                        "This delivery already started — it can't "
+                        "be changed."
+                    )
+                }
+            )
+        if data.get("rider"):
+            attrs["delivery_rider"] = _resolve_rider(
+                data["rider"], sale.branch
+            )
+        return attrs
 
 
 def _line_price(line):

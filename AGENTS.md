@@ -805,6 +805,36 @@ out per user:
   exposed as `status_changes` on `SaleSerializer` (a "Status changes"
   history card in the modal); refunded payments render as
   "Refund · <mode>" negative rows on the receipt.
+- Delivery rides the same card: `ReceiptDeliveryView`
+  (`POST /api/receipts/<id>/delivery/`, body `{delivery, code}` —
+  `delivery: null` removes) attaches/edits/removes the receipt's
+  delivery ticket; `code` needs `can_change_receipt_kind` (same flag
+  as a kind swap, any accounts user may request) and is stamped as
+  `created_by` on a fresh dispatch. `delivery` is the checkout-shape
+  payload (`DeliveryInputSerializer` — address required, the named
+  rider must ride for the branch); `ReceiptDeliveryUpdateSerializer`
+  validates against the receipt — cancelled receipts can't change and
+  QUOTATIONs can't take one, `delivery.enabled` off rejects a new
+  dispatch, a live ticket is only editable while OPEN/ASSIGNED (a
+  started run is already out), and removal is refused once the run
+  reached PENDING/DELIVERED (rider-collected money may still be
+  unresolved). `_change_sale_delivery` applies it under the sale row
+  lock (re-checking cancel/delivery state — a race can't reopen or
+  strip a finished run): a rider pick lands ASSIGNED, blank → OPEN;
+  editing a cancelled ticket re-opens it as a clean run (journey
+  stamps, confirmation and pay-later reset); removal cancels in place
+  like the board's cancel (the ticket's history survives) and fires
+  `notify_delivery` CANCELLED. Frontend: the "Change receipt" card in
+  `ReceiptDetailModal` gains a "Deliver this order" checkbox gated on
+  the branch's `deliveryEnabled` — ticking reveals the same
+  `PlaceSuggestInput` + rider `<select>` (fed by
+  `GET /deliveries/riders/?branch=<id>` — `DeliveryRidersView` admits
+  the accounts section for exactly this) + note field as checkout,
+  with the same pin-optional-unless-suggestions-exist rule and the
+  branch-pin → device-GPS route estimate; unticking a receipt that
+  already has a delivery marks it for removal. A change joins
+  kind/status as a pending edit on the card and the whole set still
+  submits through the one `CodePromptModal`.
 
 Frontend: `/{role}/hr-management` has a **Permissions** link →
 `hr-management/permissions` lists employees →
@@ -1513,7 +1543,9 @@ Endpoints (`branches/urls.py`, all under `/api/`):
   can price the ETA without another endpoint.
 
 - `GET /deliveries/riders/?branch=<id>` (`DeliveryRidersView`,
-  `SectionAccess("deliveries")`) — the staff assign dropdown's options.
+  `SectionAccess("deliveries", "accounts")`) — the staff assign
+  dropdown's options; accounts reads it for the receipt editor's
+  delivery panel.
 - `POST /deliveries/<id>/accept/` — rider claims their ASSIGNED ticket
   or an OPEN one on their branch; stamps `accepted_at`=`started_at` and
   stores the client-sent `eta_seconds`/`distance_meters`. The claim is
@@ -1556,6 +1588,10 @@ Endpoints (`branches/urls.py`, all under `/api/`):
   pending ticket, `rider: null` returns it to open.
 - `POST /deliveries/<id>/cancel/` — staff cancel a non-closed
   delivery; the sale itself is untouched.
+- `POST /receipts/<id>/delivery/` (`ReceiptDeliveryView`) — attach,
+  edit or remove a receipt's delivery from the detail modal's "Change
+  receipt" card; the authorising `code` needs
+  `can_change_receipt_kind` (see that bullet for the full rules).
 
 The `deliveries` section lives in `BRANCH_ROLE_SECTIONS` for
 `BRANCH_MANAGER` only (company roles unrestricted; riders' only

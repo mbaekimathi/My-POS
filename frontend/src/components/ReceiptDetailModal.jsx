@@ -1,8 +1,13 @@
 import {
   ArrowLeftRight,
   ArrowRight,
+  BadgeCheck,
   Ban,
+  Bike,
+  ChevronDown,
+  Clock,
   FileCheck2,
+  Loader2,
   Printer,
   ReceiptText,
   ScanBarcode,
@@ -23,10 +28,17 @@ import {
   PHONE_PLACEHOLDER,
 } from "../lib/phone";
 import {
+  deliveryEnabled,
   payThroughLines,
   posSettingsOf,
   tillRequired,
 } from "../lib/posSettings";
+import {
+  currentPosition,
+  estimateRoute,
+  fmtDuration,
+  mapsKey,
+} from "../lib/gmaps";
 import { printReceipt } from "../lib/printer";
 import { warmReceiptPdfLibs } from "../lib/receiptPdf";
 import { useDefaultPosSettings } from "./DrawingModal";
@@ -35,8 +47,10 @@ import Barcode from "./Barcode";
 import CodePromptModal from "./CodePromptModal";
 import PaymentForm, { MODE_LABELS } from "./PaymentForm";
 import LiveSuggestInput from "./LiveSuggestInput";
+import PlaceSuggestInput from "./PlaceSuggestInput";
 import SerialPickModal from "./SerialPickModal";
 import {
+  DeliveryBadge,
   KIND_TONES,
   PAYABLE_KINDS,
   STATUS_LABELS,
@@ -149,6 +163,19 @@ export default function ReceiptDetailModal({
   });
   const [etimsSending, setEtimsSending] = useState(false);
   const [etimsError, setEtimsError] = useState(null);
+  /* delivery axis of the change card */
+  const [deliverOn, setDeliverOn] = useState(false);
+  const [destText, setDestText] = useState("");
+  const [dest, setDest] = useState(null);
+  // Last Places query outcome — "ok" / "empty" / "down", same rule the
+  // checkout applies: a pin is only required while a pick can exist.
+  const [placesStatus, setPlacesStatus] = useState(null);
+  const [riderId, setRiderId] = useState("");
+  const [riders, setRiders] = useState([]);
+  const [noteDraft, setNoteDraft] = useState("");
+  // Route estimate priced in the background once the pin lands.
+  const [routeEst, setRouteEst] = useState(null);
+  const [routeBusy, setRouteBusy] = useState(false);
 
   const applySale = useCallback((s) => {
     setSale(s);
@@ -164,6 +191,15 @@ export default function ReceiptDetailModal({
     setChangePrompt(false);
     setKindClient({ id: null, name: "", phone: "" });
     setEtimsError(null);
+    setDeliverOn(false);
+    setDestText("");
+    setDest(null);
+    setPlacesStatus(null);
+    setRiderId("");
+    setRiders([]);
+    setNoteDraft("");
+    setRouteEst(null);
+    setRouteBusy(false);
   }, []);
 
   const load = useCallback(async () => {
@@ -217,7 +253,6 @@ export default function ReceiptDetailModal({
     (!needsClient ||
       kindClient.id ||
       (kindClient.name.trim() && normalizePhone(kindClient.phone)));
-  const changeReady = kindReady || !!targetStatus;
   // Status axis (the backend's `receipt_status`): confirmed once
   // stamped or while it carries money — reverting to pending refunds
   // the payments and clears the stamp.
@@ -242,6 +277,153 @@ export default function ReceiptDetailModal({
   const bcfg = branch ? posSettingsOf(branch) : defaultCfg;
   const rc = bcfg.receipt;
   const payThrough = payThroughLines(bcfg);
+  // The receipt's delivery ticket — a cancelled one counts as no
+  // delivery (the editor re-opens it when the tick comes back). The
+  // whole axis only exists while the branch dispatches orders.
+  const deliveryAllowed = changeable && deliveryEnabled(bcfg);
+  const liveDelivery =
+    sale?.delivery && sale.delivery.status !== "CANCELLED"
+      ? sale.delivery
+      : null;
+  // Details are editable only while the ticket is still pending — an
+  // en-route run can only be unticked, and a closed one (awaiting
+  // confirmation / delivered) is read-only here.
+  const deliveryEditable =
+    !liveDelivery || ["OPEN", "ASSIGNED"].includes(liveDelivery.status);
+  const deliveryRemovable =
+    liveDelivery &&
+    ["OPEN", "ASSIGNED", "EN_ROUTE"].includes(liveDelivery.status);
+  const deliveryLocked =
+    !!liveDelivery && !deliveryEditable && !deliveryRemovable;
+  const mapsApiKey = mapsKey(bcfg);
+
+  // The delivery draft starts from the live ticket — seeded when the
+  // change card opens and again whenever a kind/status pick takes over
+  // (the three axes are exclusive: one authorised call submits one
+  // change).
+  const seedDelivery = () => {
+    const d = liveDelivery;
+    setDeliverOn(!!d);
+    setDestText(d?.address ?? "");
+    setDest(
+      d?.lat != null && d?.lng != null
+        ? {
+            address: d.address,
+            lat: Number(d.lat),
+            lng: Number(d.lng),
+            placeId: d.place_id ?? "",
+          }
+        : null
+    );
+    // A stored free-text address (no pin) already counts as picked —
+    // pretend Places answered empty so it isn't re-pinned on save.
+    setPlacesStatus(d && d.lat == null ? "empty" : null);
+    setRiderId(d?.rider != null ? String(d.rider) : "");
+    setNoteDraft(d?.note ?? "");
+  };
+  // Touching the delivery controls drops any kind/status pick.
+  const touchDelivery = () => {
+    setTargetKind(null);
+    setTargetStatus(null);
+  };
+
+  // Rider options for the delivery dropdown — fetched only while the
+  // change card is open and the branch dispatches orders.
+  useEffect(() => {
+    if (!kindOpen || !deliveryAllowed || !sale?.branch) return;
+    let cancelled = false;
+    api(`/deliveries/riders/?branch=${sale.branch}`)
+      .then((list) => !cancelled && setRiders(list ?? []))
+      .catch(() => !cancelled && setRiders([]));
+    return () => {
+      cancelled = true;
+    };
+  }, [kindOpen, deliveryAllowed, sale?.branch]);
+
+  // Price the trip in the background once the destination pin lands —
+  // the same estimate the till captures at checkout, so an edited or
+  // re-opened ticket keeps its expected time/distance.
+  useEffect(() => {
+    if (!deliverOn || !mapsApiKey || dest?.lat == null) {
+      setRouteEst(null);
+      setRouteBusy(false);
+      return;
+    }
+    const lat = Number(dest.lat);
+    const lng = Number(dest.lng);
+    const shop =
+      branch?.lat != null && branch?.lng != null
+        ? { lat: Number(branch.lat), lng: Number(branch.lng) }
+        : null;
+    let cancelled = false;
+    setRouteEst(null);
+    setRouteBusy(true);
+    (async () => {
+      const pos = shop ?? (await currentPosition());
+      if (!pos) return null;
+      return estimateRoute(mapsApiKey, pos, { lat, lng });
+    })()
+      .catch(() => null)
+      .then((r) => {
+        if (cancelled) return;
+        setRouteEst(
+          r && (r.seconds != null || r.meters != null) ? r : null
+        );
+        setRouteBusy(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [deliverOn, dest, mapsApiKey, branch?.lat, branch?.lng]);
+
+  const deliveryPayload = deliverOn
+    ? {
+        address: (dest?.address ?? destText).trim(),
+        lat: dest?.lat ?? null,
+        lng: dest?.lng ?? null,
+        place_id: dest?.placeId ?? "",
+        rider: riderId ? Number(riderId) : null,
+        note: noteDraft.trim(),
+        ...(routeEst
+          ? {
+              eta_seconds: routeEst.seconds ?? null,
+              distance_meters: routeEst.meters ?? null,
+            }
+          : {}),
+      }
+    : null;
+  const deliveryChanged =
+    deliveryAllowed &&
+    (deliverOn !== !!liveDelivery ||
+      (deliverOn &&
+        !!liveDelivery &&
+        deliveryEditable &&
+        ((dest?.address ?? destText).trim() !==
+          (liveDelivery.address ?? "") ||
+          (riderId ? Number(riderId) : null) !==
+            (liveDelivery.rider ?? null) ||
+          noteDraft.trim() !== (liveDelivery.note ?? ""))));
+  const deliveryReady =
+    !deliverOn ||
+    !deliveryEditable ||
+    (mapsApiKey
+      ? placesStatus === "empty" || placesStatus === "down"
+        ? destText.trim() !== ""
+        : dest?.lat != null
+      : destText.trim() !== "");
+  const deliveryHint = !deliveryChanged
+    ? null
+    : !deliverOn
+      ? liveDelivery?.status === "EN_ROUTE"
+        ? "The rider is already on the way — removing cancels the run."
+        : "The delivery ticket is cancelled — it never reaches a rider."
+      : liveDelivery
+        ? "The destination, rider and note update on the open ticket."
+        : riderId
+          ? "The order is assigned to the picked rider."
+          : "The order becomes an open ticket — any rider on the branch can claim it.";
+  const changeReady =
+    kindReady || !!targetStatus || (deliveryChanged && deliveryReady);
   const recordPayment = async (payments) => {
     setFormError(null);
     setSubmitting(true);
@@ -952,8 +1134,9 @@ export default function ReceiptDetailModal({
                         Change receipt
                       </p>
                       <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                        Pick the new type or status — an authorised
-                        employee's 6-digit code approves the change.
+                        Pick the new type, status or delivery — an
+                        authorised employee's 6-digit code approves the
+                        change.
                       </p>
                       <p className="mt-3 text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:text-slate-500">
                         Type
@@ -978,6 +1161,7 @@ export default function ReceiptDetailModal({
                               onClick={() => {
                                 setTargetKind(k.key);
                                 setTargetStatus(null);
+                                seedDelivery();
                               }}
                               className={`rounded-xl border px-3 py-2 text-xs font-bold transition-all disabled:cursor-not-allowed disabled:opacity-40 ${
                                 targetKind === k.key
@@ -1008,6 +1192,7 @@ export default function ReceiptDetailModal({
                             onClick={() => {
                               setTargetStatus(k.key);
                               setTargetKind(null);
+                              seedDelivery();
                             }}
                             className={`rounded-xl border px-3 py-2 text-xs font-bold transition-all ${
                               targetStatus === k.key
@@ -1069,6 +1254,184 @@ export default function ReceiptDetailModal({
                           />
                         </div>
                       )}
+                      {deliveryAllowed && (
+                        <>
+                          <p className="mt-3 text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:text-slate-500">
+                            Delivery
+                          </p>
+                          {deliveryLocked ? (
+                            <div className="mt-1.5 flex items-start gap-2.5 rounded-xl border border-slate-200 px-3 py-2.5 dark:border-white/10">
+                              <DeliveryBadge delivery={liveDelivery} />
+                              <div className="min-w-0 flex-1">
+                                <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                                  {liveDelivery.address}
+                                </p>
+                                <p className="mt-0.5 text-[11px] text-slate-400">
+                                  {liveDelivery.status === "PENDING"
+                                    ? "Awaiting confirmation of the rider's collection — manage it from the Deliveries board."
+                                    : "Already delivered — it stays on the receipt."}
+                                </p>
+                              </div>
+                            </div>
+                          ) : (
+                            <>
+                              <label className="mt-1.5 flex cursor-pointer select-none items-center gap-2.5">
+                                <input
+                                  type="checkbox"
+                                  checked={deliverOn}
+                                  onChange={(e) => {
+                                    touchDelivery();
+                                    setDeliverOn(e.target.checked);
+                                  }}
+                                  className="h-4 w-4 shrink-0 rounded border-slate-300 accent-indigo-600"
+                                />
+                                <span className="min-w-0 flex-1 text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                                  Deliver this order
+                                </span>
+                                <Bike className="h-4 w-4 shrink-0 text-slate-400" />
+                              </label>
+                              {deliverOn &&
+                                (deliveryEditable ? (
+                                  <div className="mt-2 space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-white/10 dark:bg-white/[0.03]">
+                                    <PlaceSuggestInput
+                                      apiKey={mapsApiKey}
+                                      value={destText}
+                                      onChange={(v) => {
+                                        touchDelivery();
+                                        setDestText(v);
+                                        setDest(null);
+                                      }}
+                                      onPick={(p) => {
+                                        touchDelivery();
+                                        setDestText(p.address);
+                                        setDest(p);
+                                      }}
+                                      onStatus={setPlacesStatus}
+                                      placeholder="DELIVERY LOCATION"
+                                      inputCls={inputCls}
+                                    />
+                                    {dest?.lat != null ? (
+                                      <p className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                                        <BadgeCheck className="h-3.5 w-3.5 shrink-0" />
+                                        Pin set — {dest.lat.toFixed(5)},{" "}
+                                        {dest.lng.toFixed(5)}
+                                      </p>
+                                    ) : !mapsApiKey ? (
+                                      <p className="text-[11px] text-slate-400">
+                                        No Google Maps key — the typed
+                                        address is saved as-is (no pin).
+                                      </p>
+                                    ) : placesStatus === "down" ? (
+                                      <p className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                                        Map suggestions can't load on
+                                        this key — the typed address is
+                                        saved as-is (no pin or trip
+                                        estimate).
+                                      </p>
+                                    ) : placesStatus === "empty" ? (
+                                      <p className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                                        No map match — the typed address
+                                        is saved as-is (no pin or trip
+                                        estimate).
+                                      </p>
+                                    ) : (
+                                      <p className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                                        Required — pick a suggestion to
+                                        pin the location so the trip can
+                                        be priced.
+                                      </p>
+                                    )}
+                                    {mapsApiKey && dest?.lat != null && (
+                                      <p
+                                        className={`flex items-center gap-1.5 text-[11px] font-semibold ${
+                                          routeBusy
+                                            ? "text-slate-400"
+                                            : routeEst
+                                              ? "text-indigo-600 dark:text-indigo-400"
+                                              : "text-amber-600 dark:text-amber-400"
+                                        }`}
+                                      >
+                                        {routeBusy ? (
+                                          <>
+                                            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                                            Estimating distance &amp;
+                                            time…
+                                          </>
+                                        ) : routeEst ? (
+                                          <>
+                                            <Clock className="h-3.5 w-3.5 shrink-0" />
+                                            ≈{" "}
+                                            {routeEst.seconds != null
+                                              ? fmtDuration(
+                                                  routeEst.seconds
+                                                )
+                                              : "—"}
+                                            {routeEst.meters != null &&
+                                              ` · ${(
+                                                routeEst.meters / 1000
+                                              ).toFixed(1)} km`}
+                                          </>
+                                        ) : (
+                                          "Couldn't price the trip — the rider's phone estimates it on accept."
+                                        )}
+                                      </p>
+                                    )}
+                                    <div className="relative">
+                                      <Bike className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                                      <select
+                                        value={riderId}
+                                        onChange={(e) => {
+                                          touchDelivery();
+                                          setRiderId(e.target.value);
+                                        }}
+                                        className={`${inputCls} appearance-none pl-9 pr-9 font-semibold`}
+                                      >
+                                        <option value="">
+                                          Any rider — open ticket
+                                        </option>
+                                        {riders.map((r) => (
+                                          <option
+                                            key={r.id}
+                                            value={r.id}
+                                          >
+                                            {r.name}
+                                          </option>
+                                        ))}
+                                      </select>
+                                      <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                                    </div>
+                                    <input
+                                      value={noteDraft}
+                                      onChange={(e) => {
+                                        touchDelivery();
+                                        setNoteDraft(e.target.value);
+                                      }}
+                                      placeholder="DELIVERY NOTE (OPTIONAL)"
+                                      className={`${inputCls} uppercase`}
+                                    />
+                                    <p className="text-[11px] text-slate-400">
+                                      Open tickets go to every rider on
+                                      this branch — the first to accept
+                                      takes the run.
+                                    </p>
+                                  </div>
+                                ) : (
+                                  <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+                                    {liveDelivery.rider_name ?? "A rider"}{" "}
+                                    is already on the way to{" "}
+                                    {liveDelivery.address} — untick to
+                                    cancel the run.
+                                  </p>
+                                ))}
+                            </>
+                          )}
+                          {deliveryChanged && deliveryHint && (
+                            <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+                              {deliveryHint}
+                            </p>
+                          )}
+                        </>
+                      )}
                       <div className="mt-3 flex gap-2">
                         <Button
                           size="sm"
@@ -1091,6 +1454,7 @@ export default function ReceiptDetailModal({
                               name: "",
                               phone: "",
                             });
+                            seedDelivery();
                           }}
                         >
                           Keep as is
@@ -1100,11 +1464,16 @@ export default function ReceiptDetailModal({
                   ) : (
                     <button
                       type="button"
-                      onClick={() => setKindOpen(true)}
+                      onClick={() => {
+                        seedDelivery();
+                        setKindOpen(true);
+                      }}
                       className="mx-auto flex items-center gap-1.5 text-xs font-semibold text-slate-400 transition-colors hover:text-indigo-500"
                     >
                       <ArrowLeftRight className="h-3.5 w-3.5" />
-                      Change type or status
+                      {deliveryAllowed
+                        ? "Change type, status or delivery"
+                        : "Change type or status"}
                     </button>
                   ))}
 
@@ -1255,7 +1624,9 @@ export default function ReceiptDetailModal({
                 title={
                   targetStatus
                     ? "Authorise status change"
-                    : "Authorise type change"
+                    : targetKind
+                      ? "Authorise type change"
+                      : "Authorise delivery change"
                 }
                 hint={
                   targetStatus
@@ -1264,32 +1635,48 @@ export default function ReceiptDetailModal({
                           ? "change receipt types"
                           : "void receipts"
                       }.`
-                    : `Change ${receiptLabel(sale)} from ${sale.kind} to ${targetKind}. Enter the 6-digit code of an employee allowed to change receipt types.`
+                    : targetKind
+                      ? `Change ${receiptLabel(sale)} from ${sale.kind} to ${targetKind}. Enter the 6-digit code of an employee allowed to change receipt types.`
+                      : `${
+                          deliverOn
+                            ? liveDelivery
+                              ? `Update the delivery on ${receiptLabel(sale)}`
+                              : `Dispatch ${receiptLabel(sale)} for delivery`
+                            : `Remove the delivery from ${receiptLabel(sale)}`
+                        }. Enter the 6-digit code of an employee allowed to change receipt types.`
                 }
                 endpoint={
                   targetStatus
                     ? `/receipts/${saleId}/status/`
-                    : `/receipts/${saleId}/kind/`
+                    : targetKind
+                      ? `/receipts/${saleId}/kind/`
+                      : `/receipts/${saleId}/delivery/`
                 }
                 extraBody={
                   targetStatus
                     ? { status: targetStatus }
-                    : {
-                        kind: targetKind,
-                        ...(needsClient
-                          ? {
-                              client: kindClient.id
-                                ? { id: kindClient.id }
-                                : {
-                                    name: kindClient.name,
-                                    phone: kindClient.phone,
-                                  },
-                            }
-                          : {}),
-                      }
+                    : targetKind
+                      ? {
+                          kind: targetKind,
+                          ...(needsClient
+                            ? {
+                                client: kindClient.id
+                                  ? { id: kindClient.id }
+                                  : {
+                                      name: kindClient.name,
+                                      phone: kindClient.phone,
+                                    },
+                              }
+                            : {}),
+                        }
+                      : { delivery: deliveryPayload }
                 }
                 submitLabel={
-                  targetStatus ? "Change status" : "Change type"
+                  targetStatus
+                    ? "Change status"
+                    : targetKind
+                      ? "Change type"
+                      : "Save delivery"
                 }
                 onClose={() => setChangePrompt(false)}
                 onDone={(updated) => {
@@ -1298,8 +1685,21 @@ export default function ReceiptDetailModal({
                   const from = targetStatus
                     ? STATUS_BADGE_LABELS[curStatus]
                     : sale.kind;
+                  const deliveryChange = !targetStatus && !targetKind;
+                  const hadDelivery = !!liveDelivery;
                   applySale(updated);
                   onChanged?.();
+                  if (deliveryChange) {
+                    const d = updated.delivery;
+                    toast.success(
+                      !d || d.status === "CANCELLED"
+                        ? "Delivery removed from the receipt."
+                        : hadDelivery
+                          ? "Delivery updated."
+                          : "Delivery added to the receipt."
+                    );
+                    return;
+                  }
                   if (targetStatus === "PENDING") {
                     toast.success(
                       refund
