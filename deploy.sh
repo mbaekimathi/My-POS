@@ -131,6 +131,26 @@ if [ -f "$REPO/frontend/dist.zip" ]; then
     if [ -f "$DOCROOT/.htaccess" ]; then
       HTACCESS_BLOCK="$(awk '/CLOUDLINUX PASSENGER CONFIGURATION BEGIN/,/CLOUDLINUX PASSENGER CONFIGURATION END/' "$DOCROOT/.htaccess")"
     fi
+    # The block was already lost once (an unzip overwrote .htaccess and
+    # the run died before restoring) — capture finds nothing then, and
+    # /api 404s forever. Rebuild it from the detected app paths so a
+    # missing block self-heals on the next deploy.
+    if [ -z "$HTACCESS_BLOCK" ] && [ -f "$REPO/passenger_wsgi.py" ]; then
+      PYBIN=""
+      if [ -n "$VENV" ] && [ -f "${VENV%/}/bin/python" ]; then
+        PYBIN="${VENV%/}/bin/python"
+      fi
+      if [ -n "$PYBIN" ]; then
+        HTACCESS_BLOCK="# DO NOT REMOVE. CLOUDLINUX PASSENGER CONFIGURATION BEGIN
+PassengerAppRoot \"$REPO\"
+PassengerBaseURI \"/\"
+PassengerPython \"$PYBIN\"
+PassengerAppType wsgi
+PassengerStartupFile passenger_wsgi.py
+# DO NOT REMOVE. CLOUDLINUX PASSENGER CONFIGURATION END"
+        echo "    Passenger block missing — will re-create it"
+      fi
+    fi
     # unzip exits 1 on harmless warnings (e.g. "appears to use
     # backslashes as path separators" on a Windows-built zip) — under
     # `set -e` that would abort the deploy BEFORE the Passenger block
