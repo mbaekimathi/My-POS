@@ -137,14 +137,18 @@ export default function KraDataSettings() {
 
   // Filings automation — `automation` group in the POS defaults
   // (`enabled`, `frequency`, `filings`, `start_time`, `end_time`,
-  // `receipts_per_day`, `cron_key`, `last_run`).
+  // `receipts_per_day`, `receipts_min`/`max`, `amount_min`/`max`,
+  // `cron_key`, `last_run`).
   const [autoGen, setAutoGen] = useState(false);
   const [frequency, setFrequency] = useState(FREQUENCIES[0]);
   const [filings, setFilings] = useState(() => new Set(FILINGS));
   const [savingAuto, setSavingAuto] = useState(false);
   const [genStart, setGenStart] = useState("08:00");
   const [genEnd, setGenEnd] = useState("18:00");
-  const [genCount, setGenCount] = useState("20");
+  const [genCountMin, setGenCountMin] = useState("20");
+  const [genCountMax, setGenCountMax] = useState("20");
+  const [genAmtMin, setGenAmtMin] = useState("10000");
+  const [genAmtMax, setGenAmtMax] = useState("10000");
   const [lastRun, setLastRun] = useState(null);
   const [running, setRunning] = useState(false);
 
@@ -204,7 +208,16 @@ export default function KraDataSettings() {
         }
         setGenStart(auto.start_time ?? "08:00");
         setGenEnd(auto.end_time ?? "18:00");
-        setGenCount(String(auto.receipts_per_day ?? 20));
+        setGenCountMin(
+          String(auto.receipts_min ?? auto.receipts_per_day ?? 20)
+        );
+        setGenCountMax(
+          String(auto.receipts_max ?? auto.receipts_per_day ?? 20)
+        );
+        const baseTarget =
+          catTargets.sales ?? settings.sample?.target ?? 10000;
+        setGenAmtMin(String(auto.amount_min ?? baseTarget));
+        setGenAmtMax(String(auto.amount_max ?? baseTarget));
         setLastRun(auto.last_run ?? null);
       })
       .catch((err) => toast.error(err.message));
@@ -446,17 +459,58 @@ export default function KraDataSettings() {
     saveAuto({ [key]: v }, () => setter(stored));
   };
 
-  const commitGenCount = () => {
-    const stored = String(defaults?.automation?.receipts_per_day ?? 20);
-    const v = parseInt(genCount, 10);
-    if (!Number.isFinite(v) || v < 1 || v > 500) {
-      setGenCount(stored);
+  // The day's receipt count and target are min–max ranges — the
+  // generator draws a random value inside each per day so consecutive
+  // days never look like a sequence. Either bound alone = a fixed
+  // value; reversed bounds swap on commit.
+  const commitGenRange = (keys, loState, hiState, setLo, setHi, cap, fallback) => {
+    if (!canEdit || savingAuto) return;
+    const auto = defaults?.automation ?? {};
+    const [loKey, hiKey] = keys;
+    const storedLo = String(auto[loKey] ?? fallback);
+    const storedHi = String(auto[hiKey] ?? fallback);
+    let lo = parseInt(loState, 10);
+    let hi = parseInt(hiState, 10);
+    if (!Number.isFinite(lo) && !Number.isFinite(hi)) {
+      setLo(storedLo);
+      setHi(storedHi);
       return;
     }
-    setGenCount(String(v));
-    if (String(v) === stored) return;
-    saveAuto({ receipts_per_day: v }, () => setGenCount(stored));
+    if (!Number.isFinite(lo)) lo = hi;
+    if (!Number.isFinite(hi)) hi = lo;
+    lo = Math.min(cap, Math.max(1, lo));
+    hi = Math.min(cap, Math.max(1, hi));
+    if (lo > hi) [lo, hi] = [hi, lo];
+    setLo(String(lo));
+    setHi(String(hi));
+    if (String(lo) === storedLo && String(hi) === storedHi) return;
+    saveAuto({ [loKey]: lo, [hiKey]: hi }, () => {
+      setLo(storedLo);
+      setHi(storedHi);
+    });
   };
+
+  const commitGenCounts = () =>
+    commitGenRange(
+      ["receipts_min", "receipts_max"],
+      genCountMin,
+      genCountMax,
+      setGenCountMin,
+      setGenCountMax,
+      500,
+      defaults?.automation?.receipts_per_day ?? 20
+    );
+
+  const commitGenAmounts = () =>
+    commitGenRange(
+      ["amount_min", "amount_max"],
+      genAmtMin,
+      genAmtMax,
+      setGenAmtMin,
+      setGenAmtMax,
+      100_000_000,
+      targets.sales?.trim() ? targets.sales : sampleTarget || 10000
+    );
 
   // "Run now" exercises the same endpoint the hourly cron hits — the
   // staff JWT stands in for the cron key.
@@ -479,11 +533,18 @@ export default function KraDataSettings() {
     }
   };
 
-  const dailyTarget = Number(
-    targets.sales?.trim() ? targets.sales : sampleTarget || 0
-  );
+  // Per-receipt estimate — a range shows the spread across the day
+  // (lowest target ÷ most receipts → highest target ÷ fewest).
+  const estLo =
+    Number(genCountMax) > 0 ? Number(genAmtMin) / Number(genCountMax) : 0;
+  const estHi =
+    Number(genCountMin) > 0 ? Number(genAmtMax) / Number(genCountMin) : 0;
+  const estFmt = (v) =>
+    v.toLocaleString(undefined, { maximumFractionDigits: 0 });
   const perReceipt =
-    Number(genCount) > 0 ? dailyTarget / Number(genCount) : 0;
+    Math.round(estLo) === Math.round(estHi)
+      ? `≈ KES ${estFmt(estLo)} per receipt`
+      : `≈ KES ${estFmt(estLo)}–${estFmt(estHi)} per receipt`;
 
   // The cron key is minted server-side the first time the defaults are
   // read with automation enabled — read it off `defaults` so the URL
@@ -970,13 +1031,12 @@ export default function KraDataSettings() {
                   </p>
                   <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
                     Every hour the generator fills the day's due receipts —
-                    stamped at random times inside the window, spread across
-                    all active branches, and split to tally the day's default
-                    target (≈ KES{" "}
-                    {perReceipt.toLocaleString(undefined, {
-                      maximumFractionDigits: 0,
-                    })}{" "}
-                    per receipt). They appear in generated-data mode only.
+                    stamped at random times inside the window and spread
+                    across all active branches. Each day draws its own random
+                    receipt count and target inside the ranges —{" "}
+                    {perReceipt} — so no two days look like a sequence. Equal
+                    min and max = a fixed value. They appear in generated-data
+                    mode only.
                   </p>
                   <div className="mt-2.5 flex flex-wrap items-end gap-3">
                     <label className="block">
@@ -1021,21 +1081,76 @@ export default function KraDataSettings() {
                     </label>
                     <label className="block">
                       <span className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-400">
-                        Receipts / day
+                        Receipts / day — min
                       </span>
                       <input
                         type="number"
                         min="1"
                         max="500"
                         step="1"
-                        value={genCount}
+                        value={genCountMin}
                         disabled={!canEdit || savingAuto}
-                        onChange={(e) => setGenCount(e.target.value)}
-                        onBlur={commitGenCount}
+                        onChange={(e) => setGenCountMin(e.target.value)}
+                        onBlur={commitGenCounts}
                         onKeyDown={(e) => {
                           if (e.key === "Enter") e.currentTarget.blur();
                         }}
                         className="w-24 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-right text-xs font-semibold tabular-nums disabled:opacity-60 dark:border-white/10 dark:bg-white/5"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                        max
+                      </span>
+                      <input
+                        type="number"
+                        min="1"
+                        max="500"
+                        step="1"
+                        value={genCountMax}
+                        disabled={!canEdit || savingAuto}
+                        onChange={(e) => setGenCountMax(e.target.value)}
+                        onBlur={commitGenCounts}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") e.currentTarget.blur();
+                        }}
+                        className="w-24 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-right text-xs font-semibold tabular-nums disabled:opacity-60 dark:border-white/10 dark:bg-white/5"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                        Daily target (KES) — min
+                      </span>
+                      <input
+                        type="number"
+                        min="1"
+                        step="100"
+                        value={genAmtMin}
+                        disabled={!canEdit || savingAuto}
+                        onChange={(e) => setGenAmtMin(e.target.value)}
+                        onBlur={commitGenAmounts}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") e.currentTarget.blur();
+                        }}
+                        className="w-28 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-right text-xs font-semibold tabular-nums disabled:opacity-60 dark:border-white/10 dark:bg-white/5"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                        max
+                      </span>
+                      <input
+                        type="number"
+                        min="1"
+                        step="100"
+                        value={genAmtMax}
+                        disabled={!canEdit || savingAuto}
+                        onChange={(e) => setGenAmtMax(e.target.value)}
+                        onBlur={commitGenAmounts}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") e.currentTarget.blur();
+                        }}
+                        className="w-28 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-right text-xs font-semibold tabular-nums disabled:opacity-60 dark:border-white/10 dark:bg-white/5"
                       />
                     </label>
                     <Button

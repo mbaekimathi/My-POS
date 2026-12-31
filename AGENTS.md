@@ -361,7 +361,12 @@ automation card persists `automation.*` in POS defaults —
 `enabled`/`frequency`/`filings` plus the hourly receipt generator's
 `start_time`/`end_time` (daily stamping window, HH:MM; an end before
 the start rolls overnight), `receipts_per_day` (the day's quota,
-1–500), `cron_key` and `last_run`.
+1–500), `receipts_min`/`receipts_max` + `amount_min`/`amount_max`
+(optional min–max ranges — each day draws a seeded-random count and
+target inside them, seeded on the date so a same-day re-run agrees
+while consecutive days vary — no visible sequence; the fixed fields
+apply when a range is unset — a lone bound = fixed value, reversed
+bounds swap), `cron_key` and `last_run`.
 **Hourly receipt generation** (`backend/branches/automation.py`) —
 while `automation.enabled` is on, `POST /api/kra/automation/run/`
 (`KraAutomationRunView`, `AllowAny`: the `?key=` cron key —

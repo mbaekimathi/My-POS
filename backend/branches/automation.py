@@ -7,6 +7,11 @@ Automation card on the KRA Data Setting page):
   enabled            — master switch
   start_time/end_time — "HH:MM" daily window receipts are stamped in
   receipts_per_day   — the day's quota, spread across the window
+  receipts_min/max   — optional min–max receipts quota; each day draws
+                       a seeded-random count inside it so no two days
+                       look alike (overrides receipts_per_day)
+  amount_min/max     — optional min–max daily target (whole KES), same
+                       per-day draw (overrides the sample target)
   cron_key           — secret letting an external scheduler call
                        /api/kra/automation/run/ without a user JWT
   last_run           — ISO timestamp of the last generation pass
@@ -101,7 +106,33 @@ def automation_cfg():
         )
     except (TypeError, ValueError):
         out["receipts_per_day"] = DEFAULTS["receipts_per_day"]
+    out["receipts_range"] = _cfg_range(
+        cfg, "receipts_min", "receipts_max", 1, 500
+    )
+    out["amount_range"] = _cfg_range(
+        cfg, "amount_min", "amount_max", 1, 100_000_000
+    )
     return out
+
+
+def _cfg_range(cfg, lo_key, hi_key, floor, cap):
+    """The configured (min, max) for a per-day random pick, or None.
+
+    A lone bound pairs with itself (a fixed value), reversed bounds
+    swap, and out-of-limit values are ignored."""
+    def num(key):
+        try:
+            v = int(cfg.get(key))
+        except (TypeError, ValueError):
+            return None
+        return v if floor <= v <= cap else None
+
+    lo, hi = num(lo_key), num(hi_key)
+    if lo is None and hi is None:
+        return None
+    lo = lo if lo is not None else hi
+    hi = hi if hi is not None else lo
+    return (min(lo, hi), max(lo, hi))
 
 
 def ensure_cron_key():
@@ -832,7 +863,14 @@ def run_automation(now=None, day=None):
             "detail": "No active branches to generate under.",
         }
 
+    # The day's quota and target — a seeded-random draw inside the
+    # configured min–max ranges when they're set (seeded on the date,
+    # so a re-run of the same day agrees while consecutive days vary —
+    # no visible sequence), else the fixed fallbacks.
     n = cfg["receipts_per_day"]
+    receipts_range = cfg.get("receipts_range")
+    if receipts_range:
+        n = random.Random(f"{day}:quota").randint(*receipts_range)
     times = _slot_times(n, window_start, window_end, day)
     due = [i for i in range(n) if times[i] <= horizon]
     if due:
@@ -847,6 +885,11 @@ def run_automation(now=None, day=None):
         return {"enabled": True, "created": 0, "day": str(day), "due": 0}
 
     daily = _daily_target()
+    amount_range = cfg.get("amount_range")
+    if amount_range:
+        daily = Decimal(
+            random.Random(f"{day}:target").randint(*amount_range)
+        )
     totals = _split_amount(daily, n, f"{day}:amt")
     # Lines keep real counter prices, so a receipt lands near — not
     # exactly on — its share. The leftover rolls forward: each slot
