@@ -473,23 +473,13 @@ export default function AnalyticsSales({
       filterPersistKey={filterPersistKey}
       sampleView={sampleView}
       sampleKeys={["sales"]}
-      renderSample={(sample) => {
-        const sales = sampleSalesData(sample);
-        return (
-          <div className="space-y-4">
-            <SalesVisual
-              sales={sales}
-              drill={SAMPLE_DRILL}
-              kinds={SALE_KINDS}
-            />
-            <SalesRaw
-              sales={sales}
-              drill={SAMPLE_DRILL}
-              kinds={SALE_KINDS}
-            />
-          </div>
-        );
-      }}
+      renderSample={(sample) => (
+        <SalesRaw
+          sales={sampleSalesData(sample)}
+          drill={SAMPLE_DRILL}
+          kinds={SALE_KINDS}
+        />
+      )}
       icon={ShoppingCart}
       title="Sales Analytics"
       blurb={
