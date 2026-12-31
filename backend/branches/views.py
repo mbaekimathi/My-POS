@@ -11616,26 +11616,38 @@ class KraSampleView(APIView):
             # Full receipt summaries for each pick — lets generated views
             # render the exact receipts-list UI (badges, employee, status).
             picked_ids = [r["id"] for r in sales_picked]
+            picked_sales = list(
+                Sale.objects.filter(pk__in=picked_ids)
+                .select_related(
+                    "branch", "client", "served_by",
+                    "cancelled_by", "confirmed_by", "delivery__rider",
+                )
+                .annotate(
+                    paid=Coalesce(
+                        Sum("payments__amount"),
+                        Decimal("0"),
+                        output_field=DecimalField(),
+                    ),
+                    items_qty=Coalesce(
+                        Sum("lines__qty"),
+                        Decimal("0"),
+                        output_field=DecimalField(),
+                    ),
+                )
+            )
+            qty_map = {s.pk: s.items_qty for s in picked_sales}
             receipt_rows = {
                 r["id"]: r
                 for r in SaleSummarySerializer(
-                    Sale.objects.filter(pk__in=picked_ids)
-                    .select_related(
-                        "branch", "client", "served_by",
-                        "cancelled_by", "confirmed_by", "delivery__rider",
-                    )
-                    .annotate(
-                        paid=Coalesce(
-                            Sum("payments__amount"),
-                            Decimal("0"),
-                            output_field=DecimalField(),
-                        )
-                    ),
-                    many=True,
+                    picked_sales, many=True
                 ).data
             }
             for row in sales_picked:
                 row["receipt"] = receipt_rows.get(row["id"])
+                if row["receipt"]:
+                    row["receipt"]["items_qty"] = str(
+                        qty_map.get(row["id"], 0)
+                    )
             sale_pool = sale_rows
 
         # ---- Gifts — issued receipts carry a value but move no money;
@@ -11680,28 +11692,38 @@ class KraSampleView(APIView):
                 gift_rows, resolved_target("gifts", gift_rows), tol, rng
             )
             gift_picked.sort(key=lambda r: r["at"])
+            gift_objs = list(
+                Sale.objects.filter(
+                    pk__in=[r["id"] for r in gift_picked]
+                )
+                .select_related(
+                    "branch", "client", "served_by",
+                    "cancelled_by", "confirmed_by", "delivery__rider",
+                )
+                .annotate(
+                    paid=Coalesce(
+                        Sum("payments__amount"),
+                        Decimal("0"),
+                        output_field=DecimalField(),
+                    ),
+                    items_qty=Coalesce(
+                        Sum("lines__qty"),
+                        Decimal("0"),
+                        output_field=DecimalField(),
+                    ),
+                )
+            )
+            gift_qty_map = {s.pk: s.items_qty for s in gift_objs}
             gift_receipt_rows = {
                 r["id"]: r
-                for r in SaleSummarySerializer(
-                    Sale.objects.filter(
-                        pk__in=[r["id"] for r in gift_picked]
-                    )
-                    .select_related(
-                        "branch", "client", "served_by",
-                        "cancelled_by", "confirmed_by", "delivery__rider",
-                    )
-                    .annotate(
-                        paid=Coalesce(
-                            Sum("payments__amount"),
-                            Decimal("0"),
-                            output_field=DecimalField(),
-                        )
-                    ),
-                    many=True,
-                ).data
+                for r in SaleSummarySerializer(gift_objs, many=True).data
             }
             for row in gift_picked:
                 row["receipt"] = gift_receipt_rows.get(row["id"])
+                if row["receipt"]:
+                    row["receipt"]["items_qty"] = str(
+                        gift_qty_map.get(row["id"], 0)
+                    )
             gift_pool = gift_rows
 
         # ---- Expenses -------------------------------------------------

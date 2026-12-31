@@ -309,8 +309,13 @@ What it renders per page:
   the sample categories — `stock`→`purchase` rows,
   `expenses`→`expense` rows, `sales` rows with `kind==="CREDIT"`→
   `receipt`, `gifts`→`receipt` — under the SAMPLE banner.
-- `/kra/sales` — `AnalyticsShell` `sampleView` + `sampleKeys` props
-  (`keys` filters which `SampleReport` categories render); analytics
+- `/kra/sales` — `AnalyticsShell` `sampleView` + `renderSample`
+  props: instead of `SampleReport`, generated mode folds the sample's
+  `sales`+`gifts` rows into the real `sales` analytics shape
+  (`sampleSalesData` in `AnalyticsSales.jsx`) and renders the same
+  stat cards, daily chart and Daily-sales table as actual — cells
+  render plain, no drill links (`items_qty`/`paid_modes` on each
+  receipt row feed the units stat and Paid channel split); analytics
   routes don't pass them and never sample.
 - `/kra/revenue` — its own page (`KraRevenue.jsx`, scaffolded like
   `Kra.jsx`): four stat cards + a summary table for **revenue,

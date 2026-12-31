@@ -1126,6 +1126,11 @@ export function AnalyticsShell({
   filterPersistKey = null,
   sampleView = false,
   sampleKeys = null,
+  // Custom generated-mode body: when set, the sample payload renders
+  // through this instead of the generic SampleReport tables — the
+  // sales page folds generated receipts into its own daily-sales
+  // layout.
+  renderSample = null,
   defaultRangeDays = 30,
 }) {
   const { user } = useAuth();
@@ -1433,6 +1438,8 @@ export function AnalyticsShell({
               <Card>
                 <ErrorState message={sampleError} onRetry={loadSample} />
               </Card>
+            ) : renderSample ? (
+              renderSample(sample)
             ) : (
               <SampleReport data={sample} keys={sampleKeys} />
             )}

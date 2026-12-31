@@ -341,6 +341,125 @@ function SalesRaw({ sales, drill, kinds }) {
   );
 }
 
+// Fold the generated receipts (the sample's `sales` + `gifts`
+// categories) into the same `sales` analytics shape the actual view
+// renders — per-day cash/credit/gift splits, status, branch and kind
+// tallies — so the generated page reads as the real daily-sales
+// layout, not a flat receipt list.
+function sampleSalesData(sample) {
+  const cats = Object.fromEntries(
+    (sample?.categories ?? []).map((c) => [c.key, c])
+  );
+  const rows = [
+    ...(cats.sales?.rows ?? []),
+    ...(cats.gifts?.rows ?? []),
+  ];
+  const blank = (date) => ({
+    date,
+    receipts: 0,
+    total: 0,
+    confirmed: 0,
+    partial: 0,
+    pending: 0,
+    partial_due: 0,
+    credit_paid: 0,
+    credit_partial: 0,
+    credit_unpaid: 0,
+    gift: 0,
+    sale_collected: 0,
+    sale_collected_modes: {},
+  });
+  const dayMap = {};
+  const kindMap = {};
+  const branchMap = {};
+  const status = {
+    confirmed: 0,
+    partial: { count: 0, balance: 0 },
+    pending: { count: 0, balance: 0 },
+  };
+  let receipts = 0;
+  let total = 0;
+  let itemsQty = 0;
+  for (const r of rows) {
+    const rec = r.receipt ?? {};
+    const kind = r.kind ?? rec.kind;
+    const amt = Number(rec.total ?? r.amount ?? 0);
+    const paid = Number(rec.amount_paid ?? 0);
+    const bal = Number(rec.balance ?? Math.max(amt - paid, 0));
+    const day = String(rec.created_at ?? r.at ?? "").slice(0, 10);
+    const d = (dayMap[day] ??= blank(day));
+    d.receipts += 1;
+    d.total += amt;
+    receipts += 1;
+    total += amt;
+    itemsQty += Number(rec.items_qty ?? 0);
+    const k = (kindMap[kind] ??= { kind, count: 0, total: 0 });
+    k.count += 1;
+    k.total += amt;
+    const b = (branchMap[rec.branch ?? r.branch] ??= {
+      branch_id: rec.branch ?? 0,
+      branch__name: rec.branch_name ?? r.branch,
+      receipts: 0,
+      total: 0,
+    });
+    b.receipts += 1;
+    b.total += amt;
+    if (kind === "GIFT") {
+      d.gift += amt;
+      continue;
+    }
+    const st =
+      paid <= 0 ? "pending" : paid < amt ? "partial" : "confirmed";
+    if (kind === "CREDIT") {
+      d[
+        st === "confirmed"
+          ? "credit_paid"
+          : st === "partial"
+            ? "credit_partial"
+            : "credit_unpaid"
+      ] += amt;
+    } else {
+      d[st] += amt;
+      if (st === "partial") d.partial_due += bal;
+      d.sale_collected += paid;
+      for (const [m, v] of Object.entries(rec.paid_modes ?? {})) {
+        d.sale_collected_modes[m] =
+          (d.sale_collected_modes[m] ?? 0) + Number(v);
+      }
+    }
+    if (st === "pending") {
+      status.pending.count += 1;
+      status.pending.balance += bal;
+    } else if (st === "partial") {
+      status.partial.count += 1;
+      status.partial.balance += bal;
+    } else {
+      status.confirmed += 1;
+    }
+  }
+  return {
+    receipts,
+    total,
+    avg_basket: receipts ? total / receipts : 0,
+    items_qty: itemsQty,
+    daily: Object.values(dayMap).sort((a, b) =>
+      a.date.localeCompare(b.date)
+    ),
+    by_kind: ["SALE", "CREDIT", "GIFT"].map(
+      (k) => kindMap[k] ?? { kind: k, count: 0, total: 0 }
+    ),
+    by_branch: Object.values(branchMap).sort(
+      (a, b) => b.total - a.total
+    ),
+    cancelled: { count: 0, total: 0 },
+    status,
+  };
+}
+
+// Generated rows have no real counterpart to drill into — the day
+// cells render plain, no links.
+const SAMPLE_DRILL = { receipts: () => null, report: () => null };
+
 export default function AnalyticsSales({
   nav,
   filterPersistKey = null,
@@ -354,6 +473,23 @@ export default function AnalyticsSales({
       filterPersistKey={filterPersistKey}
       sampleView={sampleView}
       sampleKeys={["sales"]}
+      renderSample={(sample) => {
+        const sales = sampleSalesData(sample);
+        return (
+          <div className="space-y-4">
+            <SalesVisual
+              sales={sales}
+              drill={SAMPLE_DRILL}
+              kinds={SALE_KINDS}
+            />
+            <SalesRaw
+              sales={sales}
+              drill={SAMPLE_DRILL}
+              kinds={SALE_KINDS}
+            />
+          </div>
+        );
+      }}
       icon={ShoppingCart}
       title="Sales Analytics"
       blurb={

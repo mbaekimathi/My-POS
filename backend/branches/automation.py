@@ -1047,6 +1047,18 @@ def generated_summary_row(gr, seq=None):
         GeneratedReceipt.Kind.GIFT
     )
     at = timezone.localtime(gr.created_at).isoformat()
+    # Units moved + the collected channel split — the generated sales
+    # analytics fold these into the same day-table the real view shows.
+    items_qty = sum(
+        (Decimal(str(l.get("qty", 0))) for l in gr.lines or []),
+        Decimal("0"),
+    )
+    paid_modes = {}
+    for p in gr.payments or []:
+        mode = p.get("mode") or "CASH"
+        paid_modes[mode] = paid_modes.get(mode, Decimal("0")) + Decimal(
+            str(p.get("amount", 0))
+        )
     return {
         "id": gr.pk,
         "generated": True,
@@ -1072,6 +1084,8 @@ def generated_summary_row(gr, seq=None):
         "confirmed_at": at if confirmed else None,
         "confirmed_by_name": (gr.served_by_name or None) if confirmed else None,
         "line_count": len(gr.lines or []),
+        "items_qty": str(items_qty),
+        "paid_modes": {m: str(a) for m, a in paid_modes.items()},
         "client_ref": None,
         "stock_conflict": False,
         "etims_rcpt_sign": None,
