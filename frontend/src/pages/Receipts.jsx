@@ -35,6 +35,7 @@ import { useKraSample, useKraView } from "../lib/kraView";
 import { useRequestGate } from "../lib/requestGate";
 import ModalShell from "../components/ModalShell";
 import PageHero from "../components/PageHero";
+import PdfActions from "../components/PdfActions";
 import ReceiptDetailModal from "../components/ReceiptDetailModal";
 import ScanConfirmModal from "../components/ScanConfirmModal";
 import {
@@ -540,6 +541,18 @@ export default function Receipts({
   if (branch) genParams.set("branch", branch);
   const genDetailQs = `?${genParams.toString()}`;
 
+  // The KRA page's export — the PDF mirrors the list as filtered:
+  // period + branch, the generated dataset under the sample toggle,
+  // and the kind/search/status/conflict picks the page applies.
+  const receiptsPdfParams = withRange(range);
+  if (branch) receiptsPdfParams.set("branch", branch);
+  if (sampleMode) receiptsPdfParams.set("view", "generated");
+  if (kind) receiptsPdfParams.set("kind", kind);
+  if (conflictOnly) receiptsPdfParams.set("conflict", "1");
+  if (qLive) receiptsPdfParams.set("q", qLive);
+  if (status && statusFilterable) receiptsPdfParams.set("status", status);
+  const receiptsPdfPath = `/kra/receipts/pdf/?${receiptsPdfParams.toString()}`;
+
   /* ---------- multi-select: confirm as cash / revert to pending ---------- */
 
   // An unpaid payable row can take a bulk CASH payment for its full
@@ -775,7 +788,12 @@ export default function Receipts({
             />
           )}
           {sampleView && (
-            <div className="ml-auto">
+            <div className="ml-auto flex flex-wrap items-center gap-3">
+              <PdfActions
+                path={receiptsPdfPath}
+                filename={`${sampleMode ? "generated-" : ""}receipts-report.pdf`}
+                title="Receipts"
+              />
               <KraViewToggle view={view} onChange={selectView} />
             </div>
           )}

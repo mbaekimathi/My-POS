@@ -25,6 +25,7 @@ import { useBranchPick } from "../lib/branchPick";
 import DashboardLayout from "./DashboardLayout";
 import DateFilter from "./DateFilter";
 import KraViewToggle from "./KraViewToggle";
+import PdfActions from "./PdfActions";
 import SampleReport, { SampleBanner } from "./SampleReport";
 import {
   SessionCoverageNote,
@@ -1131,6 +1132,10 @@ export function AnalyticsShell({
   // sales page folds generated receipts into its own daily-sales
   // layout.
   renderSample = null,
+  // Server-side PDF export — `{endpoint, name}` renders the Open/
+  // Share/Download/Print row in the filter card; the current range,
+  // branch, status and the Actual|Generated pick all ride the query.
+  pdf = null,
   defaultRangeDays = 30,
 }) {
   const { user } = useAuth();
@@ -1292,6 +1297,20 @@ export function AnalyticsShell({
     }
   }, [sampleMode, sessionFilter, sessionsReady, datesMode, load]);
 
+  // The export mirrors the page — same period, branch and status
+  // filters, and the generated dataset while the sample toggle is on.
+  let pdfPath = null;
+  if (pdf) {
+    const p = new URLSearchParams();
+    if (range.from) p.set("from", range.from);
+    if (range.to) p.set("to", range.to);
+    if (effBranch) p.set("branch", effBranch);
+    if (status) p.set("status", status);
+    if (sampleMode) p.set("view", "generated");
+    const qs = p.toString();
+    pdfPath = `${pdf.endpoint}${qs ? `?${qs}` : ""}`;
+  }
+
   const dateCls =
     "rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium shadow-sm focus:outline-none focus:ring-4 focus:ring-indigo-500/15 focus:border-indigo-500 dark:bg-white/5 dark:border-white/10 dark:text-slate-200";
 
@@ -1424,6 +1443,15 @@ export function AnalyticsShell({
               </div>
             )}
           </div>
+          {pdf && (
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-200/80 px-4 py-3 dark:border-white/5">
+              <PdfActions
+                path={pdfPath}
+                filename={pdf.name}
+                title={title}
+              />
+            </div>
+          )}
           <SessionCoverageNote session={session} />
         </Card>
 

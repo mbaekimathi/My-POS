@@ -312,11 +312,12 @@ What it renders per page:
 - `/kra/sales` — `AnalyticsShell` `sampleView` + `renderSample`
   props: instead of `SampleReport`, generated mode folds the sample's
   `sales`+`gifts` rows into the real `sales` analytics shape
-  (`sampleSalesData` in `AnalyticsSales.jsx`) and renders the same
-  stat cards, daily chart and Daily-sales table as actual — cells
-  render plain, no drill links (`items_qty`/`paid_modes` on each
-  receipt row feed the units stat and Paid channel split); analytics
-  routes don't pass them and never sample.
+  (`sampleSalesData` in `AnalyticsSales.jsx`) and renders just the
+  Daily-sales table — date / receipts / cash sales / credit / gifts /
+  total with the Total footer; cells render plain, no drill links
+  (`items_qty`/`paid_modes` on each receipt row feed the units stat
+  and Paid channel split); analytics routes don't pass them and never
+  sample.
 - `/kra/revenue` — its own page (`KraRevenue.jsx`, scaffolded like
   `Kra.jsx`): four stat cards + a summary table for **revenue,
   expenses cost, stock cost and drawings** — no receipt lists. Actual
@@ -328,6 +329,25 @@ What it renders per page:
   actual, fed from the `payroll` category's nested `payslip` rows
   (`PayslipListSerializer` payloads) under the SAMPLE banner; the
   client-side proration applies identically in both modes.
+
+**KRA page exports (Open / Share / Download / Print)** — `/kra/sales`
+and `/kra/receipts` carry the shared `components/PdfActions.jsx` row
+(the standard 4-button export pattern from the report pages):
+`GET /api/kra/sales/pdf/` (`KraSalesPdfView`) renders the Daily-sales
+day table and `GET /api/kra/receipts/pdf/` (`KraReceiptsPdfView`) the
+receipt register — both `SectionAccess("accounts")` +
+`assert_report_export`, `?from=&to=&branch=` plus `?view=generated`
+following the page's Actual | Generated toggle (`_kra_export_rows`
+pins the scope seed like the compliance PDF and folds the sample's
+sales+gifts `receipt` dicts; actual mode queries `Sale` directly,
+cancelled rows included as VOIDED). The receipts export also honours
+the page's own `?kind=`/`?q=`/`?status=`/`?conflict=` filters and
+caps at 2000 rows. Builders: `build_kra_sales_pdf` /
+`build_kra_receipts_pdf` in `inventory/pdf.py` (same KRA_PLAIN_THEME
+monochrome layout as the books PDF, GENERATED SAMPLE note in sample
+mode). `AnalyticsShell` gained a `pdf={{endpoint, name}}` prop that
+renders the actions row in its filter card with the live
+range/branch/status/view params.
 
 `components/SampleReport.jsx` exports `SampleReport` + `SampleBanner`
 (the unavoidable "SAMPLE — not for filing" marker); the targets/tolerance

@@ -11289,6 +11289,272 @@ class KraCompliancePdfView(APIView):
         return _pdf_response(fname, build)
 
 
+# Receipt row cap for the KRA page exports — a long period can hold
+# thousands of receipts, so the list PDFs truncate like the books do.
+KRA_EXPORT_ROW_CAP = 2000
+
+
+def _kra_export_rows(request):
+    """Normalised receipt rows for the /kra/sales and /kra/receipts
+    PDFs — the filtered Sale rows, or the labelled sample's sales+gifts
+    receipts on `?view=generated` (seed pinned like the compliance PDF
+    so repeated exports of the same scope produce the same document).
+
+    Each row carries: receipt_no, offline_no, at (ISO str), branch,
+    party, served_by, kind, amount, paid, balance, status, cancelled,
+    conflict, generated. `?kind=`, `?q=`, `?conflict=` and `?status=`
+    narrow the set the same way the receipts list does."""
+    generated = request.query_params.get("view") == "generated"
+    rows = []
+    if generated:
+        if not request.query_params.get("seed"):
+            q = request.query_params.copy()
+            q["seed"] = "|".join(
+                str(q.get(k) or "") for k in ("from", "to", "branch")
+            )
+            request._request.GET = q
+        data = KraSampleView().get(request).data
+        cats = {c["key"]: c for c in data.get("categories") or []}
+
+        def num(v):
+            try:
+                return Decimal(str(v or 0))
+            except (InvalidOperation, ValueError):
+                return Decimal("0")
+
+        for key in ("sales", "gifts"):
+            for r in (cats.get(key) or {}).get("rows") or []:
+                rec = r.get("receipt") or {}
+                rows.append(
+                    {
+                        "receipt_no": rec.get("receipt_no")
+                        or r.get("ref"),
+                        "offline_no": rec.get("offline_receipt_no"),
+                        "at": rec.get("created_at") or r.get("at"),
+                        "branch": rec.get("branch_name")
+                        or r.get("branch"),
+                        "party": rec.get("client_name")
+                        or r.get("party")
+                        or "Walk-in",
+                        "served_by": rec.get("served_by_name"),
+                        "kind": rec.get("kind") or r.get("kind"),
+                        "amount": num(rec.get("total") or r.get("amount")),
+                        "paid": num(rec.get("amount_paid")),
+                        "balance": num(rec.get("balance")),
+                        "status": rec.get("payment_status"),
+                        "cancelled": bool(rec.get("is_cancelled")),
+                        "conflict": bool(rec.get("stock_conflict")),
+                        "generated": True,
+                    }
+                )
+    else:
+        start, end = date_range(request)
+        user = request.user
+        qs = filter_date_range(
+            Sale.objects.filter(
+                kind__in=[
+                    Sale.Kind.SALE,
+                    Sale.Kind.CREDIT,
+                    Sale.Kind.GIFT,
+                ]
+            ).select_related("branch", "client", "served_by"),
+            start,
+            end,
+        ).annotate(
+            paid=Coalesce(
+                Sum("payments__amount"),
+                Decimal("0"),
+                output_field=DecimalField(),
+            )
+        )
+        if user.is_branch_role:
+            qs = qs.filter(branch__in=visible_branches(user))
+        branch_id = request.query_params.get("branch") or None
+        if branch_id:
+            qs = qs.filter(branch_id=branch_id)
+        if user.role == "BRANCH_EMPLOYEE":
+            qs = qs.filter(served_by=user)
+        for s in qs.order_by("created_at"):
+            rows.append(
+                {
+                    "receipt_no": s.receipt_no,
+                    "offline_no": s.offline_receipt_no,
+                    "at": timezone.localtime(s.created_at).isoformat(),
+                    "branch": s.branch.name,
+                    "party": s.client.name if s.client_id else "Walk-in",
+                    "served_by": (
+                        s.served_by.full_name if s.served_by_id else None
+                    ),
+                    "kind": s.kind,
+                    "amount": s.total,
+                    "paid": s.paid,
+                    "balance": max(s.total - s.paid, Decimal("0")),
+                    "status": (
+                        Sale.PaymentStatus.CONFIRMED
+                        if s.paid >= s.total and s.total > 0
+                        else Sale.PaymentStatus.PARTIAL
+                        if s.paid > 0
+                        else Sale.PaymentStatus.PENDING
+                    ),
+                    "cancelled": s.cancelled_at is not None,
+                    "conflict": s.stock_conflict,
+                    "generated": False,
+                }
+            )
+    # The receipts list's own filters — the export mirrors the rows the
+    # page is showing, not just the date window.
+    kind = request.query_params.get("kind")
+    if kind:
+        rows = [r for r in rows if r["kind"] == kind]
+    if request.query_params.get("conflict"):
+        rows = [r for r in rows if r["conflict"]]
+    q = (request.query_params.get("q") or "").strip().lower()
+    if q:
+        rows = [
+            r
+            for r in rows
+            if q in (r["receipt_no"] or "").lower()
+            or q in (r["offline_no"] or "").lower()
+            or q in (r["party"] or "").lower()
+        ]
+    # The status select only applies to payable kinds — a GIFT has no
+    # payment status to filter on.
+    status = request.query_params.get("status")
+    if status and (not kind or kind in ("SALE", "CREDIT")):
+        rows = [
+            r
+            for r in rows
+            if not r["cancelled"] and r["status"] == status
+        ]
+    rows.sort(key=lambda r: r["at"] or "")
+    return rows, generated
+
+
+def _kra_export_period(request):
+    """'DD Mon YYYY – DD Mon YYYY' label for the export header."""
+    start, end = date_range(request)
+
+    def d(v):
+        return v.date() if isinstance(v, datetime.datetime) else v
+
+    f, t = d(start), d(end)
+    if f and t:
+        return f"{f:%d %b %Y} – {t:%d %b %Y}"
+    if t:
+        return f"Up to {t:%d %b %Y}"
+    if f:
+        return f"From {f:%d %b %Y}"
+    return "All records"
+
+
+def _kra_export_branch(request):
+    b = None
+    branch = request.query_params.get("branch")
+    if branch:
+        b = Branch.objects.filter(pk=branch).first()
+    assert_report_export(request, b)
+    return b
+
+
+class KraSalesPdfView(APIView):
+    """The /kra/sales Daily-sales table as a printable PDF — date,
+    receipts, cash sales, credit sales, gifts and the day's total for
+    the filtered period. `?view=generated` folds the labelled sample's
+    generated receipts the same way the page does."""
+
+    permission_classes = [SectionAccess("accounts")]
+
+    def get(self, request):
+        b = _kra_export_branch(request)
+        rows, generated = _kra_export_rows(request)
+
+        days = {}
+        for r in rows:
+            if r["cancelled"]:
+                continue
+            day = (r["at"] or "")[:10]
+            d = days.setdefault(
+                day,
+                {
+                    "date": day,
+                    "receipts": 0,
+                    "cash_sales": Decimal("0"),
+                    "credit_sales": Decimal("0"),
+                    "gift": Decimal("0"),
+                    "total": Decimal("0"),
+                },
+            )
+            d["receipts"] += 1
+            d["total"] += r["amount"]
+            if r["kind"] == Sale.Kind.GIFT:
+                d["gift"] += r["amount"]
+            elif r["kind"] == Sale.Kind.CREDIT:
+                d["credit_sales"] += r["amount"]
+            else:
+                d["cash_sales"] += r["amount"]
+        days = sorted(days.values(), key=lambda d: d["date"])
+
+        start, end = date_range(request)
+        f = start.date() if isinstance(start, datetime.datetime) else start
+        t = end.date() if isinstance(end, datetime.datetime) else end
+        fname = (
+            f"daily-sales{'-sample' if generated else ''}-"
+            f"{f or 'start'}_{t or timezone.localdate()}.pdf"
+        )
+        period = _kra_export_period(request)
+
+        def build():
+            from inventory.pdf import build_kra_sales_pdf
+
+            return build_kra_sales_pdf(
+                days,
+                period=period,
+                branch_name=b.name if b else None,
+                generated=generated,
+            )
+
+        return _pdf_response(fname, build)
+
+
+class KraReceiptsPdfView(APIView):
+    """The /kra/receipts list as a printable PDF — the filtered
+    period's receipt register (number, issued, branch, client, kind,
+    totals and payment status). `?view=generated` lists the labelled
+    sample's generated receipts; `?kind=`/`?q=`/`?status=`/`?conflict=`
+    mirror the page's own filters."""
+
+    permission_classes = [SectionAccess("accounts")]
+
+    def get(self, request):
+        b = _kra_export_branch(request)
+        rows, generated = _kra_export_rows(request)
+        truncated = len(rows) > KRA_EXPORT_ROW_CAP
+        if truncated:
+            rows = rows[-KRA_EXPORT_ROW_CAP:]
+
+        start, end = date_range(request)
+        f = start.date() if isinstance(start, datetime.datetime) else start
+        t = end.date() if isinstance(end, datetime.datetime) else end
+        fname = (
+            f"receipts{'-sample' if generated else ''}-"
+            f"{f or 'start'}_{t or timezone.localdate()}.pdf"
+        )
+        period = _kra_export_period(request)
+
+        def build():
+            from inventory.pdf import build_kra_receipts_pdf
+
+            return build_kra_receipts_pdf(
+                rows,
+                period=period,
+                branch_name=b.name if b else None,
+                generated=generated,
+                truncated=truncated,
+            )
+
+        return _pdf_response(fname, build)
+
+
 class KraSampleView(APIView):
     """Sample report — a random subset of the filtered period's live
     records tallied toward a target amount per category (receipts,

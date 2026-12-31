@@ -1,6 +1,6 @@
 import datetime
 import io
-
+from decimal import Decimal
 from types import SimpleNamespace
 from xml.sax.saxutils import escape
 
@@ -5065,6 +5065,289 @@ def build_kra_report_pdf(payload, sections=None, branch_name=None):
     _themed_doc(
         buf,
         f"Books of Account — {company}" if company else "Books of Account",
+        theme,
+        heading,
+        compact=True,
+    ).build([NextPageTemplate("later"), *story])
+    buf.seek(0)
+    return buf
+
+
+def _kra_export_context(period, branch_name, generated, note):
+    """Context line under the meta strip — period, branch, prepared
+    stamp and the record note (a GENERATED SAMPLE warning in sample
+    mode, the page's own description otherwise)."""
+    context = " · ".join(
+        p
+        for p in (
+            f"Period: {period}",
+            f"Branch: {branch_name or 'All branches'}",
+            f"Prepared {_fmt_dtm(timezone.localtime())}",
+        )
+        if p
+    )
+    context_note = (
+        "GENERATED SAMPLE — illustrative generated data, "
+        "not a statutory record"
+        if generated
+        else note
+    )
+    return Paragraph(
+        f'<font size="6.6" color="{_h(SLATE_LIGHT)}">'
+        f"{_esc(context)} — {_esc(context_note)}.</font>",
+        FOOT,
+    )
+
+
+def build_kra_sales_pdf(days, *, period, branch_name=None,
+                        generated=False):
+    """The /kra/sales Daily-sales table — date, receipts, cash sales,
+    credit sales, gifts and the day's total, with the totals footer the
+    page shows. `days` rows carry date/receipts/cash_sales/
+    credit_sales/gift/total. `generated` marks the document a labelled
+    sample."""
+    theme = KRA_PLAIN_THEME
+    company = (company_profile().get("name") or "").strip()
+    heading = f"{company} — DAILY SALES" if company else "DAILY SALES"
+
+    receipts = sum(d["receipts"] for d in days)
+    sums = {
+        k: sum(
+            (Decimal(str(d[k])) for d in days), Decimal("0")
+        )
+        for k in ("cash_sales", "credit_sales", "gift", "total")
+    }
+    meta = [
+        ("RECEIPTS", _fmt_num(receipts)),
+        ("CASH SALES", _rnum(sums["cash_sales"])),
+        ("CREDIT SALES", _rnum(sums["credit_sales"])),
+        ("GIFTS", _rnum(sums["gift"])),
+        ("TOTAL SOLD", _rnum(sums["total"])),
+    ]
+    story = [
+        _meta_strip(meta, theme, compact=True),
+        Spacer(1, 1.5 * mm),
+        _kra_export_context(
+            period,
+            branch_name,
+            generated,
+            "figures in KES · cash + credit + gifts = total sold",
+        ),
+        Spacer(1, 4 * mm),
+        _section_heading(
+            "Daily sales",
+            len(days),
+            None,
+            theme,
+            compact=True,
+            desc="Value of receipts issued per day",
+        ),
+        Spacer(1, 2 * mm),
+    ]
+    body = [
+        [
+            _fmt_d(d["date"]),
+            str(d["receipts"]),
+            _rnum(d["cash_sales"]),
+            _rnum(d["credit_sales"]),
+            _rnum(d["gift"]),
+            _rnum(d["total"]),
+        ]
+        for d in days
+    ]
+    if not body:
+        body = [
+            [
+                Paragraph(
+                    f'<font color="{_h(SLATE_LIGHT)}">'
+                    "No receipts issued in this range.</font>",
+                    BODY,
+                )
+            ]
+            + [""] * 5
+        ]
+    story.append(
+        _report_table(
+            [
+                "DATE",
+                "RECEIPTS",
+                "CASH SALES",
+                "CREDIT SALES",
+                "GIFTS",
+                "TOTAL SALES",
+            ],
+            body,
+            [0.20, 0.12, 0.18, 0.18, 0.14, 0.18],
+            ["LEFT", "RIGHT", "RIGHT", "RIGHT", "RIGHT", "RIGHT"],
+            [
+                (
+                    [
+                        "TOTAL",
+                        _fmt_num(receipts),
+                        _rnum(sums["cash_sales"]),
+                        _rnum(sums["credit_sales"]),
+                        _rnum(sums["gift"]),
+                        _rnum(sums["total"]),
+                    ],
+                    0,
+                )
+            ] if days else [],
+            theme,
+        )
+    )
+    story.append(Spacer(1, 9 * mm))
+    story.append(_signoff_row())
+
+    buf = io.BytesIO()
+    _themed_doc(
+        buf,
+        f"Daily Sales — {company}" if company else "Daily Sales",
+        theme,
+        heading,
+        compact=True,
+    ).build([NextPageTemplate("later"), *story])
+    buf.seek(0)
+    return buf
+
+
+_KRA_KIND_LABEL = {
+    "SALE": "Sale",
+    "CREDIT": "Credit",
+    "GIFT": "Gift",
+    "QUOTATION": "Quotation",
+}
+
+
+def build_kra_receipts_pdf(rows, *, period, branch_name=None,
+                           generated=False, truncated=False):
+    """The /kra/receipts list — the period's receipt register (number,
+    issued, branch, client, served-by, kind, totals, status) with paid/
+    balance totals in the footer. `rows` are the normalised export
+    dicts; `generated` marks the document a labelled sample,
+    `truncated` notes the row cap cut the list."""
+    theme = KRA_PLAIN_THEME
+    company = (company_profile().get("name") or "").strip()
+    heading = f"{company} — RECEIPTS" if company else "RECEIPTS"
+
+    total = sum((r["amount"] for r in rows), Decimal("0"))
+    paid = sum((r["paid"] for r in rows), Decimal("0"))
+    balance = sum(
+        (r["balance"] for r in rows if not r["cancelled"]), Decimal("0")
+    )
+    meta = [
+        ("RECEIPTS", _fmt_num(len(rows))),
+        ("ISSUED VALUE", _rnum(total)),
+        ("COLLECTED", _rnum(paid)),
+        ("STILL OWED", _rnum(balance)),
+    ]
+    story = [
+        _meta_strip(meta, theme, compact=True),
+        Spacer(1, 1.5 * mm),
+        _kra_export_context(
+            period,
+            branch_name,
+            generated,
+            "figures in KES · voided receipts excluded from owed",
+        ),
+        Spacer(1, 4 * mm),
+        _section_heading(
+            "Receipts",
+            len(rows),
+            None,
+            theme,
+            compact=True,
+            desc=(
+                "Register of issued receipts"
+                + (" — latest rows shown, range truncated" if truncated
+                   else "")
+            ),
+        ),
+        Spacer(1, 2 * mm),
+    ]
+    body = []
+    for r in rows:
+        status = (
+            "VOIDED"
+            if r["cancelled"]
+            else "GIFT"
+            if r["kind"] == "GIFT"
+            else r["status"] or "—"
+        )
+        try:
+            issued = _fmt_dtm(
+                datetime.datetime.fromisoformat(str(r["at"]))
+            )
+        except (TypeError, ValueError):
+            issued = str(r["at"] or "—")
+        body.append(
+            [
+                Paragraph(_esc(r["receipt_no"] or "—"), BODY),
+                issued,
+                Paragraph(_esc(r["branch"] or "—"), BODY),
+                Paragraph(_esc(r["party"] or "—"), BODY),
+                Paragraph(_esc(r["served_by"] or "—"), BODY),
+                _esc(_KRA_KIND_LABEL.get(r["kind"], r["kind"] or "—")),
+                _rnum(r["amount"]),
+                _rnum(r["paid"]),
+                _rnum(r["balance"]),
+                status,
+            ]
+        )
+    if not body:
+        body = [
+            [
+                Paragraph(
+                    f'<font color="{_h(SLATE_LIGHT)}">'
+                    "No receipts in this range.</font>",
+                    BODY,
+                )
+            ]
+            + [""] * 9
+        ]
+    story.append(
+        _report_table(
+            [
+                "RECEIPT",
+                "ISSUED",
+                "BRANCH",
+                "CLIENT",
+                "SERVED BY",
+                "KIND",
+                "TOTAL",
+                "PAID",
+                "BALANCE",
+                "STATUS",
+            ],
+            body,
+            [0.11, 0.12, 0.12, 0.15, 0.12, 0.07, 0.08, 0.08, 0.08, 0.07],
+            ["LEFT"] * 6 + ["RIGHT"] * 3 + ["LEFT"],
+            [
+                (
+                    [
+                        "TOTAL",
+                        "",
+                        "",
+                        "",
+                        "",
+                        "",
+                        _rnum(total),
+                        _rnum(paid),
+                        _rnum(balance),
+                        "",
+                    ],
+                    0,
+                )
+            ] if body and rows else [],
+            theme,
+        )
+    )
+    story.append(Spacer(1, 9 * mm))
+    story.append(_signoff_row())
+
+    buf = io.BytesIO()
+    _themed_doc(
+        buf,
+        f"Receipts — {company}" if company else "Receipts",
         theme,
         heading,
         compact=True,

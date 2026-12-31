@@ -473,6 +473,13 @@ export default function AnalyticsSales({
       filterPersistKey={filterPersistKey}
       sampleView={sampleView}
       sampleKeys={["sales"]}
+      // Export row on the KRA page — the PDF mirrors whichever side of
+      // the Actual | Generated toggle is showing.
+      pdf={
+        sampleView
+          ? { endpoint: "/kra/sales/pdf/", name: "daily-sales-report.pdf" }
+          : null
+      }
       renderSample={(sample) => (
         <SalesRaw
           sales={sampleSalesData(sample)}
