@@ -31,7 +31,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from types import SimpleNamespace
 
 from django.db import IntegrityError
-from django.db.models import Avg, Sum
+from django.db.models import Max, Sum
 from django.utils import timezone
 
 from accounts.models import User
@@ -259,7 +259,7 @@ def _sold_items(branch, start, end, limit=40):
             r["qty"],
         )
         for r in qs.values("item_name", "unit_of_measure")
-        .annotate(qty=Sum("qty"), price=Avg("unit_price"))
+        .annotate(qty=Sum("qty"), price=Max("unit_price"))
         .order_by("-qty")[:limit]
     ]
 
@@ -349,7 +349,16 @@ def _pick_source(pool, kind, amount, walk_in, rng, used=None, hot=None):
             by_client = {}
             for c in with_client:
                 by_client.setdefault(c["client_id"], []).append(c)
-            cands = by_client[rng.choice(list(by_client))]
+            # Clients whose baskets can come near the share lead the
+            # pick — a big-spender client shouldn't force a KES 60k
+            # receipt into a KES 200 slot.
+            best = sorted(
+                by_client,
+                key=lambda cid: min(
+                    abs(c["total"] - amount) for c in by_client[cid]
+                ),
+            )
+            cands = by_client[rng.choice(best[: min(5, len(best))])]
     if used is not None:
         fresh = [c for c in cands if id(c) not in used]
         if fresh:
@@ -378,10 +387,10 @@ def _mpesa_code(rng):
 
 
 def _gen_lines(items, amount, rng, hot=None):
-    """SaleLine-shaped rows summing exactly to `amount` — items the
-    branch actually sold (or counter items when it has no sales),
-    whole-KES figures like the real slips. `hot` (item_name → qty
-    sold in the window) weights the pick toward the period's best
+    """SaleLine-shaped rows at real prices summing near `amount` —
+    items the branch actually sold (or counter items when it has no
+    sales), whole-KES figures like the real slips. `hot` (item_name →
+    qty sold in the window) weights the pick toward the period's best
     sellers."""
     if not items:
         return [
@@ -395,25 +404,48 @@ def _gen_lines(items, amount, rng, hot=None):
             }
         ]
     n_picks = min(len(items), rng.randint(1, 3))
-    if hot:
-        weights = [float(hot.get(name) or 0) + 1 for name, _, _ in items]
-        picks, seen = [], set()
-        for it in rng.choices(items, weights=weights, k=n_picks * 4):
-            if it[0] in seen:
-                continue
-            seen.add(it[0])
-            picks.append(it)
-            if len(picks) >= n_picks:
-                break
-        if not picks:
-            picks = rng.sample(items, n_picks)
-    else:
-        picks = rng.sample(items, n_picks)
-    raw = []
-    for name, uom, price in picks:
-        qty = Decimal(rng.randint(1, 4))
-        price = _whole(price or Decimal("10")) or Decimal("10")
-        raw.append(
+    budget = Decimal(str(amount))
+
+    def weight(item):
+        # Best sellers still lead, but items that fit what's left of
+        # the receipt's share are favoured — a KES 200 slot shouldn't
+        # land a KES 13,000 item it can't step down from.
+        w = (float(hot.get(item[0]) or 0) + 1) if hot else 1.0
+        price = float(item[2] or 0)
+        if 0 < price <= float(budget):
+            w *= 3
+        elif price > 0:
+            # Over budget — the cheaper it is, the better the fit.
+            w *= max(0.05, float(budget) / price)
+        return w
+
+    pool, picks, seen = list(items), [], set()
+    for it in rng.choices(pool, weights=[weight(x) for x in pool], k=n_picks * 6):
+        if it[0] in seen:
+            continue
+        seen.add(it[0])
+        picks.append(it)
+        if len(picks) >= n_picks:
+            break
+    if not picks:
+        picks = [rng.choice(items)]
+    # Spend the budget in whole units at the items' real prices —
+    # each line takes a fair cut of what's left.
+    lines, left = [], budget
+    for k, (name, uom, price) in enumerate(picks):
+        # The item's own recorded/counter price, verbatim.
+        price = Decimal(str(price)) if price else Decimal("10")
+        if price <= 0:
+            price = Decimal("10")
+        part = left / max(1, len(picks) - k)
+        qty = min(
+            Decimal("10"),
+            max(
+                Decimal("1"),
+                (part / price).to_integral_value(rounding=ROUND_HALF_UP),
+            ),
+        )
+        lines.append(
             {
                 "item_name": name,
                 "unit_of_measure": uom,
@@ -423,65 +455,86 @@ def _gen_lines(items, amount, rng, hot=None):
                 "line_total": str(qty * price),
             }
         )
-    return _scale_lines(raw, amount)
+        left -= qty * price
+    return lines
 
 
 def _scale_lines(lines, amount):
-    """Rescale a cloned sale's lines so the receipt lands on `amount`
-    exactly — item names and quantities stay as the buyer bought and
-    the prices stay whole-KES like the till's real slips."""
-    amount = _whole(amount)
+    """Retune a cloned sale's basket toward `amount` — every line
+    keeps its real counter price; only the quantities move (whole
+    units), so the slip reads exactly like a real one. Returns lines
+    summing near `amount`: the caller uses their actual sum as the
+    receipt's total."""
     src_total = sum(
         (Decimal(str(l["line_total"])) for l in lines), Decimal("0")
     )
     if src_total <= 0:
         return list(lines)
-    factor = amount / src_total
+    factor = Decimal(str(amount)) / src_total
     out, acc = [], Decimal("0")
     for l in lines:
         qty = Decimal(str(l.get("qty") or 1)) or Decimal("1")
-        scaled = Decimal(str(l["line_total"])) * factor
         if qty == qty.to_integral_value():
-            qty = qty.to_integral_value()
-            price = max(Decimal("1"), _whole(scaled / qty))
-            lt = qty * price
-        else:
-            price = max(
-                Decimal("0.01"), (scaled / qty).quantize(Decimal("0.01"))
+            # Bulk buys happen, but a till slip rarely reads "×40".
+            qty = min(
+                Decimal("10"),
+                max(
+                    Decimal("1"),
+                    (qty * factor).to_integral_value(
+                        rounding=ROUND_HALF_UP
+                    ),
+                ),
             )
-            lt = (qty * price).quantize(Decimal("0.01"))
-        out.append(
-            {
-                **l,
-                "qty": str(qty),
-                "unit_price": str(price),
-                "line_total": str(lt),
-            }
-        )
+        else:
+            # Weighed/bulk lines keep their decimal qty.
+            qty = qty * factor
+            qty = (
+                qty.normalize()
+                if qty != qty.to_integral_value()
+                else qty.to_integral_value()
+            )
+        price = Decimal(str(l["unit_price"])) or Decimal("1")
+        lt = qty * price
+        out.append({**l, "qty": str(qty), "line_total": str(lt)})
         acc += lt
-    # Land exactly on `amount`: fold the rounding drift into a line —
-    # prefer one whose qty divides it so the price stays whole, else
-    # bend the tail to qty 1 at whatever whole price is left over.
-    drift = amount - acc
+    # Still far over the share? Drop whole lines — a partial basket
+    # is still a real sale — until what's left is within reach.
+    amount = Decimal(str(amount))
+    while acc > amount * Decimal("1.5") and len(out) > 1:
+        j = min(
+            range(len(out)),
+            key=lambda j: abs(acc - Decimal(out[j]["line_total"]) - amount),
+        )
+        acc -= Decimal(out.pop(j)["line_total"])
+    # Close what the qty snap left: add/remove whole units where a
+    # line's price divides the drift, then round the tail's qty to the
+    # nearest unit — the prices never budge.
+    drift = Decimal(str(amount)) - acc
     for l in reversed(out):
         if not drift:
             break
-        qty = Decimal(l["qty"])
-        if qty != qty.to_integral_value():
-            continue
-        q = int(qty)
-        if drift % q == 0:
-            p = int(l["unit_price"]) + int(drift / q)
-            if p >= 1:
-                l["unit_price"] = str(p)
-                l["line_total"] = str(q * p)
+        price = Decimal(l["unit_price"]) or Decimal("1")
+        extra = drift / price
+        if extra == extra.to_integral_value():
+            qty = Decimal(l["qty"]) + extra
+            if 1 <= qty <= 10:
+                l["qty"] = str(qty)
+                l["line_total"] = str(qty * price)
                 drift = Decimal("0")
     if drift:
         l = out[-1]
-        lt = Decimal(l["line_total"]) + drift
-        if lt < 1:
-            lt = Decimal("1")
-        l["qty"], l["unit_price"], l["line_total"] = "1", str(lt), str(lt)
+        price = Decimal(l["unit_price"]) or Decimal("1")
+        qty = min(
+            Decimal("10"),
+            max(
+                Decimal("1"),
+                (
+                    (Decimal(l["line_total"]) + drift) / price
+                ).to_integral_value(rounding=ROUND_HALF_UP),
+            ),
+        )
+        l["qty"] = str(qty)
+        l["line_total"] = str(qty * price)
     return out
 
 
@@ -560,11 +613,14 @@ def sample_receipts(
     configured on the KRA Data Setting page (`sample.receipt_count`).
 
     Each receipt clones a real sale from the branch's recent history —
-    the actual items the buyer bought (scaled to its share so the set
-    hits the target exactly), real client or walk-in details, till
-    staff and the sale's tax stamp — falling back to counter items
-    when the branch has no sales history. Returns
-    GeneratedReceipt-shaped SimpleNamespaces; nothing is persisted.
+    the actual items the buyer bought at their real prices, with
+    quantities retuned toward the receipt's share of the target —
+    real client or walk-in details, till staff and the sale's tax
+    stamp — falling back to items the branch actually sold when the
+    branch has no sales history. Receipts land near their shares and
+    the leftover rolls forward, so the set tallies the target within
+    the prices' granularity. Returns GeneratedReceipt-shaped
+    SimpleNamespaces; nothing is persisted.
     """
     now = now or timezone.now()
     branches = list(branches)
@@ -588,11 +644,23 @@ def sample_receipts(
 
     clients = _client_rows()
     receipts = []
+    remaining = Decimal(str(target))
     for i in range(count):
         rng = random.Random(f"{seed}:{i}")
         branch = branches[i % len(branches)]
         kind = _weighted(rng, SYNTH_KIND_WEIGHTS)
-        share = totals[i]
+        # Aim each receipt at its weighted share of what's still
+        # unallocated — lines keep real prices so a receipt lands near
+        # (not exactly on) its share, and the drift rolls into the
+        # remaining receipts instead of faking prices to close it.
+        weights_left = sum(totals[i:])
+        share = (
+            remaining * totals[i] / weights_left
+            if weights_left > 0
+            else remaining
+        )
+        if share <= 0:
+            share = Decimal("1")
         walk_in = (
             kind == GeneratedReceipt.Kind.SALE and rng.random() < 0.5
         )
@@ -606,18 +674,30 @@ def sample_receipts(
             hot=hot_for(branch),
         )
         if src is not None:
+            # Even at qty 1 each the basket dwarfs its share — build
+            # a small real-price basket instead of cloning a whale.
+            min_total = sum(
+                (Decimal(str(l["unit_price"])) for l in src["lines"]),
+                Decimal("0"),
+            )
+            if min_total > max(share * 3, share + 2000):
+                src = None
+        if src is not None:
             lines = _scale_lines(src["lines"], share)
+            total = sum(
+                (Decimal(l["line_total"]) for l in lines), Decimal("0")
+            )
             served_by = src["served_by"]
             tax_applied = src["tax_applied"]
             tax_rate = src["tax_rate"]
             if kind == GeneratedReceipt.Kind.SALE and src["payments"]:
-                payments = _scale_payments(src["payments"], share, rng)
+                payments = _scale_payments(src["payments"], total, rng)
             elif kind == GeneratedReceipt.Kind.CREDIT:
                 # A credit cloned from a real credit keeps its
                 # (scaled) collections; from a paid sale it starts
                 # unpaid.
                 payments = (
-                    _scale_payments(src["payments"], share, rng)
+                    _scale_payments(src["payments"], total, rng)
                     if src["kind"] == kind
                     else []
                 )
@@ -632,6 +712,9 @@ def sample_receipts(
                 item_cache.setdefault(branch.pk, _branch_items(branch))
             )
             lines = _gen_lines(items, share, rng, hot=hot_for(branch))
+            total = sum(
+                (Decimal(l["line_total"]) for l in lines), Decimal("0")
+            )
             served_by = ""
             tax_cfg = merged_pos_settings(branch).get("tax") or {}
             tax_applied = bool(tax_cfg.get("enabled"))
@@ -645,7 +728,7 @@ def sample_receipts(
             payments = [
                 {
                     "mode": mode,
-                    "amount": str(share),
+                    "amount": str(total),
                     "mpesa_code": (
                         _mpesa_code(rng)
                         if mode in SalePayment.MOBILE_MODES
@@ -675,6 +758,7 @@ def sample_receipts(
         paid = sum(
             (Decimal(str(p["amount"])) for p in payments), Decimal("0")
         )
+        remaining -= total
         receipts.append(
             SimpleNamespace(
                 pk=-(i + 1),
@@ -685,14 +769,14 @@ def sample_receipts(
                 client_name=client_name,
                 client_phone=client_phone,
                 served_by_name=served_by,
-                total=share,
+                total=total,
                 lines=lines,
                 payments=payments,
                 tax_applied=tax_applied,
                 tax_rate=tax_rate if tax_applied else None,
                 created_at=times[i],
                 amount_paid=paid,
-                balance=max(share - paid, Decimal("0")),
+                balance=max(total - paid, Decimal("0")),
                 receipt_no="",
             )
         )
@@ -762,7 +846,16 @@ def run_automation(now=None, day=None):
         _touch_last_run(now)
         return {"enabled": True, "created": 0, "day": str(day), "due": 0}
 
-    totals = _split_amount(_daily_target(), n, f"{day}:amt")
+    daily = _daily_target()
+    totals = _split_amount(daily, n, f"{day}:amt")
+    # Lines keep real counter prices, so a receipt lands near — not
+    # exactly on — its share. The leftover rolls forward: each slot
+    # aims at its weighted cut of what's still unallocated (minus
+    # whatever earlier slots already generated).
+    spent = GeneratedReceipt.objects.filter(gen_date=day).aggregate(
+        s=Sum("total")
+    )["s"] or Decimal("0")
+    remaining = Decimal(str(daily)) - Decimal(str(spent))
     item_cache, user_cache, sale_cache, used_cache = {}, {}, {}, {}
     sold_cache = {}
 
@@ -781,11 +874,18 @@ def run_automation(now=None, day=None):
 
     clients = _client_rows()
     created = 0
-    for i in due:
+    for pos, i in enumerate(due):
         rng = random.Random(f"{day}:{i}")
         branch = branches[i % len(branches)]
         kind = _weighted(rng, KIND_WEIGHTS)
-        target = totals[i]
+        weights_left = sum(totals[j] for j in due[pos:])
+        target = (
+            remaining * totals[i] / weights_left
+            if weights_left > 0
+            else remaining
+        )
+        if target <= 0:
+            target = Decimal("1")
         walk_in = (
             kind == GeneratedReceipt.Kind.SALE and rng.random() < 0.55
         )
@@ -799,11 +899,23 @@ def run_automation(now=None, day=None):
             hot=hot_for(branch),
         )
         if src is not None:
+            # Even at qty 1 each the basket dwarfs its share — build
+            # a small real-price basket instead of cloning a whale.
+            min_total = sum(
+                (Decimal(str(l["unit_price"])) for l in src["lines"]),
+                Decimal("0"),
+            )
+            if min_total > max(target * 3, target + 2000):
+                src = None
+        if src is not None:
             # Clone a sale that really happened — actual items, client,
-            # till staff and tax stamp — scaled to the slot's share so
-            # the day tallies the configured daily target.
-            total = target
+            # till staff and tax stamp — quantities retuned toward the
+            # slot's share; the receipt's total is the lines' honest
+            # sum at real prices.
             lines = _scale_lines(src["lines"], target)
+            total = sum(
+                (Decimal(l["line_total"]) for l in lines), Decimal("0")
+            )
             client_id = src["client_id"]
             client_name = src["client_name"]
             client_phone = src["client_phone"]
@@ -811,12 +923,12 @@ def run_automation(now=None, day=None):
             tax_applied = src["tax_applied"]
             tax_rate = src["tax_rate"]
             if kind == GeneratedReceipt.Kind.SALE and src["payments"]:
-                payments = _scale_payments(src["payments"], target, rng)
+                payments = _scale_payments(src["payments"], total, rng)
             elif kind == GeneratedReceipt.Kind.CREDIT:
                 # Only a real credit sale carries collections — a
                 # credit cloned from a paid sale starts unpaid.
                 payments = (
-                    _scale_payments(src["payments"], target, rng)
+                    _scale_payments(src["payments"], total, rng)
                     if src["kind"] == kind
                     else []
                 )
@@ -838,13 +950,15 @@ def run_automation(now=None, day=None):
         else:
             # No sales history to clone — synthesise from items the
             # branch actually sold (counter items only when it has
-            # none), scaled to the slot's share of the daily target.
+            # none), quantities retuned toward the slot's share.
             sold = sold_for(branch)
             items = [(n, u, p) for n, u, p, _ in sold] or (
                 item_cache.setdefault(branch.pk, _branch_items(branch))
             )
-            total = target
-            lines = _gen_lines(items, total, rng, hot=hot_for(branch))
+            lines = _gen_lines(items, target, rng, hot=hot_for(branch))
+            total = sum(
+                (Decimal(l["line_total"]) for l in lines), Decimal("0")
+            )
             client_id = None
             client_name = ""
             client_phone = ""
@@ -897,6 +1011,7 @@ def run_automation(now=None, day=None):
                 created_at=times[i],
             )
             created += 1
+            remaining -= total
         except IntegrityError:
             # A concurrent run already filled the slot — idempotent.
             pass

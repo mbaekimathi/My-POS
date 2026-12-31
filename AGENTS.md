@@ -265,11 +265,12 @@ exactly that many receipts tallying the resolved target —
 count and clones a real sale per receipt where the branch has history
 (mixed baskets — the picker avoids repeating a source and jitters
 among the closest totals — real client or walk-in details, served-by
-and tax stamp, lines scaled so the set hits the target exactly —
-all figures whole-KES like real till slips (`_whole`/`_scale_lines`:
-integer per-slot shares, integer prices, the rounding remainder
-folded into one line so the receipt still lands on its share);
-credits keep scaled collections, sales get a weighted payment mode),
+and tax stamp, lines keeping their real recorded/counter prices with
+only quantities retuned toward the share (`_scale_lines` never fakes
+a price — whole units, min-basket floor; the leftover rolls into the
+remaining receipts' shares so the set lands near the target within
+the catalog's granularity); credits keep scaled collections, sales
+get a weighted payment mode),
 falling back to items the branch actually sold in the window
 (`_sold_items`, qty-ranked `SaleLine` rows with avg price — the clone
 pick prefers baskets containing the best sellers and the synthesized
@@ -347,10 +348,11 @@ stamped time passes. Each slot **clones a real, uncancelled sale**
 from the branch's recent history (`_branch_sales`, last ~400 sales):
 a real client is picked first and the receipt reproduces the actual
 items that client bought — lines, client name/phone/FK, served-by
-and tax stamp — with lines/payments scaled to the slot's share so
-the day tallies the seeded daily split exactly, all whole-KES
-(integer shares, prices and payment amounts — `_split_amount`/
-`_scale_lines`/`_scale_payments` never emit cents)
+and tax stamp — with lines keeping real prices and only quantities
+retuned toward the slot's share, so the day lands near the seeded
+daily split (`_split_amount`/`_scale_lines`/`_scale_payments` keep
+everything whole-KES; each slot aims at the still-unallocated
+remainder, `spent` included, so the drift never compounds)
 (`sample.targets.sales` → `sample.target` → 10000 anchors the pick).
 Payments are the source sale's modes scaled to the share with fresh
 M-Pesa codes (a CREDIT cloned from a paid sale starts unpaid);
