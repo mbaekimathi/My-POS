@@ -204,16 +204,18 @@ no `from`, the window starts at the earliest sale.
 `GET /api/kra/compliance/pdf/` (`KraCompliancePdfView`,
 `SectionAccess("accounts")` + `assert_report_export`, same
 `?from/&to=&branch=` plus `?sections=a,b,c`) — the books as a
-printable **audit PDF** (reportlab `build_kra_report_pdf`, crimson "KA"
-theme). `?view=generated` follows the page's Actual | Generated
+printable **audit PDF** (reportlab `build_kra_report_pdf`, plain
+black-on-white `KRA_PLAIN_THEME` + compact letterhead — no cards,
+fills or accent colours). `?view=generated` follows the page's
+Actual | Generated
 toggle: `_sample_payload` reshapes the `KraSampleView` categories into
 the same books/tax/ledger shape (accounts, ledger, sales, collections,
 expenses, cashbook, debtors, payroll, VAT, stock — filings/checks/
 audit-trail need live data and are dropped from both the picker and
 the response), pins a `?seed=` derived from the scope so repeated
 exports of the same period produce identical picks, and the PDF is
-marked with a GENERATED SAMPLE pill + "illustrative generated data —
-not a statutory record" caption. The page's **Report** button opens
+marked with a "GENERATED SAMPLE — illustrative generated data,
+not a statutory record" caption under the stat line. The page's **Report** button opens
 `KraReportModal.jsx`
 (checkbox picker + Open/Share/Download/Print via `lib/pdf.js`);
 `KRA_REPORT_SECTIONS` is mirrored in `inventory/pdf.py` — default
@@ -265,16 +267,22 @@ count and clones a real sale per receipt where the branch has history
 among the closest totals — real client or walk-in details, served-by
 and tax stamp, lines scaled so the set hits the target exactly;
 credits keep scaled collections, sales get a weighted payment mode),
-falling back to counter items when there's no history. Rows are
+falling back to counter items when there's no history. The window's
+best sellers (`_hot_items`, qty-sold per `item_name` in the filtered
+range) tip both the clone pick and the fallback baskets toward what
+the shop actually moves, and a source sale without a client borrows a
+real client's id/name/phone so buyer details stay complete. Rows are
 stamped across the window's days inside business hours and carry the
 same payload shape as `GeneratedReceipt` rows (`generated: true`,
-`KR-00001…` numbering) — but nothing is persisted, so each row's
-`receipt` embeds its full `detail` payload and `Receipts.jsx` passes
-it to `ReceiptDetailModal`'s `inlineSale` prop instead of fetching
-`/kra/generated/<id>/`. Automation-generated rows still take
-precedence when the window holds them, and `BRANCH_EMPLOYEE`
-(self-only) viewers keep the live-sales pick. Gifts stay a real-sale
-sample. Blank/unset → the previous behaviour.
+`KR-00001…` numbering **per day** — the counter restarts at 1 every
+new day, so the same number repeats on different days) — but nothing
+is persisted, so each row's `receipt` embeds its full `detail`
+payload and `Receipts.jsx` passes it to `ReceiptDetailModal`'s
+`inlineSale` prop instead of fetching `/kra/generated/<id>/`.
+Automation-generated rows still take precedence when the window holds
+them, and `BRANCH_EMPLOYEE` (self-only) viewers keep the live-sales
+pick. Gifts stay a real-sale sample. Blank/unset → the previous
+behaviour.
 
 Every KRA page has an **Actual data | Generated data** segmented toggle
 (`components/KraViewToggle.jsx`, state via `useKraView` in
@@ -333,19 +341,21 @@ chronological — a day fills first → latest), slot due once its
 stamped time passes. Each slot **clones a real, uncancelled sale**
 from the branch's recent history (`_branch_sales`, last ~400 sales):
 a real client is picked first and the receipt reproduces the actual
-items that client bought — verbatim lines, prices, total, client
-name/phone/FK, served-by and tax stamp — choosing the client sale
-whose total is closest to the slot's share of the seeded daily split
-(`sample.targets.sales` → `sample.target` → 10000 anchors the pick;
-the day no longer tallies exactly to the target when cloning).
-Payments are the source sale's real modes/amounts with fresh M-Pesa
-codes (a CREDIT cloned from a paid sale starts unpaid); branches get
-slots round-robin; kinds weigh 78% SALE/15% CREDIT/7% GIFT; the clone
-picker (`_pick_source`) avoids reusing a source sale within a run and
-jitters among the closest-total candidates so generated receipts mix
-items rather than repeating one basket. A branch
+items that client bought — lines, client name/phone/FK, served-by
+and tax stamp — with lines/payments scaled to the slot's share so
+the day tallies the seeded daily split exactly
+(`sample.targets.sales` → `sample.target` → 10000 anchors the pick).
+Payments are the source sale's modes scaled to the share with fresh
+M-Pesa codes (a CREDIT cloned from a paid sale starts unpaid);
+branches get slots round-robin; kinds weigh 78% SALE/15% CREDIT/7%
+GIFT; the clone picker (`_pick_source`) avoids reusing a source sale
+within a run, jitters among the closest-total candidates so generated
+receipts mix items rather than repeating one basket, and prefers
+baskets containing the recent best sellers (`_hot_items`, a 90-day
+lookback per branch). A branch
 with no sales history falls back to counter items scaled to the slot
-amount. `?day=YYYY-MM-DD` backfills a past day (whole window due).
+amount — the pick weighted toward the same best sellers — and a
+walk-in borrow pulls a real client's id/name/phone. `?day=YYYY-MM-DD` backfills a past day (whole window due).
 Idempotent via the `(gen_date, slot)` unique constraint; there is no
 job queue — schedule the cron URL (shown on the card once enabled;
 the key is minted lazily by `PosDefaultsView.get`) hourly, and
@@ -358,11 +368,14 @@ sample view's sales/gifts categories ARE the generated set (all of
 it, not a `_pick` subset), each row's `receipt`/`detail` payload
 shaped like `SaleSummarySerializer`/`SaleSerializer` plus
 `generated: true`. Receipt numbers are `KR-00001…` — the receipt's
-position first → latest inside the filtered period, assigned in
-`KraSampleView` (rows are ordered `created_at, pk` ascending);
+position first → latest inside its business day (`receipt_day()` —
+`gen_date` for scheduler rows, the stamped day for synthesized ones),
+so the counter restarts at 1 every new day and the same number
+repeats on different days; assigned in `KraSampleView` (rows are
+ordered `created_at, pk` ascending);
 `GET /api/kra/generated/<id>/` (`KraGeneratedReceiptView`,
 `SectionAccess("accounts")`, branch-scoped) returns that payload and
-reproduces the same sequence number under the same
+reproduces the same per-day sequence number under the same
 `?from=&to=&branch=` params — `Receipts.jsx` passes it through
 `ReceiptDetailModal`'s `detailUrl` prop with those params appended,
 and `generated` hides every mutation control (confirm payment,
@@ -3745,6 +3758,12 @@ auto-reload; restart it after backend changes.
   on `raya-hotel.gngrestaurant.com` ↔ `api.raya-hotel.gngrestaurant.com`
   (different account). `bookings.baunilawgroup.com` is a separate app —
   do not deploy here.
+- Second deployment: **pos.alfatech.africa** on the alfatech cPanel
+  account (rs9.rcnoc.com, `/home2/alfatech`) — app root
+  `~/MY_ACCOUNTANT_HARDWARE` (a clone of this same repo), venv
+  `~/virtualenv/MY_ACCOUNTANT_HARDWARE/3.13`, MySQL
+  `alfatech_my_accountant_hardware`. SPA and API share the one domain
+  (same-origin `/api` fallback — no `HOST_APIS` entry needed).
 - The docroot `.htaccess` holds the domain's `CLOUDLINUX PASSENGER`
   block; deploy.sh saves and re-attaches it around the unzip — deleting
   a docroot deletes the Passenger wiring with it.

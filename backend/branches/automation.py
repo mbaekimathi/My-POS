@@ -19,7 +19,8 @@ catch-up in `KraSampleView`. Rows land on `GeneratedReceipt` — real
 receipt clones a real sale from the branch's history — actual items
 the client bought, real prices, client and till staff — so the
 generated figures mirror real trading. Receipt numbers are `KR-…`,
-assigned first → latest within the filtered period.
+numbered first → latest within each day — the counter restarts at 1
+every new day, like a till numbering its slips per business day.
 """
 
 import datetime
@@ -30,9 +31,11 @@ from decimal import Decimal, InvalidOperation
 from types import SimpleNamespace
 
 from django.db import IntegrityError
+from django.db.models import Sum
 from django.utils import timezone
 
 from accounts.models import User
+from accounts.utils import filter_date_range
 from inventory.models import Section, StoreItem
 
 from .models import (
@@ -41,6 +44,7 @@ from .models import (
     GeneratedReceipt,
     PosDefaultSettings,
     Sale,
+    SaleLine,
     SalePayment,
     merged_pos_settings,
     pos_defaults,
@@ -216,12 +220,6 @@ def _branch_users(branch):
     ]
 
 
-def _client_names():
-    return list(
-        Client.objects.order_by("-id").values_list("name", flat=True)[:200]
-    )
-
-
 def _client_rows():
     """(id, name, phone) for real clients — buyer details for
     synthesized receipts whose source sale had no client."""
@@ -230,6 +228,25 @@ def _client_rows():
             :200
         ]
     )
+
+
+def _hot_items(branches, start, end, limit=15):
+    """item_name → units sold in the window — the period's best
+    sellers across `branches`. Generated baskets lean on these so the
+    data reads like the shop's actual trading pattern, not a random
+    shelf."""
+    qs = SaleLine.objects.filter(
+        sale__branch__in=branches,
+        sale__cancelled_at__isnull=True,
+        sale__kind__in=[Sale.Kind.SALE, Sale.Kind.CREDIT],
+    )
+    qs = filter_date_range(qs, start, end, field="sale__created_at")
+    return {
+        row["item_name"]: row["qty"]
+        for row in qs.values("item_name")
+        .annotate(qty=Sum("qty"))
+        .order_by("-qty")[:limit]
+    }
 
 
 def _branch_sales(branch):
@@ -287,7 +304,7 @@ def _branch_sales(branch):
     return out
 
 
-def _pick_source(pool, kind, amount, walk_in, rng, used=None):
+def _pick_source(pool, kind, amount, walk_in, rng, used=None, hot=None):
     """Choose the real sale a generated receipt clones.
 
     Candidates prefer the generated kind, then plain sales, then
@@ -297,7 +314,9 @@ def _pick_source(pool, kind, amount, walk_in, rng, used=None):
     The slot's share of the daily target steers the pick toward sales
     whose totals come closest — one of the closest few, so a day's
     receipts don't all clone the same sale, and `used` (a set of
-    already-cloned pool entries) pushes variety further."""
+    already-cloned pool entries) pushes variety further. `hot` (the
+    window's best sellers — item_name → qty) tips the closest few
+    toward baskets containing the items the shop actually moves."""
     if not pool:
         return None
     cands = [c for c in pool if c["kind"] == kind]
@@ -322,27 +341,19 @@ def _pick_source(pool, kind, amount, walk_in, rng, used=None):
             cands = fresh
     ranked = sorted(cands, key=lambda c: abs(c["total"] - amount))
     top = ranked[: min(5, len(ranked))]
+    if hot:
+        hot_names = set(hot)
+        hit = [
+            c
+            for c in top
+            if {l["item_name"] for l in c["lines"]} & hot_names
+        ]
+        if hit:
+            top = hit
     pick = rng.choice(top)
     if used is not None:
         used.add(id(pick))
     return pick
-
-
-def _copy_payments(payments, rng):
-    """Real payment rows with fresh M-Pesa codes — actual transaction
-    refs are never reused on a generated receipt."""
-    return [
-        {
-            "mode": p["mode"],
-            "amount": p["amount"],
-            "mpesa_code": (
-                _mpesa_code(rng)
-                if p["mode"] in SalePayment.MOBILE_MODES
-                else ""
-            ),
-        }
-        for p in payments
-    ]
 
 
 def _mpesa_code(rng):
@@ -351,9 +362,11 @@ def _mpesa_code(rng):
     )
 
 
-def _gen_lines(items, amount, rng):
+def _gen_lines(items, amount, rng, hot=None):
     """SaleLine-shaped rows summing exactly to `amount` — real counter
-    items at their selling price, scaled to hit the slot's share."""
+    items at their selling price, scaled to hit the slot's share.
+    `hot` (item_name → qty sold in the window) weights the pick toward
+    the period's best sellers."""
     if not items:
         return [
             {
@@ -365,7 +378,21 @@ def _gen_lines(items, amount, rng):
                 "line_total": str(amount),
             }
         ]
-    picks = rng.sample(items, min(len(items), rng.randint(1, 3)))
+    n_picks = min(len(items), rng.randint(1, 3))
+    if hot:
+        weights = [float(hot.get(name) or 0) + 1 for name, _, _ in items]
+        picks, seen = [], set()
+        for it in rng.choices(items, weights=weights, k=n_picks * 4):
+            if it[0] in seen:
+                continue
+            seen.add(it[0])
+            picks.append(it)
+            if len(picks) >= n_picks:
+                break
+        if not picks:
+            picks = rng.sample(items, n_picks)
+    else:
+        picks = rng.sample(items, n_picks)
     raw = [
         (name, uom, Decimal(rng.randint(1, 4)), price or Decimal("10"))
         for name, uom, price in picks
@@ -491,6 +518,15 @@ def _spread_times(n, window_start, window_end, seed, now):
     return sorted(out)
 
 
+def receipt_day(gr):
+    """The business day a generated receipt's number belongs to —
+    `gen_date` for scheduler rows, the stamped day for synthesized
+    ones. The `KR-` counter restarts at 1 on each new day."""
+    return getattr(gr, "gen_date", None) or timezone.localdate(
+        gr.created_at
+    )
+
+
 def sample_receipts(
     branches, count, target, window_start, window_end, seed, now=None
 ):
@@ -512,6 +548,16 @@ def sample_receipts(
     totals = _split_amount(target, count, f"{seed}:amt")
     times = _spread_times(count, window_start, window_end, seed, now)
     item_cache, user_cache, sale_cache, used_cache = {}, {}, {}, {}
+    hot_cache = {}
+
+    def hot_for(b):
+        # The window's best sellers steer both the clone pick and the
+        # fallback baskets — the generated set mirrors what the shop
+        # actually sold in the period.
+        if b.pk not in hot_cache:
+            hot_cache[b.pk] = _hot_items([b], window_start, window_end)
+        return hot_cache[b.pk]
+
     clients = _client_rows()
     receipts = []
     for i in range(count):
@@ -529,6 +575,7 @@ def sample_receipts(
             walk_in,
             rng,
             used_cache.setdefault(branch.pk, set()),
+            hot=hot_for(branch),
         )
         if src is not None:
             lines = _scale_lines(src["lines"], share)
@@ -552,7 +599,7 @@ def sample_receipts(
             items = item_cache.setdefault(
                 branch.pk, _branch_items(branch)
             )
-            lines = _gen_lines(items, share, rng)
+            lines = _gen_lines(items, share, rng, hot=hot_for(branch))
             served_by = ""
             tax_cfg = merged_pos_settings(branch).get("tax") or {}
             tax_applied = bool(tax_cfg.get("enabled"))
@@ -577,7 +624,7 @@ def sample_receipts(
         # Buyer details — credits always name a buyer; sales keep the
         # cloned client or go walk-in about half the time. A source
         # sale without a client (or no sales history) borrows a real
-        # client's name/phone without linking the row.
+        # client's id/name/phone so the buyer details are complete.
         client_id, client_name, client_phone = None, "", ""
         if kind != GeneratedReceipt.Kind.SALE or not walk_in:
             if src is not None:
@@ -585,7 +632,7 @@ def sample_receipts(
                 client_name = src["client_name"]
                 client_phone = src["client_phone"]
             if not client_name and clients:
-                _, client_name, client_phone = rng.choice(clients)
+                client_id, client_name, client_phone = rng.choice(clients)
                 client_name = client_name or ""
                 client_phone = client_phone or ""
         if not served_by:
@@ -685,7 +732,18 @@ def run_automation(now=None, day=None):
 
     totals = _split_amount(_daily_target(), n, f"{day}:amt")
     item_cache, user_cache, sale_cache, used_cache = {}, {}, {}, {}
-    client_names = _client_names()
+    hot_cache = {}
+
+    def hot_for(b):
+        # Recent best sellers steer the clone pick and fallback
+        # baskets — a 90-day lookback stands in for "that period".
+        if b.pk not in hot_cache:
+            hot_cache[b.pk] = _hot_items(
+                [b], day - datetime.timedelta(days=90), window_end
+            )
+        return hot_cache[b.pk]
+
+    clients = _client_rows()
     created = 0
     for i in due:
         rng = random.Random(f"{day}:{i}")
@@ -702,30 +760,32 @@ def run_automation(now=None, day=None):
             walk_in,
             rng,
             used_cache.setdefault(branch.pk, set()),
+            hot=hot_for(branch),
         )
         if src is not None:
-            # Clone a sale that really happened — actual items, prices,
-            # client, till staff and tax stamp.
-            total = src["total"]
-            lines = src["lines"]
+            # Clone a sale that really happened — actual items, client,
+            # till staff and tax stamp — scaled to the slot's share so
+            # the day tallies the configured daily target.
+            total = target
+            lines = _scale_lines(src["lines"], target)
             client_id = src["client_id"]
             client_name = src["client_name"]
             client_phone = src["client_phone"]
             served_by = src["served_by"]
             tax_applied = src["tax_applied"]
             tax_rate = src["tax_rate"]
-            if kind == GeneratedReceipt.Kind.GIFT:
-                payments = []
+            if kind == GeneratedReceipt.Kind.SALE and src["payments"]:
+                payments = _scale_payments(src["payments"], target, rng)
             elif kind == GeneratedReceipt.Kind.CREDIT:
                 # Only a real credit sale carries collections — a
                 # credit cloned from a paid sale starts unpaid.
                 payments = (
-                    _copy_payments(src["payments"], rng)
+                    _scale_payments(src["payments"], target, rng)
                     if src["kind"] == kind
                     else []
                 )
             else:
-                payments = _copy_payments(src["payments"], rng)
+                payments = []
             if kind == GeneratedReceipt.Kind.SALE and not payments:
                 mode = _weighted(rng, MODE_WEIGHTS)
                 payments = [
@@ -744,14 +804,14 @@ def run_automation(now=None, day=None):
             # scaled to the slot's share of the daily target.
             items = item_cache.setdefault(branch.pk, _branch_items(branch))
             total = target
-            lines = _gen_lines(items, total, rng)
+            lines = _gen_lines(items, total, rng, hot=hot_for(branch))
             client_id = None
-            client_name = (
-                ""
-                if walk_in
-                else (rng.choice(client_names) if client_names else "")
-            )
+            client_name = ""
             client_phone = ""
+            if not walk_in and clients:
+                client_id, client_name, client_phone = rng.choice(clients)
+                client_name = client_name or ""
+                client_phone = client_phone or ""
             served_by = ""
             tax_cfg = merged_pos_settings(branch).get("tax") or {}
             tax_applied = bool(tax_cfg.get("enabled"))
@@ -825,8 +885,8 @@ def generated_summary_row(gr, seq=None):
     """A SaleSummarySerializer-shaped row — the generated views render
     the exact receipts-list UI from it. `generated: true` flags it so
     the frontend opens the read-only generated detail. `seq` is the
-    receipt's position first → latest inside the filtered period —
-    the displayed `KR-` number."""
+    receipt's position first → latest inside its day — the displayed
+    `KR-` number, so the count restarts at 1 every new day."""
     pay_status = _payment_status(gr)
     confirmed = pay_status == "CONFIRMED" or gr.kind == (
         GeneratedReceipt.Kind.GIFT

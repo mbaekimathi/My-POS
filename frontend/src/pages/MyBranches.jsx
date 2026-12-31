@@ -223,10 +223,11 @@ function BranchLoginModal({ branch, onClose, onDone }) {
       });
       onDone(data);
     } catch (err) {
-      setError(err.data?.password?.[0] ?? err.message);
+      const pwErr = err.data?.password;
+      setError((Array.isArray(pwErr) ? pwErr[0] : pwErr) ?? err.message);
       // A wrong password wipes the boxes for a fresh try; other
       // failures keep the digits so the button can retry them.
-      if (err.data?.password) setPassword("");
+      if (pwErr) setPassword("");
     } finally {
       checking.current = false;
       setSubmitting(false);

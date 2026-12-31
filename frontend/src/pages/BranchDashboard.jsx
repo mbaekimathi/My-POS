@@ -889,10 +889,13 @@ export default function BranchDashboard() {
       setToken(data.token);
       setPassword("");
     } catch (err) {
-      setUnlockError(err.data?.password?.[0] ?? err.message);
+      const pwErr = err.data?.password;
+      setUnlockError(
+        (Array.isArray(pwErr) ? pwErr[0] : pwErr) ?? err.message
+      );
       // A wrong password wipes the boxes for a fresh try; other
       // failures keep the digits so the button can retry them.
-      if (err.data?.password) setPassword("");
+      if (pwErr) setPassword("");
     } finally {
       unlockingRef.current = false;
       setUnlocking(false);

@@ -4512,6 +4512,20 @@ _KRA_TOTAL_FOOTER = {
     "sales", "collections", "expenses", "debtors", "payroll",
 }
 
+# Monochrome palette — the audit report prints plain black on white:
+# hairline rules, no fills or accent colours (same family as
+# PLAIN_THEME for the daily report, with the KRA letterhead blurb).
+KRA_PLAIN_THEME = SimpleNamespace(
+    primary=INK,
+    deep=INK,
+    light=colors.white,
+    line=PLAIN_THEME.line,
+    zebra=colors.white,
+    on_band=SLATE_LIGHT,
+    blurb=THEMES["kra"].blurb,
+    mark=THEMES["kra"].mark,
+)
+
 _KRA_CELL_R = ParagraphStyle("kra_cell_r", parent=BODY, alignment=2)
 
 _KRA_FILING_STATUS = {
@@ -4553,10 +4567,8 @@ def _abs_num(v):
 
 
 def _kra_status_para(status, mapping):
-    label, color = mapping.get(status, (str(status or "—").upper(), SLATE))
-    return Paragraph(
-        f'<font color="{_h(color)}"><b>{_esc(label)}</b></font>', BODY
-    )
+    label, _color = mapping.get(status, (str(status or "—").upper(), INK))
+    return Paragraph(f"<b>{_esc(label)}</b>", BODY)
 
 
 def _kra_lines(book, theme):
@@ -4764,9 +4776,7 @@ def _kra_accounts_table(payload, books, theme):
                 "NET POSITION",
                 "",
                 Paragraph(
-                    f'<font color="{_h(EMERALD if net >= 0 else ROSE)}">'
-                    f"<b>{'+' if net >= 0 else '-'}{_rnum(abs(net))}"
-                    "</b></font>",
+                    f"<b>{'+' if net >= 0 else '-'}{_rnum(abs(net))}</b>",
                     _KRA_CELL_R,
                 ),
             ],
@@ -4878,7 +4888,7 @@ def build_kra_report_pdf(payload, sections=None, branch_name=None):
     picked book's category totals and ledger postings. `sections`
     limits the report to those keys (the picker's checked boxes); None
     renders every section."""
-    theme = THEMES["kra"]
+    theme = KRA_PLAIN_THEME
     keys = [k for k, _ in KRA_REPORT_SECTIONS]
     show = set(keys) if sections is None else set(sections) & set(keys)
     books = {b["key"]: b for b in payload.get("books") or []}
@@ -4932,12 +4942,13 @@ def build_kra_report_pdf(payload, sections=None, branch_name=None):
         if p
     )
     context_note = (
-        "illustrative generated data — not a statutory record"
+        "GENERATED SAMPLE — illustrative generated data, "
+        "not a statutory record"
         if sample
         else "figures in KES · records retained five years (TPA s.23)"
     )
     story = [
-        _meta_strip(meta, theme),
+        _meta_strip(meta, theme, compact=True),
         Spacer(1, 1.5 * mm),
         Paragraph(
             f'<font size="6.6" color="{_h(SLATE_LIGHT)}">'
@@ -4963,6 +4974,7 @@ def build_kra_report_pdf(payload, sections=None, branch_name=None):
                     None,
                     None,
                     theme,
+                    compact=True,
                     desc="Dr = money in · Cr = money out (costs + taxes)",
                 )
             )
@@ -4976,7 +4988,12 @@ def build_kra_report_pdf(payload, sections=None, branch_name=None):
                 desc += f" · latest {len(ledger)} shown"
             add(
                 _section_heading(
-                    "General ledger", len(ledger), None, theme, desc=desc
+                    "General ledger",
+                    None,
+                    None,
+                    theme,
+                    compact=True,
+                    desc=desc,
                 )
             )
             story.append(Spacer(1, 2 * mm))
@@ -4988,6 +5005,7 @@ def build_kra_report_pdf(payload, sections=None, branch_name=None):
                     len(payload.get("filings") or []),
                     None,
                     theme,
+                    compact=True,
                     desc="Return and remittance calendar",
                 )
             )
@@ -5003,6 +5021,7 @@ def build_kra_report_pdf(payload, sections=None, branch_name=None):
                     None,
                     None,
                     theme,
+                    compact=True,
                     desc=(
                         f"{score.get('passed', 0)} of "
                         f"{score.get('total', 0)} checks passing"
@@ -5030,6 +5049,7 @@ def build_kra_report_pdf(payload, sections=None, branch_name=None):
                         else None
                     ),
                     theme,
+                    compact=True,
                     desc=desc or None,
                 )
             )
@@ -5047,10 +5067,7 @@ def build_kra_report_pdf(payload, sections=None, branch_name=None):
         f"Books of Account — {company}" if company else "Books of Account",
         theme,
         heading,
-        right={
-            "pill": "GENERATED SAMPLE" if sample else "AUDIT",
-            "pill_color": AMBER if sample else theme.deep,
-        },
+        compact=True,
     ).build([NextPageTemplate("later"), *story])
     buf.seek(0)
     return buf

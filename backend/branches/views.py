@@ -102,6 +102,7 @@ from .automation import (
     ensure_cron_key,
     generated_detail_payload,
     generated_summary_row,
+    receipt_day,
     run_automation,
     sample_receipts,
 )
@@ -11435,9 +11436,9 @@ class KraSampleView(APIView):
         # already holds generated records they ARE the sales/gifts
         # data (the whole generated set, not a _pick subset), so
         # generated views show the scheduler's output. Rows run first
-        # → latest and are numbered KR-00001 upward for the period —
-        # the same sequence `KraGeneratedReceiptView` reproduces for
-        # the detail payload.
+        # → latest and are numbered KR-00001 upward *per day* — the
+        # counter restarts every new business day, the same sequence
+        # `KraGeneratedReceiptView` reproduces for the detail payload.
         gen_qs = GeneratedReceipt.objects.select_related("branch")
         if user.is_branch_role:
             gen_qs = gen_qs.filter(branch__in=branches)
@@ -11451,7 +11452,11 @@ class KraSampleView(APIView):
             )
         )
         gen_rows = []
-        for seq, g in enumerate(gen_qs, start=1):
+        day_counts = {}
+        for g in gen_qs:
+            day = receipt_day(g)
+            seq = day_counts.get(day, 0) + 1
+            day_counts[day] = seq
             receipt = generated_summary_row(g, seq=seq)
             gen_rows.append(
                 (
@@ -11575,7 +11580,11 @@ class KraSampleView(APIView):
             kind_labels = dict(GeneratedReceipt.Kind.choices)
             sales_picked = []
             sales_total = Decimal("0")
-            for seq, g in enumerate(virtuals, start=1):
+            day_counts = {}
+            for g in virtuals:
+                day = receipt_day(g)
+                seq = day_counts.get(day, 0) + 1
+                day_counts[day] = seq
                 receipt = generated_summary_row(g, seq=seq)
                 # No DB row — the detail payload rides inline so the
                 # receipts modal renders it without a
@@ -11991,9 +12000,10 @@ class KraGeneratedReceiptView(APIView):
                 "allocated to."
             )
         # The displayed KR- number is the receipt's position first →
-        # latest inside the same filtered window the list used — the
-        # frontend passes the same ?from=&to=&branch= params so the
-        # modal shows the number the row carried.
+        # latest inside its business day — the counter restarts at 1
+        # every new day. The frontend passes the same
+        # ?from=&to=&branch= params the list used so the modal shows
+        # the number the row carried.
         start, end = date_range(request)
         qs = GeneratedReceipt.objects.all()
         if user.is_branch_role:
@@ -12003,10 +12013,12 @@ class KraGeneratedReceiptView(APIView):
             qs = qs.filter(branch_id=branch_id)
         qs = filter_date_range(qs, start, end)
         seq = (
-            qs.filter(
+            qs.filter(gen_date=receipt_day(gr))
+            .filter(
                 Q(created_at__lt=gr.created_at)
                 | Q(created_at=gr.created_at, pk__lt=gr.pk)
-            ).count()
+            )
+            .count()
             + 1
         )
         return Response(generated_detail_payload(gr, seq=seq))

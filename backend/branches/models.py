@@ -47,7 +47,13 @@ class Branch(models.Model):
         self.password = make_password(raw_password)
 
     def check_password(self, raw_password):
-        return check_password(raw_password, self.password)
+        try:
+            return check_password(raw_password, self.password)
+        except (TypeError, ValueError):
+            # Rows written outside the app (imports, schema repairs) can
+            # carry a NULL/blank/non-hash password — a failed check is a
+            # wrong password, not a 500.
+            return False
 
     @property
     def is_suspended(self):
