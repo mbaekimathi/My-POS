@@ -27,7 +27,7 @@ import datetime
 import random
 import secrets
 import string
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from types import SimpleNamespace
 
 from django.db import IntegrityError
@@ -165,20 +165,30 @@ def _daily_target():
     return DEFAULT_TARGET
 
 
+def _whole(value):
+    """Round to a whole-KES figure — real till data never carries
+    cents."""
+    return Decimal(str(value)).quantize(
+        Decimal("1"), rounding=ROUND_HALF_UP
+    )
+
+
 def _split_amount(target, n, seed):
     """Split `target` across `n` slots with deterministic seeded
-    weights — the same day always yields the same per-slot amounts."""
+    weights, in whole KES — the same day always yields the same
+    per-slot amounts."""
     rng = random.Random(seed)
     weights = [Decimal("0.5") + Decimal(str(rng.random())) for _ in range(n)]
     wsum = sum(weights)
+    target = _whole(target)
     amounts, acc = [], Decimal("0")
     for i, w in enumerate(weights):
         if i < n - 1:
-            amt = (target * w / wsum).quantize(Decimal("0.01"))
+            amt = _whole(target * w / wsum)
         else:
             amt = target - acc
         if amt <= 0:
-            amt = Decimal("0.01")
+            amt = Decimal("1")
         amounts.append(amt)
         acc += amt
     return amounts
@@ -370,17 +380,18 @@ def _mpesa_code(rng):
 def _gen_lines(items, amount, rng, hot=None):
     """SaleLine-shaped rows summing exactly to `amount` — items the
     branch actually sold (or counter items when it has no sales),
-    scaled to hit the slot's share. `hot` (item_name → qty sold in
-    the window) weights the pick toward the period's best sellers."""
+    whole-KES figures like the real slips. `hot` (item_name → qty
+    sold in the window) weights the pick toward the period's best
+    sellers."""
     if not items:
         return [
             {
                 "item_name": "Sale",
                 "unit_of_measure": "pc",
                 "qty": "1",
-                "unit_price": str(amount),
+                "unit_price": str(_whole(amount)),
                 "serials": [],
-                "line_total": str(amount),
+                "line_total": str(_whole(amount)),
             }
         ]
     n_picks = min(len(items), rng.randint(1, 3))
@@ -398,39 +409,28 @@ def _gen_lines(items, amount, rng, hot=None):
             picks = rng.sample(items, n_picks)
     else:
         picks = rng.sample(items, n_picks)
-    raw = [
-        (name, uom, Decimal(rng.randint(1, 4)), price or Decimal("10"))
-        for name, uom, price in picks
-    ]
-    raw_total = sum((q * p for _, _, q, p in raw), Decimal("0"))
-    if raw_total <= 0:
-        raw_total = Decimal("1")
-    factor = amount / raw_total
-    lines, acc = [], Decimal("0")
-    last = len(raw) - 1
-    for i, (name, uom, qty, price) in enumerate(raw):
-        lt = amount - acc if i == last else (qty * price * factor).quantize(
-            Decimal("0.01")
-        )
-        if lt <= 0:
-            lt = Decimal("0.01")
-        acc += lt
-        lines.append(
+    raw = []
+    for name, uom, price in picks:
+        qty = Decimal(rng.randint(1, 4))
+        price = _whole(price or Decimal("10")) or Decimal("10")
+        raw.append(
             {
                 "item_name": name,
                 "unit_of_measure": uom,
                 "qty": str(qty),
-                "unit_price": str((lt / qty).quantize(Decimal("0.01"))),
+                "unit_price": str(price),
                 "serials": [],
-                "line_total": str(lt),
+                "line_total": str(qty * price),
             }
         )
-    return lines
+    return _scale_lines(raw, amount)
 
 
 def _scale_lines(lines, amount):
     """Rescale a cloned sale's lines so the receipt lands on `amount`
-    exactly — item names and quantities stay as the buyer bought."""
+    exactly — item names and quantities stay as the buyer bought and
+    the prices stay whole-KES like the till's real slips."""
+    amount = _whole(amount)
     src_total = sum(
         (Decimal(str(l["line_total"])) for l in lines), Decimal("0")
     )
@@ -438,28 +438,50 @@ def _scale_lines(lines, amount):
         return list(lines)
     factor = amount / src_total
     out, acc = [], Decimal("0")
-    last = len(lines) - 1
-    for i, l in enumerate(lines):
+    for l in lines:
         qty = Decimal(str(l.get("qty") or 1)) or Decimal("1")
-        if i == last:
-            lt = amount - acc
+        scaled = Decimal(str(l["line_total"])) * factor
+        if qty == qty.to_integral_value():
+            qty = qty.to_integral_value()
+            price = max(Decimal("1"), _whole(scaled / qty))
+            lt = qty * price
         else:
-            lt = (Decimal(str(l["line_total"])) * factor).quantize(
-                Decimal("0.01")
+            price = max(
+                Decimal("0.01"), (scaled / qty).quantize(Decimal("0.01"))
             )
-            lt = min(
-                lt, amount - acc - Decimal("0.01") * (last - i)
-            )
-        if lt <= 0:
-            lt = Decimal("0.01")
-        acc += lt
+            lt = (qty * price).quantize(Decimal("0.01"))
         out.append(
             {
                 **l,
-                "unit_price": str((lt / qty).quantize(Decimal("0.01"))),
+                "qty": str(qty),
+                "unit_price": str(price),
                 "line_total": str(lt),
             }
         )
+        acc += lt
+    # Land exactly on `amount`: fold the rounding drift into a line —
+    # prefer one whose qty divides it so the price stays whole, else
+    # bend the tail to qty 1 at whatever whole price is left over.
+    drift = amount - acc
+    for l in reversed(out):
+        if not drift:
+            break
+        qty = Decimal(l["qty"])
+        if qty != qty.to_integral_value():
+            continue
+        q = int(qty)
+        if drift % q == 0:
+            p = int(l["unit_price"]) + int(drift / q)
+            if p >= 1:
+                l["unit_price"] = str(p)
+                l["line_total"] = str(q * p)
+                drift = Decimal("0")
+    if drift:
+        l = out[-1]
+        lt = Decimal(l["line_total"]) + drift
+        if lt < 1:
+            lt = Decimal("1")
+        l["qty"], l["unit_price"], l["line_total"] = "1", str(lt), str(lt)
     return out
 
 
@@ -476,14 +498,12 @@ def _scale_payments(payments, total, rng):
     last = len(payments) - 1
     for i, p in enumerate(payments):
         amt = (
-            total - acc
+            _whole(total) - acc
             if i == last
-            else (Decimal(str(p["amount"])) * factor).quantize(
-                Decimal("0.01")
-            )
+            else _whole(Decimal(str(p["amount"])) * factor)
         )
         if amt <= 0:
-            amt = Decimal("0.01")
+            amt = Decimal("1")
         acc += amt
         out.append(
             {
