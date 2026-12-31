@@ -952,7 +952,11 @@ export default function Receipts({
 
             {/* Tablet / desktop: table */}
             <div className="hidden overflow-x-auto scroll-slim sm:block">
-              <table className="w-full min-w-[68rem] text-sm">
+              <table
+                className={`w-full text-sm ${
+                  etimsInvoice ? "min-w-[42rem]" : "min-w-[68rem]"
+                }`}
+              >
                 <thead>
                   <tr className="border-b border-slate-200/80 bg-slate-50/60 text-left text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:border-white/5 dark:bg-white/[0.02]">
                     {bulkMode && (
@@ -969,15 +973,25 @@ export default function Receipts({
                       </th>
                     )}
                     <th className="px-5 py-3">Receipt</th>
-                    <th className="px-4 py-3">Type</th>
-                    <th className="px-4 py-3">Branch</th>
-                    <th className="px-4 py-3">Client</th>
+                    {!etimsInvoice && (
+                      <>
+                        <th className="px-4 py-3">Type</th>
+                        <th className="px-4 py-3">Branch</th>
+                        <th className="px-4 py-3">Client</th>
+                      </>
+                    )}
                     <th className="px-4 py-3">Date &amp; Time</th>
-                    <th className="px-4 py-3">Employee</th>
+                    {!etimsInvoice && (
+                      <th className="px-4 py-3">Employee</th>
+                    )}
                     <th className="px-4 py-3 text-right">Amount</th>
                     <th className="px-4 py-3">Status</th>
-                    <th className="px-4 py-3">Confirmed by</th>
-                    {etimsInvoice && <th className="px-4 py-3">Tax</th>}
+                    {!etimsInvoice && (
+                      <th className="px-4 py-3">Confirmed by</th>
+                    )}
+                    {etimsInvoice && (
+                      <th className="px-4 py-3 text-right">Tax</th>
+                    )}
                     <th className="w-8 px-3 py-3" />
                   </tr>
                 </thead>
@@ -1015,15 +1029,20 @@ export default function Receipts({
                           {receiptLabel(r)}
                         </span>
                       </td>
-                      <td className="px-4 py-3.5">
-                        <Badge tone={KIND_TONES[r.kind] ?? "slate"}>
-                          {r.kind}
-                        </Badge>
-                      </td>
-                      <td className="px-4 py-3.5 text-slate-500 dark:text-slate-400">
-                        {r.branch_name}
-                      </td>
-                      <td className="px-4 py-3.5">
+                      {!etimsInvoice && (
+                        <td className="px-4 py-3.5">
+                          <Badge tone={KIND_TONES[r.kind] ?? "slate"}>
+                            {r.kind}
+                          </Badge>
+                        </td>
+                      )}
+                      {!etimsInvoice && (
+                        <td className="px-4 py-3.5 text-slate-500 dark:text-slate-400">
+                          {r.branch_name}
+                        </td>
+                      )}
+                      {!etimsInvoice && (
+                        <td className="px-4 py-3.5">
                         {r.client_name || r.client_phone ? (
                           <span className="flex flex-col gap-0.5">
                             <span className="font-semibold text-slate-700 dark:text-slate-300">
@@ -1040,17 +1059,20 @@ export default function Receipts({
                             —
                           </span>
                         )}
-                      </td>
+                        </td>
+                      )}
                       <td className="px-4 py-3.5 text-slate-500 dark:text-slate-400">
                         {fmtDT(r.created_at)}
                       </td>
-                      <td className="px-4 py-3.5">
-                        {r.served_by_name ?? (
-                          <span className="text-slate-300 dark:text-slate-600">
-                            —
-                          </span>
-                        )}
-                      </td>
+                      {!etimsInvoice && (
+                        <td className="px-4 py-3.5">
+                          {r.served_by_name ?? (
+                            <span className="text-slate-300 dark:text-slate-600">
+                              —
+                            </span>
+                          )}
+                        </td>
+                      )}
                       <td className="px-4 py-3.5 text-right font-semibold tabular-nums">
                         {fmtNum(r.total)}
                       </td>
@@ -1067,34 +1089,34 @@ export default function Receipts({
                           )}
                         </div>
                       </td>
-                      <td className="px-4 py-3.5">
-                        {r.is_confirmed ? (
-                          <span className="flex flex-col gap-0.5">
-                            <span className="font-semibold text-emerald-700 dark:text-emerald-300">
-                              {r.confirmed_by_name ?? "Confirmed"}
-                            </span>
-                            <span className="text-[11px] text-slate-400 dark:text-slate-500">
-                              {fmtDT(r.confirmed_at)}
-                            </span>
-                          </span>
-                        ) : (
-                          <span className="text-slate-300 dark:text-slate-600">
-                            —
-                          </span>
-                        )}
-                      </td>
-                      {etimsInvoice && (
+                      {!etimsInvoice && (
                         <td className="px-4 py-3.5">
-                          {r.tax_applied ? (
-                            <span className="inline-flex flex-col items-start gap-1">
-                              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-1 text-[11px] font-bold text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
-                                Charged {fmtNum(r.tax_rate)}%
+                          {r.is_confirmed ? (
+                            <span className="flex flex-col gap-0.5">
+                              <span className="font-semibold text-emerald-700 dark:text-emerald-300">
+                                {r.confirmed_by_name ?? "Confirmed"}
                               </span>
-                              {r.etims_rcpt_sign && (
-                                <span className="font-mono text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
-                                  {r.etims_rcpt_sign}
-                                </span>
-                              )}
+                              <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                                {fmtDT(r.confirmed_at)}
+                              </span>
+                            </span>
+                          ) : (
+                            <span className="text-slate-300 dark:text-slate-600">
+                              —
+                            </span>
+                          )}
+                        </td>
+                      )}
+                      {etimsInvoice && (
+                        <td className="px-4 py-3.5 text-right">
+                          {r.tax_applied ? (
+                            <span className="inline-flex flex-col items-end gap-0.5">
+                              <span className="font-semibold tabular-nums">
+                                {fmtNum(r.tax_amount)}
+                              </span>
+                              <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                                {fmtNum(r.tax_rate)}%
+                              </span>
                             </span>
                           ) : (
                             <span className="text-slate-300 dark:text-slate-600">

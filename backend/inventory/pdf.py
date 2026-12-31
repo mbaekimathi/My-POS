@@ -5210,21 +5210,13 @@ def build_kra_sales_pdf(days, *, period, branch_name=None,
     return buf
 
 
-_KRA_KIND_LABEL = {
-    "SALE": "Sale",
-    "CREDIT": "Credit",
-    "GIFT": "Gift",
-    "QUOTATION": "Quotation",
-}
-
-
 def build_kra_receipts_pdf(rows, *, period, branch_name=None,
                            generated=False, truncated=False):
     """The /kra/receipts list — the period's receipt register (number,
-    issued, branch, client, served-by, kind, totals, status) with paid/
-    balance totals in the footer. `rows` are the normalised export
-    dicts; `generated` marks the document a labelled sample,
-    `truncated` notes the row cap cut the list."""
+    date & time, amount, status, tax) with amount/tax totals in the
+    footer. `rows` are the normalised export dicts; `generated` marks
+    the document a labelled sample, `truncated` notes the row cap cut
+    the list."""
     theme = KRA_PLAIN_THEME
     company = (company_profile().get("name") or "").strip()
     heading = f"{company} — RECEIPTS" if company else "RECEIPTS"
@@ -5234,11 +5226,15 @@ def build_kra_receipts_pdf(rows, *, period, branch_name=None,
     balance = sum(
         (r["balance"] for r in rows if not r["cancelled"]), Decimal("0")
     )
+    tax = sum(
+        (r["tax"] for r in rows if r["tax"] is not None), Decimal("0")
+    )
     meta = [
         ("RECEIPTS", _fmt_num(len(rows))),
         ("ISSUED VALUE", _rnum(total)),
         ("COLLECTED", _rnum(paid)),
         ("STILL OWED", _rnum(balance)),
+        ("TAX", _rnum(tax)),
     ]
     story = [
         _meta_strip(meta, theme, compact=True),
@@ -5283,14 +5279,9 @@ def build_kra_receipts_pdf(rows, *, period, branch_name=None,
             [
                 Paragraph(_esc(r["receipt_no"] or "—"), BODY),
                 issued,
-                Paragraph(_esc(r["branch"] or "—"), BODY),
-                Paragraph(_esc(r["party"] or "—"), BODY),
-                Paragraph(_esc(r["served_by"] or "—"), BODY),
-                _esc(_KRA_KIND_LABEL.get(r["kind"], r["kind"] or "—")),
                 _rnum(r["amount"]),
-                _rnum(r["paid"]),
-                _rnum(r["balance"]),
                 status,
+                _rnum(r["tax"]) if r["tax"] is not None else "—",
             ]
         )
     if not body:
@@ -5302,38 +5293,28 @@ def build_kra_receipts_pdf(rows, *, period, branch_name=None,
                     BODY,
                 )
             ]
-            + [""] * 9
+            + [""] * 4
         ]
     story.append(
         _report_table(
             [
                 "RECEIPT",
-                "ISSUED",
-                "BRANCH",
-                "CLIENT",
-                "SERVED BY",
-                "KIND",
-                "TOTAL",
-                "PAID",
-                "BALANCE",
+                "DATE & TIME",
+                "AMOUNT",
                 "STATUS",
+                "TAX",
             ],
             body,
-            [0.11, 0.12, 0.12, 0.15, 0.12, 0.07, 0.08, 0.08, 0.08, 0.07],
-            ["LEFT"] * 6 + ["RIGHT"] * 3 + ["LEFT"],
+            [0.24, 0.30, 0.14, 0.16, 0.16],
+            ["LEFT", "LEFT", "RIGHT", "LEFT", "RIGHT"],
             [
                 (
                     [
                         "TOTAL",
                         "",
-                        "",
-                        "",
-                        "",
-                        "",
                         _rnum(total),
-                        _rnum(paid),
-                        _rnum(balance),
                         "",
+                        _rnum(tax),
                     ],
                     0,
                 )

@@ -818,6 +818,7 @@ class SaleSummarySerializer(serializers.ModelSerializer):
         source="confirmed_by.full_name", read_only=True, default=None
     )
     line_count = serializers.SerializerMethodField()
+    tax_amount = serializers.SerializerMethodField()
     # Dispatch slip — lets the receipts lists badge a delivered order
     # without loading the full sale payload.
     delivery = DeliverySlipSerializer(read_only=True)
@@ -836,6 +837,16 @@ class SaleSummarySerializer(serializers.ModelSerializer):
 
     def get_balance(self, sale):
         return max(sale.total - sale.paid, Decimal("0"))
+
+    def get_tax_amount(self, sale):
+        # Same VAT-inclusive split the detail serializer computes.
+        if not sale.tax_applied or not sale.tax_rate or sale.total is None:
+            return None
+        rate = sale.tax_rate / Decimal("100")
+        taxable = (sale.total / (Decimal("1") + rate)).quantize(
+            Decimal("0.01")
+        )
+        return sale.total - taxable
 
     def get_payment_status(self, sale):
         if sale.paid >= sale.total and sale.total > 0:
@@ -875,6 +886,7 @@ class SaleSummarySerializer(serializers.ModelSerializer):
             "etims_rcpt_sign",
             "tax_applied",
             "tax_rate",
+            "tax_amount",
             "created_at",
         ]
 

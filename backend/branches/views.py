@@ -11302,9 +11302,10 @@ def _kra_export_rows(request):
     so repeated exports of the same scope produce the same document).
 
     Each row carries: receipt_no, offline_no, at (ISO str), branch,
-    party, served_by, kind, amount, paid, balance, status, cancelled,
-    conflict, generated. `?kind=`, `?q=`, `?conflict=` and `?status=`
-    narrow the set the same way the receipts list does."""
+    party, served_by, kind, amount, paid, balance, tax, tax_rate,
+    status, cancelled, conflict, generated. `?kind=`, `?q=`,
+    `?conflict=` and `?status=` narrow the set the same way the
+    receipts list does."""
     generated = request.query_params.get("view") == "generated"
     rows = []
     if generated:
@@ -11342,6 +11343,16 @@ def _kra_export_rows(request):
                         "amount": num(rec.get("total") or r.get("amount")),
                         "paid": num(rec.get("amount_paid")),
                         "balance": num(rec.get("balance")),
+                        "tax": (
+                            num(rec.get("tax_amount"))
+                            if rec.get("tax_amount") is not None
+                            else None
+                        ),
+                        "tax_rate": (
+                            num(rec.get("tax_rate"))
+                            if rec.get("tax_rate") is not None
+                            else None
+                        ),
                         "status": rec.get("payment_status"),
                         "cancelled": bool(rec.get("is_cancelled")),
                         "conflict": bool(rec.get("stock_conflict")),
@@ -11376,6 +11387,13 @@ def _kra_export_rows(request):
         if user.role == "BRANCH_EMPLOYEE":
             qs = qs.filter(served_by=user)
         for s in qs.order_by("created_at"):
+            tax = None
+            if s.tax_applied and s.tax_rate and s.total is not None:
+                # Same VAT-inclusive split the serializer computes.
+                taxable = (
+                    s.total / (Decimal("1") + s.tax_rate / Decimal("100"))
+                ).quantize(Decimal("0.01"))
+                tax = s.total - taxable
             rows.append(
                 {
                     "receipt_no": s.receipt_no,
@@ -11390,6 +11408,8 @@ def _kra_export_rows(request):
                     "amount": s.total,
                     "paid": s.paid,
                     "balance": max(s.total - s.paid, Decimal("0")),
+                    "tax": tax,
+                    "tax_rate": s.tax_rate if s.tax_applied else None,
                     "status": (
                         Sale.PaymentStatus.CONFIRMED
                         if s.paid >= s.total and s.total > 0
