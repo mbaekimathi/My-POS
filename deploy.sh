@@ -131,7 +131,12 @@ if [ -f "$REPO/frontend/dist.zip" ]; then
     if [ -f "$DOCROOT/.htaccess" ]; then
       HTACCESS_BLOCK="$(awk '/CLOUDLINUX PASSENGER CONFIGURATION BEGIN/,/CLOUDLINUX PASSENGER CONFIGURATION END/' "$DOCROOT/.htaccess")"
     fi
-    unzip -o "$REPO/frontend/dist.zip" -d "$DOCROOT"
+    # unzip exits 1 on harmless warnings (e.g. "appears to use
+    # backslashes as path separators" on a Windows-built zip) — under
+    # `set -e` that would abort the deploy BEFORE the Passenger block
+    # below is restored, leaving /api dead. Accept 0 and 1.
+    unzip -o "$REPO/frontend/dist.zip" -d "$DOCROOT" \
+      || [ $? -eq 1 ]
     # dist/ can be a site-dist git worktree on the build machine — never
     # leave a .git dir sitting in the public webroot.
     rm -rf "$DOCROOT/.git"
