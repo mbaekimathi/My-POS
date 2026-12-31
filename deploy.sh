@@ -135,20 +135,26 @@ if [ -f "$REPO/frontend/dist.zip" ]; then
     # the run died before restoring) — capture finds nothing then, and
     # /api 404s forever. Rebuild it from the detected app paths so a
     # missing block self-heals on the next deploy.
-    if [ -z "$HTACCESS_BLOCK" ] && [ -f "$REPO/passenger_wsgi.py" ]; then
+    if [ -z "$HTACCESS_BLOCK" ] && [ -n "$VENV" ]; then
       PYBIN=""
-      if [ -n "$VENV" ] && [ -f "${VENV%/}/bin/python" ]; then
-        PYBIN="${VENV%/}/bin/python"
-      fi
-      if [ -n "$PYBIN" ]; then
+      for p in "${VENV%/}"/bin/python "${VENV%/}"/bin/python3 \
+               "${VENV%/}"/bin/python3.*; do
+        [ -f "$p" ] && [ -x "$p" ] && { PYBIN="$p"; break; }
+      done
+      WSGI="$(basename "$(find "$REPO" -maxdepth 2 -name passenger_wsgi.py 2>/dev/null | head -1)" 2>/dev/null)"
+      if [ -n "$PYBIN" ] && [ -n "$WSGI" ]; then
         HTACCESS_BLOCK="# DO NOT REMOVE. CLOUDLINUX PASSENGER CONFIGURATION BEGIN
 PassengerAppRoot \"$REPO\"
 PassengerBaseURI \"/\"
 PassengerPython \"$PYBIN\"
 PassengerAppType wsgi
-PassengerStartupFile passenger_wsgi.py
+PassengerStartupFile $WSGI
 # DO NOT REMOVE. CLOUDLINUX PASSENGER CONFIGURATION END"
         echo "    Passenger block missing — will re-create it"
+      else
+        echo "!!  $DOCROOT/.htaccess has no Passenger block and none"
+        echo "    could be synthesized (venv python / passenger_wsgi.py"
+        echo "    not found) — /api will 404 until it is restored."
       fi
     fi
     # unzip exits 1 on harmless warnings (e.g. "appears to use
