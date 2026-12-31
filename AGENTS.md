@@ -303,7 +303,12 @@ What it renders per page:
   receipts through the **same** list UI as actual (mobile cards +
   desktop table, kind/status/conflict/search filters applied
   client-side, `ReceiptDetailModal` on row click); only the SAMPLE
-  banner and hero sub-label differ.
+  banner and hero sub-label differ. The KRA route's `etimsInvoice`
+  prop also slims the desktop table to the five report columns —
+  receipt no, date & time, amount, status, tax (VAT-inclusive split
+  amount + rate; `SaleSummarySerializer` carries `tax_amount` like
+  the detail serializer) — while the accounts `/accounts/receipts`
+  table keeps the full column set.
 - `/kra/expenses` — the **same four sections as actual** (stat cards +
   stock purchases / expenses / credit sales / gifts tables) built from
   the sample categories — `stock`→`purchase` rows,
@@ -335,7 +340,9 @@ and `/kra/receipts` carry the shared `components/PdfActions.jsx` row
 (the standard 4-button export pattern from the report pages):
 `GET /api/kra/sales/pdf/` (`KraSalesPdfView`) renders the Daily-sales
 day table and `GET /api/kra/receipts/pdf/` (`KraReceiptsPdfView`) the
-receipt register — both `SectionAccess("accounts")` +
+receipt register (the same five columns — receipt no, date & time,
+amount, status, tax — amount+tax totalled in the footer) — both
+`SectionAccess("accounts")` +
 `assert_report_export`, `?from=&to=&branch=` plus `?view=generated`
 following the page's Actual | Generated toggle (`_kra_export_rows`
 pins the scope seed like the compliance PDF and folds the sample's
