@@ -128,6 +128,7 @@ from .models import (
     clean_branch_settings,
     delivery_enabled,
     pos_defaults,
+    sale_kinds,
     sale_kinds_q,
     section_enabled,
     scope_sale_kinds,
@@ -11710,6 +11711,10 @@ class KraSampleView(APIView):
             gen_qs = gen_qs.filter(branch__in=branches)
         if branch_id:
             gen_qs = gen_qs.filter(branch_id=branch_id)
+        # A type the branch's POS has switched off (credit, gift)
+        # never features in the generated data — the same
+        # `sale_kinds_q` gate the reports apply.
+        gen_qs = gen_qs.filter(sale_kinds_q(branches))
         gen_qs = (
             gen_qs.none()
             if self_only
@@ -12287,6 +12292,11 @@ class KraGeneratedReceiptView(APIView):
                 "This receipt belongs to a branch you are not "
                 "allocated to."
             )
+        # A kind the branch's POS has switched off never features in
+        # the generated data — the row is gone as far as KRA views
+        # are concerned.
+        if gr.kind not in sale_kinds(gr.branch):
+            raise Http404
         # The displayed KR- number is the receipt's position first →
         # latest inside its business day — the counter restarts at 1
         # every new day. The frontend passes the same

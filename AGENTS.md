@@ -387,7 +387,13 @@ remainder, `spent` included, so the drift never compounds)
 Payments are the source sale's modes scaled to the share with fresh
 M-Pesa codes (a CREDIT cloned from a paid sale starts unpaid);
 branches get slots round-robin; kinds weigh 78% SALE/15% CREDIT/7%
-GIFT; the clone picker (`_pick_source`) avoids reusing a source sale
+GIFT, first filtered through the branch's `cart.kinds` POS toggles
+(`_gen_kind_weights` + `sale_kinds` — a switched-off type never
+features: CREDIT/GIFT disabled leaves only SALE, and a branch
+offering nothing generatable, e.g. quotations only, is skipped for
+that slot; the same `sale_kinds_q` gate filters stored rows out of
+`KraSampleView`/`KraGeneratedReceiptView` when toggles change after
+rows exist); the clone picker (`_pick_source`) avoids reusing a source sale
 within a run, jitters among the closest-total candidates so generated
 receipts mix items rather than repeating one basket, and prefers
 baskets containing the recent best sellers (`_sold_items`, a 90-day

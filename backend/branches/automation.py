@@ -53,6 +53,7 @@ from .models import (
     SalePayment,
     merged_pos_settings,
     pos_defaults,
+    sale_kinds,
 )
 
 DEFAULTS = {
@@ -179,6 +180,16 @@ def _weighted(rng, weighted):
         if roll <= acc:
             return value
     return weighted[-1][0]
+
+
+def _gen_kind_weights(branch, table):
+    """The weighted kind table narrowed to the kinds the branch's POS
+    actually offers — `cart.kinds` in the POS settings. A disabled
+    type (credit, gift) never features in generated data; an empty
+    result means the branch offers nothing generatable (e.g.
+    quotations only) and the slot is skipped."""
+    allowed = set(sale_kinds(branch))
+    return [(k, w) for k, w in table if k in allowed]
 
 
 def _daily_target():
@@ -676,10 +687,18 @@ def sample_receipts(
     clients = _client_rows()
     receipts = []
     remaining = Decimal(str(target))
+    kind_cache = {}
     for i in range(count):
         rng = random.Random(f"{seed}:{i}")
         branch = branches[i % len(branches)]
-        kind = _weighted(rng, SYNTH_KIND_WEIGHTS)
+        weights = kind_cache.setdefault(
+            branch.pk, _gen_kind_weights(branch, SYNTH_KIND_WEIGHTS)
+        )
+        if not weights:
+            # The branch offers nothing generatable (e.g. quotations
+            # only) — a disabled type never features in the data.
+            continue
+        kind = _weighted(rng, weights)
         # Aim each receipt at its weighted share of what's still
         # unallocated — lines keep real prices so a receipt lands near
         # (not exactly on) its share, and the drift rolls into the
@@ -917,10 +936,18 @@ def run_automation(now=None, day=None):
 
     clients = _client_rows()
     created = 0
+    kind_cache = {}
     for pos, i in enumerate(due):
         rng = random.Random(f"{day}:{i}")
         branch = branches[i % len(branches)]
-        kind = _weighted(rng, KIND_WEIGHTS)
+        weights = kind_cache.setdefault(
+            branch.pk, _gen_kind_weights(branch, KIND_WEIGHTS)
+        )
+        if not weights:
+            # The branch offers nothing generatable (e.g. quotations
+            # only) — a disabled type never features in the data.
+            continue
+        kind = _weighted(rng, weights)
         weights_left = sum(totals[j] for j in due[pos:])
         target = (
             remaining * totals[i] / weights_left
