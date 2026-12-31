@@ -280,7 +280,7 @@ without a client borrows a real client's id/name/phone so buyer
 details stay complete. Rows are
 stamped across the window's days inside business hours and carry the
 same payload shape as `GeneratedReceipt` rows (`generated: true`,
-`KR-00001…` numbering **per day** — the counter restarts at 1 every
+`KR-0001…` numbering **per day** — the counter restarts at 1 every
 new day, so the same number repeats on different days) — but nothing
 is persisted, so each row's `receipt` embeds its full `detail`
 payload and `Receipts.jsx` passes it to `ReceiptDetailModal`'s
@@ -376,7 +376,7 @@ real `Sale` books; when the filtered window holds generated rows the
 sample view's sales/gifts categories ARE the generated set (all of
 it, not a `_pick` subset), each row's `receipt`/`detail` payload
 shaped like `SaleSummarySerializer`/`SaleSerializer` plus
-`generated: true`. Receipt numbers are `KR-00001…` — the receipt's
+`generated: true`. Receipt numbers are `KR-0001…` — the receipt's
 position first → latest inside its business day (`receipt_day()` —
 `gen_date` for scheduler rows, the stamped day for synthesized ones),
 so the counter restarts at 1 every new day and the same number

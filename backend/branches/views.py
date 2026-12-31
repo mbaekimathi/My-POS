@@ -11436,7 +11436,7 @@ class KraSampleView(APIView):
         # already holds generated records they ARE the sales/gifts
         # data (the whole generated set, not a _pick subset), so
         # generated views show the scheduler's output. Rows run first
-        # → latest and are numbered KR-00001 upward *per day* — the
+        # → latest and are numbered KR-0001 upward *per day* — the
         # counter restarts every new business day, the same sequence
         # `KraGeneratedReceiptView` reproduces for the detail payload.
         gen_qs = GeneratedReceipt.objects.select_related("branch")

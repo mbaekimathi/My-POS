@@ -1232,7 +1232,7 @@ class GeneratedReceipt(models.Model):
 
     @property
     def receipt_no(self):
-        return f"KR-{self.pk:05d}"
+        return f"KR-{self.pk:04d}"
 
     @property
     def amount_paid(self):

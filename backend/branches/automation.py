@@ -599,7 +599,7 @@ def _spread_times(n, window_start, window_end, seed, now):
 def receipt_day(gr):
     """The business day a generated receipt's number belongs to —
     `gen_date` for scheduler rows, the stamped day for synthesized
-    ones. The `KR-` counter restarts at 1 on each new day."""
+    ones. The `KR-` 4-digit counter restarts at 1 on each new day."""
     return getattr(gr, "gen_date", None) or timezone.localdate(
         gr.created_at
     )
@@ -1041,7 +1041,7 @@ def generated_summary_row(gr, seq=None):
     the exact receipts-list UI from it. `generated: true` flags it so
     the frontend opens the read-only generated detail. `seq` is the
     receipt's position first → latest inside its day — the displayed
-    `KR-` number, so the count restarts at 1 every new day."""
+    `KR-` 4-digit number, so the count restarts at 1 every new day."""
     pay_status = _payment_status(gr)
     confirmed = pay_status == "CONFIRMED" or gr.kind == (
         GeneratedReceipt.Kind.GIFT
@@ -1051,7 +1051,7 @@ def generated_summary_row(gr, seq=None):
         "id": gr.pk,
         "generated": True,
         "receipt_no": (
-            f"KR-{seq:05d}" if seq is not None else gr.receipt_no
+            f"KR-{seq:04d}" if seq is not None else gr.receipt_no
         ),
         "branch": gr.branch_id,
         "branch_name": gr.branch.name,
