@@ -1,0 +1,1 @@
+var e=e=>{let t=String(e??``).match(/^\d*\.?\d*/),n=t?t[0]:``;return n.startsWith(`.`)?`0${n}`:n},t=e=>{if(e==null||e===``)return``;let t=String(e);return t.includes(`.`)?t.replace(/0+$/,``).replace(/\.$/,``):t};export{t as n,e as t};

@@ -1,0 +1,1 @@
+import{n as e}from"./AuthContext-Cz0vsDMX.js";import{i as t}from"./dateRange-XVbuve6m.js";import{t as n}from"./kraNav-BY4Bnqo7.js";import r from"./AnalyticsSales-DQ0ojPB-.js";import{a as i}from"./vendor-CtW4TUrT.js";var a=i();function o(){let{user:i}=e();return(0,a.jsx)(r,{nav:n(i),filterPersistKey:t,sampleView:!0})}export{o as default};

@@ -1,1 +1,0 @@
-var e=e=>{if(e==null||e===``)return``;let t=String(e);return t.includes(`.`)?t.replace(/0+$/,``).replace(/\.$/,``):t};export{e as t};

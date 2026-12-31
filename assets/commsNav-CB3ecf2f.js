@@ -1,0 +1,1 @@
+import{jt as e,kt as t}from"./vendor-CtW4TUrT.js";import{g as n}from"./api-BAt1LJZQ.js";function r(r){let i=n(r);return[{icon:t,label:`Communications`,to:`${i}/communications`,end:!0},{icon:e,label:`Comm. Settings`,to:`${i}/communication-settings`}]}export{r as t};
