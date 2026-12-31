@@ -267,11 +267,13 @@ count and clones a real sale per receipt where the branch has history
 among the closest totals — real client or walk-in details, served-by
 and tax stamp, lines scaled so the set hits the target exactly;
 credits keep scaled collections, sales get a weighted payment mode),
-falling back to counter items when there's no history. The window's
-best sellers (`_hot_items`, qty-sold per `item_name` in the filtered
-range) tip both the clone pick and the fallback baskets toward what
-the shop actually moves, and a source sale without a client borrows a
-real client's id/name/phone so buyer details stay complete. Rows are
+falling back to items the branch actually sold in the window
+(`_sold_items`, qty-ranked `SaleLine` rows with avg price — the clone
+pick prefers baskets containing the best sellers and the synthesized
+baskets draw only from them, weighted by volume; counter items are
+the last resort when the branch has no sales at all). A source sale
+without a client borrows a real client's id/name/phone so buyer
+details stay complete. Rows are
 stamped across the window's days inside business hours and carry the
 same payload shape as `GeneratedReceipt` rows (`generated: true`,
 `KR-00001…` numbering **per day** — the counter restarts at 1 every
@@ -351,11 +353,11 @@ branches get slots round-robin; kinds weigh 78% SALE/15% CREDIT/7%
 GIFT; the clone picker (`_pick_source`) avoids reusing a source sale
 within a run, jitters among the closest-total candidates so generated
 receipts mix items rather than repeating one basket, and prefers
-baskets containing the recent best sellers (`_hot_items`, a 90-day
+baskets containing the recent best sellers (`_sold_items`, a 90-day
 lookback per branch). A branch
-with no sales history falls back to counter items scaled to the slot
-amount — the pick weighted toward the same best sellers — and a
-walk-in borrow pulls a real client's id/name/phone. `?day=YYYY-MM-DD` backfills a past day (whole window due).
+with no sales history falls back to those actually-sold items scaled
+to the slot amount (counter items only when nothing sold at all) —
+and a walk-in borrow pulls a real client's id/name/phone. `?day=YYYY-MM-DD` backfills a past day (whole window due).
 Idempotent via the `(gen_date, slot)` unique constraint; there is no
 job queue — schedule the cron URL (shown on the card once enabled;
 the key is minted lazily by `PosDefaultsView.get`) hourly, and

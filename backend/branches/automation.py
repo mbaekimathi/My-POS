@@ -31,7 +31,7 @@ from decimal import Decimal, InvalidOperation
 from types import SimpleNamespace
 
 from django.db import IntegrityError
-from django.db.models import Sum
+from django.db.models import Avg, Sum
 from django.utils import timezone
 
 from accounts.models import User
@@ -230,23 +230,28 @@ def _client_rows():
     )
 
 
-def _hot_items(branches, start, end, limit=15):
-    """item_name → units sold in the window — the period's best
-    sellers across `branches`. Generated baskets lean on these so the
-    data reads like the shop's actual trading pattern, not a random
-    shelf."""
+def _sold_items(branch, start, end, limit=40):
+    """(name, uom, price, qty-sold) rows — items the branch actually
+    sold in the window, ranked by units. Both the clone pick and the
+    fallback baskets draw from these so every generated line is an
+    item that really moved in the period, not a random shelf pick."""
     qs = SaleLine.objects.filter(
-        sale__branch__in=branches,
+        sale__branch=branch,
         sale__cancelled_at__isnull=True,
         sale__kind__in=[Sale.Kind.SALE, Sale.Kind.CREDIT],
     )
     qs = filter_date_range(qs, start, end, field="sale__created_at")
-    return {
-        row["item_name"]: row["qty"]
-        for row in qs.values("item_name")
-        .annotate(qty=Sum("qty"))
+    return [
+        (
+            r["item_name"],
+            r["unit_of_measure"] or "pc",
+            r["price"] or Decimal("10"),
+            r["qty"],
+        )
+        for r in qs.values("item_name", "unit_of_measure")
+        .annotate(qty=Sum("qty"), price=Avg("unit_price"))
         .order_by("-qty")[:limit]
-    }
+    ]
 
 
 def _branch_sales(branch):
@@ -363,10 +368,10 @@ def _mpesa_code(rng):
 
 
 def _gen_lines(items, amount, rng, hot=None):
-    """SaleLine-shaped rows summing exactly to `amount` — real counter
-    items at their selling price, scaled to hit the slot's share.
-    `hot` (item_name → qty sold in the window) weights the pick toward
-    the period's best sellers."""
+    """SaleLine-shaped rows summing exactly to `amount` — items the
+    branch actually sold (or counter items when it has no sales),
+    scaled to hit the slot's share. `hot` (item_name → qty sold in
+    the window) weights the pick toward the period's best sellers."""
     if not items:
         return [
             {
@@ -548,15 +553,18 @@ def sample_receipts(
     totals = _split_amount(target, count, f"{seed}:amt")
     times = _spread_times(count, window_start, window_end, seed, now)
     item_cache, user_cache, sale_cache, used_cache = {}, {}, {}, {}
-    hot_cache = {}
+    sold_cache = {}
+
+    def sold_for(b):
+        # Items the branch actually sold in the window — the clone
+        # pick prefers their sales and fallback baskets draw only
+        # from them, so generated lines mirror real trading.
+        if b.pk not in sold_cache:
+            sold_cache[b.pk] = _sold_items(b, window_start, window_end)
+        return sold_cache[b.pk]
 
     def hot_for(b):
-        # The window's best sellers steer both the clone pick and the
-        # fallback baskets — the generated set mirrors what the shop
-        # actually sold in the period.
-        if b.pk not in hot_cache:
-            hot_cache[b.pk] = _hot_items([b], window_start, window_end)
-        return hot_cache[b.pk]
+        return {name: qty for name, _, _, qty in sold_for(b)[:15]}
 
     clients = _client_rows()
     receipts = []
@@ -596,8 +604,12 @@ def sample_receipts(
             else:
                 payments = []
         else:
-            items = item_cache.setdefault(
-                branch.pk, _branch_items(branch)
+            # No sale to clone — build the basket from items the
+            # branch actually sold in the window (counter items only
+            # when nothing sold there at all).
+            sold = sold_for(branch)
+            items = [(n, u, p) for n, u, p, _ in sold] or (
+                item_cache.setdefault(branch.pk, _branch_items(branch))
             )
             lines = _gen_lines(items, share, rng, hot=hot_for(branch))
             served_by = ""
@@ -732,16 +744,20 @@ def run_automation(now=None, day=None):
 
     totals = _split_amount(_daily_target(), n, f"{day}:amt")
     item_cache, user_cache, sale_cache, used_cache = {}, {}, {}, {}
-    hot_cache = {}
+    sold_cache = {}
+
+    def sold_for(b):
+        # Items the branch recently sold steer the clone pick and are
+        # all the fallback baskets draw from — a 90-day lookback
+        # stands in for "that period".
+        if b.pk not in sold_cache:
+            sold_cache[b.pk] = _sold_items(
+                b, day - datetime.timedelta(days=90), window_end
+            )
+        return sold_cache[b.pk]
 
     def hot_for(b):
-        # Recent best sellers steer the clone pick and fallback
-        # baskets — a 90-day lookback stands in for "that period".
-        if b.pk not in hot_cache:
-            hot_cache[b.pk] = _hot_items(
-                [b], day - datetime.timedelta(days=90), window_end
-            )
-        return hot_cache[b.pk]
+        return {name: qty for name, _, _, qty in sold_for(b)[:15]}
 
     clients = _client_rows()
     created = 0
@@ -800,9 +816,13 @@ def run_automation(now=None, day=None):
                     }
                 ]
         else:
-            # No sales history to clone — synthesise from counter items
-            # scaled to the slot's share of the daily target.
-            items = item_cache.setdefault(branch.pk, _branch_items(branch))
+            # No sales history to clone — synthesise from items the
+            # branch actually sold (counter items only when it has
+            # none), scaled to the slot's share of the daily target.
+            sold = sold_for(branch)
+            items = [(n, u, p) for n, u, p, _ in sold] or (
+                item_cache.setdefault(branch.pk, _branch_items(branch))
+            )
             total = target
             lines = _gen_lines(items, total, rng, hot=hot_for(branch))
             client_id = None
