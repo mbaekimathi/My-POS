@@ -146,9 +146,13 @@ popup, and a "Resend failed" bulk button for the loaded page) —
 (retries every FAILED row in those batches — covers recipients past
 the shipped slice; the page's "Resend failed" button sends every
 failed batch's key + the failed singleton ids) → `resend_logs()`
-retries
-them off-thread, each retry updating its own row in place — status +
-a `RESEND —` detail prefix + a fresh timestamp, so the log lists each
+flips every retried row back to **QUEUED** ("Resend queued") up
+front — the FAILED badge lifts the moment the click lands — then the
+same resumable driver sends them: dedupe-keyed rows ride their
+batch's worker (`_start_batch`), dedupe-less rows a scoped
+`_start_ids`, so a killed process just resumes the retries; the
+claim keeps a `RESEND —` marker through SENDING so the verdict lands
+with the retry prefix + a fresh timestamp — the log lists each
 recipient once, not once per attempt.
 One batch's sends share a `dedupe_key` (`till:<id>:close`,
 `stock:<id>`, `sale:<id>:checkout`, `compose:<batch>`…) — the list

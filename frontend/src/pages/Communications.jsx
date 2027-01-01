@@ -216,7 +216,7 @@ export function TriggerBadge({ trigger, event }) {
   );
 }
 
-function LogDetailModal({ log, onClose, onResend, resending }) {
+function LogDetailModal({ log, onClose, onResend, resending, batchTick }) {
   const meta = STATUS_META[log.status] ?? STATUS_META.SKIPPED;
   const StatusIcon = meta.icon;
   const [batch, setBatch] = useState(null);
@@ -262,7 +262,7 @@ function LogDetailModal({ log, onClose, onResend, resending }) {
       live = false;
       clearInterval(t);
     };
-  }, [log.id, log.dedupe_key]);
+  }, [log.id, log.dedupe_key, batchTick]);
 
   const batchRows = (batch ?? []).filter(
     (s) => s.dedupe_key === log.dedupe_key
@@ -443,6 +443,9 @@ export default function Communications({ openCompose = false }) {
   const [error, setError] = useState(null);
   const [detail, setDetail] = useState(null);
   const [compose, setCompose] = useState(false);
+  // Bumps on each resend — an open batch popup refetches so the
+  // retried rows' fresh QUEUED state restarts its live ticking.
+  const [batchTick, setBatchTick] = useState(0);
   const [resending, setResending] = useState(() => new Set());
   // A stat-card click opens the page filtered in a new tab — the
   // ?status=/&trigger= params land here as the initial filters.
@@ -579,8 +582,10 @@ export default function Communications({ openCompose = false }) {
     }
   };
 
-  // Failed rows resend off-thread — each retry flips its own row's
-  // status, so pull the list a few times as the texts go out.
+  // Failed rows resend off-thread — they flip back to QUEUED the
+  // moment the call lands, so refresh right away and let the live
+  // poll carry the retries as they go out. `batchTick` refetches an
+  // open detail popup's recipient list.
   const resend = async ({ ids = [], dedupe }) => {
     const keys = dedupe ? [].concat(dedupe) : [];
     const tokens = [...keys, ...ids];
@@ -604,9 +609,8 @@ export default function Communications({ openCompose = false }) {
           "Nothing to resend — only failed messages with a recipient can be retried."
         );
       }
-      setTimeout(refresh, 3000);
-      setTimeout(refresh, 12000);
-      setTimeout(refresh, 30000);
+      setBatchTick((t) => t + 1);
+      refresh();
     } catch (err) {
       toast.error(err.message);
     } finally {
@@ -1053,6 +1057,7 @@ export default function Communications({ openCompose = false }) {
           log={detail}
           onClose={() => setDetail(null)}
           onResend={resend}
+          batchTick={batchTick}
           resending={
             resending.has(detail.id) ||
             (detail.dedupe_key && resending.has(detail.dedupe_key))

@@ -29,7 +29,15 @@ import uuid
 from decimal import Decimal
 
 from django.db import connections, transaction
-from django.db.models import DecimalField, Q, Sum
+from django.db.models import (
+    Case,
+    CharField,
+    DecimalField,
+    Q,
+    Sum,
+    Value,
+    When,
+)
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
@@ -919,22 +927,21 @@ def _claimable(now):
     )
 
 
-def _drive_batch(dedupe):
-    """Send one batch's claimable rows oldest-first — the initial
-    broadcast and a later resume are the same loop: each row already
-    carries its rendered message, so a worker that takes over mid-batch
-    needs nothing else. The claim is a single conditional UPDATE —
-    a racing driver updates 0 rows and moves on, so two processes can
-    share a batch but never double-send a recipient. One bad recipient
-    can't sink the batch: every row lands its own verdict."""
+def _drive(scope, tag):
+    """Send rows matching `scope(now)` oldest-first — the initial
+    broadcast, a resume and a resend are the same loop: each row
+    already carries its rendered message, so a worker that takes over
+    mid-run needs nothing else. The claim is a single conditional
+    UPDATE — a racing driver updates 0 rows and moves on, so two
+    processes can share a batch but never double-send a recipient.
+    One bad recipient can't sink the batch: every row lands its own
+    verdict."""
     i = 0
     try:
         while True:
             now = timezone.now()
             pk = (
-                CommunicationLog.objects.filter(
-                    _claimable(now), dedupe_key=dedupe
-                )
+                CommunicationLog.objects.filter(scope(now))
                 .order_by("id")
                 .values_list("pk", flat=True)
                 .first()
@@ -946,21 +953,33 @@ def _drive_batch(dedupe):
                 # gateway's anti-flood floor — back-to-back posts get
                 # their sockets dropped mid-write (broken pipe).
                 time.sleep(0.25)
+            # Resend-queued rows keep their RESEND — marker through
+            # the claim so the verdict lands with the retry prefix.
             claimed = CommunicationLog.objects.filter(
-                _claimable(now), pk=pk
+                scope(now), pk=pk
             ).update(
                 status=LogStatus.SENDING,
-                detail="Sending…",
+                detail=Case(
+                    When(
+                        detail="Resend queued",
+                        then=Value("RESEND — Sending…"),
+                    ),
+                    default=Value("Sending…"),
+                    output_field=CharField(),
+                ),
                 updated_at=now,
             )
             if not claimed:
                 continue
             log = CommunicationLog.objects.get(pk=pk)
+            prefix = (
+                "RESEND — " if log.detail.startswith("RESEND") else ""
+            )
             try:
                 ok, detail = send_sms(log.recipient, log.message)
                 CommunicationLog.objects.filter(pk=pk).update(
                     status=LogStatus.SENT if ok else LogStatus.FAILED,
-                    detail=detail[:300],
+                    detail=f"{prefix}{detail}"[:300],
                     updated_at=timezone.now(),
                 )
             except Exception:
@@ -970,7 +989,9 @@ def _drive_batch(dedupe):
                 try:
                     CommunicationLog.objects.filter(pk=pk).update(
                         status=LogStatus.FAILED,
-                        detail="Send crashed before completing",
+                        detail=(
+                            f"{prefix}Send crashed before completing"
+                        ),
                         updated_at=timezone.now(),
                     )
                 except Exception:
@@ -980,7 +1001,7 @@ def _drive_batch(dedupe):
             i += 1
     finally:
         with _running_lock:
-            _running_batches.discard(dedupe)
+            _running_batches.discard(tag)
 
 
 def _start_batch(dedupe):
@@ -989,7 +1010,21 @@ def _start_batch(dedupe):
         if dedupe in _running_batches:
             return
         _running_batches.add(dedupe)
-    _async(_drive_batch, dedupe)
+    _async(
+        _drive,
+        lambda now: _claimable(now) & Q(dedupe_key=dedupe),
+        dedupe,
+    )
+
+
+def _start_ids(ids):
+    """Drive specific rows — the resend path for dedupe-less logs."""
+    tag = "ids:" + ",".join(str(i) for i in sorted(ids))
+    with _running_lock:
+        if tag in _running_batches:
+            return
+        _running_batches.add(tag)
+    _async(_drive, lambda now: _claimable(now) & Q(pk__in=ids), tag)
 
 
 def resume_queued_sends():
@@ -1050,10 +1085,13 @@ def broadcast(audience, message, event, *, template_id=None):
 
 def resend_logs(log_ids):
     """Retry failed sends off the request thread — the Communications
-    page's Resend action. Each retry lands as a fresh attempt carrying
-    the original row's template/trigger/context, marked by its
-    `RESEND —` detail prefix and a fresh timestamp, so the log lists
-    each recipient once — not once per attempt."""
+    page's Resend action. Retried rows flip back to QUEUED up front —
+    the FAILED badge lifts the moment the click lands — then the same
+    resumable driver sends them: dedupe-keyed rows ride their batch's
+    worker, dedupe-less rows a scoped one, so a killed process just
+    resumes the retries. Verdicts keep the `RESEND —` detail prefix
+    and stamp a fresh timestamp, so the log lists each recipient once
+    — not once per attempt."""
     rows = list(
         CommunicationLog.objects.filter(
             pk__in=log_ids, status=LogStatus.FAILED
@@ -1062,23 +1100,23 @@ def resend_logs(log_ids):
     if not rows:
         return {"queued": 0, "skipped": len(log_ids)}
 
-    def run():
-        for i, log in enumerate(rows):
-            if i:
-                time.sleep(0.25)
-            ok, detail = send_sms(log.recipient, log.message)
-            # The retry lands on the original row — flipping Failed to
-            # Sent and stamping the retry's time so it reads as a
-            # just-sent message at the top of the list (and a replayed
-            # trigger's dedupe check now correctly sees it sent).
-            CommunicationLog.objects.filter(pk=log.pk).update(
-                status=LogStatus.SENT if ok else LogStatus.FAILED,
-                detail=f"RESEND — {detail}"[:300],
-                created_at=timezone.now(),
-                updated_at=timezone.now(),
-            )
+    now = timezone.now()
+    CommunicationLog.objects.filter(pk__in=[r.pk for r in rows]).update(
+        status=LogStatus.QUEUED,
+        detail="Resend queued",
+        created_at=now,
+        updated_at=now,
+    )
+    keys = {r.dedupe_key for r in rows if r.dedupe_key}
+    ids = [r.pk for r in rows if not r.dedupe_key]
 
-    transaction.on_commit(lambda: _async(run))
+    def run():
+        for key in keys:
+            _start_batch(key)
+        if ids:
+            _start_ids(ids)
+
+    transaction.on_commit(run)
     return {"queued": len(rows), "skipped": len(log_ids) - len(rows)}
 
 
