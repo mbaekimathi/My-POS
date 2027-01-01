@@ -335,8 +335,16 @@ export default function Communications({ openCompose = false }) {
   const [detail, setDetail] = useState(null);
   const [compose, setCompose] = useState(false);
   const [resending, setResending] = useState(() => new Set());
-  const [trigger, setTrigger] = useState("");
-  const [statusF, setStatusF] = useState("");
+  // A stat-card click opens the page filtered in a new tab — the
+  // ?status=/&trigger= params land here as the initial filters.
+  const [trigger, setTrigger] = useState(() => {
+    const v = new URLSearchParams(location.search).get("trigger") ?? "";
+    return v in TRIGGER_META ? v : "";
+  });
+  const [statusF, setStatusF] = useState(() => {
+    const v = new URLSearchParams(location.search).get("status") ?? "";
+    return v in STATUS_META ? v : "";
+  });
   const [q, setQ] = useState("");
   const debouncedQ = useRef(q);
 
@@ -485,7 +493,7 @@ export default function Communications({ openCompose = false }) {
           }
         />
 
-        {/* Stat cards */}
+        {/* Stat cards — each opens its slice of the log in a new tab */}
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 sm:gap-4">
           <StatCard
             icon={Send}
@@ -496,24 +504,49 @@ export default function Communications({ openCompose = false }) {
                 : "—"
             }
             tone="indigo"
+            hint="Open all messages in a new tab"
+            onClick={() =>
+              window.open(`${roleBase(user)}/communications`, "_blank")
+            }
           />
           <StatCard
             icon={CheckCircle2}
             label="Sent"
             value={stats ? (stats.SENT ?? 0) : "—"}
             tone="emerald"
+            hint="Open sent messages in a new tab"
+            onClick={() =>
+              window.open(
+                `${roleBase(user)}/communications?status=SENT`,
+                "_blank"
+              )
+            }
           />
           <StatCard
             icon={XCircle}
             label="Failed"
             value={stats ? (stats.FAILED ?? 0) : "—"}
             tone="rose"
+            hint="Open failed messages in a new tab"
+            onClick={() =>
+              window.open(
+                `${roleBase(user)}/communications?status=FAILED`,
+                "_blank"
+              )
+            }
           />
           <StatCard
             icon={MinusCircle}
             label="Skipped"
             value={stats ? (stats.SKIPPED ?? 0) : "—"}
             tone="amber"
+            hint="Open skipped messages in a new tab"
+            onClick={() =>
+              window.open(
+                `${roleBase(user)}/communications?status=SKIPPED`,
+                "_blank"
+              )
+            }
           />
         </div>
 

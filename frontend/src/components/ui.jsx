@@ -263,7 +263,7 @@ const STAT_TONES = {
   violet: { grad: "from-violet-500 to-purple-600", shadow: "shadow-violet-600/30" },
 };
 
-export function StatCard({ icon: Icon, label, value, sub, tone = "indigo" }) {
+export function StatCard({ icon: Icon, label, value, sub, tone = "indigo", onClick, hint }) {
   const t = STAT_TONES[tone] ?? STAT_TONES.indigo;
   const len = String(value ?? "").length;
   const sizeCls =
@@ -273,7 +273,27 @@ export function StatCard({ icon: Icon, label, value, sub, tone = "indigo" }) {
         ? "text-xl sm:text-2xl"
         : "text-2xl sm:text-[1.7rem]";
   return (
-    <Card className="group relative overflow-hidden p-4 transition-all duration-300 hover:-translate-y-1 hover:shadow-xl hover:shadow-slate-900/[0.07] sm:p-5 dark:hover:bg-white/[0.06]">
+    <Card
+      onClick={onClick}
+      role={onClick ? "button" : undefined}
+      tabIndex={onClick ? 0 : undefined}
+      onKeyDown={
+        onClick
+          ? (e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                onClick();
+              }
+            }
+          : undefined
+      }
+      title={hint}
+      className={`group relative overflow-hidden p-4 transition-all duration-300 hover:-translate-y-1 hover:shadow-xl hover:shadow-slate-900/[0.07] sm:p-5 dark:hover:bg-white/[0.06] ${
+        onClick
+          ? "cursor-pointer focus:outline-none focus:ring-4 focus:ring-indigo-500/20"
+          : ""
+      }`}
+    >
       <div
         className={cx(
           "pointer-events-none absolute -right-8 -top-8 h-28 w-28 rounded-full bg-gradient-to-br opacity-[0.08] blur-xl transition-opacity duration-300 group-hover:opacity-[0.18]",
