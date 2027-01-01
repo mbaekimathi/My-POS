@@ -93,14 +93,26 @@ export default function CommunicationDrafts() {
                     >
                       {t.status === "ACTIVE" ? "Active" : "Draft"}
                     </Badge>
-                    <Link
-                      to={`${roleBase(user)}/communication-settings`}
-                      state={{ openTemplate: t.id }}
-                      className="ml-auto inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-indigo-600 transition-colors hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-500/10"
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                      Edit
-                    </Link>
+                    <span className="ml-auto inline-flex items-center gap-1">
+                      {t.trigger === "MANUAL" && (
+                        <Link
+                          to={`${roleBase(user)}/communications/compose`}
+                          state={{ openDraft: t.id }}
+                          className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-emerald-600 transition-colors hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-500/10"
+                        >
+                          <Megaphone className="h-3.5 w-3.5" />
+                          Resume
+                        </Link>
+                      )}
+                      <Link
+                        to={`${roleBase(user)}/communication-settings`}
+                        state={{ openTemplate: t.id }}
+                        className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-indigo-600 transition-colors hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-500/10"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                        Edit
+                      </Link>
+                    </span>
                   </div>
                   <p className="rounded-xl bg-slate-50 p-3 text-xs leading-relaxed text-slate-600 dark:bg-white/5 dark:text-slate-300">
                     {t.message}
@@ -108,7 +120,7 @@ export default function CommunicationDrafts() {
                   <p className="text-[11px] text-slate-400">
                     Updated {fmtTime(t.updated_at)}
                     {t.trigger === "MANUAL"
-                      ? " · pick it under “Start from a draft” in Compose"
+                      ? " · Resume restores the audience, filters and marks"
                       : " · stays silent until activated"}
                   </p>
                 </li>

@@ -68,12 +68,20 @@ The **Compose** popup
 picked client group — SALE/CREDIT/QUOTATION/GIFT buyers, all or only
 buyers of the named items (union-matched on the sale line's
 `item_name` snapshot so the same product counts across branches),
-over an optional period and branch. An optional **Items on offer**
-block sits above the group picker: multi-pick catalog items each with
+over an optional period and branch. The popup lays out as a numbered
+sequence (badges on a rail — the `Step` component): **1** pick the
+client group, **2** write the message (Message type / draft / name
+row, then the text + placeholders + live preview), **3** narrow it
+down (scope, period, branch, credit follow-up), **4** the live
+recipient box. A **Message type** dropdown — "General message" or
+"Item restock offer" (`compose.msg_type`) — gates an **Items on
+offer** panel inside step 2: multi-pick catalog items each with
 a keyed-in offer price (prefilled from `min_selling_price`) — they
 feed the `{item}`/`{offers}` ctx (`offers`=`[{name, price}]` →
 "NAME @ KES 1,234.56" list; blank price → name only) and, under the
-item-buyers scope, become the `items` union filter themselves;
+item-buyers scope, become the `items` union filter themselves —
+switching back to "General message" drops the picked offers so hidden
+rows can't filter or fill the ctx;
 CREDIT adds a payment-follow-up toggle (unpaid only) with min-days and
 min-balance filters. `GET /api/communications/audience/` previews the
 resolved group (count + no-phone tally + first client's placeholder
@@ -92,7 +100,17 @@ every attempt logs as
 `branches/messaging.py`). Its drafts are `CommunicationTemplate` rows
 with `trigger=MANUAL` and `event`=the audience kind — managed on the
 Comm. Settings page under the Manual send group and saved straight
-from the popup.
+from the popup. The footer's **Save draft** stores the *whole* send,
+not just the text: the `compose` JSON column (migration `0046`)
+carries scope/item/offers, period, branch, the credit follow-up
+filters and the per-client marks (`send_all`+`excluded`/`picked` —
+`Sale.client` ids, so they still resolve on resume); a picked draft
+PATCHes in place, a fresh one POSTs, and saving closes the popup.
+Resuming restores everything via `applyDraft` (the one-shot
+`skipMarkReset` ref keeps the params-change effect from wiping the
+restored marks); each MANUAL row on the Drafts page gets a **Resume**
+link → `communications/compose` with `state.openDraft`, which
+`Communications` passes to the modal as `initialDraft`.
 `communications` lists the SMS log
 (`CommunicationLog` — SENT/FAILED/SKIPPED per send attempt); a FAILED
 row with a recipient gets a Resend action (per-row, in the detail
@@ -119,7 +137,9 @@ lists the drafted messages — `trigger=MANUAL` templates (the Compose
 popup's saves) plus any DRAFT-status trigger template, newest
 `updated_at` first — each row linking to Comm. Settings with
 `state.openTemplate`, which that page consumes to auto-open the
-message's editor; each row also
+message's editor, and MANUAL rows also get a **Resume** link to
+`communications/compose` with `state.openDraft` (reopens the saved
+send in the popup, ready to fire); each row also
 serialises `recipient_name`/`recipient_kind` — who the number
 belongs to, resolved per page in `_recipient_directory` (sale
 client → staff user → client account → branch `contact` line);

@@ -15,7 +15,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import ComposeMessageModal from "../components/ComposeMessageModal";
 import DashboardLayout from "../components/DashboardLayout";
 import ModalShell from "../components/ModalShell";
@@ -324,6 +324,7 @@ export default function Communications({ openCompose = false }) {
   const { user } = useAuth();
   const toast = useToast();
   const navigate = useNavigate();
+  const location = useLocation();
   const [logs, setLogs] = useState([]);
   const [stats, setStats] = useState(null);
   const [batches, setBatches] = useState({});
@@ -798,6 +799,7 @@ export default function Communications({ openCompose = false }) {
         <ComposeMessageModal
           onClose={closeCompose}
           onSent={refresh}
+          initialDraft={location.state?.openDraft}
         />
       )}
     </DashboardLayout>
