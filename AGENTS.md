@@ -3898,6 +3898,10 @@ auto-reload; restart it after backend changes.
 
 ## Deploying (cPanel shared host)
 
+- `branches/0049_convert_utf8mb4` converts the MySQL schema + every
+  table to utf8mb4 — a db created with the server's default charset
+  (utf8mb3/latin1) throws "Incorrect string value" (HTTP 500) on any
+  4-byte char (e.g. an emoji in a broadcast message or client name).
 - Local: `deploy.bat` builds the frontend, refreshes `frontend/dist.zip`
   via `frontend/scripts/make_dist_zip.py` (skips `dist/`'s `site-dist`
   worktree `.git` — never zip it), commits and pushes.
