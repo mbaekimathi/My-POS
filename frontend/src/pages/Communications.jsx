@@ -412,8 +412,8 @@ export default function Communications({ openCompose = false }) {
     }
   };
 
-  // Failed rows resend off-thread — each retry lands as a fresh log
-  // row, so pull the list a few times as the texts go out.
+  // Failed rows resend off-thread — each retry flips its own row's
+  // status, so pull the list a few times as the texts go out.
   const resend = async ({ ids = [], dedupe }) => {
     const tokens = dedupe ? [dedupe] : ids;
     setResending((s) => new Set([...s, ...tokens]));

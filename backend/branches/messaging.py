@@ -807,13 +807,12 @@ def resend_logs(log_ids):
     """Retry failed sends off the request thread — the Communications
     page's Resend action. Each retry lands as a fresh attempt carrying
     the original row's template/trigger/context, marked by its
-    `resend:<id>` dedupe key and a `RESEND —` detail prefix."""
+    `RESEND —` detail prefix and a fresh timestamp, so the log lists
+    each recipient once — not once per attempt."""
     rows = list(
         CommunicationLog.objects.filter(
             pk__in=log_ids, status=LogStatus.FAILED
-        )
-        .exclude(recipient="")
-        .select_related("template", "sale", "delivery", "branch")
+        ).exclude(recipient="")
     )
     if not rows:
         return {"queued": 0, "skipped": len(log_ids)}
@@ -823,19 +822,14 @@ def resend_logs(log_ids):
             if i:
                 time.sleep(0.25)
             ok, detail = send_sms(log.recipient, log.message)
-            CommunicationLog.objects.create(
-                template=log.template,
-                template_name=log.template_name,
-                trigger=log.trigger,
-                event=log.event,
-                recipient=log.recipient,
-                message=log.message,
+            # The retry lands on the original row — flipping Failed to
+            # Sent and stamping the retry's time so it reads as a
+            # just-sent message at the top of the list (and a replayed
+            # trigger's dedupe check now correctly sees it sent).
+            CommunicationLog.objects.filter(pk=log.pk).update(
                 status=LogStatus.SENT if ok else LogStatus.FAILED,
                 detail=f"RESEND — {detail}"[:300],
-                dedupe_key=f"resend:{log.pk}",
-                sale=log.sale,
-                delivery=log.delivery,
-                branch=log.branch,
+                created_at=timezone.now(),
             )
 
     transaction.on_commit(lambda: _async(run))

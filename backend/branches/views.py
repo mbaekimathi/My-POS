@@ -12589,9 +12589,9 @@ class CommunicationResendView(APIView):
     """POST {ids: […]} or {dedupe: "<batch key>"} — retry failed
     sends. `dedupe` retries every FAILED row in one send batch, so a
     broadcast's resend covers recipients beyond the loaded page too.
-    Each retry lands as a fresh log row marked `resend:<id>`; the
-    texts run off-thread like
-    the broadcast, so the list refills as they go out."""
+    Each retry updates the original row in place — flipping it to
+    SENT with a `RESEND —` detail prefix; the texts run off-thread
+    like the broadcast, so the list refills as they go out."""
 
     permission_classes = [IsAdminOrItSupport]
 

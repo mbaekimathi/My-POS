@@ -120,8 +120,9 @@ popup, and a "Resend failed" bulk button for the loaded page) —
 `POST /api/communications/resend/` `{ids}` or `{dedupe:<batch key>}`
 (retries every FAILED row in that batch — covers recipients past the
 loaded page) → `resend_logs()` retries
-them off-thread, each retry logging a fresh attempt marked
-`dedupe_key=resend:<orig id>` with a `RESEND —` detail prefix.
+them off-thread, each retry updating its own row in place — status +
+a `RESEND —` detail prefix + a fresh timestamp, so the log lists each
+recipient once, not once per attempt.
 One batch's sends share a `dedupe_key` (`till:<id>:close`,
 `stock:<id>`, `sale:<id>:checkout`, `compose:<batch>`…) — the list
 folds them into a single row (`groupLogs`) showing "N recipients" +
