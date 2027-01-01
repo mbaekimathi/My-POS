@@ -738,18 +738,42 @@ def broadcast(audience, message, event, *, template_id=None):
             else None
         )
         for r in audience:
-            msg = render(message, r["ctx"])
-            ok, detail = send_sms(r["phone"], msg)
-            _log(
-                tpl,
-                Trigger.MANUAL,
-                event,
-                r["phone"],
-                msg,
-                LogStatus.SENT if ok else LogStatus.FAILED,
-                detail,
-                dedupe=f"compose:{batch}",
-            )
+            # One bad recipient mustn't sink the rest of the batch —
+            # render/send/log per row, and still land a FAILED row
+            # when the attempt itself crashes so the log stays
+            # complete.
+            try:
+                msg = render(message, r["ctx"])
+                ok, detail = send_sms(r["phone"], msg)
+                _log(
+                    tpl,
+                    Trigger.MANUAL,
+                    event,
+                    r["phone"],
+                    msg,
+                    LogStatus.SENT if ok else LogStatus.FAILED,
+                    detail,
+                    dedupe=f"compose:{batch}",
+                )
+            except Exception:
+                logger.exception(
+                    "compose send failed for %s", r.get("phone")
+                )
+                try:
+                    _log(
+                        tpl,
+                        Trigger.MANUAL,
+                        event,
+                        r.get("phone", ""),
+                        message,
+                        LogStatus.FAILED,
+                        "Send crashed before completing",
+                        dedupe=f"compose:{batch}",
+                    )
+                except Exception:
+                    logger.exception(
+                        "compose log failed for %s", r.get("phone")
+                    )
 
     transaction.on_commit(lambda: _async(run))
 

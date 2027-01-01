@@ -97,15 +97,21 @@ from the popup.
 (`CommunicationLog` — SENT/FAILED/SKIPPED per send attempt); a FAILED
 row with a recipient gets a Resend action (per-row, in the detail
 popup, and a "Resend failed" bulk button for the loaded page) —
-`POST /api/communications/resend/` `{ids}` → `resend_logs()` retries
+`POST /api/communications/resend/` `{ids}` or `{dedupe:<batch key>}`
+(retries every FAILED row in that batch — covers recipients past the
+loaded page) → `resend_logs()` retries
 them off-thread, each retry logging a fresh attempt marked
 `dedupe_key=resend:<orig id>` with a `RESEND —` detail prefix.
 One batch's sends share a `dedupe_key` (`till:<id>:close`,
 `stock:<id>`, `sale:<id>:checkout`, `compose:<batch>`…) — the list
 folds them into a single row (`groupLogs`) showing "N recipients" +
 an aggregate badge (uniform → that status, mixed → amber
-"X/Y sent"), and the detail popup fetches
-`/api/communications/?dedupe=<key>` to list every recipient with
+"X/Y sent" — folded counts come from the response's `batches`
+per-dedupe tallies, not just the loaded slice, so a broadcast that
+spills past the 100-row page still reads right), and the detail
+popup fetches
+`/api/communications/?dedupe=<key>` — unpaged for batches (cap 2000) —
+to list every recipient with
 their own Sent/Failed badge plus a delivered count. The commsNav's
 **Drafts** link opens `communication-drafts`
 (`pages/CommunicationDrafts.jsx`), which

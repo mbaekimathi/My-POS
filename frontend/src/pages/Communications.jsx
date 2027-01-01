@@ -96,20 +96,29 @@ const groupLogs = (logs) => {
   return order;
 };
 
-const groupStatus = (rows) => {
-  if (new Set(rows.map((r) => r.status)).size === 1) {
-    return STATUS_META[rows[0].status] ?? STATUS_META.SKIPPED;
+const groupStatus = (rows, batch) => {
+  const counts =
+    batch ??
+    rows.reduce(
+      (m, r) => ({ ...m, [r.status]: (m[r.status] ?? 0) + 1 }),
+      {}
+    );
+  const present = ["SENT", "FAILED", "SKIPPED"].filter(
+    (s) => counts[s]
+  );
+  if (present.length === 1) {
+    return STATUS_META[present[0]] ?? STATUS_META.SKIPPED;
   }
-  const sent = rows.filter((r) => r.status === "SENT").length;
+  const total = batch?.total ?? rows.length;
   return {
-    label: `${sent}/${rows.length} sent`,
+    label: `${counts.SENT ?? 0}/${total} sent`,
     tone: "amber",
     icon: Send,
   };
 };
 
-const recipientLine = (rows) => {
-  if (rows.length === 1) {
+const recipientLine = (rows, total) => {
+  if (total === 1) {
     const r = rows[0];
     return (
       [r.recipient_name, r.recipient].filter(Boolean).join(" · ") ||
@@ -120,8 +129,11 @@ const recipientLine = (rows) => {
     .map((r) => r.recipient_name || r.recipient)
     .filter(Boolean);
   const preview = names.slice(0, 2).join(" · ");
-  const extra = names.length > 2 ? ` +${names.length - 2} more` : "";
-  return `${rows.length} recipients${names.length ? ` — ${preview}${extra}` : ""}`;
+  const extra =
+    total > Math.min(2, names.length)
+      ? ` +${total - Math.min(2, names.length)} more`
+      : "";
+  return `${total} recipients${names.length ? ` — ${preview}${extra}` : ""}`;
 };
 
 export function TriggerBadge({ trigger, event }) {
@@ -183,7 +195,13 @@ function LogDetailModal({ log, onClose, onResend, resending }) {
           <Button
             variant="secondary"
             size="sm"
-            onClick={() => onResend(failedIds)}
+            onClick={() =>
+              onResend(
+                log.dedupe_key
+                  ? { dedupe: log.dedupe_key }
+                  : { ids: failedIds }
+              )
+            }
             disabled={resending}
           >
             <RotateCw
@@ -308,6 +326,7 @@ export default function Communications({ openCompose = false }) {
   const navigate = useNavigate();
   const [logs, setLogs] = useState([]);
   const [stats, setStats] = useState(null);
+  const [batches, setBatches] = useState({});
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -329,6 +348,9 @@ export default function Communications({ openCompose = false }) {
       if (offset) params.set("offset", String(offset));
       const data = await api(`/communications/?${params}`);
       setStats(data?.stats ?? null);
+      setBatches((prev) =>
+        append ? { ...prev, ...(data?.batches ?? {}) } : (data?.batches ?? {})
+      );
       setHasMore(Boolean(data?.has_more));
       setLogs((prev) =>
         append ? [...prev, ...(data?.logs ?? [])] : (data?.logs ?? [])
@@ -383,12 +405,13 @@ export default function Communications({ openCompose = false }) {
 
   // Failed rows resend off-thread — each retry lands as a fresh log
   // row, so pull the list a few times as the texts go out.
-  const resend = async (ids) => {
-    setResending((s) => new Set([...s, ...ids]));
+  const resend = async ({ ids = [], dedupe }) => {
+    const tokens = dedupe ? [dedupe] : ids;
+    setResending((s) => new Set([...s, ...tokens]));
     try {
       const data = await api("/communications/resend/", {
         method: "POST",
-        body: { ids },
+        body: dedupe ? { dedupe } : { ids },
       });
       if (data?.queued) {
         toast.success(
@@ -407,14 +430,18 @@ export default function Communications({ openCompose = false }) {
     } finally {
       setResending((s) => {
         const next = new Set(s);
-        ids.forEach((i) => next.delete(i));
+        tokens.forEach((i) => next.delete(i));
         return next;
       });
     }
   };
 
   const resendAllFailed = () =>
-    resend(logs.filter((l) => l.status === "FAILED" && l.recipient).map((l) => l.id));
+    resend({
+      ids: logs
+        .filter((l) => l.status === "FAILED" && l.recipient)
+        .map((l) => l.id),
+    });
 
   // Rows of one send batch share a dedupe_key — fold them into a
   // single message row (recipients + aggregate status).
@@ -547,11 +574,18 @@ export default function Communications({ openCompose = false }) {
               <div className="divide-y divide-slate-100 md:hidden dark:divide-white/5">
                 {groups.map((g) => {
                   const log = g.rows[0];
-                  const meta = groupStatus(g.rows);
+                  const batch = batches[g.key];
+                  const total = batch?.total ?? g.rows.length;
+                  const meta = groupStatus(g.rows, batch);
                   const StatusIcon = meta.icon;
                   const failedInGroup = g.rows.filter(
                     (r) => r.status === "FAILED" && r.recipient
                   );
+                  const canResend =
+                    failedInGroup.length > 0 || (batch?.FAILED ?? 0) > 0;
+                  const resendBusy =
+                    resending.has(g.key) ||
+                    failedInGroup.some((r) => resending.has(r.id));
                   return (
                     <div
                       key={g.key}
@@ -561,20 +595,22 @@ export default function Communications({ openCompose = false }) {
                       <div className="flex items-center justify-between gap-2">
                         <TriggerBadge trigger={log.trigger} event={log.event} />
                         <span className="inline-flex items-center gap-1.5">
-                          {failedInGroup.length > 0 && (
+                          {canResend && (
                             <button
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                resend(failedInGroup.map((r) => r.id));
+                                resend(
+                                  log.dedupe_key
+                                    ? { dedupe: log.dedupe_key }
+                                    : { ids: failedInGroup.map((r) => r.id) }
+                                );
                               }}
-                              disabled={failedInGroup.some((r) =>
-                                resending.has(r.id)
-                              )}
+                              disabled={resendBusy}
                               className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-0.5 text-[11px] font-semibold text-slate-600 transition-colors hover:bg-white disabled:opacity-50 dark:border-white/10 dark:text-slate-300 dark:hover:bg-white/10"
                             >
                               <RotateCw
-                                className={`h-3 w-3 ${failedInGroup.some((r) => resending.has(r.id)) ? "animate-spin" : ""}`}
+                                className={`h-3 w-3 ${resendBusy ? "animate-spin" : ""}`}
                               />
                               Resend
                             </button>
@@ -589,7 +625,7 @@ export default function Communications({ openCompose = false }) {
                         {log.message}
                       </p>
                       <p className="text-[11px] text-slate-400">
-                        {recipientLine(g.rows)} · {fmtTime(log.created_at)}
+                        {recipientLine(g.rows, total)} · {fmtTime(log.created_at)}
                         {log.branch_name ? ` · ${log.branch_name}` : ""}
                       </p>
                     </div>
@@ -614,11 +650,19 @@ export default function Communications({ openCompose = false }) {
                   <tbody className="divide-y divide-slate-50 dark:divide-white/5">
                     {groups.map((g) => {
                       const log = g.rows[0];
-                      const meta = groupStatus(g.rows);
+                      const batch = batches[g.key];
+                      const total = batch?.total ?? g.rows.length;
+                      const meta = groupStatus(g.rows, batch);
                       const StatusIcon = meta.icon;
                       const failedInGroup = g.rows.filter(
                         (r) => r.status === "FAILED" && r.recipient
                       );
+                      const canResend =
+                        failedInGroup.length > 0 ||
+                        (batch?.FAILED ?? 0) > 0;
+                      const resendBusy =
+                        resending.has(g.key) ||
+                        failedInGroup.some((r) => resending.has(r.id));
                       const names = g.rows
                         .map((r) => r.recipient_name || r.recipient)
                         .filter(Boolean);
@@ -653,9 +697,9 @@ export default function Communications({ openCompose = false }) {
                             )}
                           </td>
                           <td className="whitespace-nowrap px-4 py-3 text-xs font-medium">
-                            {g.rows.length > 1 ? (
+                            {total > 1 ? (
                               <>
-                                {g.rows.length} recipients
+                                {total} recipients
                                 {(namesPreview || log.branch_name) && (
                                   <span className="block text-[11px] font-normal text-slate-400">
                                     {[namesPreview, log.branch_name]
@@ -692,20 +736,26 @@ export default function Communications({ openCompose = false }) {
                             </Badge>
                           </td>
                           <td className="whitespace-nowrap px-4 py-3">
-                            {failedInGroup.length > 0 && (
+                            {canResend && (
                               <button
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  resend(failedInGroup.map((r) => r.id));
+                                  resend(
+                                    log.dedupe_key
+                                      ? { dedupe: log.dedupe_key }
+                                      : {
+                                          ids: failedInGroup.map(
+                                            (r) => r.id
+                                          ),
+                                        }
+                                  );
                                 }}
-                                disabled={failedInGroup.some((r) =>
-                                  resending.has(r.id)
-                                )}
+                                disabled={resendBusy}
                                 className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-0.5 text-[11px] font-semibold text-slate-600 transition-colors hover:bg-white disabled:opacity-50 dark:border-white/10 dark:text-slate-300 dark:hover:bg-white/10"
                               >
                                 <RotateCw
-                                  className={`h-3 w-3 ${failedInGroup.some((r) => resending.has(r.id)) ? "animate-spin" : ""}`}
+                                  className={`h-3 w-3 ${resendBusy ? "animate-spin" : ""}`}
                                 />
                                 Resend
                               </button>
@@ -737,8 +787,11 @@ export default function Communications({ openCompose = false }) {
         <LogDetailModal
           log={detail}
           onClose={() => setDetail(null)}
-          onResend={(ids) => resend(ids)}
-          resending={resending.has(detail.id)}
+          onResend={resend}
+          resending={
+            resending.has(detail.id) ||
+            (detail.dedupe_key && resending.has(detail.dedupe_key))
+          }
         />
       )}
       {compose && (

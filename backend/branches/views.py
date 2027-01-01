@@ -12385,8 +12385,12 @@ class CommunicationListView(APIView):
     SENT / FAILED / SKIPPED with the gateway's reply or the skip
     reason. Filters: ?trigger=&status=&event=&q=&from=&to=&branch=
     plus ?dedupe= (one batch's rows — the detail popup's recipient
-    list) and ?offset= paging (100-row pages). Each row also carries
-    recipient_name/recipient_kind — who the number belongs to."""
+    list; unpaged so a broadcast never truncates) and ?offset= paging
+    (100-row pages). `batches` carries per-dedupe-key tallies for the
+    loaded page — a broadcast can spill past the page, so the folded
+    rows count the whole batch, not just the loaded slice. Each row
+    also carries recipient_name/recipient_kind — who the number
+    belongs to."""
 
     permission_classes = [IsAdminOrItSupport]
     PAGE_SIZE = 100
@@ -12422,6 +12426,21 @@ class CommunicationListView(APIView):
         stats = {"SENT": 0, "FAILED": 0, "SKIPPED": 0}
         for row in qs.values("status").annotate(n=Count("id")):
             stats[row["status"]] = row["n"]
+        if dedupe:
+            rows = list(qs[:2000])
+            return Response(
+                {
+                    "logs": CommunicationLogSerializer(
+                        rows,
+                        many=True,
+                        context={
+                            "recipients": _recipient_directory(rows)
+                        },
+                    ).data,
+                    "stats": stats,
+                    "has_more": sum(stats.values()) > len(rows),
+                }
+            )
         try:
             offset = max(0, int(request.query_params.get("offset", "0")))
         except ValueError:
@@ -12429,6 +12448,17 @@ class CommunicationListView(APIView):
         rows = list(qs[offset : offset + self.PAGE_SIZE + 1])
         has_more = len(rows) > self.PAGE_SIZE
         page = rows[: self.PAGE_SIZE]
+        keys = [r.dedupe_key for r in page if r.dedupe_key]
+        batches = {}
+        if keys:
+            for row in (
+                qs.filter(dedupe_key__in=keys)
+                .values("dedupe_key", "status")
+                .annotate(n=Count("id"))
+            ):
+                b = batches.setdefault(row["dedupe_key"], {"total": 0})
+                b["total"] += row["n"]
+                b[row["status"]] = row["n"]
         return Response(
             {
                 "logs": CommunicationLogSerializer(
@@ -12438,13 +12468,17 @@ class CommunicationListView(APIView):
                 ).data,
                 "stats": stats,
                 "has_more": has_more,
+                "batches": batches,
             }
         )
 
 
 class CommunicationResendView(APIView):
-    """POST {ids: […]} — retry failed sends. Each retry lands as a
-    fresh log row marked `resend:<id>`; the texts run off-thread like
+    """POST {ids: […]} or {dedupe: "<batch key>"} — retry failed
+    sends. `dedupe` retries every FAILED row in one send batch, so a
+    broadcast's resend covers recipients beyond the loaded page too.
+    Each retry lands as a fresh log row marked `resend:<id>`; the
+    texts run off-thread like
     the broadcast, so the list refills as they go out."""
 
     permission_classes = [IsAdminOrItSupport]
@@ -12452,15 +12486,26 @@ class CommunicationResendView(APIView):
     def post(self, request):
         from .messaging import resend_logs
 
-        ids = request.data.get("ids")
-        if not isinstance(ids, list) or not ids:
-            raise ValidationError(
-                {"ids": "Pick the failed messages to resend."}
+        dedupe = (request.data.get("dedupe") or "").strip()
+        if dedupe:
+            ids = list(
+                CommunicationLog.objects.filter(
+                    dedupe_key=dedupe,
+                    status=CommunicationLog.Status.FAILED,
+                )
+                .exclude(recipient="")
+                .values_list("id", flat=True)[:500]
             )
-        try:
-            ids = [int(i) for i in ids][:100]
-        except (TypeError, ValueError):
-            raise ValidationError({"ids": "Invalid message ids."})
+        else:
+            ids = request.data.get("ids")
+            if not isinstance(ids, list) or not ids:
+                raise ValidationError(
+                    {"ids": "Pick the failed messages to resend."}
+                )
+            try:
+                ids = [int(i) for i in ids][:100]
+            except (TypeError, ValueError):
+                raise ValidationError({"ids": "Invalid message ids."})
         return Response(resend_logs(ids))
 
 
