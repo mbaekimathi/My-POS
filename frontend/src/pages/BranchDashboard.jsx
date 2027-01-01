@@ -1401,7 +1401,7 @@ export default function BranchDashboard() {
     const deliveryInfo =
       deliver && destText.trim()
         ? {
-            status: riderId ? "ASSIGNED" : "OPEN",
+            status: "EN_ROUTE",
             address: (dest?.address ?? destText).trim(),
             note: "",
             rider_name: riderId
@@ -2714,7 +2714,7 @@ export default function BranchDashboard() {
                               rider's actual time
                             </>
                           ) : (
-                            "Couldn't price the trip — the rider's phone estimates it on accept."
+                            "Couldn't price the trip — the rider's phone estimates it when they take the run."
                           )}
                         </p>
                       )}
@@ -2726,7 +2726,7 @@ export default function BranchDashboard() {
                           className={`${inputCls} appearance-none pl-9 pr-9 font-semibold`}
                         >
                           <option value="">
-                            Any rider — open ticket
+                            Any rider — whoever takes it
                           </option>
                           {riders.map((r) => (
                             <option key={r.id} value={r.id}>
@@ -2737,8 +2737,9 @@ export default function BranchDashboard() {
                         <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                       </div>
                       <p className="text-[11px] text-slate-400">
-                        Open tickets go to every rider on this branch —
-                        the first to accept takes the run.
+                        The run starts with the sale — pick nobody and
+                        every rider on this branch sees it; the first
+                        to take it carries the order.
                       </p>
                     </div>
                   )}

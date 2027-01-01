@@ -364,7 +364,7 @@ function DeliveryCopy({ sale, delivery, branch, rc }) {
         <div className={metaRow}>
           <span className={metaLabel}>Rider</span>
           <span className="font-extrabold">
-            {delivery.rider_name ?? "Any rider (open ticket)"}
+            {delivery.rider_name ?? "Any rider (unclaimed)"}
           </span>
         </div>
       </div>

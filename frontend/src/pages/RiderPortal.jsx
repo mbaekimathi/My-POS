@@ -473,7 +473,10 @@ export default function RiderPortal() {
   const tickets = deliveries.filter(
     (d) =>
       d.status === "OPEN" ||
-      (d.status === "ASSIGNED" && d.rider === uid)
+      (d.status === "ASSIGNED" && d.rider === uid) ||
+      // A sale-born run nobody has taken yet — the delivery started at
+      // checkout; taking it only names the carrier.
+      (d.status === "EN_ROUTE" && d.rider == null)
   );
   const active = deliveries.filter(
     (d) => d.status === "EN_ROUTE" && d.rider === uid
@@ -573,7 +576,7 @@ export default function RiderPortal() {
         <Panel
           icon={PackageCheck}
           title="New deliveries"
-          sub="tickets assigned to you + open tickets on your branches"
+          sub="tickets assigned to you + unclaimed runs on your branches"
           tone="from-amber-500 to-orange-600"
           right={tickets.length > 0 && <Badge tone="amber">{tickets.length}</Badge>}
         >
@@ -594,10 +597,10 @@ export default function RiderPortal() {
                           {d.receipt_no}
                         </p>
                         <Badge
-                          tone={d.status === "OPEN" ? "amber" : "indigo"}
+                          tone={d.rider == null ? "amber" : "indigo"}
                         >
-                          {d.status === "OPEN"
-                            ? "Open ticket"
+                          {d.rider == null
+                            ? "Unclaimed — take it"
                             : "Assigned to you"}
                         </Badge>
                       </div>
@@ -645,7 +648,9 @@ export default function RiderPortal() {
                       onClick={() => accept(d)}
                     >
                       <Bike className="h-3.5 w-3.5" />
-                      Accept & ride
+                      {d.status === "EN_ROUTE" && d.rider == null
+                        ? "Take this run"
+                        : "Accept & ride"}
                     </Button>
                   </div>
                 </li>

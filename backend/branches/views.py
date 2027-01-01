@@ -2120,8 +2120,10 @@ class DeliveryListView(APIView):
         defaults = pos_defaults()
         if user.role == "BRANCH_RIDER":
             # Own tickets stay visible (a run already accepted must be
-            # able to finish); the open pool only offers branches that
-            # still have delivery switched on.
+            # able to finish); the claimable pool — unallocated tickets
+            # (OPEN is the legacy shape, EN_ROUTE-without-rider is a
+            # sale-born run nobody has taken) — only offers branches
+            # that still have delivery switched on.
             open_branches = [
                 b.pk
                 for b in user.branches.all()
@@ -2131,6 +2133,11 @@ class DeliveryListView(APIView):
                 Q(rider=user)
                 | Q(
                     status=Delivery.Status.OPEN,
+                    branch_id__in=open_branches,
+                )
+                | Q(
+                    status=Delivery.Status.EN_ROUTE,
+                    rider__isnull=True,
                     branch_id__in=open_branches,
                 )
             )
@@ -2210,13 +2217,19 @@ class DeliveryRidersView(APIView):
 
 
 class DeliveryAcceptView(APIView):
-    """A rider accepts a ticket — one ASSIGNED to them, or an OPEN one
-    on a branch they ride for. Accepting starts the journey:
-    accepted_at and started_at stamp together and the client may send
-    the Google Maps ETA from the rider's position (eta_seconds +
-    distance_meters) — stored for the estimated-vs-actual comparison.
-    When the rider's phone can't price the route, the estimate the till
-    captured at dispatch stays on the ticket."""
+    """A rider takes a ticket — one ASSIGNED to them, an OPEN one on a
+    branch they ride for, or an unclaimed EN_ROUTE run (deliveries are
+    born EN_ROUTE at sale — taking it names the carrier, it doesn't
+    start anything).
+
+    For a pre-start ticket (OPEN/ASSIGNED — only legacy rows now),
+    taking it starts the journey: accepted_at and started_at stamp
+    together. For a sale-born run the clock already ticks from the
+    sale — only accepted_at stamps. The client may send the Google
+    Maps ETA from the rider's position (eta_seconds + distance_meters)
+    — stored for the estimated-vs-actual comparison; when the rider's
+    phone can't price the route, the estimate the till captured at
+    dispatch stays on the ticket."""
 
     permission_classes = [IsAuthenticated]
 
@@ -2229,7 +2242,19 @@ class DeliveryAcceptView(APIView):
             delivery = Delivery.objects.get(pk=pk)
         except Delivery.DoesNotExist:
             raise Http404
-        if delivery.status == Delivery.Status.OPEN:
+        if (
+            delivery.status == Delivery.Status.EN_ROUTE
+            and delivery.rider_id == user.pk
+        ):
+            # Already their run — repeat taps are harmless.
+            return Response(
+                DeliverySerializer(_delivery_queryset().get(pk=pk)).data
+            )
+        unclaimed = delivery.status in (
+            Delivery.Status.OPEN,
+            Delivery.Status.EN_ROUTE,
+        ) and delivery.rider_id is None
+        if unclaimed:
             if not user.branches.filter(pk=delivery.branch_id).exists():
                 raise PermissionDenied(
                     "This ticket isn't open to your branches."
@@ -2255,28 +2280,37 @@ class DeliveryAcceptView(APIView):
         # the dispatch-time estimate the till priced stands otherwise.
         eta = as_int(request.data.get("eta_seconds"))
         dist = as_int(request.data.get("distance_meters"))
+        fields = {
+            "rider": user,
+            "accepted_at": now,
+            "eta_seconds": (
+                eta if eta is not None else delivery.eta_seconds
+            ),
+            "distance_meters": (
+                dist if dist is not None else delivery.distance_meters
+            ),
+        }
+        # A sale-born run keeps its sale-time started_at; a pre-start
+        # ticket only now begins its clock.
+        if delivery.status != Delivery.Status.EN_ROUTE:
+            fields["status"] = Delivery.Status.EN_ROUTE
+            fields["started_at"] = now
         # Conditional update — two riders claiming the same open ticket
         # can't both win.
         claimed = Delivery.objects.filter(
             pk=pk,
             status=delivery.status,
             rider_id=delivery.rider_id,
-        ).update(
-            rider=user,
-            status=Delivery.Status.EN_ROUTE,
-            accepted_at=now,
-            started_at=now,
-            eta_seconds=eta if eta is not None else delivery.eta_seconds,
-            distance_meters=(
-                dist if dist is not None else delivery.distance_meters
-            ),
-        )
+        ).update(**fields)
         if not claimed:
             return Response(
                 {"detail": "Another rider took this delivery first."},
                 status=status.HTTP_409_CONFLICT,
             )
-        notify_delivery(delivery.pk, "EN_ROUTE")
+        if "status" in fields:
+            # A pre-start ticket just started — its "on the way" text
+            # was never sent at checkout (delivery started since).
+            notify_delivery(delivery.pk, "EN_ROUTE")
         return Response(
             DeliverySerializer(_delivery_queryset().get(pk=pk)).data
         )
@@ -2615,7 +2649,9 @@ class DeliveryConfirmView(APIView):
 
 class DeliveryReleaseView(APIView):
     """The assigned rider (or staff) hands a ticket back — it returns to
-    OPEN so another rider can claim it."""
+    the claimable pool so another rider can take it. A started run
+    stays EN_ROUTE (its clock still runs from the sale) with the rider
+    cleared; a never-started ticket goes back to OPEN."""
 
     permission_classes = [IsAuthenticated]
 
@@ -2642,14 +2678,19 @@ class DeliveryReleaseView(APIView):
                 {"detail": "This delivery can't be released."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        # The journey stamps reset, but the route estimate stays — it's
-        # the order's expected trip, priced at dispatch, and the next
-        # rider's accept re-prices it anyway.
+        # started_at is left alone — a started run's clock began at
+        # sale, not on the claim, so releasing the rider doesn't reset
+        # it. The route estimate also stays — it's the order's expected
+        # trip, priced at dispatch, and the next rider's accept
+        # re-prices it anyway.
         Delivery.objects.filter(pk=pk).update(
             rider=None,
-            status=Delivery.Status.OPEN,
+            status=(
+                Delivery.Status.EN_ROUTE
+                if delivery.started_at
+                else Delivery.Status.OPEN
+            ),
             accepted_at=None,
-            started_at=None,
         )
         return Response(
             DeliverySerializer(_delivery_queryset().get(pk=pk)).data
@@ -2657,8 +2698,12 @@ class DeliveryReleaseView(APIView):
 
 
 class DeliveryAssignView(APIView):
-    """Staff allocate an open ticket to a rider — or un-assign one back
-    to open (`rider: null`). Only pending deliveries can be (re)assigned."""
+    """Staff allocate a claimable ticket to a rider — or un-assign one
+    (`rider: null`). Naming a rider dispatches the run right away — the
+    rider never clicks start: an unclaimed EN_ROUTE ticket just gets
+    its carrier; a pre-start OPEN/ASSIGNED ticket turns EN_ROUTE and
+    stamps the journey clock. A run already with a rider can't be
+    swapped — release it first."""
 
     permission_classes = [SectionAccess("deliveries")]
 
@@ -2671,6 +2716,10 @@ class DeliveryAssignView(APIView):
         if delivery.status not in (
             Delivery.Status.OPEN,
             Delivery.Status.ASSIGNED,
+            Delivery.Status.EN_ROUTE,
+        ) or (
+            delivery.status == Delivery.Status.EN_ROUTE
+            and delivery.rider_id is not None
         ):
             return Response(
                 {
@@ -2685,11 +2734,28 @@ class DeliveryAssignView(APIView):
             if rider_id
             else None
         )
+        notify = False
+        now = timezone.now()
+        update_fields = ["rider", "status", "accepted_at"]
         delivery.rider = rider
-        delivery.status = (
-            Delivery.Status.ASSIGNED if rider else Delivery.Status.OPEN
-        )
-        delivery.save(update_fields=["rider", "status"])
+        if rider is None:
+            delivery.accepted_at = None
+            delivery.status = (
+                Delivery.Status.EN_ROUTE
+                if delivery.started_at
+                else Delivery.Status.OPEN
+            )
+        else:
+            delivery.accepted_at = now
+            delivery.status = Delivery.Status.EN_ROUTE
+            if delivery.started_at is None:
+                # A pre-start ticket — staff dispatch starts its clock.
+                delivery.started_at = now
+                update_fields.append("started_at")
+                notify = True
+        delivery.save(update_fields=update_fields)
+        if notify:
+            notify_delivery(delivery.pk, "EN_ROUTE")
         return Response(
             DeliverySerializer(_delivery_queryset().get(pk=pk)).data
         )
@@ -4517,22 +4583,32 @@ def _change_sale_delivery(sale, data, rider, approver):
         delivery.cancelled_at = timezone.now()
         delivery.save(update_fields=["status", "cancelled_at"])
         return delivery.pk, "CANCELLED"
-    if live and delivery.status not in (
-        Delivery.Status.OPEN,
-        Delivery.Status.ASSIGNED,
+    if live and (
+        delivery.status
+        not in (
+            Delivery.Status.OPEN,
+            Delivery.Status.ASSIGNED,
+            Delivery.Status.EN_ROUTE,
+        )
+        or (
+            delivery.status == Delivery.Status.EN_ROUTE
+            and delivery.rider_id is not None
+        )
     ):
         raise ValidationError(
             "This delivery already started — it can't be changed."
         )
-    status_value = (
-        Delivery.Status.ASSIGNED if rider else Delivery.Status.OPEN
-    )
+    now = timezone.now()
     if delivery is None:
+        # A fresh dispatch starts on the spot — the run is EN_ROUTE
+        # with the clock ticking; a rider-less one stays claimable.
         delivery = Delivery.objects.create(
             sale=sale,
             branch=sale.branch,
             rider=rider,
-            status=status_value,
+            status=Delivery.Status.EN_ROUTE,
+            started_at=now,
+            accepted_at=now if rider else None,
             address=data["address"],
             lat=data.get("lat"),
             lng=data.get("lng"),
@@ -4542,12 +4618,34 @@ def _change_sale_delivery(sale, data, rider, approver):
             distance_meters=data.get("distance_meters"),
             created_by=approver,
         )
-        return delivery.pk, None
+        return delivery.pk, "DISPATCHED"
+    prior = delivery.status
     # Update in place — a cancelled ticket re-opens as a fresh run:
     # the journey stamps and pay-later flag from the closed attempt
-    # reset so rider analytics don't inherit them.
+    # reset so rider analytics don't inherit them. A live edit keeps
+    # the original started_at — the clock began when the run did.
     delivery.rider = rider
-    delivery.status = status_value
+    if not live:
+        # Re-opened as a fresh run — dispatched on the spot.
+        delivery.status = Delivery.Status.EN_ROUTE
+        delivery.started_at = now
+        delivery.accepted_at = now if rider else None
+    elif rider:
+        # Naming the carrier dispatches the run right away — the
+        # rider never clicks start. A started run keeps its clock.
+        delivery.status = Delivery.Status.EN_ROUTE
+        delivery.accepted_at = now
+        delivery.started_at = delivery.started_at or now
+    else:
+        # Rider cleared — back to the claimable pool: still EN_ROUTE
+        # if the run had started (the clock stays), else a plain
+        # open ticket.
+        delivery.status = (
+            Delivery.Status.EN_ROUTE
+            if delivery.started_at
+            else Delivery.Status.OPEN
+        )
+        delivery.accepted_at = None
     delivery.address = data["address"]
     delivery.lat = data.get("lat")
     delivery.lng = data.get("lng")
@@ -4557,14 +4655,21 @@ def _change_sale_delivery(sale, data, rider, approver):
         delivery.eta_seconds = data["eta_seconds"]
     if "distance_meters" in data:
         delivery.distance_meters = data["distance_meters"]
-    delivery.accepted_at = None
-    delivery.started_at = None
     delivery.delivered_at = None
     delivery.cancelled_at = None
     delivery.confirmed_by = None
     delivery.confirmed_at = None
     delivery.pay_later = False
     delivery.save()
+    if not live:
+        return delivery.pk, "DISPATCHED"
+    if (
+        prior != Delivery.Status.EN_ROUTE
+        and delivery.status == Delivery.Status.EN_ROUTE
+    ):
+        # A pre-start ticket (OPEN/ASSIGNED) just started — its
+        # "on the way" text was never sent at the sale.
+        return delivery.pk, "EN_ROUTE"
     return delivery.pk, None
 
 
@@ -4608,6 +4713,13 @@ class ReceiptDeliveryView(APIView):
         )
         if event == "CANCELLED":
             notify_delivery(delivery_pk, "CANCELLED")
+        elif event == "DISPATCHED":
+            # A fresh dispatch — booked and on the way in one breath,
+            # same pair the checkout send fires.
+            notify_delivery(delivery_pk, "DISPATCHED")
+            notify_delivery(delivery_pk, "EN_ROUTE")
+        elif event == "EN_ROUTE":
+            notify_delivery(delivery_pk, "EN_ROUTE")
         return Response(
             SaleSerializer(receipt_queryset().get(pk=pk)).data
         )

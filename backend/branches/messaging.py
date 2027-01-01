@@ -1003,8 +1003,9 @@ def _low_ctx(item, branch, actor_name):
 
 def notify_sale(sale_id):
     """A checkout completed — the receipt text to the client, plus the
-    'delivery booked' text when the sale was ticked Deliver. Also the
-    place POS sales' stock-outs get their low-stock check."""
+    'delivery booked' and 'on the way' texts when the sale was ticked
+    Deliver (the run starts at sale — the rider never clicks start).
+    Also the place POS sales' stock-outs get their low-stock check."""
     transaction.on_commit(lambda: _async(_sale_messages, sale_id))
 
 
@@ -1043,6 +1044,18 @@ def _sale_messages(sale_id):
             delivery=delivery,
             branch=sale.branch,
         )
+        # The run starts at checkout — no rider click — so the "on the
+        # way" text goes out with the booking confirmation.
+        _send_templates(
+            Trigger.DELIVERY,
+            "EN_ROUTE",
+            _delivery_ctx(delivery, "EN_ROUTE"),
+            client_phone=client_phone,
+            dedupe=f"delivery:{delivery.pk}:EN_ROUTE",
+            sale=sale,
+            delivery=delivery,
+            branch=sale.branch,
+        )
     _low_stock_check(
         [l.item_id for l in sale.lines.all()],
         sale.branch_id,
@@ -1051,8 +1064,9 @@ def _sale_messages(sale_id):
 
 
 def notify_delivery(delivery_id, event):
-    """A delivery moved — EN_ROUTE on rider accept, DELIVERED on
-    completion/confirmation, CANCELLED on cancel."""
+    """A delivery moved — EN_ROUTE when a pre-start ticket starts
+    (deliveries are born EN_ROUTE — the sale's send carries that text),
+    DELIVERED on completion/confirmation, CANCELLED on cancel."""
     transaction.on_commit(
         lambda: _async(_delivery_messages, delivery_id, event)
     )

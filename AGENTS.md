@@ -933,14 +933,17 @@ out per user:
   rider must ride for the branch); `ReceiptDeliveryUpdateSerializer`
   validates against the receipt — cancelled receipts can't change and
   QUOTATIONs can't take one, `delivery.enabled` off rejects a new
-  dispatch, a live ticket is only editable while OPEN/ASSIGNED (a
-  started run is already out), and removal is refused once the run
+  dispatch, a live ticket is only editable while it's claimable
+  (OPEN/ASSIGNED, or EN_ROUTE with no rider yet — a carried run is
+  already out), and removal is refused once the run
   reached PENDING/DELIVERED (rider-collected money may still be
   unresolved). `_change_sale_delivery` applies it under the sale row
   lock (re-checking cancel/delivery state — a race can't reopen or
-  strip a finished run): a rider pick lands ASSIGNED, blank → OPEN;
-  editing a cancelled ticket re-opens it as a clean run (journey
-  stamps, confirmation and pay-later reset); removal cancels in place
+  strip a finished run): a fresh dispatch or a re-opened cancelled
+  ticket lands EN_ROUTE with `started_at` stamped (the caller fires
+  `notify_delivery` DISPATCHED + EN_ROUTE); naming a rider on a
+  live ticket dispatches it too (EN_ROUTE text only), while clearing
+  one drops back to the claimable pool; removal cancels in place
   like the board's cancel (the ticket's history survives) and fires
   `notify_delivery` CANCELLED. Frontend: the "Change receipt" card in
   `ReceiptDetailModal` gains a "Deliver this order" checkbox gated on
@@ -1557,7 +1560,7 @@ by default — `GROUP_KEYS`/`_POS_SETTING_GROUPS`, toggled on the
 readers. Off means: the checkout tick never renders,
 `SaleCreateSerializer` rejects a `delivery` payload,
 `BranchRidersView` returns `[]`, `DeliveryListView` drops the branch
-from the staff board and from a rider's OPEN-ticket pool (a rider's
+from the staff board and from a rider's claimable pool (a rider's
 own tickets stay visible so an accepted run can still finish).
 
 A POS sale can be dispatched to a rider: the cart's **"Deliver this
@@ -1568,8 +1571,13 @@ backed by `lib/gmaps.js` — a shared Maps JS API loader with
 `loadGmaps`/`placePredictions`/`placeDetails`/`estimateRoute`/
 `currentPosition`/`fmtDuration`) plus a rider `<select>` fed by `GET
 /api/branches/<id>/riders/` (`BranchRidersView` — approved
-`BRANCH_RIDER`s allocated to the branch). Leaving the rider blank
-creates an **open ticket** any of the branch's riders can claim. The
+`BRANCH_RIDER`s allocated to the branch). The run starts at sale —
+the delivery is born **EN_ROUTE** with `started_at` stamped on the
+sale's timestamp (no rider click), and the `EN_ROUTE` "on the way"
+SMS fires with the checkout send (alongside the `DISPATCHED` booking
+text). Leaving the rider blank leaves an **unclaimed run** — any of
+the branch's riders can still take it (claiming names the carrier,
+it doesn't start anything). The
 checkout payload gains a `delivery` object (`{address, lat, lng,
 place_id, rider, note, eta_seconds, distance_meters}` —
 `DeliveryInputSerializer` inside `SaleCreateSerializer`; delivery
@@ -1613,8 +1621,14 @@ rider's phone happens to be.
 
 The `Delivery` model (`branches/models.py`, migration
 `branches/0027_delivery` + `0034` for the confirmation fields) is a
-1:1 on the sale: `OPEN → ASSIGNED → EN_ROUTE → PENDING → DELIVERED |
-CANCELLED` — PENDING is only entered when the *rider* completes a run
+1:1 on the sale: `EN_ROUTE → PENDING → DELIVERED | CANCELLED` — a
+delivery is **born EN_ROUTE** at sale (the journey clock
+`started_at` stamps on the sale's timestamp — the rider never clicks
+start); `rider` null marks an **unclaimed run** any allocated rider
+can still take (`accepted_at` stamps on the claim). OPEN/ASSIGNED
+only survive on rows written before instant dispatch — a claim or a
+staff assign transitions them to EN_ROUTE the old way. PENDING is
+only entered when the *rider* completes a run
 and recorded payment rows; the run then waits until a staff member at
 the selling branch signs off the collected money. `confirmed_by` +
 `confirmed_at` name the employee whose 6-digit `login_code` approved
@@ -1654,7 +1668,8 @@ received-by/sign/date block.
 Endpoints (`branches/urls.py`, all under `/api/`):
 
 - `GET /deliveries/` (`DeliveryListView`, `IsAuthenticated`) — riders
-  see their own deliveries + OPEN tickets on their branches; users with
+  see their own deliveries + unclaimed tickets (OPEN, or EN_ROUTE
+  with no rider) on their branches; users with
   the `deliveries` section get the branch-scoped dispatch list
   (`?status=&branch=&from=&to=`). Response carries `maps_key` — the
   Google API key from POS defaults `maps.api_key` — so rider clients
@@ -1664,10 +1679,16 @@ Endpoints (`branches/urls.py`, all under `/api/`):
   `SectionAccess("deliveries", "accounts")`) — the staff assign
   dropdown's options; accounts reads it for the receipt editor's
   delivery panel.
-- `POST /deliveries/<id>/accept/` — rider claims their ASSIGNED ticket
-  or an OPEN one on their branch; stamps `accepted_at`=`started_at` and
-  stores the client-sent `eta_seconds`/`distance_meters`. The claim is
-  a conditional `UPDATE` — two riders can't win the same open ticket.
+- `POST /deliveries/<id>/accept/` — rider takes an unclaimed ticket —
+  an ASSIGNED one of theirs, an OPEN one on their branch, or a
+  sale-born EN_ROUTE run nobody has claimed — or no-ops on a run
+  that's already theirs. Taking a pre-start ticket (legacy
+  OPEN/ASSIGNED) stamps `accepted_at`=`started_at` and fires the
+  EN_ROUTE text; taking a sale-born run only stamps `accepted_at`
+  (its clock and "on the way" SMS went at the sale — the dedupe key
+  `delivery:<id>:EN_ROUTE` also blocks a resend). Either way it
+  stores the client-sent `eta_seconds`/`distance_meters`. The claim
+  is a conditional `UPDATE` — two riders can't win the same ticket.
 - `POST /deliveries/<id>/deliver/` — rider (or deliveries-section
   staff) completes an EN_ROUTE run. A receipt still owing must send
   `payments` (validated by `SalePaymentCreateSerializer` — the branch
@@ -1699,11 +1720,18 @@ Endpoints (`branches/urls.py`, all under `/api/`):
   branch-allocated for branch roles, and permitted to record payments
   — and lands on `confirmed_by`/`confirmed_at`. Conditional update so
   a second confirm can't race in.
-- `POST /deliveries/<id>/release/` — hands an ASSIGNED/EN_ROUTE ticket
-  back to OPEN (clears rider + journey stamps; the estimate stays —
-  it's the order's quote and the next accept re-prices it anyway).
-- `POST /deliveries/<id>/assign/` `{rider}` — staff (re)allocate a
-  pending ticket, `rider: null` returns it to open.
+- `POST /deliveries/<id>/release/` — hands an ASSIGNED/EN_ROUTE
+  ticket back to the claimable pool (clears rider + `accepted_at`;
+  a started run keeps `started_at` — its clock began at sale — and
+  stays EN_ROUTE, a never-started one returns to OPEN; the estimate
+  stays — it's the order's quote and the next accept re-prices it
+  anyway).
+- `POST /deliveries/<id>/assign/` `{rider}` — staff allocate a
+  claimable ticket (OPEN/ASSIGNED, or EN_ROUTE with no rider) —
+  naming a rider dispatches on the spot (EN_ROUTE + `accepted_at`,
+  stamping `started_at` and firing the EN_ROUTE text when the run
+  hadn't started yet); `rider: null` clears the carrier back to
+  unclaimed. A run already with a rider refuses — release it first.
 - `POST /deliveries/<id>/cancel/` — staff cancel a non-closed
   delivery; the sale itself is untouched.
 - `POST /receipts/<id>/delivery/` (`ReceiptDeliveryView`) — attach,

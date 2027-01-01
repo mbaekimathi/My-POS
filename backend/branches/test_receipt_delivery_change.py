@@ -77,23 +77,28 @@ class ReceiptDeliveryChangeTest(TestCase):
 
     # ---------- attach ----------
 
-    def test_attach_creates_open_ticket(self):
+    def test_attach_dispatches_run(self):
         r = self.post(self.dispatch())
         self.assertEqual(r.status_code, 200)
         d = self.sale.delivery
-        self.assertEqual(d.status, Delivery.Status.OPEN)
+        # Dispatching starts the run on the spot — a rider-less one
+        # stays claimable (EN_ROUTE, rider null, clock already on).
+        self.assertEqual(d.status, Delivery.Status.EN_ROUTE)
         self.assertIsNone(d.rider)
+        self.assertIsNotNone(d.started_at)
+        self.assertIsNone(d.accepted_at)
         self.assertEqual(d.address, "CBD, Nairobi")
         self.assertEqual(d.note, "Gate 2")
         self.assertEqual(d.created_by, self.approver)
-        self.assertEqual(r.data["delivery"]["status"], "OPEN")
+        self.assertEqual(r.data["delivery"]["status"], "EN_ROUTE")
 
-    def test_attach_with_rider_assigns(self):
+    def test_attach_with_rider_dispatches(self):
         r = self.post(self.dispatch(rider=self.rider.pk))
         self.assertEqual(r.status_code, 200)
         d = self.sale.delivery
-        self.assertEqual(d.status, Delivery.Status.ASSIGNED)
+        self.assertEqual(d.status, Delivery.Status.EN_ROUTE)
         self.assertEqual(d.rider, self.rider)
+        self.assertIsNotNone(d.accepted_at)
         self.assertEqual(r.data["delivery"]["rider"], self.rider.pk)
 
     def test_attach_foreign_rider_rejected(self):
@@ -130,8 +135,24 @@ class ReceiptDeliveryChangeTest(TestCase):
         self.sale.refresh_from_db()  # drop the cached delivery relation
         d = self.sale.delivery
         self.assertEqual(d.address, "CBD, Nairobi")
-        self.assertEqual(d.status, Delivery.Status.ASSIGNED)
+        # Naming the carrier dispatches the run — no rider click.
+        self.assertEqual(d.status, Delivery.Status.EN_ROUTE)
+        self.assertIsNotNone(d.started_at)
         self.assertEqual(d.rider, self.rider)
+
+    def test_update_unclaimed_en_route(self):
+        self.make_delivery(
+            status=Delivery.Status.EN_ROUTE,
+            started_at=timezone.now(),
+        )
+        r = self.post(self.dispatch())
+        self.assertEqual(r.status_code, 200)
+        self.sale.refresh_from_db()
+        d = self.sale.delivery
+        # A started run nobody carries yet stays editable.
+        self.assertEqual(d.status, Delivery.Status.EN_ROUTE)
+        self.assertEqual(d.address, "CBD, Nairobi")
+        self.assertIsNone(d.rider)
 
     def test_reassign_back_to_open(self):
         self.make_delivery(
@@ -145,7 +166,9 @@ class ReceiptDeliveryChangeTest(TestCase):
         self.assertIsNone(d.rider)
 
     def test_update_started_run_rejected(self):
-        self.make_delivery(status=Delivery.Status.EN_ROUTE)
+        self.make_delivery(
+            status=Delivery.Status.EN_ROUTE, rider=self.rider
+        )
         r = self.post(self.dispatch())
         self.assertEqual(r.status_code, 400)
         self.sale.delivery.refresh_from_db()
@@ -205,7 +228,8 @@ class ReceiptDeliveryChangeTest(TestCase):
         self.assertEqual(r.status_code, 200)
         self.sale.refresh_from_db()
         d = self.sale.delivery
-        self.assertEqual(d.status, Delivery.Status.OPEN)
+        self.assertEqual(d.status, Delivery.Status.EN_ROUTE)
+        self.assertIsNotNone(d.started_at)
         self.assertIsNone(d.cancelled_at)
         self.assertEqual(d.address, "CBD, Nairobi")
 

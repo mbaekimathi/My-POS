@@ -347,8 +347,16 @@ export default function Deliveries() {
   }, [load]);
 
   const deliveries = data?.deliveries ?? [];
-  const open = deliveries.filter((d) => d.status === "OPEN").length;
-  const enRoute = deliveries.filter((d) => d.status === "EN_ROUTE").length;
+  // "Open" = nobody carries it yet — legacy OPEN tickets plus
+  // sale-born runs (EN_ROUTE with no rider) still waiting on a claim.
+  const open = deliveries.filter(
+    (d) =>
+      d.status === "OPEN" ||
+      (d.status === "EN_ROUTE" && d.rider == null)
+  ).length;
+  const enRoute = deliveries.filter(
+    (d) => d.status === "EN_ROUTE" && d.rider != null
+  ).length;
   const pending = deliveries.filter(
     (d) => d.status === "PENDING"
   ).length;
@@ -384,7 +392,9 @@ export default function Deliveries() {
         body: { rider: rider ? Number(rider) : null },
       });
       toast.success(
-        rider ? "Rider assigned." : "Delivery returned to open tickets."
+        rider
+          ? "Rider assigned — run dispatched."
+          : "Rider cleared — any branch rider can take it."
       );
       load({ silent: true });
     } catch (err) {
@@ -430,7 +440,12 @@ export default function Deliveries() {
     );
 
   const riderControl = (d) => {
-    const openTicket = d.status === "OPEN" || d.status === "ASSIGNED";
+    // Claimable — a ticket nobody carries: unallocated (OPEN, legacy
+    // ASSIGNED re-opened) or a started run still waiting on a rider.
+    const openTicket =
+      d.status === "OPEN" ||
+      d.status === "ASSIGNED" ||
+      (d.status === "EN_ROUTE" && d.rider == null);
     const riders = ridersFor(d.branch);
     if (!openTicket) {
       return (
@@ -457,9 +472,7 @@ export default function Deliveries() {
           className={`${inputCls} appearance-none pr-8 font-semibold`}
         >
           <option value="">
-            {riders.loading
-              ? "Loading riders…"
-              : "Open ticket — pick a rider"}
+            {riders.loading ? "Loading riders…" : "Pick a rider"}
           </option>
           {riders.list.map((r) => (
             <option key={r.id} value={r.id}>

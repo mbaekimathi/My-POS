@@ -1037,12 +1037,14 @@ class TillDrawing(models.Model):
 class Delivery(models.Model):
     """A dispatched order — created from a POS sale ticked "Deliver".
 
-    OPEN is the unallocated ticket any rider allocated to the branch may
-    claim; ASSIGNED names a rider; EN_ROUTE means the rider accepted and
-    the journey clock started; PENDING means the rider finished and
-    collected money the selling branch hasn't confirmed yet; DELIVERED
-    is completed (any collected payment confirmed by the branch, or the
-    balance deferred to pay-later).
+    The run starts at sale: it is born EN_ROUTE with the journey clock
+    (``started_at``) stamped on the sale's timestamp — no rider click.
+    ``rider`` names the carrier; a null rider is an unclaimed run any
+    rider allocated to the branch may take (or staff assign). OPEN and
+    ASSIGNED remain for tickets written before instant dispatch; PENDING
+    means the rider finished and collected money the selling branch
+    hasn't confirmed yet; DELIVERED is completed (any collected payment
+    confirmed by the branch, or the balance deferred to pay-later).
     """
 
     class Status(models.TextChoices):
@@ -1067,7 +1069,7 @@ class Delivery(models.Model):
         related_name="deliveries",
     )
     status = models.CharField(
-        max_length=10, choices=Status.choices, default=Status.OPEN
+        max_length=10, choices=Status.choices, default=Status.EN_ROUTE
     )
     address = models.CharField(max_length=255)
     # Google Places reference + coordinates picked at the till.
@@ -1294,6 +1296,11 @@ class CommunicationTemplate(models.Model):
     send_to_branch_staff = models.BooleanField(default=False)
     send_to_admin = models.BooleanField(default=False)
     recipients = models.CharField(max_length=500, blank=True, default="")
+    # MANUAL rows only: the Compose popup's full setup — audience
+    # scope, offer rows, period/branch/credit filters and the
+    # per-client marks — so a saved draft resumes the exact send it
+    # was drafted with instead of just the message text.
+    compose = models.JSONField(default=dict, blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,

@@ -289,7 +289,11 @@ export default function ReceiptDetailModal({
   // en-route run can only be unticked, and a closed one (awaiting
   // confirmation / delivered) is read-only here.
   const deliveryEditable =
-    !liveDelivery || ["OPEN", "ASSIGNED"].includes(liveDelivery.status);
+    !liveDelivery ||
+    ["OPEN", "ASSIGNED"].includes(liveDelivery.status) ||
+    // A started run with no carrier yet is still editable — staff can
+    // fix the destination or name a rider before anyone takes it.
+    (liveDelivery.status === "EN_ROUTE" && liveDelivery.rider == null);
   const deliveryRemovable =
     liveDelivery &&
     ["OPEN", "ASSIGNED", "EN_ROUTE"].includes(liveDelivery.status);
@@ -415,13 +419,15 @@ export default function ReceiptDetailModal({
     ? null
     : !deliverOn
       ? liveDelivery?.status === "EN_ROUTE"
-        ? "The rider is already on the way — removing cancels the run."
+        ? liveDelivery.rider != null
+          ? "The rider is already on the way — removing cancels the run."
+          : "The delivery already started — removing cancels the run."
         : "The delivery ticket is cancelled — it never reaches a rider."
       : liveDelivery
-        ? "The destination, rider and note update on the open ticket."
+        ? "The destination, rider and note update on the unclaimed run."
         : riderId
-          ? "The order is assigned to the picked rider."
-          : "The order becomes an open ticket — any rider on the branch can claim it.";
+          ? "The run starts on the spot with the picked rider."
+          : "The run starts on the spot — any rider on the branch can claim it.";
   const changeReady =
     kindReady || !!targetStatus || (deliveryChanged && deliveryReady);
   const recordPayment = async (payments) => {
@@ -1372,7 +1378,7 @@ export default function ReceiptDetailModal({
                                               ).toFixed(1)} km`}
                                           </>
                                         ) : (
-                                          "Couldn't price the trip — the rider's phone estimates it on accept."
+                                          "Couldn't price the trip — the rider's phone estimates it when they take the run."
                                         )}
                                       </p>
                                     )}
@@ -1410,9 +1416,10 @@ export default function ReceiptDetailModal({
                                       className={`${inputCls} uppercase`}
                                     />
                                     <p className="text-[11px] text-slate-400">
-                                      Open tickets go to every rider on
-                                      this branch — the first to accept
-                                      takes the run.
+                                      Pick nobody and every rider on
+                                      this branch sees the run — the
+                                      first to take it carries the
+                                      order.
                                     </p>
                                   </div>
                                 ) : (

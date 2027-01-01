@@ -1311,8 +1311,8 @@ class DeliverySerializer(serializers.ModelSerializer):
 
 class DeliveryInputSerializer(serializers.Serializer):
     """Dispatch details attached to a POS sale — ticking "Deliver" at
-    checkout. `rider` names the rider to allocate; blank leaves an open
-    ticket any of the branch's riders can claim."""
+    checkout. `rider` names the rider to allocate; blank leaves an
+    unclaimed run any of the branch's riders can take."""
 
     address = serializers.CharField(max_length=255)
     lat = serializers.DecimalField(
@@ -1425,15 +1425,23 @@ class ReceiptDeliveryUpdateSerializer(serializers.Serializer):
                     )
                 }
             )
-        if live and current.status not in (
-            Delivery.Status.OPEN,
-            Delivery.Status.ASSIGNED,
+        if live and (
+            current.status
+            not in (
+                Delivery.Status.OPEN,
+                Delivery.Status.ASSIGNED,
+                Delivery.Status.EN_ROUTE,
+            )
+            or (
+                current.status == Delivery.Status.EN_ROUTE
+                and current.rider_id is not None
+            )
         ):
             raise serializers.ValidationError(
                 {
                     "delivery": (
-                        "This delivery already started — it can't "
-                        "be changed."
+                        "A rider is already on this delivery — it "
+                        "can't be changed."
                     )
                 }
             )
@@ -1971,15 +1979,18 @@ class SaleCreateSerializer(serializers.Serializer):
                 delivery_data = validated_data.get("delivery")
                 if delivery_data:
                     rider = validated_data.get("delivery_rider")
+                    # The run starts at sale — EN_ROUTE straight away
+                    # with the journey clock stamped on the sale's own
+                    # timestamp (a backdated offline sync keeps its real
+                    # start). A named rider is already accepted; a
+                    # rider-less run stays claimable until one takes it.
                     Delivery.objects.create(
                         sale=sale,
                         branch=branch,
                         rider=rider,
-                        status=(
-                            Delivery.Status.ASSIGNED
-                            if rider
-                            else Delivery.Status.OPEN
-                        ),
+                        status=Delivery.Status.EN_ROUTE,
+                        started_at=sale.created_at,
+                        accepted_at=sale.created_at if rider else None,
                         address=delivery_data["address"],
                         lat=delivery_data.get("lat"),
                         lng=delivery_data.get("lng"),
@@ -2436,6 +2447,7 @@ class CommunicationTemplateSerializer(serializers.ModelSerializer):
             "send_to_branch_staff",
             "send_to_admin",
             "recipients",
+            "compose",
             "created_at",
             "updated_at",
         ]
@@ -2443,6 +2455,11 @@ class CommunicationTemplateSerializer(serializers.ModelSerializer):
 
     def validate_event(self, value):
         return (value or "").strip().upper()
+
+    def validate_compose(self, value):
+        if not isinstance(value, dict):
+            raise serializers.ValidationError("Send an object.")
+        return value
 
     def validate_name(self, value):
         value = (value or "").strip()
