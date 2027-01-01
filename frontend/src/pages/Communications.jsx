@@ -48,7 +48,12 @@ const STATUS_META = {
   FAILED: { label: "Failed", tone: "rose", icon: XCircle },
   SKIPPED: { label: "Skipped", tone: "slate", icon: MinusCircle },
   QUEUED: { label: "Queued", tone: "sky", icon: Clock },
+  SENDING: { label: "Sending", tone: "sky", icon: Send },
 };
+
+// Still in flight — the live poll keeps ticking while a batch has
+// rows in either state.
+const IN_FLIGHT = new Set(["QUEUED", "SENDING"]);
 
 // The gateways /communications/balance/ can report credit for.
 const SMS_PROVIDER_LABELS = {
@@ -113,7 +118,7 @@ const groupStatus = (rows, batch) => {
       (m, r) => ({ ...m, [r.status]: (m[r.status] ?? 0) + 1 }),
       {}
     );
-  const present = ["SENT", "FAILED", "SKIPPED", "QUEUED"].filter(
+  const present = ["SENT", "FAILED", "SKIPPED", "QUEUED", "SENDING"].filter(
     (s) => counts[s]
   );
   if (present.length === 1) {
@@ -123,7 +128,7 @@ const groupStatus = (rows, batch) => {
   const sent = counts.SENT ?? 0;
   const failed = counts.FAILED ?? 0;
   // Sends still in flight — the batch badge reads as progress.
-  if (counts.QUEUED) {
+  if (counts.QUEUED || counts.SENDING) {
     return {
       label: `Sending ${sent}/${total}`,
       tone: "sky",
@@ -231,7 +236,7 @@ function LogDetailModal({ log, onClose, onResend, resending }) {
       .then((d) => {
         if (!live) return;
         const rows = d?.logs ?? [];
-        inFlight = rows.some((s) => s.status === "QUEUED");
+        inFlight = rows.some((s) => IN_FLIGHT.has(s.status));
         setBatch(rows);
       })
       .catch(() => {
@@ -243,7 +248,7 @@ function LogDetailModal({ log, onClose, onResend, resending }) {
         .then((d) => {
           if (!live) return;
           const rows = d?.rows ?? [];
-          inFlight = rows.some((r) => r.status === "QUEUED");
+          inFlight = rows.some((r) => IN_FLIGHT.has(r.status));
           const byId = new Map(rows.map((r) => [r.id, r]));
           setBatch((prev) =>
             (prev ?? []).map((s) =>
@@ -267,7 +272,7 @@ function LogDetailModal({ log, onClose, onResend, resending }) {
   ).length;
   // Failed sends pin to the top of the list — the rows that need a
   // resend — then still-queued sends, then the delivered/skipped.
-  const rank = { FAILED: 0, QUEUED: 1 };
+  const rank = { FAILED: 0, SENDING: 1, QUEUED: 2 };
   const orderedRows = [...batchRows].sort(
     (a, b) => (rank[a.status] ?? 2) - (rank[b.status] ?? 2)
   );
@@ -530,7 +535,8 @@ export default function Communications({ openCompose = false }) {
   // server-side, so this always settles.
   useEffect(() => {
     const keys = Object.keys(batches).filter(
-      (k) => (batches[k]?.QUEUED ?? 0) > 0
+      (k) =>
+        (batches[k]?.QUEUED ?? 0) + (batches[k]?.SENDING ?? 0) > 0
     );
     if (!keys.length) return;
     const t = setTimeout(() => {
@@ -546,7 +552,14 @@ export default function Communications({ openCompose = false }) {
               )
             );
           }
-          if (!keys.some((k) => (d?.batches?.[k]?.QUEUED ?? 0) > 0)) {
+          if (
+            !keys.some(
+              (k) =>
+                (d?.batches?.[k]?.QUEUED ?? 0) +
+                  (d?.batches?.[k]?.SENDING ?? 0) >
+                0
+            )
+          ) {
             load().catch(() => {});
           }
         })

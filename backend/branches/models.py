@@ -1334,10 +1334,13 @@ class CommunicationLog(models.Model):
         # QUEUED rows are written the moment a broadcast is accepted,
         # then flipped to SENT/FAILED as each text goes out — a batch
         # shows in the log right away instead of appearing send-by-send.
+        # SENDING is the worker's claim on a row — an atomic flip that
+        # keeps two drivers (or a resumed batch) from double-sending.
         SENT = "SENT", "Sent"
         FAILED = "FAILED", "Failed"
         SKIPPED = "SKIPPED", "Skipped"
         QUEUED = "QUEUED", "Queued"
+        SENDING = "SENDING", "Sending"
 
     template = models.ForeignKey(
         CommunicationTemplate,
@@ -1382,6 +1385,10 @@ class CommunicationLog(models.Model):
     # replay or a retried request can't text the customer twice.
     dedupe_key = models.CharField(max_length=80, blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
+    # .update() doesn't touch auto_now — the send drivers set it
+    # explicitly on claim/verdict so a stale SENDING claim (a worker
+    # killed mid-text) can be detected and re-driven.
+    updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         ordering = ["-created_at"]

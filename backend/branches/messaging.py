@@ -892,6 +892,121 @@ def compose_audience(
     }
 
 
+# Batches this process is driving right now — resume_queued_sends
+# skips keys already running here so polls can't stack a second worker
+# on one batch (a worker in ANOTHER Passenger process is fine — the
+# per-row claim keeps two drivers from ever texting the same row).
+_running_batches = set()
+_running_lock = threading.Lock()
+
+# A claim is a stale send attempt — a crashed worker can leave a row
+# parked in SENDING past this before it's picked back up.
+_CLAIM_STALE = datetime.timedelta(minutes=2)
+
+
+def _claimable(now):
+    """Rows a send driver may pick up: waiting QUEUED rows, SENDING
+    claims gone stale (the worker died mid-text) and rows the
+    QUEUED-sweeper marked 'Send didn't finish' — a live batch heals
+    those itself rather than stranding them for manual resend."""
+    return (
+        Q(status=LogStatus.QUEUED)
+        | Q(status=LogStatus.SENDING, updated_at__lt=now - _CLAIM_STALE)
+        | Q(
+            status=LogStatus.FAILED,
+            detail="Send didn't finish — resend to retry",
+        )
+    )
+
+
+def _drive_batch(dedupe):
+    """Send one batch's claimable rows oldest-first — the initial
+    broadcast and a later resume are the same loop: each row already
+    carries its rendered message, so a worker that takes over mid-batch
+    needs nothing else. The claim is a single conditional UPDATE —
+    a racing driver updates 0 rows and moves on, so two processes can
+    share a batch but never double-send a recipient. One bad recipient
+    can't sink the batch: every row lands its own verdict."""
+    i = 0
+    try:
+        while True:
+            now = timezone.now()
+            pk = (
+                CommunicationLog.objects.filter(
+                    _claimable(now), dedupe_key=dedupe
+                )
+                .order_by("id")
+                .values_list("pk", flat=True)
+                .first()
+            )
+            if pk is None:
+                return
+            if i:
+                # The short pace keeps a big broadcast under the
+                # gateway's anti-flood floor — back-to-back posts get
+                # their sockets dropped mid-write (broken pipe).
+                time.sleep(0.25)
+            claimed = CommunicationLog.objects.filter(
+                _claimable(now), pk=pk
+            ).update(
+                status=LogStatus.SENDING,
+                detail="Sending…",
+                updated_at=now,
+            )
+            if not claimed:
+                continue
+            log = CommunicationLog.objects.get(pk=pk)
+            try:
+                ok, detail = send_sms(log.recipient, log.message)
+                CommunicationLog.objects.filter(pk=pk).update(
+                    status=LogStatus.SENT if ok else LogStatus.FAILED,
+                    detail=detail[:300],
+                    updated_at=timezone.now(),
+                )
+            except Exception:
+                logger.exception(
+                    "compose send failed for %s", log.recipient
+                )
+                try:
+                    CommunicationLog.objects.filter(pk=pk).update(
+                        status=LogStatus.FAILED,
+                        detail="Send crashed before completing",
+                        updated_at=timezone.now(),
+                    )
+                except Exception:
+                    logger.exception(
+                        "compose log failed for %s", log.recipient
+                    )
+            i += 1
+    finally:
+        with _running_lock:
+            _running_batches.discard(dedupe)
+
+
+def _start_batch(dedupe):
+    """Spawn this batch's driver unless one is already running here."""
+    with _running_lock:
+        if dedupe in _running_batches:
+            return
+        _running_batches.add(dedupe)
+    _async(_drive_batch, dedupe)
+
+
+def resume_queued_sends():
+    """Re-drive batches that still have claimable rows — a broadcast's
+    send thread dies with its Passenger process (idle recycle, deploy
+    restart), but the QUEUED rows survive; the next request that spots
+    them starts a fresh driver."""
+    keys = (
+        CommunicationLog.objects.filter(_claimable(timezone.now()))
+        .exclude(dedupe_key="")
+        .values_list("dedupe_key", flat=True)
+        .distinct()
+    )
+    for key in keys:
+        _start_batch(key)
+
+
 def broadcast(audience, message, event, *, template_id=None):
     """Queue a Compose send off the request thread — each recipient's
     message renders against its own ctx, every attempt logs as
@@ -928,43 +1043,8 @@ def broadcast(audience, message, event, *, template_id=None):
         for r in audience
     ]
     CommunicationLog.objects.bulk_create(rows)
-    # MySQL doesn't hand inserted pks back from bulk_create — re-read
-    # the batch (the dedupe key is unique to it) in insert order.
-    logs = list(
-        CommunicationLog.objects.filter(dedupe_key=dedupe).order_by("id")
-    )
 
-    def run():
-        for i, (r, log) in enumerate(zip(audience, logs)):
-            # One bad recipient mustn't sink the rest of the batch —
-            # send/log per row, and still land a FAILED verdict when
-            # the attempt itself crashes so the log stays complete.
-            # The short pace keeps a big broadcast under the gateway's
-            # anti-flood floor — back-to-back posts get their sockets
-            # dropped mid-write (broken pipe).
-            if i:
-                time.sleep(0.25)
-            try:
-                ok, detail = send_sms(r["phone"], log.message)
-                CommunicationLog.objects.filter(pk=log.pk).update(
-                    status=LogStatus.SENT if ok else LogStatus.FAILED,
-                    detail=detail[:300],
-                )
-            except Exception:
-                logger.exception(
-                    "compose send failed for %s", r.get("phone")
-                )
-                try:
-                    CommunicationLog.objects.filter(pk=log.pk).update(
-                        status=LogStatus.FAILED,
-                        detail="Send crashed before completing",
-                    )
-                except Exception:
-                    logger.exception(
-                        "compose log failed for %s", r.get("phone")
-                    )
-
-    transaction.on_commit(lambda: _async(run))
+    transaction.on_commit(lambda: _start_batch(dedupe))
     return dedupe
 
 
@@ -995,6 +1075,7 @@ def resend_logs(log_ids):
                 status=LogStatus.SENT if ok else LogStatus.FAILED,
                 detail=f"RESEND — {detail}"[:300],
                 created_at=timezone.now(),
+                updated_at=timezone.now(),
             )
 
     transaction.on_commit(lambda: _async(run))

@@ -12544,16 +12544,25 @@ class CommunicationListView(APIView):
                 | phone_search_q("recipient", q)
             )
         qs = filter_date_range(qs, *date_range(request))
-        # A broadcast row still QUEUED this long means its send thread
-        # never reached it (the worker stopped mid-batch) — mark it
-        # failed so the log is honest and the row can be resent.
+        # A broadcast row still QUEUED/SENDING this long means its send
+        # worker never reached it (or died mid-text) — mark it failed
+        # so the log is honest and the row can be resent.
         CommunicationLog.objects.filter(
-            status=CommunicationLog.Status.QUEUED,
-            created_at__lt=timezone.now() - datetime.timedelta(minutes=5),
+            status__in=(
+                CommunicationLog.Status.QUEUED,
+                CommunicationLog.Status.SENDING,
+            ),
+            updated_at__lt=timezone.now() - datetime.timedelta(minutes=5),
         ).update(
             status=CommunicationLog.Status.FAILED,
             detail="Send didn't finish — resend to retry",
         )
+        # A send thread dies with its Passenger process (idle recycle,
+        # a deploy restart) — re-drive any batch still holding
+        # claimable rows from this request's process.
+        from .messaging import resume_queued_sends
+
+        resume_queued_sends()
         # Lightweight live-update poll — the page calls this with the
         # dedupe keys still in flight (~2.5 s cadence) instead of
         # re-running the full group-paged list each tick. Ships just

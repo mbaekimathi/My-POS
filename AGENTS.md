@@ -101,11 +101,20 @@ every attempt logs as
 `trigger=MANUAL` (migration `0041`, `compose_audience`/`broadcast` in
 `branches/messaging.py`). The batch's rows land **QUEUED** in the
 request (one per recipient, message pre-rendered) so the log shows
-the send the moment the popup closes; the thread flips each row to
-SENT/FAILED in place as texts go out, and the list view sweeps rows
-still QUEUED after 5 min to FAILED ("Send didn't finish") so a killed
-worker leaves resendable rows. The response carries the batch's
-`dedupe` key. While any loaded batch has QUEUED sends the page
+the send the moment the popup closes; a driver thread claims each row
+QUEUED→**SENDING** (one conditional UPDATE — racing drivers in
+another Passenger process update 0 rows and move on, so a row never
+double-sends) then flips it to SENT/FAILED as texts go out. Sends are
+**resumable**: the send thread dies with its process (Passenger
+recycles idle workers), so every comms request calls
+`resume_queued_sends()` — any batch still holding claimable rows gets
+a fresh `_drive_batch` worker; claimable = QUEUED, SENDING claims
+stale >2 min (`updated_at`, set explicitly — `update()` skips
+auto_now; migration `0051`), or swept "Send didn't finish" rows so a
+live batch heals rows the sweep clipped. The list view sweeps rows
+idle in QUEUED/SENDING past 5 min to FAILED ("Send didn't finish") so
+a killed worker leaves resendable rows. The response carries the batch's
+`dedupe` key. While any loaded batch has QUEUED/SENDING sends the page
 live-updates off `GET /api/communications/?poll=<dedupe keys>` —
 a lightweight tick (per-key tallies + `{id, status, detail}` rows,
 the `dedupe_key` index — migration `0050`) merged into the loaded
