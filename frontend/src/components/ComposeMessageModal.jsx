@@ -251,6 +251,9 @@ export default function ComposeMessageModal({
       const p = audParams();
       const needle = clientQ.trim();
       if (needle) p.set("q", needle);
+      // The collapsed box previews 50; the open pick list needs the
+      // whole group so every client shows — not just the first page.
+      if (showList) p.set("all", "1");
       api(`/communications/audience/?${p}`)
         .then((d) => {
           if (!cancelled) {
@@ -267,7 +270,7 @@ export default function ComposeMessageModal({
       cancelled = true;
       clearTimeout(t);
     };
-  }, [audParams, needsItem, clientQ]);
+  }, [audParams, needsItem, clientQ, showList]);
 
   // A changed audience drops any armed send — re-read who's selected
   // before confirming.
@@ -558,6 +561,12 @@ export default function ComposeMessageModal({
     : picked.size;
   const shownMarked = shown.filter((c) => isMarked(c.id)).length;
   const shownAll = shown.length > 0 && shownMarked === shown.length;
+  // Marked clients pin to the top of the pick list so the current
+  // selection is always visible without scrolling the group.
+  const ordered = [
+    ...shown.filter((c) => isMarked(c.id)),
+    ...shown.filter((c) => !isMarked(c.id)),
+  ];
   const segments = Math.max(1, Math.ceil(message.length / 160));
 
   // Offer rows fill {item}/{offers} locally too, so the preview
@@ -1033,8 +1042,8 @@ export default function ComposeMessageModal({
                       {" — "}
                       {shownMarked} marked
                     </label>
-                    <ul className="scroll-slim max-h-40 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-100 bg-white dark:divide-white/5 dark:border-white/5 dark:bg-transparent">
-                      {audience.clients.map((c) => {
+                    <ul className="scroll-slim max-h-64 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-100 bg-white dark:divide-white/5 dark:border-white/5 dark:bg-transparent">
+                      {ordered.map((c) => {
                         const marked = isMarked(c.id);
                         return (
                           <li key={c.id}>

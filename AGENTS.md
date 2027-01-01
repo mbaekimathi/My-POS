@@ -88,9 +88,11 @@ resolved group (count + no-phone tally + first client's placeholder
 ctx for the live preview) — its "Pick clients" list is selectable:
 every row is marked by default, a per-row checkbox unmarks who not to
 text, Mark all/Unmark all set the whole group, a master checkbox
-toggles the shown rows, and `?q=` narrows the list by client
+toggles the shown rows, `?q=` narrows the list by client
 name/phone (preview-only — `count`/`matching` stay group-wide so
-picks survive a cleared search); the popup's `sendAll`+`excluded`
+picks survive a cleared search), and the expanded list fetches the
+whole group (`?all=1` — the collapsed preview stays at 50) with
+marked clients pinned to the top; the popup's `sendAll`+`excluded`
 model covers "everyone except these" while `picked` covers "only
 these". `POST /api/communications/broadcast/` re-resolves and queues
 the send off-thread — the body takes the picks as `only` (send just

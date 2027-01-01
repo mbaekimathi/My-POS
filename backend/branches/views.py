@@ -12868,10 +12868,11 @@ def _compose_params(params):
 class CommunicationAudienceView(APIView):
     """GET — resolve the Compose popup's client group without sending.
     Answers the recipient count the modal previews, how many matched
-    clients carry no phone, the first 50 recipients and the first
-    client's placeholder context (`sample_ctx`) for the live message
-    preview. Same filters as the broadcast — what you see is what
-    sends. `?q=` narrows the listed clients by name/phone only —
+    clients carry no phone, the first 50 recipients (`?all=1` returns
+    the whole group — the pick list uses it when expanded) and the
+    first client's placeholder context (`sample_ctx`) for the live
+    message preview. Same filters as the broadcast — what you see is
+    what sends. `?q=` narrows the listed clients by name/phone only —
     `count`/`matching` stay group-wide so picks can span searches."""
 
     permission_classes = [IsAdminOrItSupport]
@@ -12879,8 +12880,10 @@ class CommunicationAudienceView(APIView):
     def get(self, request):
         from .messaging import compose_audience
 
+        full = (request.query_params.get("all") or "").strip().lower()
         data = compose_audience(
             q=request.query_params.get("q") or "",
+            preview=None if full in ("1", "true", "yes") else 50,
             **_compose_params(request.query_params),
         )
         clients = [
