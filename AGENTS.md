@@ -142,7 +142,9 @@ spills past the 100-row page still reads right), and the detail
 popup fetches
 `/api/communications/?dedupe=<key>` — unpaged for batches (cap 2000) —
 to list every recipient with
-their own Sent/Failed badge plus a delivered count. The commsNav's
+their own Sent/Failed badge plus a delivered count, FAILED rows
+pinned to the top of the list (QUEUED next) so the ones needing a
+resend are visible without scrolling. The commsNav's
 **Drafts** link opens `communication-drafts`
 (`pages/CommunicationDrafts.jsx`), which
 lists the drafted messages — `trigger=MANUAL` templates (the Compose

@@ -235,6 +235,12 @@ function LogDetailModal({ log, onClose, onResend, resending }) {
   const batchDelivered = batchRows.filter(
     (s) => s.status === "SENT"
   ).length;
+  // Failed sends pin to the top of the list — the rows that need a
+  // resend — then still-queued sends, then the delivered/skipped.
+  const rank = { FAILED: 0, QUEUED: 1 };
+  const orderedRows = [...batchRows].sort(
+    (a, b) => (rank[a.status] ?? 2) - (rank[b.status] ?? 2)
+  );
   const failedIds = (batchRows.length ? batchRows : [log])
     .filter((s) => s.status === "FAILED" && s.recipient)
     .map((s) => s.id);
@@ -326,7 +332,7 @@ function LogDetailModal({ log, onClose, onResend, resending }) {
               </span>
             </div>
             <ul className="divide-y divide-slate-100 rounded-xl border border-slate-100 dark:divide-white/5 dark:border-white/10">
-              {batchRows.map((s) => {
+              {orderedRows.map((s) => {
                 const sm = STATUS_META[s.status] ?? STATUS_META.SKIPPED;
                 const SIcon = sm.icon;
                 return (
