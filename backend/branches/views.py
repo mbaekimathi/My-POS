@@ -12636,6 +12636,51 @@ def _compose_params(params):
         except ValueError:
             raise ValidationError({key: "Invalid date. Use YYYY-MM-DD."})
 
+    def _list(key):
+        # The broadcast POST body carries real JSON arrays; the GET
+        # preview packs the same values as a JSON string in the query.
+        raw = params.get(key)
+        if raw in (None, "", []):
+            return []
+        if isinstance(raw, (list, tuple)):
+            val = list(raw)
+        else:
+            try:
+                val = json.loads(raw)
+            except (TypeError, ValueError):
+                raise ValidationError({key: "Send a list."})
+        if not isinstance(val, list):
+            raise ValidationError({key: "Send a list."})
+        return val
+
+    items = [
+        str(n).strip()
+        for n in _list("items")
+        if n is not None and str(n).strip()
+    ][:20]
+
+    offers = []
+    for entry in _list("offers")[:20]:
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("name") or "").strip()
+        if not name:
+            continue
+        raw_price = entry.get("price")
+        price = None
+        if raw_price not in (None, ""):
+            try:
+                price = Decimal(str(raw_price))
+            except InvalidOperation:
+                raise ValidationError(
+                    {"offers": "Offer prices must be numbers."}
+                )
+            if price < 0:
+                raise ValidationError(
+                    {"offers": "Offer prices can't be negative."}
+                )
+        offers.append({"name": name, "price": price})
+
     start, end = _opt_bound("from"), _opt_bound("to")
     if start and end:
         s_key = (
@@ -12649,6 +12694,8 @@ def _compose_params(params):
     return {
         "kind": kind,
         "item": (params.get("item") or "").strip(),
+        "items": items,
+        "offers": offers,
         "branch_id": _opt_int("branch"),
         "followup": str(params.get("followup") or "").strip().lower()
         in ("1", "true", "yes"),
@@ -12667,14 +12714,18 @@ class CommunicationAudienceView(APIView):
     clients carry no phone, the first 50 recipients and the first
     client's placeholder context (`sample_ctx`) for the live message
     preview. Same filters as the broadcast — what you see is what
-    sends."""
+    sends. `?q=` narrows the listed clients by name/phone only —
+    `count`/`matching` stay group-wide so picks can span searches."""
 
     permission_classes = [IsAdminOrItSupport]
 
     def get(self, request):
         from .messaging import compose_audience
 
-        data = compose_audience(**_compose_params(request.query_params))
+        data = compose_audience(
+            q=request.query_params.get("q") or "",
+            **_compose_params(request.query_params),
+        )
         clients = [
             {
                 "id": r["client_id"],
@@ -12692,10 +12743,13 @@ class CommunicationAudienceView(APIView):
 
 class CommunicationBroadcastView(APIView):
     """POST — queue the composed broadcast. The body carries the same
-    audience filters as the preview plus `message` and an optional
+    audience filters as the preview plus `message`, an optional
     `template` (the MANUAL draft it was built from — links the log
-    rows). Recipients re-resolve server-side, then the send runs
-    off-thread: the Communications log fills in as texts go out."""
+    rows) and the popup's per-client picks: `only` (a client-id list —
+    send to just those) or `exclude` (drop those ids from the resolved
+    group); neither means everyone. Recipients re-resolve server-side,
+    then the send runs off-thread: the Communications log fills in as
+    texts go out."""
 
     permission_classes = [IsAdminOrItSupport]
 
@@ -12713,8 +12767,28 @@ class CommunicationBroadcastView(APIView):
             template_id = int(template_id) if template_id else None
         except (TypeError, ValueError):
             template_id = None
+
+        def _id_set(key):
+            raw = request.data.get(key)
+            if raw in (None, ""):
+                return None
+            if not isinstance(raw, list):
+                raise ValidationError(
+                    {key: "Send a list of client ids."}
+                )
+            try:
+                return {int(i) for i in raw[:5000]}
+            except (TypeError, ValueError):
+                raise ValidationError({key: "Invalid client ids."})
+
+        only, exclude = _id_set("only"), _id_set("exclude")
         data = compose_audience(preview=None, **params)
-        if not data["count"]:
+        rows = data["clients"]
+        if only is not None:
+            rows = [r for r in rows if r["client_id"] in only]
+        elif exclude:
+            rows = [r for r in rows if r["client_id"] not in exclude]
+        if not rows:
             return Response(
                 {
                     "detail": "No clients with phone numbers match "
@@ -12723,11 +12797,11 @@ class CommunicationBroadcastView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         broadcast(
-            data["clients"],
+            rows,
             message,
             params["kind"],
             template_id=template_id,
         )
         return Response(
-            {"queued": data["count"], "skipped_phone": data["no_phone"]}
+            {"queued": len(rows), "skipped_phone": data["no_phone"]}
         )

@@ -45,6 +45,9 @@ const AnalyticsTime = lazy(() => import("./pages/AnalyticsTime"));
 const BranchDashboard = lazy(() => import("./pages/BranchDashboard"));
 const BranchReceipts = lazy(() => import("./pages/BranchReceipts"));
 const Communications = lazy(() => import("./pages/Communications"));
+const CommunicationDrafts = lazy(() =>
+  import("./pages/CommunicationDrafts")
+);
 const CommunicationSettings = lazy(() =>
   import("./pages/CommunicationSettings")
 );
@@ -175,6 +178,14 @@ export default function App() {
         />
         <Route path="deliveries" element={<Deliveries />} />
         <Route path="communications" element={<Communications />} />
+        <Route
+          path="communications/compose"
+          element={<Communications openCompose />}
+        />
+        <Route
+          path="communication-drafts"
+          element={<CommunicationDrafts />}
+        />
         <Route
           path="communication-settings"
           element={<CommunicationSettings />}

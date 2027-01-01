@@ -1,9 +1,15 @@
-import { MessagesSquare, MessageSquareText } from "lucide-react";
+import {
+  FilePenLine,
+  Megaphone,
+  MessagesSquare,
+  MessageSquareText,
+} from "lucide-react";
 import { roleBase } from "./api";
 
-// Sidebar for the communications section — the SMS log plus the trigger
-// template settings. Scoped like kraNav: the Comm. Settings link only
-// exists inside this section, never on the global sidebar.
+// Sidebar for the communications section — the SMS log, the message
+// drafts and the trigger template settings. Scoped like kraNav: the
+// Comm. Settings and Drafts links only exist inside this section,
+// never on the global sidebar.
 export function commsNav(user) {
   const base = roleBase(user);
   return [
@@ -12,6 +18,16 @@ export function commsNav(user) {
       label: "Communications",
       to: `${base}/communications`,
       end: true,
+    },
+    {
+      icon: Megaphone,
+      label: "Compose",
+      to: `${base}/communications/compose`,
+    },
+    {
+      icon: FilePenLine,
+      label: "Drafts",
+      to: `${base}/communication-drafts`,
     },
     {
       icon: MessageSquareText,

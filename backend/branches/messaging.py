@@ -138,7 +138,7 @@ TRIGGER_META = {
         },
         "placeholders": [
             "client", "receipts", "total", "balance", "days", "item",
-            "portal", "company", "date", "time",
+            "offers", "portal", "company", "date", "time",
         ],
     },
 }
@@ -572,6 +572,8 @@ def compose_audience(
     *,
     kind,
     item="",
+    items=None,
+    offers=None,
     branch_id=None,
     start=None,
     end=None,
@@ -581,19 +583,25 @@ def compose_audience(
     amount_min=None,
     amount_max=None,
     preview=50,
+    q="",
 ):
     """Resolve the Compose popup's client group to phone-having
     recipients, each carrying the ctx its message renders against.
 
-    Filters: `kind` bucket of uncancelled sales with a client; `item`
-    narrows to buyers of one product — matched on the receipt's
-    item_name snapshot because the same product is a different
-    StoreItem row per branch, so name-matching catches buyers across
-    every branch; start/end bound the sales window; a credit
-    `followup` keeps unpaid credits only; `days_*` bounds how long the
-    sale has stood and `amount_*` bounds its balance (credits) or
-    total (the rest). `preview` caps the client list for the audience
-    preview — pass None when the send needs everyone. Clients without
+    Filters: `kind` bucket of uncancelled sales with a client; `item`/
+    `items` narrows to buyers of the named product(s) — a union match
+    on the receipt's item_name snapshot because the same product is a
+    different StoreItem row per branch, so name-matching catches
+    buyers across every branch; start/end bound the sales window; a
+    credit `followup` keeps unpaid credits only; `days_*` bounds how
+    long the sale has stood and `amount_*` bounds its balance
+    (credits) or total (the rest). `offers` — the popup's offer rows
+    `[{name, price}]` — fills the {item}/{offers} ctx so the keyed-in
+    prices land in every text. `preview` caps the client list for the
+    audience preview — pass None when the send needs everyone; `q`
+    narrows that list by client name/phone (a finder —
+    `count`/`matching` stay group-wide so the send still resolves
+    everyone unless the caller trims the rows). Clients without
     a usable number are counted in `no_phone` and excluded: a text
     can't go to a number that isn't there.
     """
@@ -609,8 +617,25 @@ def compose_audience(
     from accounts.utils import filter_date_range
 
     qs = filter_date_range(qs, start, end)
-    if item:
-        qs = qs.filter(lines__item_name__iexact=item).distinct()
+    names = list(
+        dict.fromkeys([*(items or []), *([item] if item else [])])
+    )
+    if names:
+        item_q = Q()
+        for n in names:
+            item_q |= Q(lines__item_name__iexact=n)
+        qs = qs.filter(item_q).distinct()
+
+    offer_names = [o["name"] for o in offers or []]
+    offers_text = ", ".join(
+        (
+            f"{o['name']} @ KES {_money(o['price'])}"
+            if o.get("price") is not None
+            else o["name"]
+        )
+        for o in offers or []
+    )
+    ctx_item = ", ".join(offer_names or names)
 
     now = timezone.now()
     clients = {}
@@ -664,7 +689,8 @@ def compose_audience(
             "total": _money(row["total"]),
             "balance": _money(row["balance"]),
             "days": row["days"],
-            "item": item,
+            "item": ctx_item,
+            "offers": offers_text,
             "portal": row["portal"],
             "company": company_name(),
             "date": _fmt_date(now),
@@ -672,12 +698,24 @@ def compose_audience(
         }
         out.append(row)
 
+    needle = (q or "").strip().lower()
+    shown = (
+        [
+            r
+            for r in out
+            if needle in r["name"].lower() or needle in r["phone"]
+        ]
+        if needle
+        else out
+    )
+
     return {
         "kind": kind,
         "matched_sales": matched_sales,
         "count": len(out),
+        "matching": len(shown),
         "no_phone": no_phone,
-        "clients": out if preview is None else out[:preview],
+        "clients": shown if preview is None else shown[:preview],
         "sample_ctx": out[0]["ctx"] if out else {},
     }
 

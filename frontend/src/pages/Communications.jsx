@@ -1,7 +1,5 @@
 import {
   CheckCircle2,
-  Megaphone,
-  MessageSquareText,
   MessagesSquare,
   MinusCircle,
   RefreshCw,
@@ -17,7 +15,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { Link } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import ComposeMessageModal from "../components/ComposeMessageModal";
 import DashboardLayout from "../components/DashboardLayout";
 import ModalShell from "../components/ModalShell";
@@ -66,7 +64,7 @@ const EVENT_LABELS = {
   GIFT: "Gift",
 };
 
-const fmtTime = (iso) =>
+export const fmtTime = (iso) =>
   iso
     ? new Date(iso).toLocaleString("en-GB", {
         day: "numeric",
@@ -126,7 +124,7 @@ const recipientLine = (rows) => {
   return `${rows.length} recipients${names.length ? ` — ${preview}${extra}` : ""}`;
 };
 
-function TriggerBadge({ trigger, event }) {
+export function TriggerBadge({ trigger, event }) {
   const meta = TRIGGER_META[trigger] ?? { label: trigger, tone: "slate" };
   return (
     <span className="inline-flex flex-wrap items-center gap-1">
@@ -304,9 +302,10 @@ function LogDetailModal({ log, onClose, onResend, resending }) {
   );
 }
 
-export default function Communications() {
+export default function Communications({ openCompose = false }) {
   const { user } = useAuth();
   const toast = useToast();
+  const navigate = useNavigate();
   const [logs, setLogs] = useState([]);
   const [stats, setStats] = useState(null);
   const [hasMore, setHasMore] = useState(false);
@@ -337,6 +336,17 @@ export default function Communications() {
     },
     [trigger, statusF]
   );
+
+  useEffect(() => {
+    if (openCompose) setCompose(true);
+  }, [openCompose]);
+
+  const closeCompose = () => {
+    setCompose(false);
+    if (openCompose) {
+      navigate(`${roleBase(user)}/communications`, { replace: true });
+    }
+  };
 
   useEffect(() => {
     debouncedQ.current = q;
@@ -435,14 +445,6 @@ export default function Communications() {
               <Button
                 variant="secondary"
                 size="sm"
-                onClick={() => setCompose(true)}
-              >
-                <Megaphone className="h-4 w-4" />
-                Compose
-              </Button>
-              <Button
-                variant="secondary"
-                size="sm"
                 onClick={refresh}
                 disabled={loading}
               >
@@ -451,12 +453,6 @@ export default function Communications() {
                 />
                 Refresh
               </Button>
-              <Link to={`${roleBase(user)}/communication-settings`}>
-                <Button size="sm">
-                  <MessageSquareText className="h-4 w-4" />
-                  Settings
-                </Button>
-              </Link>
             </>
           }
         />
@@ -747,7 +743,7 @@ export default function Communications() {
       )}
       {compose && (
         <ComposeMessageModal
-          onClose={() => setCompose(false)}
+          onClose={closeCompose}
           onSent={refresh}
         />
       )}

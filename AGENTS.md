@@ -52,22 +52,42 @@ as their dashboard. On MySQL the `role` column is a native ENUM —
 Pages: `dashboard`, `my-branches`, `hr-management`, `store-management`,
 `production-management`, `accounts`, `kra`, `kra/sales`, `kra/receipts`,
 `kra/expenses`, `kra/employees`, `kra/settings`, `kra/data-settings`,
-`analytics`, `profile`, `communications`, `communication-settings`.
+`analytics`, `profile`, `communications`, `communication-drafts`,
+`communication-settings`.
 The communications pages are ADMIN/IT_SUPPORT-only (sidebar `roles` +
 `IsAdminOrItSupport` on the `/api/communications/` endpoints — no
-feature flag). Only `communications` is in `mainNav`; both comms pages
-share the scoped `commsNav` (`lib/commsNav.js`, Communications + Comm.
+feature flag). Only `communications` is in `mainNav`; all comms pages
+share the scoped `commsNav` (`lib/commsNav.js`, Communications +
+Compose + Drafts + Comm.
 Settings links), so Comm. Settings never sits on the global sidebar.
-The Communications page's **Compose** popup
+The Compose link points at `communications/compose` — that route
+renders the log page with `openCompose`, which opens the popup on
+load; closing it navigates back to plain `/communications`.
+The **Compose** popup
 (`components/ComposeMessageModal.jsx`) broadcasts a manual SMS to a
 picked client group — SALE/CREDIT/QUOTATION/GIFT buyers, all or only
-buyers of one item (matched on the sale line's `item_name` so the same
-product counts across branches), over an optional period and branch;
+buyers of the named items (union-matched on the sale line's
+`item_name` snapshot so the same product counts across branches),
+over an optional period and branch. An optional **Items on offer**
+block sits above the group picker: multi-pick catalog items each with
+a keyed-in offer price (prefilled from `min_selling_price`) — they
+feed the `{item}`/`{offers}` ctx (`offers`=`[{name, price}]` →
+"NAME @ KES 1,234.56" list; blank price → name only) and, under the
+item-buyers scope, become the `items` union filter themselves;
 CREDIT adds a payment-follow-up toggle (unpaid only) with min-days and
 min-balance filters. `GET /api/communications/audience/` previews the
 resolved group (count + no-phone tally + first client's placeholder
-ctx for the live preview); `POST /api/communications/broadcast/`
-re-resolves and queues the send off-thread — every attempt logs as
+ctx for the live preview) — its "Pick clients" list is selectable:
+every row is marked by default, a per-row checkbox unmarks who not to
+text, Mark all/Unmark all set the whole group, a master checkbox
+toggles the shown rows, and `?q=` narrows the list by client
+name/phone (preview-only — `count`/`matching` stay group-wide so
+picks survive a cleared search); the popup's `sendAll`+`excluded`
+model covers "everyone except these" while `picked` covers "only
+these". `POST /api/communications/broadcast/` re-resolves and queues
+the send off-thread — the body takes the picks as `only` (send just
+those client ids) or `exclude` (drop those ids; neither = everyone) —
+every attempt logs as
 `trigger=MANUAL` (migration `0041`, `compose_audience`/`broadcast` in
 `branches/messaging.py`). Its drafts are `CommunicationTemplate` rows
 with `trigger=MANUAL` and `event`=the audience kind — managed on the
@@ -86,7 +106,14 @@ folds them into a single row (`groupLogs`) showing "N recipients" +
 an aggregate badge (uniform → that status, mixed → amber
 "X/Y sent"), and the detail popup fetches
 `/api/communications/?dedupe=<key>` to list every recipient with
-their own Sent/Failed badge plus a delivered count; each row also
+their own Sent/Failed badge plus a delivered count. The commsNav's
+**Drafts** link opens `communication-drafts`
+(`pages/CommunicationDrafts.jsx`), which
+lists the drafted messages — `trigger=MANUAL` templates (the Compose
+popup's saves) plus any DRAFT-status trigger template, newest
+`updated_at` first — each row linking to Comm. Settings with
+`state.openTemplate`, which that page consumes to auto-open the
+message's editor; each row also
 serialises `recipient_name`/`recipient_kind` — who the number
 belongs to, resolved per page in `_recipient_directory` (sale
 client → staff user → client account → branch `contact` line);

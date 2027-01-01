@@ -13,6 +13,7 @@ import {
   Warehouse,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import DashboardLayout from "../components/DashboardLayout";
 import ModalShell from "../components/ModalShell";
 import PageHero from "../components/PageHero";
@@ -403,6 +404,8 @@ function TemplateModal({ tpl, meta, onClose, onSaved }) {
 export default function CommunicationSettings() {
   const { user } = useAuth();
   const toast = useToast();
+  const location = useLocation();
+  const navigate = useNavigate();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -421,6 +424,14 @@ export default function CommunicationSettings() {
       .catch((err) => setError(err.message))
       .finally(() => setLoading(false));
   }, [load]);
+
+  useEffect(() => {
+    const want = location.state?.openTemplate;
+    if (!want || !data?.templates) return;
+    navigate(location.pathname, { replace: true, state: null });
+    const tpl = data.templates.find((t) => t.id === want);
+    if (tpl) setEditing(tpl);
+  }, [data, location.pathname, location.state, navigate]);
 
   const byTrigger = {};
   for (const t of data?.templates ?? []) {

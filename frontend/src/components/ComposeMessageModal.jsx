@@ -8,6 +8,7 @@ import {
   Send,
   ShoppingBasket,
   Users,
+  X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
@@ -104,10 +105,13 @@ export default function ComposeMessageModal({ onClose, onSent }) {
 
   const [kind, setKind] = useState("SALE");
   const [scope, setScope] = useState("all"); // all | item
-  const [items, setItems] = useState([]);
+  const [items, setItems] = useState([]); // {name, price} catalog
   const [itemQ, setItemQ] = useState("");
   const [item, setItem] = useState("");
   const [itemDrop, setItemDrop] = useState(false);
+  const [offers, setOffers] = useState([]); // {name, price} rows
+  const [offerQ, setOfferQ] = useState("");
+  const [offerDrop, setOfferDrop] = useState(false);
   const [period, setPeriod] = useState("");
   const [branch, setBranch] = useState("");
   const [branches, setBranches] = useState([]);
@@ -126,6 +130,10 @@ export default function ComposeMessageModal({ onClose, onSent }) {
   const [audLoading, setAudLoading] = useState(false);
   const [audError, setAudError] = useState(null);
   const [showList, setShowList] = useState(false);
+  const [clientQ, setClientQ] = useState("");
+  const [sendAll, setSendAll] = useState(true);
+  const [excluded, setExcluded] = useState(() => new Set());
+  const [picked, setPicked] = useState(() => new Set());
 
   const [sending, setSending] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -146,21 +154,48 @@ export default function ComposeMessageModal({ onClose, onSent }) {
       .catch(() => {});
     api("/items/")
       .then((d) => {
-        const names = [
-          ...new Set((d ?? []).map((i) => i.name).filter(Boolean)),
-        ];
-        names.sort((a, b) => a.localeCompare(b));
-        setItems(names);
+        // Name → first-seen selling price (the same product is a row
+        // per branch; the name is what receipts match on, the price
+        // just prefills the offer input).
+        const seen = new Map();
+        for (const i of d ?? []) {
+          if (i?.name && !seen.has(i.name)) {
+            seen.set(i.name, i.min_selling_price ?? "");
+          }
+        }
+        setItems(
+          [...seen.entries()]
+            .map(([name, price]) => ({ name, price }))
+            .sort((a, b) => a.name.localeCompare(b.name))
+        );
       })
       .catch(() => {});
   }, []);
 
   // The audience this filter set resolves to — previewed live, and the
-  // same params the broadcast re-resolves server-side on send.
+  // same params the broadcast re-resolves server-side on send. Picked
+  // offer items ride along twice: as `offers` (fills {item}/{offers}
+  // with the keyed-in prices) and — under the item scope — as `items`
+  // (the union buyers-of filter).
   const audParams = useCallback(() => {
     const p = new URLSearchParams();
     p.set("kind", kind);
-    if (scope === "item" && item) p.set("item", item);
+    const picked = offers.filter((o) => o.name.trim());
+    if (picked.length) {
+      p.set(
+        "offers",
+        JSON.stringify(
+          picked.map((o) => ({ name: o.name, price: o.price }))
+        )
+      );
+    }
+    if (scope === "item") {
+      if (picked.length) {
+        p.set("items", JSON.stringify(picked.map((o) => o.name)));
+      } else if (item) {
+        p.set("item", item);
+      }
+    }
     if (period) {
       const d = new Date();
       d.setDate(d.getDate() - Number(period));
@@ -173,17 +208,23 @@ export default function ComposeMessageModal({ onClose, onSent }) {
       if (amountMin !== "") p.set("amount_min", amountMin);
     }
     return p;
-  }, [kind, scope, item, period, branch, followup, daysMin, amountMin]);
+  }, [kind, scope, item, offers, period, branch, followup, daysMin, amountMin]);
+
+  // Item scope with nothing picked can't resolve — wait for a pick.
+  const needsItem = scope === "item" && !item && !offers.length;
 
   useEffect(() => {
-    if (scope === "item" && !item) {
+    if (needsItem) {
       setAudience(null);
       return;
     }
     let cancelled = false;
     setAudLoading(true);
     const t = setTimeout(() => {
-      api(`/communications/audience/?${audParams()}`)
+      const p = audParams();
+      const needle = clientQ.trim();
+      if (needle) p.set("q", needle);
+      api(`/communications/audience/?${p}`)
         .then((d) => {
           if (!cancelled) {
             setAudience(d);
@@ -199,7 +240,7 @@ export default function ComposeMessageModal({ onClose, onSent }) {
       cancelled = true;
       clearTimeout(t);
     };
-  }, [audParams, scope, item]);
+  }, [audParams, needsItem, clientQ]);
 
   // A changed audience drops any armed send — re-read who's selected
   // before confirming.
@@ -207,15 +248,58 @@ export default function ComposeMessageModal({ onClose, onSent }) {
     setConfirming(false);
   }, [audience]);
 
+  // A new filter set is a new group — start everyone marked again.
+  // (The client search isn't a filter: picks survive it so a client
+  // found one way stays unmarked when the box clears.)
+  useEffect(() => {
+    setSendAll(true);
+    setExcluded(new Set());
+    setPicked(new Set());
+    setClientQ("");
+  }, [audParams]);
+
   const kindDrafts = drafts.filter(
     (t) => t.event === kind || t.event === ""
   );
 
   const itemSuggestions = itemQ.trim()
     ? items
-        .filter((n) => n.toLowerCase().includes(itemQ.trim().toLowerCase()))
+        .filter((it) =>
+          it.name.toLowerCase().includes(itemQ.trim().toLowerCase())
+        )
         .slice(0, 8)
     : [];
+
+  const offerSuggestions = offerQ.trim()
+    ? items
+        .filter(
+          (it) =>
+            it.name.toLowerCase().includes(offerQ.trim().toLowerCase()) &&
+            !offers.some((o) => o.name === it.name)
+        )
+        .slice(0, 8)
+    : [];
+
+  const addOffer = (it) => {
+    if (offers.some((o) => o.name === it.name)) return;
+    setOffers((o) => [
+      ...o,
+      {
+        name: it.name,
+        price: it.price === "" || it.price == null ? "" : String(it.price),
+      },
+    ]);
+    setOfferQ("");
+    setOfferDrop(false);
+  };
+
+  const setOfferPrice = (idx, price) =>
+    setOffers((o) =>
+      o.map((r, i) => (i === idx ? { ...r, price } : r))
+    );
+
+  const removeOffer = (name) =>
+    setOffers((o) => o.filter((r) => r.name !== name));
 
   const pickDraft = (id) => {
     setDraftId(id);
@@ -277,6 +361,8 @@ export default function ComposeMessageModal({ onClose, onSent }) {
         body: {
           kind: p.get("kind"),
           item: p.get("item") ?? "",
+          items: p.get("items") ? JSON.parse(p.get("items")) : [],
+          offers: p.get("offers") ? JSON.parse(p.get("offers")) : [],
           from: p.get("from") ?? "",
           branch: p.get("branch") ?? "",
           followup: p.get("followup") === "1",
@@ -284,6 +370,11 @@ export default function ComposeMessageModal({ onClose, onSent }) {
           amount_min: p.get("amount_min") ?? "",
           message,
           template: draftId || null,
+          ...(sendAll
+            ? excluded.size
+              ? { exclude: [...excluded] }
+              : {}
+            : { only: [...picked] }),
         },
       });
       toast.success(
@@ -304,9 +395,71 @@ export default function ComposeMessageModal({ onClose, onSent }) {
   };
 
   const count = audience?.count ?? 0;
+  const matching = audience?.matching ?? count;
+  const shown = audience?.clients ?? [];
+
+  const isMarked = (id) =>
+    sendAll ? !excluded.has(id) : picked.has(id);
+
+  // sendAll keeps an `excluded` set (mark=false adds to it); picked
+  // mode keeps a `picked` set (mark=true adds to it).
+  const markIds = (ids, mark) => {
+    setConfirming(false);
+    const edit = (s, on) => {
+      const next = new Set(s);
+      ids.forEach((id) => (on ? next.add(id) : next.delete(id)));
+      return next;
+    };
+    if (sendAll) setExcluded((s) => edit(s, !mark));
+    else setPicked((s) => edit(s, mark));
+  };
+
+  const toggleClient = (id) => markIds([id], !isMarked(id));
+  const setShown = (mark) => markIds(shown.map((c) => c.id), mark);
+
+  const markAll = () => {
+    setConfirming(false);
+    setSendAll(true);
+    setExcluded(new Set());
+    setPicked(new Set());
+  };
+
+  const unmarkAll = () => {
+    setConfirming(false);
+    setSendAll(false);
+    setPicked(new Set());
+    setExcluded(new Set());
+  };
+
+  // sendAll = the whole resolved group minus unmarked rows; otherwise
+  // only the rows the user ticked send.
+  const effective = sendAll
+    ? Math.max(0, count - excluded.size)
+    : picked.size;
+  const shownMarked = shown.filter((c) => isMarked(c.id)).length;
+  const shownAll = shown.length > 0 && shownMarked === shown.length;
   const segments = Math.max(1, Math.ceil(message.length / 160));
+
+  // Offer rows fill {item}/{offers} locally too, so the preview
+  // matches what messaging.render bakes into each client's ctx even
+  // while the audience fetch is in flight.
+  const offerCtx = offers.length
+    ? {
+        item: offers.map((o) => o.name).join(", "),
+        offers: offers
+          .map((o) =>
+            o.price !== "" && o.price != null
+              ? `${o.name} @ KES ${Number(o.price).toLocaleString("en-US", {
+                  minimumFractionDigits: 2,
+                  maximumFractionDigits: 2,
+                })}`
+              : o.name
+          )
+          .join(", "),
+      }
+    : {};
   const preview = audience?.sample_ctx
-    ? renderMsg(message, audience.sample_ctx)
+    ? renderMsg(message, { ...audience.sample_ctx, ...offerCtx })
     : "";
 
   return (
@@ -318,6 +471,88 @@ export default function ComposeMessageModal({ onClose, onSent }) {
       xl
     >
       <div className="space-y-5">
+        {/* 0 — items on offer */}
+        <div className="space-y-2.5">
+          <SectionLabel>Items on offer — optional</SectionLabel>
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <input
+              value={offerQ}
+              onChange={(e) => {
+                setOfferQ(e.target.value);
+                setOfferDrop(true);
+              }}
+              onFocus={() => setOfferDrop(true)}
+              onBlur={() => setTimeout(() => setOfferDrop(false), 150)}
+              placeholder="Add an item on offer — e.g. Bread…"
+              className={`${fieldCls} pl-9`}
+            />
+            {offerDrop && offerSuggestions.length > 0 && (
+              <ul className="absolute z-10 mt-1 max-h-48 w-full overflow-y-auto rounded-xl border border-slate-200 bg-white py-1 shadow-lg dark:border-white/10 dark:bg-slate-900">
+                {offerSuggestions.map((it) => (
+                  <li key={it.name}>
+                    <button
+                      type="button"
+                      onMouseDown={() => addOffer(it)}
+                      className="flex w-full items-center gap-2 px-3.5 py-2 text-left text-sm hover:bg-indigo-50 dark:hover:bg-white/5"
+                    >
+                      <span className="min-w-0 flex-1 truncate">
+                        {it.name}
+                      </span>
+                      {it.price !== "" && it.price != null && (
+                        <span className="shrink-0 text-xs text-slate-400">
+                          KES {Number(it.price).toLocaleString()}
+                        </span>
+                      )}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+          {offers.length > 0 && (
+            <ul className="space-y-2">
+              {offers.map((o, idx) => (
+                <li key={o.name} className="flex items-center gap-2">
+                  <span className="min-w-0 flex-1 truncate rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm font-medium dark:border-white/10 dark:bg-white/5">
+                    {o.name}
+                  </span>
+                  <div className="relative w-40 shrink-0">
+                    <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-xs font-semibold text-slate-400">
+                      KES
+                    </span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={o.price}
+                      onChange={(e) =>
+                        setOfferPrice(idx, e.target.value)
+                      }
+                      placeholder="Offer price"
+                      className={`${fieldCls} pl-11`}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => removeOffer(o.name)}
+                    aria-label={`Remove ${o.name}`}
+                    className="shrink-0 rounded-lg p-2 text-slate-400 transition-colors hover:bg-rose-50 hover:text-rose-500 dark:hover:bg-rose-500/10"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <p className="text-xs text-slate-400">
+            Pick the items on offer and key in their prices — drop{" "}
+            <code>{"{offers}"}</code> or <code>{"{item}"}</code> into
+            the message to include them, or target just their buyers
+            below.
+          </p>
+        </div>
+
         {/* 1 — client group */}
         <div className="space-y-2.5">
           <SectionLabel>Who should get it?</SectionLabel>
@@ -351,7 +586,12 @@ export default function ComposeMessageModal({ onClose, onSent }) {
           <div className="flex flex-wrap gap-2">
             {[
               { v: "all", label: `All ${KINDS.find((k) => k.value === kind)?.label.toLowerCase()} clients` },
-              { v: "item", label: "Clients who bought an item" },
+              {
+                v: "item",
+                label: offers.length
+                  ? "Clients who bought the offer items"
+                  : "Clients who bought an item",
+              },
             ].map((o) => (
               <button
                 key={o.v}
@@ -368,7 +608,17 @@ export default function ComposeMessageModal({ onClose, onSent }) {
             ))}
           </div>
 
-          {scope === "item" && (
+          {scope === "item" && offers.length > 0 && (
+            <p className="text-xs text-slate-400">
+              Reaches clients whose receipts include any of:{" "}
+              <span className="font-semibold text-slate-500 dark:text-slate-300">
+                {offers.map((o) => o.name).join(", ")}
+              </span>
+              .
+            </p>
+          )}
+
+          {scope === "item" && !offers.length && (
             <div className="relative">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
               <input
@@ -385,18 +635,18 @@ export default function ComposeMessageModal({ onClose, onSent }) {
               />
               {itemDrop && itemSuggestions.length > 0 && (
                 <ul className="absolute z-10 mt-1 max-h-48 w-full overflow-y-auto rounded-xl border border-slate-200 bg-white py-1 shadow-lg dark:border-white/10 dark:bg-slate-900">
-                  {itemSuggestions.map((n) => (
-                    <li key={n}>
+                  {itemSuggestions.map((it) => (
+                    <li key={it.name}>
                       <button
                         type="button"
                         onMouseDown={() => {
-                          setItem(n);
-                          setItemQ(n);
+                          setItem(it.name);
+                          setItemQ(it.name);
                           setItemDrop(false);
                         }}
                         className="block w-full px-3.5 py-2 text-left text-sm hover:bg-indigo-50 dark:hover:bg-white/5"
                       >
-                        {n}
+                        {it.name}
                       </button>
                     </li>
                   ))}
@@ -485,7 +735,7 @@ export default function ComposeMessageModal({ onClose, onSent }) {
 
         {/* 3 — who it reaches */}
         <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 px-4 py-3 dark:border-white/10 dark:bg-white/[0.03]">
-          {scope === "item" && !item ? (
+          {needsItem ? (
             <p className="flex items-center gap-2 text-sm text-slate-500 dark:text-slate-400">
               <PackageSearch className="h-4 w-4 text-slate-400" />
               Pick an item to see its buyers.
@@ -505,7 +755,9 @@ export default function ComposeMessageModal({ onClose, onSent }) {
               >
                 <Users className="h-4 w-4 text-indigo-500" />
                 <span className="text-sm font-semibold">
-                  {count} client{count === 1 ? "" : "s"} will get this
+                  {sendAll && !excluded.size
+                    ? `${count} client${count === 1 ? "" : "s"} will get this`
+                    : `${effective} of ${count} selected`}
                 </span>
                 <span className="text-xs text-slate-400">
                   · {audience.matched_sales} matching receipt
@@ -516,37 +768,104 @@ export default function ComposeMessageModal({ onClose, onSent }) {
                 </span>
                 {count > 0 && (
                   <span className="ml-auto text-xs font-semibold text-indigo-600 dark:text-indigo-400">
-                    {showList ? "Hide list" : "View list"}
+                    {showList ? "Hide list" : "Pick clients"}
                   </span>
                 )}
               </button>
               {showList && count > 0 && (
-                <ul className="scroll-slim max-h-40 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-100 bg-white dark:divide-white/5 dark:border-white/5 dark:bg-transparent">
-                  {audience.clients.map((c) => (
-                    <li
-                      key={c.id}
-                      className="flex items-center gap-3 px-3 py-1.5 text-xs"
+                <div className="space-y-1.5">
+                  <div className="flex items-center gap-1.5">
+                    <div className="relative min-w-0 flex-1">
+                      <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                      <input
+                        value={clientQ}
+                        onChange={(e) => setClientQ(e.target.value)}
+                        placeholder="Search clients — name or number…"
+                        className="w-full rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-2.5 text-xs font-medium shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-4 focus:ring-indigo-500/15 dark:border-white/10 dark:bg-white/5 dark:text-slate-200 dark:focus:border-indigo-400"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={markAll}
+                      disabled={sendAll && !excluded.size}
+                      className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 transition-colors hover:bg-white disabled:opacity-50 dark:border-white/10 dark:text-slate-300 dark:hover:bg-white/10"
                     >
-                      <span className="min-w-0 flex-1 truncate font-medium">
-                        {c.name}
-                      </span>
-                      <span className="tabular-nums text-slate-400">
-                        {c.phone}
-                      </span>
-                      {kind === "CREDIT" && Number(c.balance) > 0 && (
-                        <Badge tone="amber">
-                          owes {c.balance}
-                          {c.days ? ` · ${c.days}d` : ""}
-                        </Badge>
-                      )}
-                    </li>
-                  ))}
-                  {count > audience.clients.length && (
-                    <li className="px-3 py-1.5 text-center text-[11px] text-slate-400">
-                      +{count - audience.clients.length} more
-                    </li>
-                  )}
-                </ul>
+                      Mark all
+                    </button>
+                    <button
+                      type="button"
+                      onClick={unmarkAll}
+                      disabled={!effective}
+                      className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 transition-colors hover:bg-white disabled:opacity-50 dark:border-white/10 dark:text-slate-300 dark:hover:bg-white/10"
+                    >
+                      Unmark all
+                    </button>
+                  </div>
+                  <label className="flex cursor-pointer items-center gap-2 px-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    <input
+                      type="checkbox"
+                      checked={shownAll}
+                      ref={(el) => {
+                        if (el) {
+                          el.indeterminate =
+                            shownMarked > 0 && !shownAll;
+                        }
+                      }}
+                      onChange={() => setShown(!shownAll)}
+                      className="h-3.5 w-3.5 accent-indigo-600"
+                    />
+                    {clientQ.trim()
+                      ? `${matching} match “${clientQ.trim()}”`
+                      : `${shown.length} shown`}
+                    {" — "}
+                    {shownMarked} marked
+                  </label>
+                  <ul className="scroll-slim max-h-40 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-100 bg-white dark:divide-white/5 dark:border-white/5 dark:bg-transparent">
+                    {audience.clients.map((c) => {
+                      const marked = isMarked(c.id);
+                      return (
+                        <li key={c.id}>
+                          <label
+                            className={`flex cursor-pointer items-center gap-3 px-3 py-1.5 text-xs ${marked ? "" : "opacity-50"}`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={marked}
+                              onChange={() => toggleClient(c.id)}
+                              className="h-3.5 w-3.5 shrink-0 accent-indigo-600"
+                            />
+                            <span className="min-w-0 flex-1 truncate font-medium">
+                              {c.name}
+                            </span>
+                            <span className="tabular-nums text-slate-400">
+                              {c.phone}
+                            </span>
+                            {kind === "CREDIT" &&
+                              Number(c.balance) > 0 && (
+                                <Badge tone="amber">
+                                  owes {c.balance}
+                                  {c.days ? ` · ${c.days}d` : ""}
+                                </Badge>
+                              )}
+                          </label>
+                        </li>
+                      );
+                    })}
+                    {!shown.length && (
+                      <li className="px-3 py-3 text-center text-[11px] text-slate-400">
+                        No clients match “{clientQ.trim()}”.
+                      </li>
+                    )}
+                    {matching > shown.length && (
+                      <li className="px-3 py-1.5 text-center text-[11px] text-slate-400">
+                        +{matching - shown.length} more
+                        {clientQ.trim()
+                          ? " match — keep typing to narrow"
+                          : " — search to find a client"}
+                      </li>
+                    )}
+                  </ul>
+                </div>
               )}
             </div>
           ) : null}
