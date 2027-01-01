@@ -1388,6 +1388,9 @@ class CommunicationLog(models.Model):
         indexes = [
             models.Index(fields=["-created_at"]),
             models.Index(fields=["trigger", "-created_at"]),
+            # Batch lookups — the list's group paging, the detail
+            # popup's ?dedupe= fetch and the live ?poll= all key on it.
+            models.Index(fields=["dedupe_key"]),
         ]
 
     def __str__(self):

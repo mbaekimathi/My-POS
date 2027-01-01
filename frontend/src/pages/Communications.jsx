@@ -120,17 +120,23 @@ const groupStatus = (rows, batch) => {
     return STATUS_META[present[0]] ?? STATUS_META.SKIPPED;
   }
   const total = batch?.total ?? rows.length;
+  const sent = counts.SENT ?? 0;
+  const failed = counts.FAILED ?? 0;
   // Sends still in flight — the batch badge reads as progress.
   if (counts.QUEUED) {
     return {
-      label: `Sending ${counts.SENT ?? 0}/${total}`,
+      label: `Sending ${sent}/${total}`,
       tone: "sky",
       icon: Send,
     };
   }
+  // Settled batch — report delivered vs failed counts plainly.
+  const parts = [`${sent}/${total} sent`];
+  if (failed) parts.push(`${failed} failed`);
+  if (counts.SKIPPED) parts.push(`${counts.SKIPPED} skipped`);
   return {
-    label: `${counts.SENT ?? 0}/${total} sent`,
-    tone: "amber",
+    label: parts.join(" · "),
+    tone: failed ? "rose" : "amber",
     icon: Send,
   };
 };
@@ -212,20 +218,44 @@ function LogDetailModal({ log, onClose, onResend, resending }) {
 
   // A batch send (till report to every admin, a broadcast…) stamps its
   // rows with one dedupe_key — pull the siblings so the popup can name
-  // everyone the message went to and how each send fared.
+  // everyone the message went to and how each send fared. While the
+  // batch still has queued sends, keep ticking the lightweight ?poll=
+  // endpoint (row status/detail only) so the badges flip live without
+  // re-running the full fetch.
   useEffect(() => {
     let live = true;
-    if (log.dedupe_key) {
-      api(`/communications/?dedupe=${encodeURIComponent(log.dedupe_key)}`)
+    let inFlight = true;
+    if (!log.dedupe_key) return undefined;
+    const key = encodeURIComponent(log.dedupe_key);
+    api(`/communications/?dedupe=${key}`)
+      .then((d) => {
+        if (!live) return;
+        const rows = d?.logs ?? [];
+        inFlight = rows.some((s) => s.status === "QUEUED");
+        setBatch(rows);
+      })
+      .catch(() => {
+        if (live) setBatch([]);
+      });
+    const t = setInterval(() => {
+      if (!inFlight) return;
+      api(`/communications/?poll=${key}`)
         .then((d) => {
-          if (live) setBatch(d?.logs ?? []);
+          if (!live) return;
+          const rows = d?.rows ?? [];
+          inFlight = rows.some((r) => r.status === "QUEUED");
+          const byId = new Map(rows.map((r) => [r.id, r]));
+          setBatch((prev) =>
+            (prev ?? []).map((s) =>
+              byId.has(s.id) ? { ...s, ...byId.get(s.id) } : s
+            )
+          );
         })
-        .catch(() => {
-          if (live) setBatch([]);
-        });
-    }
+        .catch(() => {});
+    }, 2500);
     return () => {
       live = false;
+      clearInterval(t);
     };
   }, [log.id, log.dedupe_key]);
 
@@ -402,6 +432,7 @@ export default function Communications({ openCompose = false }) {
   const [balance, setBalance] = useState();
   const [batches, setBatches] = useState({});
   const [hasMore, setHasMore] = useState(false);
+  const [nextOffset, setNextOffset] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState(null);
@@ -430,6 +461,7 @@ export default function Communications({ openCompose = false }) {
       if (offset) params.set("offset", String(offset));
       const data = await api(`/communications/?${params}`);
       setStats(data?.stats ?? null);
+      setNextOffset(data?.next_offset ?? 0);
       setBatches((prev) =>
         append ? { ...prev, ...(data?.batches ?? {}) } : (data?.batches ?? {})
       );
@@ -489,23 +521,44 @@ export default function Communications({ openCompose = false }) {
       .finally(() => setLoading(false));
   };
 
-  // A broadcast fills in off-thread — keep polling while any loaded
-  // batch still has queued sends so the badges count up live (quietly,
-  // without the page spinner). The backend sweeps stuck QUEUED rows to
-  // FAILED after 5 min, so this always settles.
+  // A broadcast fills in off-thread — while any loaded batch still has
+  // queued sends, tick the lightweight ?poll= endpoint (per-key tallies
+  // + row status/detail only — the full group-paged list is far
+  // heavier) so badges count up live without the page spinner. When
+  // nothing is left queued, one final full load resyncs the stat
+  // cards. Stuck QUEUED rows are swept to FAILED after 5 min
+  // server-side, so this always settles.
   useEffect(() => {
-    const inFlight = Object.values(batches).some(
-      (b) => (b?.QUEUED ?? 0) > 0
+    const keys = Object.keys(batches).filter(
+      (k) => (batches[k]?.QUEUED ?? 0) > 0
     );
-    if (!inFlight) return;
-    const t = setTimeout(() => load().catch(() => {}), 2500);
+    if (!keys.length) return;
+    const t = setTimeout(() => {
+      const qs = keys.map(encodeURIComponent).join(",");
+      api(`/communications/?poll=${qs}`)
+        .then((d) => {
+          setBatches((prev) => ({ ...prev, ...(d?.batches ?? {}) }));
+          const byId = new Map((d?.rows ?? []).map((r) => [r.id, r]));
+          if (byId.size) {
+            setLogs((prev) =>
+              prev.map((l) =>
+                byId.has(l.id) ? { ...l, ...byId.get(l.id) } : l
+              )
+            );
+          }
+          if (!keys.some((k) => (d?.batches?.[k]?.QUEUED ?? 0) > 0)) {
+            load().catch(() => {});
+          }
+        })
+        .catch(() => {});
+    }, 2500);
     return () => clearTimeout(t);
   }, [batches, load]);
 
   const loadMore = async () => {
     setLoadingMore(true);
     try {
-      await load(logs.length, true);
+      await load(nextOffset, true);
     } catch (err) {
       toast.error(err.message);
     } finally {
@@ -516,12 +569,18 @@ export default function Communications({ openCompose = false }) {
   // Failed rows resend off-thread — each retry flips its own row's
   // status, so pull the list a few times as the texts go out.
   const resend = async ({ ids = [], dedupe }) => {
-    const tokens = dedupe ? [dedupe] : ids;
+    const keys = dedupe ? [].concat(dedupe) : [];
+    const tokens = [...keys, ...ids];
     setResending((s) => new Set([...s, ...tokens]));
     try {
       const data = await api("/communications/resend/", {
         method: "POST",
-        body: dedupe ? { dedupe } : { ids },
+        body: {
+          ...(keys.length
+            ? { dedupe: keys.length === 1 ? keys[0] : keys }
+            : {}),
+          ...(ids.length ? { ids } : {}),
+        },
       });
       if (data?.queued) {
         toast.success(
@@ -546,16 +605,38 @@ export default function Communications({ openCompose = false }) {
     }
   };
 
-  const resendAllFailed = () =>
-    resend({
-      ids: logs
-        .filter((l) => l.status === "FAILED" && l.recipient)
-        .map((l) => l.id),
-    });
-
   // Rows of one send batch share a dedupe_key — fold them into a
   // single message row (recipients + aggregate status).
   const groups = useMemo(() => groupLogs(logs), [logs]);
+
+  // A batch's failed rows outnumber the slice the list ships — send
+  // the dedupe keys (the server retries the whole batch) plus the
+  // failed singleton ids; mixed groups are covered by both.
+  const resendAllFailed = () => {
+    const keys = [];
+    const ids = [];
+    for (const g of groups) {
+      const failed =
+        (batches[g.key]?.FAILED ??
+          g.rows.filter((r) => r.status === "FAILED").length) > 0;
+      if (!failed) continue;
+      if (g.key.startsWith("log:")) {
+        ids.push(
+          ...g.rows
+            .filter((r) => r.status === "FAILED" && r.recipient)
+            .map((r) => r.id)
+        );
+      } else {
+        keys.push(g.key);
+      }
+    }
+    resend({ dedupe: keys, ids });
+  };
+
+  const anyResendable = groups.some((g) => {
+    if ((batches[g.key]?.FAILED ?? 0) > 0) return true;
+    return g.rows.some((r) => r.status === "FAILED" && r.recipient);
+  });
 
   return (
     <DashboardLayout nav={commsNav(user)} title="Communications">
@@ -566,7 +647,7 @@ export default function Communications({ openCompose = false }) {
           sub="SMS messages sent to clients and staff — with their delivery status."
           actions={
             <>
-              {logs.some((l) => l.status === "FAILED" && l.recipient) && (
+              {anyResendable && (
                 <Button
                   variant="secondary"
                   size="sm"
@@ -835,9 +916,7 @@ export default function Communications({ openCompose = false }) {
                         .filter(Boolean);
                       const namesPreview =
                         names.slice(0, 3).join(" · ") +
-                        (names.length > 3
-                          ? ` +${names.length - 3} more`
-                          : "");
+                        (total > 3 ? ` +${total - 3} more` : "");
                       return (
                         <tr
                           key={g.key}

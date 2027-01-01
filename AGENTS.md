@@ -104,8 +104,14 @@ request (one per recipient, message pre-rendered) so the log shows
 the send the moment the popup closes; the thread flips each row to
 SENT/FAILED in place as texts go out, and the list view sweeps rows
 still QUEUED after 5 min to FAILED ("Send didn't finish") so a killed
-worker leaves resendable rows. The page polls while any loaded batch
-has QUEUED sends, and the response carries the batch's `dedupe` key. Its drafts are `CommunicationTemplate` rows
+worker leaves resendable rows. The response carries the batch's
+`dedupe` key. While any loaded batch has QUEUED sends the page
+live-updates off `GET /api/communications/?poll=<dedupe keys>` —
+a lightweight tick (per-key tallies + `{id, status, detail}` rows,
+the `dedupe_key` index — migration `0050`) merged into the loaded
+list every ~2.5 s, ending in one full reload for the stat cards;
+the detail popup ticks the same endpoint for its open batch. Its
+drafts are `CommunicationTemplate` rows
 with `trigger=MANUAL` and `event`=the audience kind — managed on the
 Comm. Settings page under the Manual send group and saved straight
 from the popup. The footer's **Save draft** first pops a small
@@ -126,19 +132,22 @@ link → `communications/compose` with `state.openDraft`, which
 (`CommunicationLog` — SENT/FAILED/SKIPPED per send attempt); a FAILED
 row with a recipient gets a Resend action (per-row, in the detail
 popup, and a "Resend failed" bulk button for the loaded page) —
-`POST /api/communications/resend/` `{ids}` or `{dedupe:<batch key>}`
-(retries every FAILED row in that batch — covers recipients past the
-loaded page) → `resend_logs()` retries
+`POST /api/communications/resend/` `{ids}`, `{dedupe:<batch key>}` —
+`dedupe` also takes a list of keys and can combine with `ids`
+(retries every FAILED row in those batches — covers recipients past
+the shipped slice; the page's "Resend failed" button sends every
+failed batch's key + the failed singleton ids) → `resend_logs()`
+retries
 them off-thread, each retry updating its own row in place — status +
 a `RESEND —` detail prefix + a fresh timestamp, so the log lists each
 recipient once, not once per attempt.
 One batch's sends share a `dedupe_key` (`till:<id>:close`,
 `stock:<id>`, `sale:<id>:checkout`, `compose:<batch>`…) — the list
 folds them into a single row (`groupLogs`) showing "N recipients" +
-an aggregate badge (uniform → that status, mixed → amber
-"X/Y sent" — folded counts come from the response's `batches`
-per-dedupe tallies, not just the loaded slice, so a broadcast that
-spills past the 100-row page still reads right), and the detail
+an aggregate badge (uniform → that status, mixed → amber/rose
+"X/Y sent · Z failed", still-sending → sky "Sending X/Y" — folded
+counts come from the response's `batches` per-dedupe tallies, not
+just the shipped slice), and the detail
 popup fetches
 `/api/communications/?dedupe=<key>` — unpaged for batches (cap 2000) —
 to list every recipient with
