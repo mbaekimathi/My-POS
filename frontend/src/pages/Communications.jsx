@@ -335,6 +335,9 @@ function LogDetailModal({ log, onClose, onResend, resending }) {
               {orderedRows.map((s) => {
                 const sm = STATUS_META[s.status] ?? STATUS_META.SKIPPED;
                 const SIcon = sm.icon;
+                const reason =
+                  (s.status === "FAILED" || s.status === "SKIPPED") &&
+                  statusReason(s.detail);
                 return (
                   <li
                     key={s.id}
@@ -352,6 +355,14 @@ function LogDetailModal({ log, onClose, onResend, resending }) {
                           .filter(Boolean)
                           .join(" · ")}
                       </p>
+                      {reason && (
+                        <p
+                          className="truncate text-[11px] font-medium text-rose-500 dark:text-rose-400"
+                          title={reason}
+                        >
+                          {reason}
+                        </p>
+                      )}
                     </div>
                     <Badge tone={sm.tone}>
                       <SIcon className="h-3.5 w-3.5" />
