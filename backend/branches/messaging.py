@@ -21,6 +21,7 @@ import json
 import logging
 import re
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -300,14 +301,34 @@ GATEWAY_UA = (
 )
 
 
-def _post(url, *, body, headers, timeout=15):
+def _post(url, *, body, headers, timeout=15, attempts=2):
     # urllib's default UA is Cloudflare-1010-banned on gateways like
-    # BlessedTexts — send a browser signature on every request.
-    req = urllib.request.Request(
-        url, data=body, headers={"User-Agent": GATEWAY_UA, **headers}
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.status, resp.read()
+    # BlessedTexts — send a browser signature on every request, and
+    # don't ask to keep the socket alive. A socket that drops mid-write
+    # (broken pipe / reset / remote close — a middlebox or the
+    # gateway's anti-flood tripping on a send burst) gets one retry on
+    # a fresh connection; an HTTP answer, even an error, returns as-is.
+    last = None
+    for attempt in range(attempts):
+        try:
+            req = urllib.request.Request(
+                url,
+                data=body,
+                headers={
+                    "User-Agent": GATEWAY_UA,
+                    "Connection": "close",
+                    **headers,
+                },
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.status, resp.read()
+        except urllib.error.HTTPError:
+            raise
+        except Exception as e:
+            last = e
+            if attempt + 1 < attempts:
+                time.sleep(0.8)
+    raise last
 
 
 def _send_africastalking(cfg, to, message):
@@ -737,11 +758,15 @@ def broadcast(audience, message, event, *, template_id=None):
             if template_id
             else None
         )
-        for r in audience:
+        for i, r in enumerate(audience):
             # One bad recipient mustn't sink the rest of the batch —
             # render/send/log per row, and still land a FAILED row
             # when the attempt itself crashes so the log stays
-            # complete.
+            # complete. The short pace keeps a big broadcast under the
+            # gateway's anti-flood floor — back-to-back posts get their
+            # sockets dropped mid-write (broken pipe).
+            if i:
+                time.sleep(0.25)
             try:
                 msg = render(message, r["ctx"])
                 ok, detail = send_sms(r["phone"], msg)
@@ -794,7 +819,9 @@ def resend_logs(log_ids):
         return {"queued": 0, "skipped": len(log_ids)}
 
     def run():
-        for log in rows:
+        for i, log in enumerate(rows):
+            if i:
+                time.sleep(0.25)
             ok, detail = send_sms(log.recipient, log.message)
             CommunicationLog.objects.create(
                 template=log.template,

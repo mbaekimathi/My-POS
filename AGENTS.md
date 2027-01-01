@@ -171,7 +171,11 @@ The SMS engine is
 `notify_till_close` queue sends on-commit, off-thread); the gateway is
 the POS-defaults `apis` group (`sms_provider`/`sms_username`/
 `sms_api_key`/`sms_sender_id`/`sms_api_url`, edited under Settings →
-API keys).
+API keys). `_post` sends `Connection: close` and retries a dropped
+socket once (broken pipe / reset / remote close — gateway anti-flood
+tripping on a burst); `broadcast`/`resend_logs` pace sends ~0.25 s
+apart for the same reason. An HTTP answer is never retried — a FAILED
+row is re-sent via the Resend action instead.
 Nav links are built with `roleBase(user)` — always use it rather than
 hardcoding paths.
 The `profile` page is self-service: `PATCH /api/auth/me/` (`MeView` →
