@@ -135,6 +135,43 @@ const groupStatus = (rows, batch) => {
   };
 };
 
+// A short reason for the Status column — the raw detail carries
+// gateway noise (`HTTP 422: {"status_code":…,"status_desc":"…"}`),
+// so unwrap the provider's own message where there is one. RESEND /
+// TEST prefixes and the HTTP status line come off first.
+const statusReason = (detail) => {
+  let d = (detail || "").trim();
+  if (!d) return "";
+  d = d.replace(/^(?:RESEND|TEST)\s+—\s*/, "").replace(/^HTTP\s+\d+:\s*/i, "");
+  const m = d.match(/\{.*\}/s);
+  if (m) {
+    try {
+      const j = JSON.parse(m[0]);
+      const r = Array.isArray(j) ? j[0] : j;
+      const msg =
+        r?.status_desc ??
+        r?.status_message ??
+        r?.statusMessage ??
+        r?.Message ??
+        r?.message ??
+        r?.error;
+      d = msg ? String(msg) : d.replace(m[0], "").trim();
+    } catch {
+      /* not JSON — keep the text as-is */
+    }
+  }
+  return d;
+};
+
+// The reason a group's badge should carry under it — the first failed
+// row's detail (skipped rows get theirs too; sent/queued have none).
+const groupReason = (rows) => {
+  const r =
+    rows.find((x) => x.status === "FAILED") ??
+    rows.find((x) => x.status === "SKIPPED");
+  return r ? statusReason(r.detail) : "";
+};
+
 const recipientLine = (rows, total) => {
   if (total === 1) {
     const r = rows[0];
@@ -692,33 +729,46 @@ export default function Communications({ openCompose = false }) {
                       onClick={() => setDetail(log)}
                       className="block w-full cursor-pointer space-y-1.5 px-4 py-3 text-left transition-colors hover:bg-slate-50 dark:hover:bg-white/5"
                     >
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-start justify-between gap-2">
                         <TriggerBadge trigger={log.trigger} event={log.event} />
-                        <span className="inline-flex items-center gap-1.5">
-                          {canResend && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                resend(
-                                  log.dedupe_key
-                                    ? { dedupe: log.dedupe_key }
-                                    : { ids: failedInGroup.map((r) => r.id) }
-                                );
-                              }}
-                              disabled={resendBusy}
-                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-0.5 text-[11px] font-semibold text-slate-600 transition-colors hover:bg-white disabled:opacity-50 dark:border-white/10 dark:text-slate-300 dark:hover:bg-white/10"
+                        <span className="inline-flex flex-col items-end gap-1">
+                          <span className="inline-flex items-center gap-1.5">
+                            {canResend && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  resend(
+                                    log.dedupe_key
+                                      ? { dedupe: log.dedupe_key }
+                                      : { ids: failedInGroup.map((r) => r.id) }
+                                  );
+                                }}
+                                disabled={resendBusy}
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-0.5 text-[11px] font-semibold text-slate-600 transition-colors hover:bg-white disabled:opacity-50 dark:border-white/10 dark:text-slate-300 dark:hover:bg-white/10"
+                              >
+                                <RotateCw
+                                  className={`h-3 w-3 ${resendBusy ? "animate-spin" : ""}`}
+                                />
+                                Resend
+                              </button>
+                            )}
+                            <Badge tone={meta.tone}>
+                              <StatusIcon className="h-3.5 w-3.5" />
+                              {meta.label}
+                            </Badge>
+                          </span>
+                          {groupReason(g.rows) && (
+                            <span
+                              className={`line-clamp-2 max-w-[12rem] text-right text-[11px] font-medium leading-snug ${
+                                g.rows.some((r) => r.status === "FAILED")
+                                  ? "text-rose-500 dark:text-rose-400"
+                                  : "text-slate-400"
+                              }`}
                             >
-                              <RotateCw
-                                className={`h-3 w-3 ${resendBusy ? "animate-spin" : ""}`}
-                              />
-                              Resend
-                            </button>
+                              {groupReason(g.rows)}
+                            </span>
                           )}
-                          <Badge tone={meta.tone}>
-                            <StatusIcon className="h-3.5 w-3.5" />
-                            {meta.label}
-                          </Badge>
                         </span>
                       </div>
                       <p className="line-clamp-2 text-xs text-slate-600 dark:text-slate-300">
@@ -790,11 +840,6 @@ export default function Communications({ openCompose = false }) {
                             <p className="line-clamp-2 text-xs text-slate-600 dark:text-slate-300">
                               {log.message}
                             </p>
-                            {log.detail && (
-                              <p className="mt-0.5 truncate text-[11px] text-slate-400">
-                                {log.detail}
-                              </p>
-                            )}
                           </td>
                           <td className="whitespace-nowrap px-4 py-3 text-xs font-medium">
                             {total > 1 ? (
@@ -834,6 +879,17 @@ export default function Communications({ openCompose = false }) {
                               <StatusIcon className="h-3.5 w-3.5" />
                               {meta.label}
                             </Badge>
+                            {groupReason(g.rows) && (
+                              <p
+                                className={`mt-1 line-clamp-2 max-w-[12rem] text-[11px] font-medium leading-snug ${
+                                  g.rows.some((r) => r.status === "FAILED")
+                                    ? "text-rose-500 dark:text-rose-400"
+                                    : "text-slate-400"
+                                }`}
+                              >
+                                {groupReason(g.rows)}
+                              </p>
+                            )}
                           </td>
                           <td className="whitespace-nowrap px-4 py-3">
                             {canResend && (
