@@ -487,6 +487,157 @@ def send_sms(to, message):
 
 
 # ------------------------------------------------------------------
+# Credit balance
+# ------------------------------------------------------------------
+
+def _balance_africastalking(cfg):
+    """GET {base}/version1/user → {"UserData": {"balance": "KES …"}}."""
+    username = cfg["username"] or "sandbox"
+    base = cfg["api_url"].rstrip("/") or (
+        "https://api.sandbox.africastalking.com"
+        if username == "sandbox"
+        else "https://api.africastalking.com"
+    )
+    # _post with body=None issues a GET.
+    _, raw = _post(
+        f"{base}/version1/user?"
+        + urllib.parse.urlencode({"username": username}),
+        body=None,
+        headers={
+            "apiKey": cfg["api_key"],
+            "Accept": "application/json",
+        },
+    )
+    data = json.loads(raw or b"{}")
+    bal = ((data.get("UserData") or {}).get("balance") or "").strip()
+    if not bal:
+        return False, "No balance in gateway response"
+    return True, bal
+
+
+def _balance_twilio(cfg):
+    """GET /Accounts/{sid}/Balance.json → {"balance", "currency"}."""
+    sid = cfg["username"]
+    if not sid:
+        return False, "Twilio needs the account SID."
+    _, raw = _post(
+        f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Balance.json",
+        body=None,
+        headers={
+            "Authorization": "Basic "
+            + base64.b64encode(
+                f"{sid}:{cfg['api_key']}".encode()
+            ).decode(),
+            "Accept": "application/json",
+        },
+    )
+    data = json.loads(raw or b"{}")
+    if data.get("balance") in (None, ""):
+        return False, data.get("message") or "No balance in gateway response"
+    cur = (data.get("currency") or "").strip()
+    return True, f"{cur} {_money(data['balance'])}".strip()
+
+
+def _balance_blessedtexts(cfg):
+    """POST {base}/credit-balance {"api_key"} → {"status", "balance"}
+    — the credit endpoint on this white-label platform."""
+    base = (
+        cfg["api_url"].rstrip("/").removesuffix("/sendsms")
+        or "https://sms.blessedtexts.com/api/sms/v1"
+    )
+    _, raw = _post(
+        base + "/credit-balance",
+        body=json.dumps({"api_key": cfg["api_key"]}).encode(),
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+    )
+    data = json.loads(raw or b"{}")
+    if isinstance(data, list):
+        data = data[0] if data else {}
+    if not isinstance(data, dict):
+        data = {}
+    bal = data.get("balance")
+    if bal in (None, ""):
+        return False, (
+            data.get("status_desc")
+            or data.get("message")
+            or "No balance in gateway response"
+        )
+    try:
+        bal = f"{Decimal(str(bal)):,}"
+    except Exception:
+        bal = str(bal)
+    return True, bal
+
+
+# Providers with a balance lookup — 'other' gateways have no standard
+# endpoint for it.
+BALANCE_PROVIDERS = ("africastalking", "twilio", "blessedtexts")
+
+# The page polls this on open/refresh — keep the last answer for a
+# minute so rapid refreshes can't turn into a burst on the gateway.
+_balance_cache = {"at": 0.0, "key": None, "data": None}
+_BALANCE_TTL = 60.0
+
+
+def sms_balance():
+    """Remaining SMS credit on the configured gateway → a dict for the
+    Communications page's balance card:
+    {"provider", "supported", "ok", "balance", "detail"}. `balance` is
+    a display string ("KES 1,188.04", "USD 16.12", "523") — the
+    provider's own currency/units. Errors land in `detail`; gateways
+    without a balance API answer supported=False."""
+    cfg = sms_cfg()
+    provider = cfg["provider"]
+    out = {
+        "provider": provider,
+        "supported": provider in BALANCE_PROVIDERS,
+        "ok": False,
+        "balance": "",
+        "detail": "",
+    }
+    if not provider or not cfg["api_key"]:
+        out["detail"] = "No SMS provider configured"
+        return out
+    if not out["supported"]:
+        out["detail"] = "No balance lookup for this provider"
+        return out
+    key = (provider, cfg["username"], cfg["api_key"], cfg["api_url"])
+    now = time.monotonic()
+    hit = _balance_cache["data"]
+    if (
+        hit is not None
+        and _balance_cache["key"] == key
+        and now - _balance_cache["at"] < _BALANCE_TTL
+    ):
+        return hit
+    try:
+        if provider == "africastalking":
+            ok, bal = _balance_africastalking(cfg)
+        elif provider == "twilio":
+            ok, bal = _balance_twilio(cfg)
+        else:
+            ok, bal = _balance_blessedtexts(cfg)
+        out["ok"] = ok
+        if ok:
+            out["balance"] = bal
+        else:
+            out["detail"] = bal
+    except urllib.error.HTTPError as e:
+        try:
+            detail = e.read()[:200].decode("utf-8", "replace")
+        except Exception:
+            detail = str(e.reason or e)
+        out["detail"] = f"HTTP {e.code}: {detail}"
+    except Exception as e:
+        out["detail"] = str(e)[:200]
+    _balance_cache.update(at=now, key=key, data=out)
+    return out
+
+
+# ------------------------------------------------------------------
 # Dispatch
 # ------------------------------------------------------------------
 
@@ -747,53 +898,66 @@ def broadcast(audience, message, event, *, template_id=None):
     trigger=MANUAL so the Communications page can filter manual sends
     apart from the automatic triggers. `batch` groups the run's rows
     under one dedupe key so the log detail can list every recipient
-    the broadcast went to."""
+    the broadcast went to.
+
+    Every row lands QUEUED before the send thread starts — the batch
+    shows on the Communications page the instant Send returns, and a
+    recipient whose send never runs (a killed worker) stays a visible
+    QUEUED row rather than vanishing from the log."""
     batch = uuid.uuid4().hex[:12]
+    dedupe = f"compose:{batch}"
+    tpl = (
+        CommunicationTemplate.objects.filter(
+            pk=template_id, trigger=Trigger.MANUAL
+        ).first()
+        if template_id
+        else None
+    )
+    rows = [
+        CommunicationLog(
+            template=tpl,
+            template_name=tpl.name if tpl else "",
+            trigger=Trigger.MANUAL,
+            event=event,
+            recipient=r["phone"],
+            message=render(message, r["ctx"]),
+            status=LogStatus.QUEUED,
+            detail="Queued",
+            dedupe_key=dedupe,
+        )
+        for r in audience
+    ]
+    CommunicationLog.objects.bulk_create(rows)
+    # MySQL doesn't hand inserted pks back from bulk_create — re-read
+    # the batch (the dedupe key is unique to it) in insert order.
+    logs = list(
+        CommunicationLog.objects.filter(dedupe_key=dedupe).order_by("id")
+    )
 
     def run():
-        tpl = (
-            CommunicationTemplate.objects.filter(
-                pk=template_id, trigger=Trigger.MANUAL
-            ).first()
-            if template_id
-            else None
-        )
-        for i, r in enumerate(audience):
+        for i, (r, log) in enumerate(zip(audience, logs)):
             # One bad recipient mustn't sink the rest of the batch —
-            # render/send/log per row, and still land a FAILED row
-            # when the attempt itself crashes so the log stays
-            # complete. The short pace keeps a big broadcast under the
-            # gateway's anti-flood floor — back-to-back posts get their
-            # sockets dropped mid-write (broken pipe).
+            # send/log per row, and still land a FAILED verdict when
+            # the attempt itself crashes so the log stays complete.
+            # The short pace keeps a big broadcast under the gateway's
+            # anti-flood floor — back-to-back posts get their sockets
+            # dropped mid-write (broken pipe).
             if i:
                 time.sleep(0.25)
             try:
-                msg = render(message, r["ctx"])
-                ok, detail = send_sms(r["phone"], msg)
-                _log(
-                    tpl,
-                    Trigger.MANUAL,
-                    event,
-                    r["phone"],
-                    msg,
-                    LogStatus.SENT if ok else LogStatus.FAILED,
-                    detail,
-                    dedupe=f"compose:{batch}",
+                ok, detail = send_sms(r["phone"], log.message)
+                CommunicationLog.objects.filter(pk=log.pk).update(
+                    status=LogStatus.SENT if ok else LogStatus.FAILED,
+                    detail=detail[:300],
                 )
             except Exception:
                 logger.exception(
                     "compose send failed for %s", r.get("phone")
                 )
                 try:
-                    _log(
-                        tpl,
-                        Trigger.MANUAL,
-                        event,
-                        r.get("phone", ""),
-                        message,
-                        LogStatus.FAILED,
-                        "Send crashed before completing",
-                        dedupe=f"compose:{batch}",
+                    CommunicationLog.objects.filter(pk=log.pk).update(
+                        status=LogStatus.FAILED,
+                        detail="Send crashed before completing",
                     )
                 except Exception:
                     logger.exception(
@@ -801,6 +965,7 @@ def broadcast(audience, message, event, *, template_id=None):
                     )
 
     transaction.on_commit(lambda: _async(run))
+    return dedupe
 
 
 def resend_logs(log_ids):

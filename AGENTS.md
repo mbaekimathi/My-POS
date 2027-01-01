@@ -99,7 +99,13 @@ the send off-thread — the body takes the picks as `only` (send just
 those client ids) or `exclude` (drop those ids; neither = everyone) —
 every attempt logs as
 `trigger=MANUAL` (migration `0041`, `compose_audience`/`broadcast` in
-`branches/messaging.py`). Its drafts are `CommunicationTemplate` rows
+`branches/messaging.py`). The batch's rows land **QUEUED** in the
+request (one per recipient, message pre-rendered) so the log shows
+the send the moment the popup closes; the thread flips each row to
+SENT/FAILED in place as texts go out, and the list view sweeps rows
+still QUEUED after 5 min to FAILED ("Send didn't finish") so a killed
+worker leaves resendable rows. The page polls while any loaded batch
+has QUEUED sends, and the response carries the batch's `dedupe` key. Its drafts are `CommunicationTemplate` rows
 with `trigger=MANUAL` and `event`=the audience kind — managed on the
 Comm. Settings page under the Manual send group and saved straight
 from the popup. The footer's **Save draft** stores the *whole* send,
@@ -177,6 +183,15 @@ socket once (broken pipe / reset / remote close — gateway anti-flood
 tripping on a burst); `broadcast`/`resend_logs` pace sends ~0.25 s
 apart for the same reason. An HTTP answer is never retried — a FAILED
 row is re-sent via the Resend action instead.
+The Communications page's fifth stat card shows the gateway's
+remaining SMS credit — `GET /api/communications/balance/` →
+`sms_balance()` (`{provider, supported, ok, balance, detail}`;
+`balance` is a display string in the provider's own units). Lookups
+per provider: Africa's Talking `GET {base}/version1/user`, Twilio
+`GET /Accounts/{sid}/Balance.json`, BlessedTexts `POST
+{base}/credit-balance` (the white-label platform's credit endpoint);
+"other" answers `supported=False`. Answers cache for 60 s
+(`_balance_cache`) so page refreshes can't burst the gateway.
 Nav links are built with `roleBase(user)` — always use it rather than
 hardcoding paths.
 The `profile` page is self-service: `PATCH /api/auth/me/` (`MeView` →

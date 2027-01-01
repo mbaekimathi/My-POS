@@ -1,11 +1,13 @@
 import {
   CheckCircle2,
+  Clock,
   MessagesSquare,
   MinusCircle,
   RefreshCw,
   RotateCw,
   Search,
   Send,
+  Wallet,
   XCircle,
 } from "lucide-react";
 import {
@@ -45,6 +47,14 @@ const STATUS_META = {
   SENT: { label: "Sent", tone: "emerald", icon: CheckCircle2 },
   FAILED: { label: "Failed", tone: "rose", icon: XCircle },
   SKIPPED: { label: "Skipped", tone: "slate", icon: MinusCircle },
+  QUEUED: { label: "Queued", tone: "sky", icon: Clock },
+};
+
+// The gateways /communications/balance/ can report credit for.
+const SMS_PROVIDER_LABELS = {
+  africastalking: "Africa's Talking",
+  twilio: "Twilio",
+  blessedtexts: "BlessedTexts",
 };
 
 const EVENT_LABELS = {
@@ -103,13 +113,21 @@ const groupStatus = (rows, batch) => {
       (m, r) => ({ ...m, [r.status]: (m[r.status] ?? 0) + 1 }),
       {}
     );
-  const present = ["SENT", "FAILED", "SKIPPED"].filter(
+  const present = ["SENT", "FAILED", "SKIPPED", "QUEUED"].filter(
     (s) => counts[s]
   );
   if (present.length === 1) {
     return STATUS_META[present[0]] ?? STATUS_META.SKIPPED;
   }
   const total = batch?.total ?? rows.length;
+  // Sends still in flight — the batch badge reads as progress.
+  if (counts.QUEUED) {
+    return {
+      label: `Sending ${counts.SENT ?? 0}/${total}`,
+      tone: "sky",
+      icon: Send,
+    };
+  }
   return {
     label: `${counts.SENT ?? 0}/${total} sent`,
     tone: "amber",
@@ -327,6 +345,7 @@ export default function Communications({ openCompose = false }) {
   const location = useLocation();
   const [logs, setLogs] = useState([]);
   const [stats, setStats] = useState(null);
+  const [balance, setBalance] = useState();
   const [batches, setBatches] = useState({});
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -368,6 +387,20 @@ export default function Communications({ openCompose = false }) {
     [trigger, statusF]
   );
 
+  // The gateway's remaining SMS credit — its own card, refreshed with
+  // the list and re-checkable on click.
+  const loadBalance = useCallback(() => {
+    api("/communications/balance/")
+      .then((d) => setBalance(d))
+      .catch(() =>
+        setBalance({ ok: false, detail: "Balance check failed" })
+      );
+  }, []);
+
+  useEffect(() => {
+    loadBalance();
+  }, [loadBalance]);
+
   useEffect(() => {
     if (openCompose) setCompose(true);
   }, [openCompose]);
@@ -396,10 +429,24 @@ export default function Communications({ openCompose = false }) {
 
   const refresh = () => {
     setLoading(true);
+    loadBalance();
     load()
       .catch((err) => toast.error(err.message))
       .finally(() => setLoading(false));
   };
+
+  // A broadcast fills in off-thread — keep polling while any loaded
+  // batch still has queued sends so the badges count up live (quietly,
+  // without the page spinner). The backend sweeps stuck QUEUED rows to
+  // FAILED after 5 min, so this always settles.
+  useEffect(() => {
+    const inFlight = Object.values(batches).some(
+      (b) => (b?.QUEUED ?? 0) > 0
+    );
+    if (!inFlight) return;
+    const t = setTimeout(() => load().catch(() => {}), 2500);
+    return () => clearTimeout(t);
+  }, [batches, load]);
 
   const loadMore = async () => {
     setLoadingMore(true);
@@ -493,14 +540,18 @@ export default function Communications({ openCompose = false }) {
           }
         />
 
-        {/* Stat cards — each opens its slice of the log in a new tab */}
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 sm:gap-4">
+        {/* Stat cards — each opens its slice of the log in a new tab;
+            the balance card re-checks the gateway's credit on click */}
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-5">
           <StatCard
             icon={Send}
             label="Total messages"
             value={
               stats
-                ? (stats.SENT ?? 0) + (stats.FAILED ?? 0) + (stats.SKIPPED ?? 0)
+                ? (stats.SENT ?? 0) +
+                  (stats.FAILED ?? 0) +
+                  (stats.SKIPPED ?? 0) +
+                  (stats.QUEUED ?? 0)
                 : "—"
             }
             tone="indigo"
@@ -547,6 +598,21 @@ export default function Communications({ openCompose = false }) {
                 "_blank"
               )
             }
+          />
+          <StatCard
+            icon={Wallet}
+            label="SMS balance"
+            value={balance?.ok ? balance.balance : "—"}
+            tone="violet"
+            sub={
+              balance === undefined
+                ? "Checking credit…"
+                : balance?.ok
+                  ? (SMS_PROVIDER_LABELS[balance.provider] ?? "SMS gateway")
+                  : balance?.detail || "Balance unavailable"
+            }
+            hint="Check the SMS credit balance again"
+            onClick={loadBalance}
           />
         </div>
 

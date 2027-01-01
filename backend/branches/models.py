@@ -1331,9 +1331,13 @@ class CommunicationLog(models.Model):
     gateway's verdict (SENT / FAILED / SKIPPED with the reason)."""
 
     class Status(models.TextChoices):
+        # QUEUED rows are written the moment a broadcast is accepted,
+        # then flipped to SENT/FAILED as each text goes out — a batch
+        # shows in the log right away instead of appearing send-by-send.
         SENT = "SENT", "Sent"
         FAILED = "FAILED", "Failed"
         SKIPPED = "SKIPPED", "Skipped"
+        QUEUED = "QUEUED", "Queued"
 
     template = models.ForeignKey(
         CommunicationTemplate,

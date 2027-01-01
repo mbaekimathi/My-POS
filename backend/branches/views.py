@@ -12535,7 +12535,17 @@ class CommunicationListView(APIView):
                 | phone_search_q("recipient", q)
             )
         qs = filter_date_range(qs, *date_range(request))
-        stats = {"SENT": 0, "FAILED": 0, "SKIPPED": 0}
+        # A broadcast row still QUEUED this long means its send thread
+        # never reached it (the worker stopped mid-batch) — mark it
+        # failed so the log is honest and the row can be resent.
+        CommunicationLog.objects.filter(
+            status=CommunicationLog.Status.QUEUED,
+            created_at__lt=timezone.now() - datetime.timedelta(minutes=5),
+        ).update(
+            status=CommunicationLog.Status.FAILED,
+            detail="Send didn't finish — resend to retry",
+        )
+        stats = {"SENT": 0, "FAILED": 0, "SKIPPED": 0, "QUEUED": 0}
         for row in qs.values("status").annotate(n=Count("id")):
             stats[row["status"]] = row["n"]
         if dedupe:
@@ -12619,6 +12629,22 @@ class CommunicationResendView(APIView):
             except (TypeError, ValueError):
                 raise ValidationError({"ids": "Invalid message ids."})
         return Response(resend_logs(ids))
+
+
+class CommunicationBalanceView(APIView):
+    """GET — the configured SMS gateway's remaining credit, for the
+    Communications page's balance card. `sms_balance()` hits the
+    provider's balance endpoint (cached briefly) and answers
+    {provider, supported, ok, balance, detail} — `supported` is False
+    for custom gateways with no standard balance API, `balance` is a
+    display string in the provider's own currency/units."""
+
+    permission_classes = [IsAdminOrItSupport]
+
+    def get(self, request):
+        from .messaging import sms_balance
+
+        return Response(sms_balance())
 
 
 class CommunicationTemplateListCreateView(APIView):
@@ -12908,8 +12934,9 @@ class CommunicationBroadcastView(APIView):
     rows) and the popup's per-client picks: `only` (a client-id list —
     send to just those) or `exclude` (drop those ids from the resolved
     group); neither means everyone. Recipients re-resolve server-side,
-    then the send runs off-thread: the Communications log fills in as
-    texts go out."""
+    every one lands a QUEUED log row up front (the response carries the
+    batch's `dedupe` key), then the send runs off-thread: each row
+    flips to SENT/FAILED as its text goes out."""
 
     permission_classes = [IsAdminOrItSupport]
 
@@ -12956,12 +12983,16 @@ class CommunicationBroadcastView(APIView):
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        broadcast(
+        dedupe = broadcast(
             rows,
             message,
             params["kind"],
             template_id=template_id,
         )
         return Response(
-            {"queued": len(rows), "skipped_phone": data["no_phone"]}
+            {
+                "queued": len(rows),
+                "skipped_phone": data["no_phone"],
+                "dedupe": dedupe,
+            }
         )
