@@ -15,7 +15,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { useToast } from "../context/ToastContext";
 import ModalShell from "./ModalShell";
-import { Badge, Button, Spinner } from "./ui";
+import { Badge, Button, Card, Spinner } from "./ui";
 
 // The client groups the broadcast can target — mirror of
 // messaging.COMPOSE_KINDS (and the MANUAL drafts' `event` values).
@@ -152,6 +152,8 @@ export default function ComposeMessageModal({
   const [message, setMessage] = useState("");
   const [draftName, setDraftName] = useState("");
   const [savingDraft, setSavingDraft] = useState(false);
+  // Save-draft name prompt — the field lives here, not inline.
+  const [naming, setNaming] = useState(false);
 
   const [audience, setAudience] = useState(null);
   const [audLoading, setAudLoading] = useState(false);
@@ -596,7 +598,7 @@ export default function ComposeMessageModal({
       icon={Megaphone}
       title="Compose message"
       sub="Text a group of clients — pick who, write once, each text fills in their own details."
-      onClose={onClose}
+      onClose={() => (naming ? setNaming(false) : onClose())}
       xl
     >
       <div className="relative space-y-6">
@@ -635,7 +637,7 @@ export default function ComposeMessageModal({
 
         {/* 2 — the message */}
         <Step n={2} title="The message">
-          <div className="grid gap-3 sm:grid-cols-3">
+          <div className="grid gap-3 sm:grid-cols-2">
             <Field
               label="Message type"
               hint="“Item restock offer” adds the items-on-offer picker."
@@ -668,17 +670,6 @@ export default function ComposeMessageModal({
                   </option>
                 ))}
               </select>
-            </Field>
-            <Field
-              label="Draft name"
-              hint="Shown on the Drafts page — blank auto-names."
-            >
-              <input
-                value={draftName}
-                onChange={(e) => setDraftName(e.target.value)}
-                placeholder="Draft name"
-                className={fieldCls}
-              />
             </Field>
           </div>
 
@@ -1106,7 +1097,7 @@ export default function ComposeMessageModal({
             <Button
               variant="secondary"
               size="sm"
-              onClick={saveDraft}
+              onClick={() => setNaming(true)}
               loading={savingDraft}
               disabled={!message.trim() || sending}
             >
@@ -1126,6 +1117,54 @@ export default function ComposeMessageModal({
             </Button>
           </div>
         </div>
+
+        {/* Draft-name prompt — only pops up when the send is being
+            saved; a blank name still auto-names. Sits above the
+            compose modal (z-50) so Escape/backdrop land on it first
+            via the wrapped onClose above. */}
+        {naming && (
+          <div className="fixed inset-x-0 top-0 z-[60] flex h-dvh items-center justify-center p-4">
+            <div
+              className="absolute inset-0 bg-slate-950/60 backdrop-blur-sm"
+              onClick={() => setNaming(false)}
+            />
+            <Card className="relative w-full max-w-sm animate-menu-pop p-5 shadow-2xl shadow-slate-900/20 dark:bg-slate-900">
+              <h4 className="font-display font-semibold">Save draft</h4>
+              <p className="mt-1 text-xs text-slate-400">
+                Shown on the Drafts page — blank auto-names.
+              </p>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  saveDraft();
+                }}
+                className="mt-4 space-y-4"
+              >
+                <input
+                  autoFocus
+                  value={draftName}
+                  onChange={(e) => setDraftName(e.target.value)}
+                  placeholder="Draft name"
+                  className={fieldCls}
+                />
+                <div className="flex justify-end gap-2">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setNaming(false)}
+                  >
+                    Cancel
+                  </Button>
+                  <Button type="submit" size="sm" loading={savingDraft}>
+                    <FilePenLine className="h-4 w-4" />
+                    Save draft
+                  </Button>
+                </div>
+              </form>
+            </Card>
+          </div>
+        )}
       </div>
     </ModalShell>
   );

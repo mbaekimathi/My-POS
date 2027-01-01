@@ -70,8 +70,8 @@ buyers of the named items (union-matched on the sale line's
 `item_name` snapshot so the same product counts across branches),
 over an optional period and branch. The popup lays out as a numbered
 sequence (badges on a rail — the `Step` component): **1** pick the
-client group, **2** write the message (Message type / draft / name
-row, then the text + placeholders + live preview), **3** narrow it
+client group, **2** write the message (Message type / draft row,
+then the text + placeholders + live preview), **3** narrow it
 down (scope, period, branch, credit follow-up), **4** the live
 recipient box. A **Message type** dropdown — "General message" or
 "Item restock offer" (`compose.msg_type`) — gates an **Items on
@@ -108,7 +108,10 @@ worker leaves resendable rows. The page polls while any loaded batch
 has QUEUED sends, and the response carries the batch's `dedupe` key. Its drafts are `CommunicationTemplate` rows
 with `trigger=MANUAL` and `event`=the audience kind — managed on the
 Comm. Settings page under the Manual send group and saved straight
-from the popup. The footer's **Save draft** stores the *whole* send,
+from the popup. The footer's **Save draft** first pops a small
+name prompt (overlaid at z-60 inside the modal — Escape/backdrop
+close it via the wrapped `onClose`; blank auto-names), then stores
+the *whole* send,
 not just the text: the `compose` JSON column (migration `0046`)
 carries scope/item/offers, period, branch, the credit follow-up
 filters and the per-client marks (`send_all`+`excluded`/`picked` —
