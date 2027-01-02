@@ -907,7 +907,10 @@ export async function probePrinter(printerCfg) {
 // Returns true when delivered directly; false → caller should
 // window.print() (wifi printers, unsupported browsers, offline devices).
 export async function printTicket(printerCfg, bytes) {
-  if (!printerCfg?.enabled) return false;
+  // A4 is a sheet size — ESC/POS tickets are roll paper only, so an A4
+  // receipt always falls back to the system print dialog even when a
+  // thermal printer is paired.
+  if (!printerCfg?.enabled || printerCfg?.paper === "a4") return false;
   const conn = printerCfg.connection;
   const saved = printerCfg.printers?.[conn];
   if (!saved?.name && conn !== "wifi") return false;
@@ -993,11 +996,15 @@ export async function testPrint(printerCfg, details) {
 export async function printReceipt() {
   const el = document.getElementById("pos-receipt");
   if (el) {
-    try {
-      await printReceiptPdf();
-      return;
-    } catch {
-      // PDF path unavailable — fall back to @page sizing + window.print()
+    // A4 isn't a roll — the exact-height PDF is a roll-paper trick,
+    // while a sheet paginates the DOM receipt natively.
+    if (!el.classList.contains("receipt-a4")) {
+      try {
+        await printReceiptPdf();
+        return;
+      } catch {
+        // PDF path unavailable — fall back to @page sizing + window.print()
+      }
     }
   }
   printReceiptHtml();
@@ -1016,7 +1023,20 @@ export async function printReceipt() {
 export function printReceiptHtml() {
   const el = document.getElementById("pos-receipt");
   if (el) {
-    const paper = el.classList.contains("receipt-58") ? 58 : 80;
+    const a4 = el.classList.contains("receipt-a4");
+    const paper = a4 ? "a4" : el.classList.contains("receipt-58") ? 58 : 80;
+    let tag = document.getElementById("receipt-page-style");
+    const staleCopies = el.querySelectorAll(":scope > .receipt-copy");
+    if (a4) {
+      // A4 is a fixed sheet — the @page receipt-a4 rule in index.css
+      // sizes it and copies break per page, so no measured heights.
+      // Clear any rcp-* page names an earlier roll-paper print left
+      // behind, plus the injected rules that define them.
+      staleCopies.forEach((c) => c.style.removeProperty("page"));
+      if (tag) tag.textContent = "";
+      window.print();
+      return;
+    }
     const w = el.style.width;
     const p = el.style.padding;
     const h = el.style.height;
@@ -1049,7 +1069,6 @@ export function printReceiptHtml() {
     // vertical slip.
     const mm = (px, extra = 0) =>
       Math.max((px * 25.4) / 96 + 2 + extra, paper).toFixed(1);
-    let tag = document.getElementById("receipt-page-style");
     if (!tag) {
       tag = document.createElement("style");
       tag.id = "receipt-page-style";

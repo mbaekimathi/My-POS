@@ -1521,7 +1521,11 @@ carry `kinds` so `TillSessionBody`, `TillReportOptions`
 and the till PDF (`_TILL_SECTION_KINDS` in `inventory/pdf.py`) drop
 the bound rows/columns/sections), `printer` (`enabled`,
 `connection` usb/wifi/bluetooth — usb is the default, `printers`
-per-connection saved default, `auto_connect`, `paper` 58/80), `company` (name/tagline/address/
+per-connection saved default, `auto_connect`, `paper` 58/80/a4 — the
+Paper width picker is standalone on the Printer tab (shows whether or
+not "Connect to printer" is on, since it also sizes system-dialog
+prints; `RECEIPT_PAPERS`/`receiptPaperClass()` in `posSettings.js`),
+`company` (name/tagline/address/
 phone/email/kra_pin/website — the letterhead printed on every PDF
 report; edited from the defaults modal's "Company details" section —
 branch mode strips `company` from `cfg` so a branch save can't pin a
@@ -1565,7 +1569,11 @@ button stays disabled) — use the HTTPS domain or Chrome's
 `unsafely-treat-insecure-origin-as-secure` flag for that origin;
 `printSaleTicket()` builds the ESC/POS ticket (`buildTicket`, honours
 `receipt.*` show flags + paper width) and sends it — anything that
-fails returns false so callers fall back to `window.print()`.
+fails returns false so callers fall back to `window.print()`. Paper
+`a4` never goes down the ESC/POS path (`printTicket` returns false) —
+`#pos-receipt.receipt-a4` prints as a ~170mm document column on the
+`receipt-a4` A4 page, and `printReceipt`/`printReceiptPdf` skip the
+exact-height roll-PDF for it (sheet paper paginates the DOM natively).
 While `printer.enabled` is on, the POS **gates selling on a reachable
 printer**: `probePrinter()` (same file — USB re-opens the paired
 device, Bluetooth re-connects GATT, Wi-Fi counts name+host as

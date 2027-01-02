@@ -8,6 +8,7 @@ import {
   RECEIPT_COPIES,
   posSettingsOf,
   receiptCopiesOf,
+  receiptPaperClass,
   tillRequired,
 } from "../lib/posSettings";
 import { receiptLabel } from "../lib/receiptNo";
@@ -761,9 +762,9 @@ export default function ReceiptModal({
           )}
           <div
             id="pos-receipt"
-            className={`scroll-slim min-h-0 shrink overflow-y-auto rounded-lg bg-white px-5 py-5 font-sans text-[13px] leading-snug text-slate-900 shadow-2xl ${
-              paper === "58" ? "receipt-58" : ""
-            }`}
+            className={`scroll-slim min-h-0 shrink overflow-y-auto rounded-lg bg-white px-5 py-5 font-sans text-[13px] leading-snug text-slate-900 shadow-2xl ${receiptPaperClass(
+              paper
+            )}`}
           >
             <ReceiptCopies
               sale={sale}

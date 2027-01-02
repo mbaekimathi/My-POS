@@ -1,7 +1,10 @@
 import { Printer } from "lucide-react";
 import { useEffect } from "react";
 import { createPortal } from "react-dom";
-import { PAYMENT_METHOD_MODES } from "../lib/posSettings";
+import {
+  PAYMENT_METHOD_MODES,
+  receiptPaperClass,
+} from "../lib/posSettings";
 import { printReceipt } from "../lib/printer";
 import { warmReceiptPdfLibs } from "../lib/receiptPdf";
 import { Button } from "./ui";
@@ -246,9 +249,9 @@ export default function SupplierReceiptModal({
         <div className="scroll-slim flex max-h-[94dvh] flex-col overflow-y-auto">
           <div
             id="pos-receipt"
-            className={`scroll-slim min-h-0 shrink overflow-y-auto rounded-lg bg-white px-5 py-5 font-sans text-[13px] leading-snug text-slate-900 shadow-2xl ${
-              paper === "58" ? "receipt-58" : ""
-            }`}
+            className={`scroll-slim min-h-0 shrink overflow-y-auto rounded-lg bg-white px-5 py-5 font-sans text-[13px] leading-snug text-slate-900 shadow-2xl ${receiptPaperClass(
+              paper
+            )}`}
           >
             <div className="receipt-copy">
               <SupplierCopy doc={doc} />

@@ -165,6 +165,10 @@ export async function buildReceiptPdf(el) {
 export async function printReceiptPdf() {
   const el = document.getElementById("pos-receipt");
   if (!el) throw new Error("No receipt on screen");
+  // A4 sheets paginate the DOM natively — the exact-height raster page
+  // is a roll-paper (58/80mm) trick only.
+  if (el.classList.contains("receipt-a4"))
+    throw new Error("A4 receipts print through the DOM path");
   const url = await buildReceiptPdf(el);
   await printUrl(url);
 }

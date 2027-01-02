@@ -142,6 +142,20 @@ const GROUP_KEYS = [
 
 export const PRINTER_CONNECTIONS = ["usb", "wifi", "bluetooth"];
 
+// Paper the till's receipts are laid out for — "58"/"80" are thermal
+// roll widths, "a4" is a sheet printer through the system print dialog
+// (never a direct ESC/POS transport — printer.js falls back for it).
+export const RECEIPT_PAPERS = [
+  ["80", "80 mm"],
+  ["58", "58 mm"],
+  ["a4", "A4 (210 mm)"],
+];
+
+// The #pos-receipt class that picks the print layout for a paper —
+// "" is the 80mm default (see the @media print rules in index.css).
+export const receiptPaperClass = (paper) =>
+  paper === "58" ? "receipt-58" : paper === "a4" ? "receipt-a4" : "";
+
 /* ---------- device-local printer pairing ---------- */
 
 // A paired receipt printer belongs to the till + branch that paired
@@ -306,7 +320,7 @@ export function posSettingsOf(branch) {
   if (!PRINTER_CONNECTIONS.includes(merged.printer.connection)) {
     merged.printer.connection = "usb";
   }
-  if (!["58", "80"].includes(String(merged.printer.paper))) {
+  if (!RECEIPT_PAPERS.some(([v]) => v === String(merged.printer.paper))) {
     merged.printer.paper = "80";
   }
   if (

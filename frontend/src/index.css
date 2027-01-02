@@ -237,6 +237,10 @@ input[type="number"] {
   size: 58mm 297mm;
   margin: 0;
 }
+@page receipt-a4 {
+  size: A4;
+  margin: 0;
+}
 @page till-report {
   size: A4;
   margin: 11mm 9mm;
@@ -312,6 +316,20 @@ input[type="number"] {
     width: 58mm;
     max-width: 58mm;
     padding: 2mm 12mm 2mm 2mm !important;
+  }
+  /* Sheet paper — the receipt becomes a document: a comfortable
+     column down the sheet with room around it, and long receipts /
+     extra copies just paginate across A4 pages. The left padding
+     repeats on each printed fragment, top/bottom land on the
+     first/last page only. */
+  #pos-receipt.receipt-a4 {
+    page: receipt-a4;
+    width: 170mm;
+    max-width: 170mm;
+    padding: 12mm 0 12mm 12mm !important;
+  }
+  #pos-receipt.receipt-a4 .receipt-copy > div {
+    padding: 5mm;
   }
 
   /* zoom (the staff copy's 0.8 shrink) is ignored by print

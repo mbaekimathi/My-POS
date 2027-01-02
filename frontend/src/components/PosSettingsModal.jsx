@@ -33,6 +33,7 @@ import {
   PAYMENT_DETAIL_FIELDS,
   POS_THEMES,
   posSettingsOf,
+  RECEIPT_PAPERS,
   saveDevicePrinter,
 } from "../lib/posSettings";
 import {
@@ -481,10 +482,15 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved, defa
       setPickMsg(
         ok
           ? { ok: true, text: "Test ticket sent to the printer." }
-          : {
-              ok: false,
-              text: "Printer not reachable — receipts will use the system print dialog.",
-            }
+          : cfg.printer.paper === "a4"
+            ? {
+                ok: true,
+                text: "A4 receipts always print through the system print dialog — pick A4 there.",
+              }
+            : {
+                ok: false,
+                text: "Printer not reachable — receipts will use the system print dialog.",
+              }
       );
     } finally {
       setTesting(false);
@@ -1104,6 +1110,41 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved, defa
 
               {tab === "printer" && (
                 <>
+                  {/* Paper width stands alone — it sizes every printed
+                      receipt whether it goes to a paired thermal printer
+                      or through the system print dialog (incl. A4). */}
+                  <div className="grid items-end gap-4 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <label className="block text-sm font-semibold text-slate-700 dark:text-slate-300">
+                        Paper width
+                      </label>
+                      <select
+                        value={cfg.printer.paper}
+                        onChange={(e) =>
+                          setGroup("printer", "paper", e.target.value)
+                        }
+                        className={inputCls}
+                      >
+                        {RECEIPT_PAPERS.map(([v, label]) => (
+                          <option key={v} value={v}>
+                            {label}
+                          </option>
+                        ))}
+                      </select>
+                      <p className="text-[11px] text-slate-400">
+                        {cfg.printer.paper === "a4"
+                          ? "Receipts lay out as an A4 document and print through the system dialog."
+                          : "Receipt details are laid out to fit this roll width."}
+                      </p>
+                    </div>
+                    <Button
+                      variant="secondary"
+                      onClick={doTestPrint}
+                      loading={testing}
+                    >
+                      {testing ? "Printing…" : "Print test ticket"}
+                    </Button>
+                  </div>
                   <ToggleRow
                     label="Connect to printer"
                     hint="Send receipts straight to a thermal printer — anything not reachable falls back to the print dialog."
@@ -1202,30 +1243,6 @@ export default function PosSettingsModal({ branch, token, onClose, onSaved, defa
                           setGroup("pos", "auto_print", !cfg.pos.auto_print)
                         }
                       />
-                      <div className="grid items-end gap-4 sm:grid-cols-2">
-                        <div className="space-y-1.5">
-                          <label className="block text-sm font-semibold text-slate-700 dark:text-slate-300">
-                            Paper width
-                          </label>
-                          <select
-                            value={cfg.printer.paper}
-                            onChange={(e) =>
-                              setGroup("printer", "paper", e.target.value)
-                            }
-                            className={inputCls}
-                          >
-                            <option value="80">80 mm</option>
-                            <option value="58">58 mm</option>
-                          </select>
-                        </div>
-                        <Button
-                          variant="secondary"
-                          onClick={doTestPrint}
-                          loading={testing}
-                        >
-                          {testing ? "Printing…" : "Print test ticket"}
-                        </Button>
-                      </div>
                     </>
                   )}
                 </>

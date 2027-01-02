@@ -86,6 +86,7 @@ import {
   payThroughLines,
   posSettingsOf,
   posThemeOf,
+  receiptPaperClass,
   writeDevicePrinter,
 } from "../lib/posSettings";
 import {
@@ -2971,11 +2972,16 @@ export default function BranchDashboard() {
         <div className="h-0 overflow-hidden" aria-hidden="true">
           <div
             id="pos-receipt"
-            className={`bg-white px-5 py-5 font-sans text-[13px] leading-snug text-slate-900 ${
-              cfg.printer.paper === "58" ? "receipt-58" : ""
-            }`}
+            className={`bg-white px-5 py-5 font-sans text-[13px] leading-snug text-slate-900 ${receiptPaperClass(
+              cfg.printer.paper
+            )}`}
             style={{
-              width: cfg.printer.paper === "58" ? "58mm" : "80mm",
+              width:
+                cfg.printer.paper === "58"
+                  ? "58mm"
+                  : cfg.printer.paper === "a4"
+                    ? "170mm"
+                    : "80mm",
             }}
           >
             <ReceiptCopies

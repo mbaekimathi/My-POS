@@ -31,6 +31,7 @@ import {
   deliveryEnabled,
   payThroughLines,
   posSettingsOf,
+  receiptPaperClass,
   tillRequired,
 } from "../lib/posSettings";
 import {
@@ -646,9 +647,9 @@ export default function ReceiptDetailModal({
               <Zigzag />
               <div
                 id="pos-receipt"
-                className={`scroll-slim relative min-h-0 shrink overflow-y-auto bg-white px-5 py-4 font-sans text-[13px] leading-snug text-slate-900 shadow-2xl ${
-                  bcfg.printer.paper === "58" ? "receipt-58" : ""
-                }`}
+                className={`scroll-slim relative min-h-0 shrink overflow-y-auto bg-white px-5 py-4 font-sans text-[13px] leading-snug text-slate-900 shadow-2xl ${receiptPaperClass(
+                  bcfg.printer.paper
+                )}`}
               >
                 {stamp && (
                   <div
