@@ -36,6 +36,7 @@ from .models import (
     SaleStatusChange,
     SalePayment,
     TillDrawing,
+    TradePayment,
     TillSession,
     TillSessionEdit,
     clean_branch_settings,
@@ -610,6 +611,48 @@ class CustomerPrepaymentCreateSerializer(serializers.Serializer):
         )
 
 
+class TradePaymentSerializer(serializers.ModelSerializer):
+    trade_party_name = serializers.CharField(
+        source="trade_party.name", read_only=True
+    )
+    branch_name = serializers.CharField(
+        source="branch.name", read_only=True, default=None
+    )
+    # The converted sale's receipt number — what the printed slip and
+    # the receipts list know the payment as.
+    receipt_no = serializers.CharField(
+        source="sale.receipt_no", read_only=True, default=None
+    )
+    sale_cancelled = serializers.SerializerMethodField()
+    created_by_name = serializers.CharField(
+        source="created_by.full_name", read_only=True, default=None
+    )
+
+    def get_sale_cancelled(self, p):
+        return bool(p.sale_id and p.sale.is_cancelled)
+
+    class Meta:
+        model = TradePayment
+        fields = [
+            "id",
+            "trade_party",
+            "trade_party_name",
+            "branch",
+            "branch_name",
+            "sale",
+            "receipt_no",
+            "sale_cancelled",
+            "note",
+            "amount",
+            "mode",
+            "mpesa_code",
+            "lines",
+            "created_by_name",
+            "created_at",
+        ]
+        read_only_fields = ["id", "created_at"]
+
+
 class SalePaymentSerializer(serializers.ModelSerializer):
     created_by_name = serializers.CharField(
         source="created_by.full_name", read_only=True, default=None
@@ -705,6 +748,13 @@ class SaleSerializer(serializers.ModelSerializer):
     client_phone = serializers.CharField(
         source="client.phone", read_only=True, default=None
     )
+    # A converted trade payment's trader — the receipt carries no
+    # client, so lists can still name who it settled.
+    trade_party_name = serializers.CharField(
+        source="trade_payment.trade_party.name",
+        read_only=True,
+        default=None,
+    )
     served_by_name = serializers.CharField(
         source="served_by.full_name", read_only=True, default=None
     )
@@ -757,6 +807,7 @@ class SaleSerializer(serializers.ModelSerializer):
             "client",
             "client_name",
             "client_phone",
+            "trade_party_name",
             "served_by",
             "served_by_name",
             "total",
@@ -800,6 +851,11 @@ class SaleSummarySerializer(serializers.ModelSerializer):
     )
     client_phone = serializers.CharField(
         source="client.phone", read_only=True, default=None
+    )
+    trade_party_name = serializers.CharField(
+        source="trade_payment.trade_party.name",
+        read_only=True,
+        default=None,
     )
     served_by_name = serializers.CharField(
         source="served_by.full_name", read_only=True, default=None
@@ -867,6 +923,7 @@ class SaleSummarySerializer(serializers.ModelSerializer):
             "client",
             "client_name",
             "client_phone",
+            "trade_party_name",
             "served_by",
             "served_by_name",
             "total",

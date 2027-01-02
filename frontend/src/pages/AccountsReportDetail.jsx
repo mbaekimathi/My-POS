@@ -1,4 +1,5 @@
 import {
+  ArrowLeftRight,
   ArrowUpFromLine,
   Ban,
   CalendarDays,
@@ -91,11 +92,12 @@ const FLOW_GROUPS = [
     label: "Money in",
     sign: 1,
     sum: "Total money in",
-    keys: ["sales", "credits", "prepayments"],
+    keys: ["sales", "credits", "prepayments", "trade_payments"],
     rows: [
       { key: "sales", label: "Sales collected", sign: 1 },
       { key: "credits", label: "Credit payments collected", sign: 1 },
       { key: "prepayments", label: "Customer prepayments collected", sign: 1 },
+      { key: "trade_payments", label: "Trade payments collected", sign: 1 },
     ],
   },
   {
@@ -318,7 +320,7 @@ function PendingSaleRows({ items, base }) {
               </ReceiptLink>
             </td>
             <td className="px-4 py-3 font-medium">
-              {s.client_name ?? "—"}
+              {s.client_name || s.trade_party_name || "—"}
             </td>
             <td className={cellCls}>{s.served_by_name ?? "—"}</td>
             <td className={`${cellCls} tabular-nums`}>
@@ -363,7 +365,7 @@ function CreditRows({ items, base }) {
               </ReceiptLink>
             </td>
             <td className="px-4 py-3 font-medium">
-              {s.client_name ?? "—"}
+              {s.client_name || s.trade_party_name || "—"}
             </td>
             <td className="px-4 py-3">
               <Badge tone={STATUS_TONES[s.payment_status] ?? "slate"}>
@@ -441,7 +443,7 @@ function PendingSaleCards({ items, base }) {
           </div>
           <p className={mmeta}>
             <span className="truncate font-medium text-slate-500 dark:text-slate-400">
-              {s.client_name ?? "—"}
+              {s.client_name || s.trade_party_name || "—"}
             </span>
             {msep}
             <span>{s.served_by_name ?? "—"}</span>
@@ -480,7 +482,7 @@ function CreditCards({ items, base }) {
           </div>
           <p className={mmeta}>
             <span className="truncate font-medium text-slate-500 dark:text-slate-400">
-              {s.client_name ?? "—"}
+              {s.client_name || s.trade_party_name || "—"}
             </span>
             {msep}
             <span>{fmtTime(s.created_at)}</span>
@@ -1517,7 +1519,7 @@ export default function AccountsReportDetail() {
                       </div>
                       <p className={mmeta}>
                         <span className="truncate font-medium text-slate-500 dark:text-slate-400">
-                          {s.client_name ?? "—"}
+                          {s.client_name || s.trade_party_name || "—"}
                         </span>
                         {msep}
                         <span>by {s.cancelled_by_name ?? "—"}</span>
@@ -1556,7 +1558,7 @@ export default function AccountsReportDetail() {
                       </Badge>
                     </td>
                     <td className="px-4 py-3 font-medium">
-                      {s.client_name ?? "—"}
+                      {s.client_name || s.trade_party_name || "—"}
                     </td>
                     <td className={cellCls}>
                       {s.cancelled_by_name ?? "—"}
@@ -1632,6 +1634,95 @@ export default function AccountsReportDetail() {
                     <td className={cellCls}>{p.branch_name ?? "—"}</td>
                     <td className={cellCls}>
                       {MODE_LABELS[p.mode] ?? p.mode}
+                    </td>
+                    <td className={`${cellCls} max-w-44 text-xs`}>
+                      {p.note || "—"}
+                    </td>
+                    <td className={`${cellCls} tabular-nums`}>
+                      {fmtTime(p.created_at)}
+                    </td>
+                    <td className={`${numCls} pr-5`}>{fmtNum(p.amount)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </Section>
+
+            <Section
+              icon={ArrowLeftRight}
+              title="Trade payments"
+              tone="from-amber-500 to-orange-600"
+              items={report.trade_payments ?? []}
+              total={modes.reduce(
+                (t, m) => t + Number(rows.trade_payments?.[m] ?? 0),
+                0
+              )}
+              mobile={
+                <ul className={mlist}>
+                  {(report.trade_payments ?? []).map((p) => (
+                    <li key={p.id} className={mli}>
+                      <div className="flex items-center gap-2">
+                        <p className="min-w-0 flex-1 truncate text-sm font-semibold">
+                          {p.trade_party_name}
+                        </p>
+                        <span className={mamt}>{fmtNum(p.amount)}</span>
+                      </div>
+                      <p className={mmeta}>
+                        <span>{p.branch_name ?? "—"}</span>
+                        {msep}
+                        <span>{MODE_LABELS[p.mode] ?? p.mode}</span>
+                        {p.mpesa_code && (
+                          <>
+                            {msep}
+                            <span>{p.mpesa_code}</span>
+                          </>
+                        )}
+                        {p.note && (
+                          <>
+                            {msep}
+                            <span className="truncate">{p.note}</span>
+                          </>
+                        )}
+                        {msep}
+                        <span>{fmtTime(p.created_at)}</span>
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              }
+            >
+              <thead>
+                <tr className={theadCls}>
+                  <th className={`${thCls} pl-5`}>Trader</th>
+                  <th className={thCls}>Branch</th>
+                  <th className={thCls}>Channel</th>
+                  <th className={thCls}>Items paid for</th>
+                  <th className={thCls}>Note</th>
+                  <th className={thCls}>Time</th>
+                  <th className={`${thRight} pr-5`}>Amount</th>
+                </tr>
+              </thead>
+              <tbody className={tbodyCls}>
+                {(report.trade_payments ?? []).map((p) => (
+                  <tr key={p.id}>
+                    <td className="px-4 py-3 pl-5 font-semibold">
+                      {p.trade_party_name}
+                    </td>
+                    <td className={cellCls}>{p.branch_name ?? "—"}</td>
+                    <td className={cellCls}>
+                      {MODE_LABELS[p.mode] ?? p.mode}
+                      {p.mpesa_code && (
+                        <span className="ml-1 text-xs text-slate-400">
+                          {p.mpesa_code}
+                        </span>
+                      )}
+                    </td>
+                    <td className={`${cellCls} max-w-52 text-xs`}>
+                      {(p.lines ?? [])
+                        .map(
+                          (l) =>
+                            `${l.item_name} ×${fmtNum(l.qty)}`
+                        )
+                        .join(" · ") || "—"}
                     </td>
                     <td className={`${cellCls} max-w-44 text-xs`}>
                       {p.note || "—"}

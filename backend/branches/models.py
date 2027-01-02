@@ -822,6 +822,67 @@ class CustomerPrepayment(models.Model):
         return f"{self.client.name} · {self.amount}"
 
 
+class TradePayment(models.Model):
+    """Money received from a trader settling stock they took on trade.
+    Paid into a branch till it's converted into a real `Sale` receipt
+    (`sale` links it); the row itself stays the trader-ledger record —
+    `lines` snapshots what the payment covers
+    ({item, item_name, qty, unit_price, amount, serials}) so the
+    trader's outstanding units drop by the paid qty."""
+
+    trade_party = models.ForeignKey(
+        "inventory.TradeParty",
+        on_delete=models.PROTECT,
+        related_name="payments",
+    )
+    branch = models.ForeignKey(
+        Branch,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="trade_payments",
+    )
+    # The sale the payment was converted into — a real receipt on the
+    # till's branch carrying the settled items + the money. Stock is
+    # untouched: the units left at TRADE_OUT. A payment booked to the
+    # general till (no branch) can never carry one.
+    sale = models.OneToOneField(
+        Sale,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="trade_payment",
+    )
+    note = models.CharField(max_length=255, blank=True, default="")
+    amount = models.DecimalField(max_digits=14, decimal_places=2)
+    mode = models.CharField(
+        max_length=16,
+        choices=SalePayment.Mode.choices,
+        default=SalePayment.Mode.CASH,
+    )
+    mpesa_code = models.CharField(max_length=50, blank=True, default="")
+    lines = models.JSONField(default=list, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="trade_payments",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(
+                fields=["-created_at"], name="tradepayment_created_idx"
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.trade_party.name} · {self.amount}"
+
+
 class TillSession(models.Model):
     """An opened till (cash drawer) with its starting float per channel."""
 
@@ -1234,7 +1295,7 @@ class GeneratedReceipt(models.Model):
 
     @property
     def receipt_no(self):
-        return f"KR-{self.pk:04d}"
+        return f"S{self.pk:02d}"
 
     @property
     def amount_paid(self):

@@ -87,7 +87,7 @@ function SupplierCopy({ doc }) {
           </p>
         )}
       </div>
-      <p className="mt-2 bg-slate-900 py-1 text-center text-[12px] font-extrabold uppercase tracking-[0.25em] text-white">
+      <p className="mt-2 py-1 text-center text-[12px] font-extrabold uppercase tracking-[0.25em]">
         {doc.paid ? "Supplier payment receipt" : "Goods received note"}
       </p>
       <div className="mt-2 space-y-px text-[12px]">

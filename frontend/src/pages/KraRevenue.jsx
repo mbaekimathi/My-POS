@@ -11,7 +11,6 @@ import DashboardLayout from "../components/DashboardLayout";
 import DateFilter from "../components/DateFilter";
 import KraViewToggle from "../components/KraViewToggle";
 import PageHero from "../components/PageHero";
-import { SampleBanner } from "../components/SampleReport";
 import { Card, ErrorState, Spinner, StatCard } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
@@ -167,12 +166,12 @@ export default function KraRevenue() {
       lines: [
         {
           label: "Sales collected",
-          sub: `${cashPicked.length} sampled receipts`,
+          sub: `${cashPicked.length} receipts`,
           amount: sumLines(cashPicked),
         },
         {
           label: "Sales on credit — still owed",
-          sub: `${creditPicked.length} sampled receipts`,
+          sub: `${creditPicked.length} receipts`,
           amount: sumLines(creditPicked),
         },
       ],
@@ -183,12 +182,12 @@ export default function KraRevenue() {
       lines: [
         {
           label: "Daily expenses",
-          sub: `${catByKey.expenses?.count ?? 0} sampled`,
+          sub: `${catByKey.expenses?.count ?? 0} records`,
           amount: num(catByKey.expenses?.achieved),
         },
         {
           label: "Salaries & wages",
-          sub: `${catByKey.payroll?.count ?? 0} sampled payslips`,
+          sub: `${catByKey.payroll?.count ?? 0} payslips`,
           amount: num(catByKey.payroll?.achieved),
         },
       ],
@@ -199,7 +198,7 @@ export default function KraRevenue() {
       lines: [
         {
           label: "Stock purchases",
-          sub: `${catByKey.stock?.count ?? 0} sampled purchases`,
+          sub: `${catByKey.stock?.count ?? 0} purchases`,
           amount: num(catByKey.stock?.achieved),
         },
       ],
@@ -210,7 +209,7 @@ export default function KraRevenue() {
       lines: [
         {
           label: "Banked & owner drawings",
-          sub: `${catByKey.drawings?.count ?? 0} sampled`,
+          sub: `${catByKey.drawings?.count ?? 0} records`,
           amount: num(catByKey.drawings?.achieved),
         },
       ],
@@ -297,7 +296,6 @@ export default function KraRevenue() {
           </div>
         </div>
 
-        {view === "sample" && <SampleBanner />}
         {busy && !ready ? (
           <div className="flex justify-center py-20">
             <Spinner />
@@ -327,11 +325,7 @@ export default function KraRevenue() {
             <Panel
               icon={HandCoins}
               title="Summary"
-              sub={
-                view === "sample"
-                  ? "Money in vs money out for the filtered period (KES) — GENERATED SAMPLE"
-                  : "Money in vs money out for the filtered period (KES)"
-              }
+              sub="Money in vs money out for the filtered period (KES)"
               tone="from-slate-600 to-slate-800"
             >
               <table className="w-full border-collapse">

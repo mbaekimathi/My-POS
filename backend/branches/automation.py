@@ -23,9 +23,8 @@ catch-up in `KraSampleView`. Rows land on `GeneratedReceipt` — real
 `Sale` rows are never written, so the actual books stay clean. Each
 receipt clones a real sale from the branch's history — actual items
 the client bought, real prices, client and till staff — so the
-generated figures mirror real trading. Receipt numbers are `KR-…`,
-numbered first → latest within each day — the counter restarts at 1
-every new day, like a till numbering its slips per business day.
+generated figures mirror real trading. Receipt numbers are `S…`,
+numbered first → latest across the filtered set.
 """
 
 import datetime
@@ -638,15 +637,6 @@ def _spread_times(n, window_start, window_end, seed, now):
     return sorted(out)
 
 
-def receipt_day(gr):
-    """The business day a generated receipt's number belongs to —
-    `gen_date` for scheduler rows, the stamped day for synthesized
-    ones. The `KR-` 4-digit counter restarts at 1 on each new day."""
-    return getattr(gr, "gen_date", None) or timezone.localdate(
-        gr.created_at
-    )
-
-
 def sample_receipts(
     branches, count, target, window_start, window_end, seed, now=None
 ):
@@ -1110,8 +1100,8 @@ def generated_summary_row(gr, seq=None):
     """A SaleSummarySerializer-shaped row — the generated views render
     the exact receipts-list UI from it. `generated: true` flags it so
     the frontend opens the read-only generated detail. `seq` is the
-    receipt's position first → latest inside its day — the displayed
-    `KR-` 4-digit number, so the count restarts at 1 every new day."""
+    receipt's position first → latest across the filtered set — the
+    displayed `S…` number."""
     pay_status = _payment_status(gr)
     confirmed = pay_status == "CONFIRMED" or gr.kind == (
         GeneratedReceipt.Kind.GIFT
@@ -1133,7 +1123,7 @@ def generated_summary_row(gr, seq=None):
         "id": gr.pk,
         "generated": True,
         "receipt_no": (
-            f"KR-{seq:04d}" if seq is not None else gr.receipt_no
+            f"S{seq:02d}" if seq is not None else gr.receipt_no
         ),
         "branch": gr.branch_id,
         "branch_name": gr.branch.name,

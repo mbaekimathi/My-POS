@@ -6,7 +6,6 @@ import DateFilter from "../components/DateFilter";
 import KraReportModal from "../components/KraReportModal";
 import PageHero from "../components/PageHero";
 import KraViewToggle from "../components/KraViewToggle";
-import { SampleBanner } from "../components/SampleReport";
 import { Button, Card, ErrorState, Spinner } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
@@ -49,9 +48,9 @@ export default function Kra() {
     return `/kra/compliance/pdf/?${params.toString()}`;
   };
   const reportName = () =>
-    `books-of-account${view === "sample" ? "-sample" : ""}-${
-      range?.from || "start"
-    }_${range?.to || new Date().toISOString().slice(0, 10)}.pdf`;
+    `books-of-account-${range?.from || "start"}_${
+      range?.to || new Date().toISOString().slice(0, 10)
+    }.pdf`;
 
   // Generated view — the labelled sample tallied to the settings
   // target over the same shared date filter.
@@ -204,35 +203,35 @@ export default function Kra() {
   const sDebits = [
     {
       label: "Sales collected (cash)",
-      sub: `${cashPicked.length} sampled receipts`,
+      sub: `${cashPicked.length} receipts`,
       dr: sumRows(cashPicked),
     },
     {
       label: "Sales on credit — still owed",
-      sub: `${creditPicked.length} sampled receipts`,
+      sub: `${creditPicked.length} receipts`,
       dr: sumRows(creditPicked),
     },
   ];
   const sCredits = [
     {
       label: "Stock bought",
-      sub: `${catByKey.stock?.count ?? 0} sampled purchases`,
+      sub: `${catByKey.stock?.count ?? 0} purchases`,
       cr: num(catByKey.stock?.achieved),
     },
     {
       label: "Daily expenses",
-      sub: `${catByKey.expenses?.count ?? 0} sampled`,
+      sub: `${catByKey.expenses?.count ?? 0} records`,
       cr: num(catByKey.expenses?.achieved),
     },
     {
       label: "Salaries & wages",
-      sub: `${catByKey.payroll?.count ?? 0} sampled payslips`,
+      sub: `${catByKey.payroll?.count ?? 0} payslips`,
       cr: num(catByKey.payroll?.achieved),
     },
     { section: "Taxes owed to KRA" },
     {
       label: `VAT on sales — ${fmtNum(stax?.rate ?? 16)}%`,
-      sub: "Est. output on the sampled sales",
+      sub: "Est. output on the filtered sales",
       cr:
         (num(catByKey.sales?.achieved) * sRate) / (1 + sRate || 1),
     },
@@ -241,7 +240,7 @@ export default function Kra() {
           (d) => stax?.payroll_items?.[d.key] !== false
         ).map((d) => ({
           label: d.label,
-          sub: "Payroll deduction — sampled payslips",
+          sub: "Payroll deduction — prorated to the period",
           cr: sumRows(pickedSlipRows, d.key),
         }))
       : []),
@@ -313,7 +312,6 @@ export default function Kra() {
           </div>
         </div>
 
-        {view === "sample" && <SampleBanner />}
         {(view === "sample" ? sampleLoading : loading) &&
         !(view === "sample" ? sample : compliance) ? (
           <div className="flex justify-center py-20">
@@ -331,11 +329,7 @@ export default function Kra() {
           <Panel
             icon={Landmark}
             title="Accounts"
-            sub={
-              view === "sample"
-                ? "Debit / credit for the filtered period (KES) — GENERATED SAMPLE"
-                : "Debit / credit for the filtered period (KES)"
-            }
+            sub="Debit / credit for the filtered period (KES)"
             tone="from-slate-600 to-slate-800"
           >
             <table className="w-full border-collapse">

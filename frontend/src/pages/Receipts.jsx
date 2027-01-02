@@ -19,7 +19,6 @@ import { useSearchParams } from "react-router-dom";
 import DashboardLayout from "../components/DashboardLayout";
 import DateFilter from "../components/DateFilter";
 import KraViewToggle from "../components/KraViewToggle";
-import { SampleBanner } from "../components/SampleReport";
 import {
   SessionCoverageNote,
   TillSessionSelect,
@@ -513,7 +512,9 @@ export default function Receipts({
         (r) =>
           (r.receipt_no ?? "").toLowerCase().includes(needle) ||
           (r.offline_receipt_no ?? "").toLowerCase().includes(needle) ||
-          (r.client_name ?? "").toLowerCase().includes(needle)
+          (r.client_name ?? r.trade_party_name ?? "")
+            .toLowerCase()
+            .includes(needle)
       );
     }
   }
@@ -536,7 +537,7 @@ export default function Receipts({
   // Generated receipts are numbered per filtered period — the detail
   // endpoint needs the same window the sample fetch used (range +
   // `branch`, not the session-scoped effBranch) to reproduce the
-  // row's KR- number.
+  // row's S… number.
   const genParams = withRange(range);
   if (branch) genParams.set("branch", branch);
   const genDetailQs = `?${genParams.toString()}`;
@@ -712,7 +713,7 @@ export default function Receipts({
           title="Receipts"
           sub={
             sampleMode
-              ? "Generated receipts for the period — sample data, not part of the books."
+              ? "Every point-of-sale receipt for the filtered period."
               : "Every point-of-sale receipt — click one to confirm its payment."
           }
         >
@@ -791,7 +792,7 @@ export default function Receipts({
             <div className="ml-auto flex flex-wrap items-center gap-3">
               <PdfActions
                 path={receiptsPdfPath}
-                filename={`${sampleMode ? "generated-" : ""}receipts-report.pdf`}
+                filename="receipts-report.pdf"
                 title="Receipts"
               />
               <KraViewToggle view={view} onChange={selectView} />
@@ -799,8 +800,6 @@ export default function Receipts({
           )}
         </div>
         <SessionCoverageNote session={session} flat />
-
-        {sampleMode && <SampleBanner />}
 
         <div className="mb-6 flex flex-wrap gap-1.5">
           {KIND_TABS.map((t) => {
@@ -897,11 +896,11 @@ export default function Receipts({
                     <span className="truncate">{r.branch_name}</span>
                     <span aria-hidden="true">·</span>
                     <span>{fmtDT(r.created_at)}</span>
-                    {(r.client_name || r.client_phone) && (
+                    {(r.client_name || r.client_phone || r.trade_party_name) && (
                       <>
                         <span aria-hidden="true">·</span>
                         <span className="truncate">
-                          {[r.client_name, r.client_phone]
+                          {[r.client_name || r.trade_party_name, r.client_phone]
                             .filter(Boolean)
                             .join(" · ")}
                         </span>
@@ -1043,10 +1042,10 @@ export default function Receipts({
                       )}
                       {!etimsInvoice && (
                         <td className="px-4 py-3.5">
-                        {r.client_name || r.client_phone ? (
+                        {r.client_name || r.client_phone || r.trade_party_name ? (
                           <span className="flex flex-col gap-0.5">
                             <span className="font-semibold text-slate-700 dark:text-slate-300">
-                              {r.client_name ?? "—"}
+                              {r.client_name || r.trade_party_name || "—"}
                             </span>
                             {r.client_phone && (
                               <span className="text-[11px] text-slate-400 dark:text-slate-500">

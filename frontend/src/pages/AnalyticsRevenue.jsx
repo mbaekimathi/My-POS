@@ -39,7 +39,8 @@ const CLS_TOTAL = "font-bold text-violet-600 dark:text-violet-400";
 // side (`revenue.daily` — collections by source and movements). The
 // money story per day: collected that day (same-day sale receipts) +
 // earlier receipts paid + credits paid = total collected; + prepayments
-// − returns − expenses = revenue. `sales_modes` is the payment-mode
+// + trade payments − returns − expenses = revenue. `sales_modes` is
+// the payment-mode
 // split behind "Collected that day" — the eye column unhides it.
 function mergeDays(revenue, sales) {
   const issued = new Map((sales?.daily ?? []).map((d) => [d.date, d]));
@@ -55,6 +56,7 @@ function mergeDays(revenue, sales) {
       total: Number(r.total ?? 0),
       sales_modes: r.sales_modes ?? {},
       prepayments: Number(r.prepayments ?? 0),
+      trade_payments: Number(r.trade_payments ?? 0),
       returns: Number(r.returns ?? 0),
       expenses: Number(r.expenses ?? 0),
       banked: Number(r.banked ?? 0),
@@ -165,7 +167,7 @@ function RevenueVisual({ revenue, sales, drill, kinds }) {
           icon={HandCoins}
           label="Revenue"
           value={fmtNum(revenue.revenue)}
-          sub="Collected + prepayments − returns − expenses"
+          sub="Collected + prepayments + trade payments − returns − expenses"
           tone="violet"
         />
       </div>
@@ -232,7 +234,7 @@ function RevenueVisual({ revenue, sales, drill, kinds }) {
 // The day's money as one equation: Collected that day (payments on the
 // day's own sale receipts — the eye unhides their payment-mode split)
 // + earlier receipts paid + credits paid = Total collected; then
-// + prepayments − returns − expenses = Total revenue.
+// + prepayments + trade payments − returns − expenses = Total revenue.
 function RevenueRaw({ revenue, sales, drill, query, kinds }) {
   const [split, setSplit] = useState(false);
   const [bankedSplit, setBankedSplit] = useState(false);
@@ -269,6 +271,7 @@ function RevenueRaw({ revenue, sales, drill, query, kinds }) {
     "credits",
     "total",
     "prepayments",
+    "trade_payments",
     "returns",
     "expenses",
     "revenue",
@@ -298,7 +301,7 @@ function RevenueRaw({ revenue, sales, drill, query, kinds }) {
           on("CREDIT") && "Credits paid",
         ]
           .filter(Boolean)
-          .join(" + ")} = Total collected; + Prepayments − Returns − Expenses = Total revenue. An eye in a header unhides that figure's channel split inside the cell — a * marks M-Pesa bankings estimated from the day's collections when the day's banking left that channel out. Banked / Drawings / Txn costs are till withdrawals — money moved out of the drawer, not a cost against revenue.`}
+          .join(" + ")} = Total collected; + Prepayments + Trade payments − Returns − Expenses = Total revenue. An eye in a header unhides that figure's channel split inside the cell — a * marks M-Pesa bankings estimated from the day's collections when the day's banking left that channel out. Banked / Drawings / Txn costs are till withdrawals — money moved out of the drawer, not a cost against revenue.`}
         tone="from-indigo-600 to-violet-600"
       >
         <RawTable
@@ -363,6 +366,14 @@ function RevenueRaw({ revenue, sales, drill, query, kinds }) {
               className: CLS_COLLECTED,
               to: byDay(drill.report),
               render: num("prepayments"),
+            },
+            {
+              key: "trade_payments",
+              label: "Trade payments",
+              right: true,
+              className: CLS_COLLECTED,
+              to: byDay(drill.report),
+              render: num("trade_payments"),
             },
             {
               key: "returns",

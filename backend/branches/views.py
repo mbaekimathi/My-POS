@@ -103,7 +103,6 @@ from .automation import (
     ensure_cron_key,
     generated_detail_payload,
     generated_summary_row,
-    receipt_day,
     run_automation,
     sample_receipts,
 )
@@ -126,8 +125,10 @@ from .models import (
     TillDrawing,
     TillSession,
     TillSessionEdit,
+    TradePayment,
     clean_branch_settings,
     delivery_enabled,
+    merged_pos_settings,
     pos_defaults,
     sale_kinds,
     sale_kinds_q,
@@ -139,6 +140,7 @@ from .messaging import (
     GATEWAY_UA,
     notify_delivery,
     notify_sale,
+    notify_stock,
     notify_till_close,
 )
 from .receipt_security import verify_receipt_token
@@ -174,6 +176,7 @@ from .serializers import (
     TillSessionOpenSerializer,
     TillSessionSerializer,
     TillSessionUpdateSerializer,
+    TradePaymentSerializer,
     _resolve_rider,
 )
 
@@ -1599,6 +1602,7 @@ class BranchSalesView(BranchScopedView):
                 "cancelled_by",
                 "confirmed_by",
                 "delivery__rider",
+                "trade_payment__trade_party",
             )
             .annotate(
                 paid=Coalesce(
@@ -1631,6 +1635,8 @@ class BranchSalesView(BranchScopedView):
         if q:
             cond = (
                 Q(client__name__icontains=q)
+                # Converted trade payments answer to the trader's name.
+                | Q(trade_payment__trade_party__name__icontains=q)
                 | phone_search_q("client__phone", q)
                 # The OFF-… number printed while offline stays the
                 # sale's receipt number — it must be findable here.
@@ -3287,9 +3293,567 @@ class TradePartyAccountDetailView(APIView):
             Decimal("0"),
         )
         rows = StockMovementSerializer(moves, many=True).data
+        # Units a payment settled are charged against the trader's
+        # earliest trade-outs first — the row-level `paid_qty` lets the
+        # table badge a fully converted trade SOLD. Runs over every
+        # trade-out (the ledger is all-time, the date filter isn't).
+        paid_left = {}
+        for p in TradePayment.objects.filter(
+            trade_party=party
+        ).exclude(sale__cancelled_at__isnull=False):
+            for l in p.lines or []:
+                try:
+                    iid = int(l.get("item"))
+                    q = Decimal(str(l.get("qty") or 0))
+                except (TypeError, ValueError, InvalidOperation):
+                    continue
+                if q > 0:
+                    paid_left[iid] = paid_left.get(
+                        iid, Decimal("0")
+                    ) + q
+        paid_by_move = {}
+        if paid_left:
+            for m in moves_qs.filter(
+                kind=StockMovement.Kind.TRADE_OUT
+            ).order_by("created_at", "pk"):
+                left = paid_left.get(m.item_id)
+                if not left:
+                    continue
+                take = min(left, m.qty)
+                paid_by_move[m.pk] = take
+                paid_left[m.item_id] = left - take
         for row, m in zip(rows, moves):
             row["value"] = str(cost(m))
-        return Response({"trader": data, "movements": rows})
+            row["paid_qty"] = str(
+                paid_by_move.get(m.pk, Decimal("0"))
+            )
+        outstanding = _trader_outstanding(party, ids)
+        pay_qs = TradePayment.objects.filter(
+            trade_party=party
+        ).select_related("branch", "created_by", "sale")
+        if ids is not None:
+            pay_qs = pay_qs.filter(branch_id__in=ids)
+        payments = list(
+            filter_date_range(
+                pay_qs.order_by("-created_at"), start, end
+            )
+        )
+        data["outstanding_units"] = sum(
+            (o["qty"] for o in outstanding), Decimal("0")
+        )
+        data["outstanding_value"] = sum(
+            (o["value"] for o in outstanding), Decimal("0")
+        )
+        data["paid_total"] = sum(
+            (
+                p.amount
+                for p in payments
+                if not (p.sale_id and p.sale.is_cancelled)
+            ),
+            Decimal("0"),
+        )
+        return Response(
+            {
+                "trader": data,
+                "movements": rows,
+                "outstanding": [
+                    {
+                        "item": o["item"].pk,
+                        "item_name": o["item"].name,
+                        "unit_of_measure": o[
+                            "item"
+                        ].unit_of_measure,
+                        "section": o["item"].section,
+                        "branch": o["item"].branch_id,
+                        "branch_name": (
+                            o["item"].branch.name
+                            if o["item"].branch_id
+                            else None
+                        ),
+                        "track_serials": o["item"].track_serials,
+                        "qty": str(o["qty"]),
+                        "unit_price": str(o["unit_price"]),
+                        "value": str(o["value"]),
+                    }
+                    for o in outstanding
+                ],
+                "payments": TradePaymentSerializer(
+                    payments, many=True
+                ).data,
+            }
+        )
+
+
+def _trader_outstanding(party, branch_ids=None):
+    """Per-item stock the trader still holds — traded out minus traded
+    in minus units already paid for — valued at cost (the same basis
+    as the account's `traded_value`). All-time: it's a ledger
+    balance, so the date filter never applies."""
+    moves_qs = StockMovement.objects.filter(
+        trade_party=party,
+        kind__in=(
+            StockMovement.Kind.TRADE_OUT,
+            StockMovement.Kind.TRADE_IN,
+        ),
+    ).select_related("item", "item__branch")
+    if branch_ids is not None:
+        moves_qs = moves_qs.filter(item__branch_id__in=branch_ids)
+    held = {}  # item_id -> {item, qty, value}
+    for m in moves_qs:
+        unit = (
+            m.buying_price
+            if m.buying_price is not None
+            else (m.item.last_buying_price or Decimal("0"))
+        )
+        sign = 1 if m.kind == StockMovement.Kind.TRADE_OUT else -1
+        e = held.setdefault(
+            m.item_id,
+            {
+                "item": m.item,
+                "qty": Decimal("0"),
+                "value": Decimal("0"),
+            },
+        )
+        e["qty"] += sign * m.qty
+        e["value"] += sign * m.qty * unit
+    # Units a payment settled leave the ledger at the item's average
+    # cost — the paid money itself is tracked on the payment rows. A
+    # payment whose converted sale was voided refunded the money, so
+    # its units come back onto the trader's tab.
+    for p in TradePayment.objects.filter(trade_party=party).exclude(
+        sale__cancelled_at__isnull=False
+    ):
+        for l in p.lines or []:
+            try:
+                iid = int(l.get("item"))
+            except (TypeError, ValueError):
+                continue
+            e = held.get(iid)
+            if e is None:
+                continue
+            qty = Decimal(str(l.get("qty") or 0))
+            if qty <= 0:
+                continue
+            unit = (
+                e["value"] / e["qty"] if e["qty"] > 0 else Decimal("0")
+            )
+            e["qty"] -= qty
+            e["value"] -= qty * unit
+    rows = []
+    for e in held.values():
+        if e["qty"] <= 0:
+            continue
+        unit = (
+            e["value"] / e["qty"]
+            if e["value"] > 0
+            else Decimal("0")
+        )
+        rows.append(
+            {
+                "item": e["item"],
+                "qty": e["qty"],
+                "unit_price": unit.quantize(
+                    Decimal("0.01"), rounding=ROUND_HALF_UP
+                ),
+                "value": (unit * e["qty"]).quantize(
+                    Decimal("0.01"), rounding=ROUND_HALF_UP
+                ),
+            }
+        )
+    rows.sort(key=lambda r: r["item"].name)
+    return rows
+
+
+def _trader_held_serials(party):
+    """Serial numbers the trader still holds, in trade-out order —
+    every serial a TRADE_OUT logged that no TRADE_IN brought back and
+    no payment's converted sale consumed. Lets a sale line snapshot
+    exactly which units the payment settled."""
+    held = {}
+    for m in (
+        StockMovement.objects.filter(
+            trade_party=party,
+            kind__in=(
+                StockMovement.Kind.TRADE_OUT,
+                StockMovement.Kind.TRADE_IN,
+            ),
+        )
+        .exclude(serials=[])
+        .order_by("created_at", "pk")
+    ):
+        lst = held.setdefault(m.item_id, [])
+        if m.kind == StockMovement.Kind.TRADE_OUT:
+            lst.extend(m.serials or [])
+        else:
+            for s in m.serials or []:
+                if s in lst:
+                    lst.remove(s)
+    for iid, serials in SaleLine.objects.filter(
+        sale__trade_payment__trade_party=party,
+        sale__cancelled_at__isnull=True,
+    ).exclude(serials=[]).values_list("item_id", "serials"):
+        lst = held.get(iid)
+        if not lst:
+            continue
+        for s in serials:
+            if s in lst:
+                lst.remove(s)
+    return held
+
+
+def _trade_pay_lines(request, party, held):
+    """Validated {item: StoreItem -> qty} for a settle request —
+    every line's item must be stock the trader still holds, qty
+    capped at what's outstanding."""
+    raw = request.data.get("lines")
+    if not isinstance(raw, list) or not raw:
+        raise ValidationError(
+            {"lines": "Enter a quantity for at least one item."}
+        )
+    lines = []
+    seen = set()
+    for entry in raw:
+        if not isinstance(entry, dict):
+            raise ValidationError({"lines": "Invalid item line."})
+        try:
+            iid = int(entry.get("item"))
+        except (TypeError, ValueError):
+            raise ValidationError({"lines": "Invalid item line."})
+        if iid in seen:
+            raise ValidationError(
+                {"lines": "An item appears more than once."}
+            )
+        seen.add(iid)
+        o = held.get(iid)
+        if o is None:
+            raise ValidationError(
+                {"lines": "An item is not held by this trader."}
+            )
+        try:
+            qty = Decimal(str(entry.get("qty") or "0"))
+        except InvalidOperation:
+            raise ValidationError(
+                {"lines": f'Enter a quantity for "{o["item"].name}".'}
+            )
+        if qty <= 0 or qty > o["qty"]:
+            raise ValidationError(
+                {
+                    "lines": (
+                        f'"{o["item"].name}" — enter a quantity up to '
+                        f"{o['qty'].normalize()} held."
+                    )
+                }
+            )
+        lines.append((o, qty, entry))
+    return lines
+
+
+class TradePartyTradeInView(APIView):
+    """Trade stock back in — the trader returns units they still hold.
+    Each line posts a TRADE_IN movement against the party and puts
+    the qty back on the item's stock (serials re-register on
+    serial-tracked items)."""
+
+    permission_classes = [SectionAccess("accounts")]
+
+    def post(self, request, pk):
+        try:
+            party = TradeParty.objects.get(pk=pk)
+        except TradeParty.DoesNotExist:
+            raise Http404
+        held = {
+            o["item"].pk: o
+            for o in _trader_outstanding(
+                party, branch_scope_ids(request.user)
+            )
+        }
+        lines = _trade_pay_lines(request, party, held)
+        reason = (request.data.get("note") or "").strip().upper()
+        if not reason:
+            reason = "TRADED BACK IN"
+        # Serial-tracked items return by their serial numbers — the
+        # scanned list IS the quantity, and each serial re-registers
+        # on the item (the trade-out had deleted it).
+        parsed = []
+        for o, qty, entry in lines:
+            item = o["item"]
+            serials = []
+            if item.track_serials:
+                serials = [
+                    str(s).strip().upper()
+                    for s in (entry.get("serials") or [])
+                    if str(s).strip()
+                ]
+                if not serials:
+                    raise ValidationError(
+                        {
+                            "lines": (
+                                f'"{item.name}" needs its serial '
+                                "numbers entered."
+                            )
+                        }
+                    )
+                if len(set(serials)) != len(serials):
+                    raise ValidationError(
+                        {
+                            "lines": (
+                                f'"{item.name}" has a duplicate '
+                                "serial number."
+                            )
+                        }
+                    )
+                if len(serials) != qty:
+                    raise ValidationError(
+                        {
+                            "lines": (
+                                f'"{item.name}" — the serial count '
+                                "must equal the quantity."
+                            )
+                        }
+                    )
+                existing = set(
+                    item.serials.values_list("serial_number", flat=True)
+                )
+                dupes = [s for s in serials if s in existing]
+                if dupes:
+                    raise ValidationError(
+                        {
+                            "lines": (
+                                f'"{item.name}" — serial '
+                                f"{dupes[0]} is already registered."
+                            )
+                        }
+                    )
+            parsed.append((item, qty, serials))
+
+        @transaction.atomic
+        def persist():
+            created = []
+            for item, qty, serials in parsed:
+                if item.track_serials:
+                    ItemSerial.objects.bulk_create(
+                        [
+                            ItemSerial(item=item, serial_number=s)
+                            for s in serials
+                        ]
+                    )
+                    item.stock_qty = item.serials.filter(
+                        in_transit=False
+                    ).count()
+                else:
+                    item.stock_qty = (
+                        item.stock_qty or Decimal("0")
+                    ) + qty
+                item.save(update_fields=["stock_qty"])
+                created.append(
+                    StockMovement.objects.create(
+                        item=item,
+                        kind=StockMovement.Kind.TRADE_IN,
+                        qty=qty,
+                        serials=serials,
+                        trade_reason=StockMovement.TradeReason.OTHER,
+                        trade_party=party,
+                        reason=reason,
+                        created_by=request.user,
+                    )
+                )
+            return created
+
+        created = retry_on_db_lock(persist)
+        branch_ids = {m.item.branch_id for m in created}
+        notify_stock(
+            [m.pk for m in created],
+            next(iter(branch_ids)) if len(branch_ids) == 1 else None,
+            request.user.full_name,
+        )
+        return Response(
+            StockMovementSerializer(created, many=True).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class TradePartyPayView(APIView):
+    """Receive money from a trader for stock they took — booked into a
+    branch till the payment converts into a real sale receipt on that
+    branch (a Sale + lines + one payment, confirmed straight away).
+    The stock is untouched: it left at TRADE_OUT — the covered units
+    just drop off the trader's outstanding ledger. Only a general-till
+    payment (no branch — possible only when the company has none) is
+    recorded as a plain Trade payments money-in row instead."""
+
+    permission_classes = [SectionAccess("accounts")]
+
+    def post(self, request, pk):
+        try:
+            party = TradeParty.objects.get(pk=pk)
+        except TradeParty.DoesNotExist:
+            raise Http404
+        held = {
+            o["item"].pk: o
+            for o in _trader_outstanding(
+                party, branch_scope_ids(request.user)
+            )
+        }
+        lines = _trade_pay_lines(request, party, held)
+        mode = (request.data.get("mode") or "").strip().upper()
+        if mode not in SalePayment.Mode.values:
+            raise ValidationError({"mode": "Select the payment method."})
+        mpesa_code = (request.data.get("mpesa_code") or "").strip()
+        if mode in SalePayment.MOBILE_MODES and not mpesa_code:
+            raise ValidationError(
+                {"mpesa_code": "Enter the M-Pesa transaction code."}
+            )
+        branch = None
+        branch_id = request.data.get("branch")
+        if branch_id not in (None, ""):
+            try:
+                branch = Branch.objects.get(pk=int(branch_id))
+            except (Branch.DoesNotExist, TypeError, ValueError):
+                raise ValidationError({"branch": "Unknown branch."})
+        elif request.user.is_branch_role:
+            allocated = list(visible_branches(request.user))
+            if len(allocated) == 1:
+                branch = allocated[0]
+            else:
+                raise ValidationError(
+                    {
+                        "branch": (
+                            "Select the branch the money was paid into."
+                        )
+                    }
+                )
+        elif Branch.objects.count() == 1:
+            # The only till it could have been paid into.
+            branch = Branch.objects.first()
+        if branch is None and Branch.objects.exists():
+            # The payment converts into a sale — a receipt needs the
+            # branch it was issued on.
+            raise ValidationError(
+                {
+                    "branch": (
+                        "Select the branch the money was paid into — "
+                        "the payment is converted into a sale receipt "
+                        "on it."
+                    )
+                }
+            )
+        assert_branch_write(request.user, branch)
+        held_serials = _trader_held_serials(party)
+        snap = []
+        amount = Decimal("0")
+        for o, qty, entry in lines:
+            item = o["item"]
+            try:
+                price = (
+                    Decimal(str(entry.get("price")))
+                    if entry.get("price") not in (None, "")
+                    else o["unit_price"]
+                )
+            except InvalidOperation:
+                raise ValidationError(
+                    {
+                        "lines": (
+                            f'Enter a price for "{item.name}".'
+                        )
+                    }
+                )
+            if price < 0:
+                raise ValidationError(
+                    {
+                        "lines": (
+                            f'Enter a price for "{item.name}".'
+                        )
+                    }
+                )
+            line_amount = (qty * price).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+            amount += line_amount
+            snap.append(
+                {
+                    "item": item.pk,
+                    "item_name": item.name,
+                    "unit_of_measure": item.unit_of_measure,
+                    "qty": str(qty),
+                    "unit_price": str(price),
+                    "amount": str(line_amount),
+                    "serials": (
+                        held_serials.get(item.pk, [])[: int(qty)]
+                        if item.track_serials
+                        else []
+                    ),
+                }
+            )
+        if amount <= 0:
+            raise ValidationError(
+                {"lines": "Enter an amount for at least one item."}
+            )
+        note = (request.data.get("note") or "").strip().upper()
+        tax_cfg = (
+            merged_pos_settings(branch).get("tax") or {}
+            if branch
+            else {}
+        )
+        tax_applied = bool(tax_cfg.get("enabled") and tax_cfg.get("rate"))
+
+        def persist():
+            with transaction.atomic():
+                sale = None
+                if branch is not None:
+                    # The agreed prices are the final amounts — the
+                    # branch's VAT, when enabled, splits out of them
+                    # (the receipt's tax line is an inclusive split).
+                    sale = Sale.objects.create(
+                        branch=branch,
+                        kind=Sale.Kind.SALE,
+                        served_by=request.user,
+                        total=amount,
+                        tax_applied=tax_applied,
+                        tax_rate=(
+                            Decimal(str(tax_cfg["rate"]))
+                            if tax_applied
+                            else None
+                        ),
+                    )
+                    for e in snap:
+                        SaleLine.objects.create(
+                            sale=sale,
+                            item_id=e["item"],
+                            item_name=e["item_name"],
+                            unit_of_measure=e["unit_of_measure"],
+                            qty=Decimal(e["qty"]),
+                            unit_price=Decimal(e["unit_price"]),
+                            serials=e["serials"],
+                        )
+                    SalePayment.objects.create(
+                        sale=sale,
+                        mode=mode,
+                        amount=amount,
+                        mpesa_code=mpesa_code,
+                        created_by=request.user,
+                    )
+                    sale.confirmed_at = timezone.now()
+                    sale.confirmed_by = request.user
+                    sale.save(
+                        update_fields=["confirmed_at", "confirmed_by"]
+                    )
+                return TradePayment.objects.create(
+                    trade_party=party,
+                    branch=branch,
+                    sale=sale,
+                    note=note,
+                    amount=amount,
+                    mode=mode,
+                    mpesa_code=mpesa_code,
+                    lines=snap,
+                    created_by=request.user,
+                )
+
+        payment = retry_on_db_lock(persist)
+        return Response(
+            TradePaymentSerializer(payment).data,
+            status=status.HTTP_201_CREATED,
+        )
 
 
 class ExpenseListCreateView(APIView):
@@ -3531,6 +4095,7 @@ def receipt_queryset():
         "cancelled_by",
         "confirmed_by",
         "delivery__rider",
+        "trade_payment__trade_party",
     ).prefetch_related(
         "lines",
         "payments__created_by",
@@ -3563,6 +4128,7 @@ class ReceiptListView(APIView):
             qs = Sale.objects.select_related(
                 "branch", "client", "served_by", "cancelled_by",
                 "confirmed_by", "delivery__rider",
+                "trade_payment__trade_party",
             ).annotate(
                 paid=Coalesce(
                     Sum("payments__amount"),
@@ -3593,6 +4159,8 @@ class ReceiptListView(APIView):
         if q:
             cond = (
                 Q(client__name__icontains=q)
+                # Converted trade payments answer to the trader's name.
+                | Q(trade_payment__trade_party__name__icontains=q)
                 | phone_search_q("client__phone", q)
                 | Q(branch__name__icontains=q)
                 | Q(served_by__first_name__icontains=q)
@@ -4933,6 +5501,15 @@ def _open_till(till_by_branch, branch_id, when):
     return home
 
 
+def _sale_party_name(sale):
+    """Who a receipt was for — its client, or the trader whose trade
+    payment the receipt converted (those carry no client)."""
+    if sale.client_id:
+        return sale.client.name
+    tp = getattr(sale, "trade_payment", None)
+    return tp.trade_party.name if tp else ""
+
+
 def _session_flow(
     session, end=None, start=None, rows_only=False, till_by_branch=None
 ):
@@ -4995,6 +5572,7 @@ def _session_flow(
             "credits_collected",
             "credits",
             "prepayments",
+            "trade_payments",
             "returns",
             "expenses",
             "stock_purchases",
@@ -5019,6 +5597,7 @@ def _session_flow(
                 + rows["credits_collected"][m]
                 + rows["credits"][m]
                 + rows["prepayments"][m]
+                + rows["trade_payments"][m]
             )
             for m in modes
         }
@@ -5078,7 +5657,11 @@ def _session_flow(
     pay_qs = SalePayment.objects.filter(
         created_at__lte=end
     ).select_related(
-        "sale", "sale__client", "sale__served_by", "created_by"
+        "sale",
+        "sale__client",
+        "sale__served_by",
+        "sale__trade_payment__trade_party",
+        "created_by",
     )
     if start is not None:
         pay_qs = pay_qs.filter(created_at__gte=start)
@@ -5153,9 +5736,7 @@ def _session_flow(
             ].append(
                 {
                     "ref": p.sale.receipt_no,
-                    "client": (
-                        p.sale.client.name if p.sale.client else ""
-                    ),
+                    "client": _sale_party_name(p.sale),
                     "sale_created_at": p.sale.created_at,
                     "sold_by": (
                         p.sale.served_by.full_name
@@ -5183,9 +5764,7 @@ def _session_flow(
                 "type": ttype,
                 "label": f"{label} — voided" if voided else label,
                 "ref": p.sale.receipt_no,
-                "detail": (
-                    p.sale.client.name if p.sale.client else ""
-                ),
+                "detail": _sale_party_name(p.sale),
                 "mode": p.mode,
                 "amount": p.amount,
                 "sign": 1,
@@ -5198,7 +5777,9 @@ def _session_flow(
     # Returns: receipts cancelled inside the coverage window.
     ret_qs = SalePayment.objects.filter(
         sale__cancelled_at__lte=end
-    ).select_related("sale", "sale__client")
+    ).select_related(
+        "sale", "sale__client", "sale__trade_payment__trade_party"
+    )
     if start is not None:
         ret_qs = ret_qs.filter(sale__cancelled_at__gte=start)
     if branch_id is not None:
@@ -5219,9 +5800,7 @@ def _session_flow(
                 "type": "RETURN",
                 "label": "Return — netted" if netted else "Return paid",
                 "ref": p.sale.receipt_no,
-                "detail": (
-                    p.sale.client.name if p.sale.client else ""
-                ),
+                "detail": _sale_party_name(p.sale),
                 "mode": p.mode,
                 "amount": p.amount,
                 "sign": -1,
@@ -5237,16 +5816,23 @@ def _session_flow(
     pre_qs = CustomerPrepayment.objects.filter(
         created_at__lte=end
     ).select_related("client")
+    # Sale-converted payments count under Sales via their SalePayment —
+    # only unlinked ones book as a Trade payments row.
+    trd_qs = TradePayment.objects.filter(
+        sale__isnull=True, created_at__lte=end
+    ).select_related("trade_party")
     drw_qs = TillDrawing.objects.filter(
         created_at__lte=end
     ).select_related("branch", "created_by")
     if start is not None:
         exp_qs = exp_qs.filter(created_at__gte=start)
         pre_qs = pre_qs.filter(created_at__gte=start)
+        trd_qs = trd_qs.filter(created_at__gte=start)
         drw_qs = drw_qs.filter(created_at__gte=start)
     if branch_id is not None:
         exp_qs = exp_qs.filter(branch_id=branch_id)
         pre_qs = pre_qs.filter(branch_id=branch_id)
+        trd_qs = trd_qs.filter(branch_id=branch_id)
         drw_qs = drw_qs.filter(branch_id=branch_id)
     # Stock-ins paid from the till post their payment as an Expense
     # row — split them into their own money-out row (the channel is the
@@ -5291,6 +5877,23 @@ def _session_flow(
                 "type": "PREPAYMENT",
                 "label": "Customer prepayment",
                 "ref": p.client.name,
+                "detail": p.note,
+                "mode": p.mode,
+                "amount": p.amount,
+                "sign": 1,
+                "created_at": p.created_at,
+                "carried": p.created_at < opened_at,
+            }
+        )
+    for p in trd_qs:
+        rows["trade_payments"][p.mode] += p.amount
+        if rows_only:
+            continue
+        transactions.append(
+            {
+                "type": "TRADE",
+                "label": "Trade payment",
+                "ref": p.trade_party.name,
                 "detail": p.note,
                 "mode": p.mode,
                 "amount": p.amount,
@@ -5494,7 +6097,11 @@ def _session_flow(
         ),
         created_at__gt=end,
     ).select_related(
-        "sale", "sale__client", "sale__served_by", "created_by"
+        "sale",
+        "sale__client",
+        "sale__served_by",
+        "sale__trade_payment__trade_party",
+        "created_by",
     )
     paid_later_total = Decimal("0")
     for p in later_qs:
@@ -5505,9 +6112,7 @@ def _session_flow(
         lists["paid_later"].append(
             {
                 "ref": p.sale.receipt_no,
-                "client": (
-                    p.sale.client.name if p.sale.client else ""
-                ),
+                "client": _sale_party_name(p.sale),
                 "sale_created_at": p.sale.created_at,
                 "sold_by": (
                     p.sale.served_by.full_name
@@ -6641,6 +7246,8 @@ def _empty_day():
         "stock_bought_total": 0,
         "prepayments_count": 0,
         "prepayments_total": 0,
+        "trade_payments_count": 0,
+        "trade_payments_total": 0,
     }
 
 
@@ -6658,14 +7265,19 @@ class DailyReportListView(APIView):
         prepay_qs = filter_date_range(
             CustomerPrepayment.objects.all(), start, end
         )
+        trade_qs = filter_date_range(
+            TradePayment.objects.filter(sale__isnull=True), start, end
+        )
         if ids is not None:
             sales_qs = sales_qs.filter(branch_id__in=ids)
             expenses_qs = expenses_qs.filter(branch_id__in=ids)
             prepay_qs = prepay_qs.filter(branch_id__in=ids)
+            trade_qs = trade_qs.filter(branch_id__in=ids)
         if branch:
             sales_qs = sales_qs.filter(branch_id=branch)
             expenses_qs = expenses_qs.filter(branch_id=branch)
             prepay_qs = prepay_qs.filter(branch_id=branch)
+            trade_qs = trade_qs.filter(branch_id=branch)
 
         days = {}
 
@@ -6713,6 +7325,7 @@ class DailyReportListView(APIView):
         for qs, key in (
             (expenses_qs, "expenses"),
             (prepay_qs, "prepayments"),
+            (trade_qs, "trade_payments"),
         ):
             rows = (
                 qs.annotate(day=TruncDate("created_at"))
@@ -6730,6 +7343,7 @@ class DailyReportListView(APIView):
             (SalePayment.objects.all(), "created_at", "sale__branch_id"),
             (TillSession.objects.all(), "opened_at", "branch_id"),
             (TillDrawing.objects.all(), "created_at", "branch_id"),
+            (TradePayment.objects.all(), "created_at", "branch_id"),
             (
                 Sale.objects.filter(cancelled_at__isnull=False),
                 "cancelled_at",
@@ -6781,6 +7395,7 @@ def _daily_report_payload(request, day):
             "sales",
             "credits",
             "prepayments",
+            "trade_payments",
             "returns",
             "expenses",
             "banking",
@@ -6894,16 +7509,29 @@ def _daily_report_payload(request, day):
         day,
         day,
     )
+    # Converted payments book under the day's sales (their SalePayment
+    # is in pay_qs) — the Trade payments row only lists unlinked ones.
+    trade_qs = filter_date_range(
+        TradePayment.objects.filter(sale__isnull=True).select_related(
+            "trade_party", "branch", "created_by"
+        ),
+        day,
+        day,
+    )
     if ids is not None:
         expenses_qs = expenses_qs.filter(branch_id__in=ids)
         prepay_qs = prepay_qs.filter(branch_id__in=ids)
+        trade_qs = trade_qs.filter(branch_id__in=ids)
     if branch:
         expenses_qs = expenses_qs.filter(branch_id=branch)
         prepay_qs = prepay_qs.filter(branch_id=branch)
+        trade_qs = trade_qs.filter(branch_id=branch)
     for e in expenses_qs:
         rows["expenses"][e.mode] += e.amount
     for p in prepay_qs:
         rows["prepayments"][p.mode] += p.amount
+    for p in trade_qs:
+        rows["trade_payments"][p.mode] += p.amount
 
     # Receipts issued this day that are not cancelled.
     day_sales = filter_date_range(
@@ -7126,6 +7754,7 @@ def _daily_report_payload(request, day):
         + rows["sales"][m]
         + rows["credits"][m]
         + rows["prepayments"][m]
+        + rows["trade_payments"][m]
         - rows["returns"][m]
         - rows["expenses"][m]
         - rows["banking"][m]
@@ -7148,7 +7777,8 @@ def _daily_report_payload(request, day):
                     + flow_rows["pending_collected"][m]
                     + flow_rows["credits_collected"][m]
                     + flow_rows["credits"][m]
-                    + flow_rows["prepayments"][m],
+                    + flow_rows["prepayments"][m]
+                    + flow_rows["trade_payments"][m],
                 )
                 for m in SalePayment.Mode.values
             )
@@ -7180,6 +7810,9 @@ def _daily_report_payload(request, day):
         ).data,
         "prepayments": CustomerPrepaymentSerializer(
             prepay_qs, many=True
+        ).data,
+        "trade_payments": TradePaymentSerializer(
+            trade_qs, many=True
         ).data,
         "drawings": TillDrawingSerializer(
             draw_qs, many=True
@@ -7666,6 +8299,7 @@ class AnalyticsView(APIView):
                     "total": Decimal("0"),
                     "expenses": Decimal("0"),
                     "prepayments": Decimal("0"),
+                    "trade_payments": Decimal("0"),
                     "returns": Decimal("0"),
                     "banked": Decimal("0"),
                     "drawings": Decimal("0"),
@@ -7699,6 +8333,9 @@ class AnalyticsView(APIView):
 
         exp_qs = window(Expense.objects.all())
         pre_qs = window(CustomerPrepayment.objects.all())
+        # Sale-converted payments are already inside `collected` via
+        # their SalePayment — only unlinked ones are Trade payments.
+        trd_qs = window(TradePayment.objects.filter(sale__isnull=True))
         ret_qs = window(
             SalePayment.objects.filter(sale__cancelled_at__isnull=False),
             "sale__cancelled_at",
@@ -7713,6 +8350,7 @@ class AnalyticsView(APIView):
             # employee — hide them.
             exp_qs = exp_qs.none()
             pre_qs = pre_qs.none()
+            trd_qs = trd_qs.none()
             drw_qs = drw_qs.none()
             ret_qs = ret_qs.filter(sale__served_by=user)
         if user.is_branch_role:
@@ -7722,6 +8360,9 @@ class AnalyticsView(APIView):
             pre_qs = pre_qs.filter(
                 Q(branch__in=branches) | Q(branch__isnull=True)
             )
+            trd_qs = trd_qs.filter(
+                Q(branch__in=branches) | Q(branch__isnull=True)
+            )
             drw_qs = drw_qs.filter(
                 Q(branch__in=branches) | Q(branch__isnull=True)
             )
@@ -7729,6 +8370,7 @@ class AnalyticsView(APIView):
         if branch_id:
             exp_qs = exp_qs.filter(branch_id=branch_id)
             pre_qs = pre_qs.filter(branch_id=branch_id)
+            trd_qs = trd_qs.filter(branch_id=branch_id)
             drw_qs = drw_qs.filter(branch_id=branch_id)
             ret_qs = ret_qs.filter(sale__branch_id=branch_id)
         if matching is not None:
@@ -7754,6 +8396,7 @@ class AnalyticsView(APIView):
                 "total": Decimal("0"),
                 "expenses": Decimal("0"),
                 "prepayments": Decimal("0"),
+                "trade_payments": Decimal("0"),
                 "returns": Decimal("0"),
                 "banked": Decimal("0"),
                 "drawings": Decimal("0"),
@@ -7764,7 +8407,11 @@ class AnalyticsView(APIView):
                 "revenue": Decimal("0"),
             }
 
-        for qs, field in ((exp_qs, "expenses"), (pre_qs, "prepayments")):
+        for qs, field in (
+            (exp_qs, "expenses"),
+            (pre_qs, "prepayments"),
+            (trd_qs, "trade_payments"),
+        ):
             for r in (
                 qs.annotate(day=TruncDate("created_at"))
                 .values("day")
@@ -7832,7 +8479,11 @@ class AnalyticsView(APIView):
         # this bottom line.
         for d in collected_map.values():
             d["revenue"] = (
-                d["total"] + d["prepayments"] - d["returns"] - d["expenses"]
+                d["total"]
+                + d["prepayments"]
+                + d["trade_payments"]
+                - d["returns"]
+                - d["expenses"]
             )
         collected_daily = sorted(
             collected_map.values(), key=lambda d: d["date"]
@@ -7844,6 +8495,11 @@ class AnalyticsView(APIView):
             )
         )["t"]
         prepayments = pre_qs.aggregate(
+            t=Coalesce(
+                Sum("amount"), Decimal("0"), output_field=DecimalField()
+            )
+        )["t"]
+        trade_payments = trd_qs.aggregate(
             t=Coalesce(
                 Sum("amount"), Decimal("0"), output_field=DecimalField()
             )
@@ -7875,9 +8531,14 @@ class AnalyticsView(APIView):
             "outstanding": outstanding,
             "expenses": expenses,
             "prepayments": prepayments,
+            "trade_payments": trade_payments,
             "returns": returns,
             "drawings": drawings,
-            "revenue": collected + prepayments - returns - expenses,
+            "revenue": collected
+            + prepayments
+            + trade_payments
+            - returns
+            - expenses,
             "by_mode": by_mode,
             "daily": collected_daily,
         }
@@ -8616,7 +9277,11 @@ class AnalyticsMovementsView(APIView):
                 else:
                     qs = qs.filter(sale__kind=Sale.Kind.CREDIT)
             qs = qs.select_related(
-                "sale", "sale__client", "sale__served_by", "created_by"
+                "sale",
+                "sale__client",
+                "sale__served_by",
+                "sale__trade_payment__trade_party",
+                "created_by",
             )
             if user.is_branch_role:
                 qs = qs.filter(sale__branch__in=branches)
@@ -8690,7 +9355,21 @@ class AnalyticsMovementsView(APIView):
                         "label": label,
                         "ref": s.receipt_no or f"#{s.pk}",
                         "detail": detail,
-                        "client": s.client.name if s.client else "",
+                        "client": (
+                            s.client.name
+                            if s.client
+                            else (
+                                (
+                                    tp.trade_party.name
+                                    if (
+                                        tp := getattr(
+                                            s, "trade_payment", None
+                                        )
+                                    )
+                                    else ""
+                                )
+                            )
+                        ),
                         "mode": p.mode,
                         "amount": p.amount,
                         "created_at": p.created_at,
@@ -8709,6 +9388,11 @@ class AnalyticsMovementsView(APIView):
                     "client",
                     "Customer prepayment",
                 ),
+                "trade_payments": (
+                    TradePayment,
+                    "trade_party",
+                    "Trade payment",
+                ),
                 "expenses": (Expense, "supplier", "Expense"),
                 "drawings": (TillDrawing, None, None),
             }
@@ -8719,6 +9403,9 @@ class AnalyticsMovementsView(APIView):
                 )
             model, rel, _ = qs_map[source]
             qs = filter_date_range(model.objects.all(), start, end)
+            if source == "trade_payments":
+                # Converted ones list under the sales drilldown.
+                qs = qs.filter(sale__isnull=True)
             if user.is_branch_role:
                 qs = qs.filter(
                     Q(branch__in=branches) | Q(branch__isnull=True)
@@ -8738,6 +9425,14 @@ class AnalyticsMovementsView(APIView):
                     label, ref, detail, mode, amount = (
                         "Customer prepayment",
                         o.client.name if o.client else "",
+                        o.note or "",
+                        o.mode,
+                        o.amount,
+                    )
+                elif source == "trade_payments":
+                    label, ref, detail, mode, amount = (
+                        "Trade payment",
+                        o.trade_party.name if o.trade_party_id else "",
                         o.note or "",
                         o.mode,
                         o.amount,
@@ -11387,7 +12082,7 @@ class KraCompliancePdfView(APIView):
 
         frm, to = day(rng.get("from")), day(rng.get("to"))
         fname = (
-            f"books-of-account{'-sample' if generated else ''}-"
+            f"books-of-account-"
             f"{frm or 'start'}_{to or timezone.localdate()}.pdf"
         )
 
@@ -11600,7 +12295,7 @@ class KraSalesPdfView(APIView):
 
     def get(self, request):
         b = _kra_export_branch(request)
-        rows, generated = _kra_export_rows(request)
+        rows, _ = _kra_export_rows(request)
 
         days = {}
         for r in rows:
@@ -11632,7 +12327,7 @@ class KraSalesPdfView(APIView):
         f = start.date() if isinstance(start, datetime.datetime) else start
         t = end.date() if isinstance(end, datetime.datetime) else end
         fname = (
-            f"daily-sales{'-sample' if generated else ''}-"
+            f"daily-sales-"
             f"{f or 'start'}_{t or timezone.localdate()}.pdf"
         )
         period = _kra_export_period(request)
@@ -11644,7 +12339,6 @@ class KraSalesPdfView(APIView):
                 days,
                 period=period,
                 branch_name=b.name if b else None,
-                generated=generated,
             )
 
         return _pdf_response(fname, build)
@@ -11661,7 +12355,7 @@ class KraReceiptsPdfView(APIView):
 
     def get(self, request):
         b = _kra_export_branch(request)
-        rows, generated = _kra_export_rows(request)
+        rows, _ = _kra_export_rows(request)
         truncated = len(rows) > KRA_EXPORT_ROW_CAP
         if truncated:
             rows = rows[-KRA_EXPORT_ROW_CAP:]
@@ -11670,7 +12364,7 @@ class KraReceiptsPdfView(APIView):
         f = start.date() if isinstance(start, datetime.datetime) else start
         t = end.date() if isinstance(end, datetime.datetime) else end
         fname = (
-            f"receipts{'-sample' if generated else ''}-"
+            f"receipts-"
             f"{f or 'start'}_{t or timezone.localdate()}.pdf"
         )
         period = _kra_export_period(request)
@@ -11682,7 +12376,6 @@ class KraReceiptsPdfView(APIView):
                 rows,
                 period=period,
                 branch_name=b.name if b else None,
-                generated=generated,
                 truncated=truncated,
             )
 
@@ -11836,9 +12529,9 @@ class KraSampleView(APIView):
         # already holds generated records they ARE the sales/gifts
         # data (the whole generated set, not a _pick subset), so
         # generated views show the scheduler's output. Rows run first
-        # → latest and are numbered KR-0001 upward *per day* — the
-        # counter restarts every new business day, the same sequence
-        # `KraGeneratedReceiptView` reproduces for the detail payload.
+        # → latest and are numbered S01 upward across the filtered
+        # set — the same sequence `KraGeneratedReceiptView` reproduces
+        # for the detail payload.
         gen_qs = GeneratedReceipt.objects.select_related("branch")
         if user.is_branch_role:
             gen_qs = gen_qs.filter(branch__in=branches)
@@ -11856,11 +12549,7 @@ class KraSampleView(APIView):
             )
         )
         gen_rows = []
-        day_counts = {}
-        for g in gen_qs:
-            day = receipt_day(g)
-            seq = day_counts.get(day, 0) + 1
-            day_counts[day] = seq
+        for seq, g in enumerate(gen_qs, start=1):
             receipt = generated_summary_row(g, seq=seq)
             gen_rows.append(
                 (
@@ -11984,11 +12673,7 @@ class KraSampleView(APIView):
             kind_labels = dict(GeneratedReceipt.Kind.choices)
             sales_picked = []
             sales_total = Decimal("0")
-            day_counts = {}
-            for g in virtuals:
-                day = receipt_day(g)
-                seq = day_counts.get(day, 0) + 1
-                day_counts[day] = seq
+            for seq, g in enumerate(virtuals, start=1):
                 receipt = generated_summary_row(g, seq=seq)
                 # No DB row — the detail payload rides inline so the
                 # receipts modal renders it without a
@@ -12430,9 +13115,8 @@ class KraGeneratedReceiptView(APIView):
         # are concerned.
         if gr.kind not in sale_kinds(gr.branch):
             raise Http404
-        # The displayed KR- number is the receipt's position first →
-        # latest inside its business day — the counter restarts at 1
-        # every new day. The frontend passes the same
+        # The displayed S… number is the receipt's position first →
+        # latest across the filtered set. The frontend passes the same
         # ?from=&to=&branch= params the list used so the modal shows
         # the number the row carried.
         start, end = date_range(request)
@@ -12444,8 +13128,7 @@ class KraGeneratedReceiptView(APIView):
             qs = qs.filter(branch_id=branch_id)
         qs = filter_date_range(qs, start, end)
         seq = (
-            qs.filter(gen_date=receipt_day(gr))
-            .filter(
+            qs.filter(
                 Q(created_at__lt=gr.created_at)
                 | Q(created_at=gr.created_at, pk__lt=gr.pk)
             )

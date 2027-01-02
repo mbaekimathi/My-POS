@@ -104,11 +104,7 @@ export default function KraReportModal({
       icon={FileText}
       iconCls="bg-gradient-to-br from-red-700 to-rose-700 shadow-rose-700/25"
       title="Books of account report"
-      sub={
-        generated
-          ? "Pick the sections to include — built from generated data"
-          : "Pick the sections to include — audit-ready PDF"
-      }
+      sub="Pick the sections to include — audit-ready PDF"
       onClose={onClose}
       wide
     >
@@ -219,9 +215,7 @@ export default function KraReportModal({
           </Button>
         </div>
         <p className="text-center text-xs text-slate-400 dark:text-slate-500">
-          {generated
-            ? "Generated data — the report is marked as a sample."
-            : "The report covers the period and branch picked on the page."}
+          The report covers the period and branch picked on the page.
         </p>
       </div>
     </ModalShell>

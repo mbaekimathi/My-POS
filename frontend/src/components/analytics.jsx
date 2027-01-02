@@ -26,7 +26,7 @@ import DashboardLayout from "./DashboardLayout";
 import DateFilter from "./DateFilter";
 import KraViewToggle from "./KraViewToggle";
 import PdfActions from "./PdfActions";
-import SampleReport, { SampleBanner } from "./SampleReport";
+import SampleReport from "./SampleReport";
 import {
   SessionCoverageNote,
   TillSessionSelect,
@@ -646,6 +646,13 @@ const MONEY_MOVEMENT = [
     to: "/accounts/clients",
   },
   {
+    key: "trade_payments",
+    label: "Trade payments",
+    cls: CLS_COLLECTED,
+    // Trader ledgers live on the trader accounts pages.
+    to: "/accounts/traders",
+  },
+  {
     key: "expenses",
     label: "Expenses",
     cls: CLS_UNPAID,
@@ -780,7 +787,7 @@ export function MoneyMovementPanel({ revenue }) {
       sub="Recorded in the same range"
       tone="from-amber-500 to-orange-600"
     >
-      <div className="grid grid-cols-2 divide-x divide-slate-100 sm:grid-cols-4 dark:divide-white/5">
+      <div className="grid grid-cols-2 divide-x divide-slate-100 sm:grid-cols-5 dark:divide-white/5">
         {MONEY_MOVEMENT.map((s) => {
           const to = link(s.to);
           const cell = (
@@ -883,17 +890,21 @@ export function MoneyMovementTable({ revenue, query, kinds }) {
       amount: revenue.collected,
       cls: "font-bold text-slate-700 dark:text-slate-200",
     },
-    ...["prepayments", "returns", "expenses"].map((k) => ({
-      _key: k,
-      label: `${k === "prepayments" ? "+" : "−"} ${movement[k].label}`,
-      amount: revenue[k],
-      cls: movement[k].cls,
-      to: link(movement[k].to),
-    })),
+    ...["prepayments", "trade_payments", "returns", "expenses"].map(
+      (k) => ({
+        _key: k,
+        label: `${
+          ["prepayments", "trade_payments"].includes(k) ? "+" : "−"
+        } ${movement[k].label}`,
+        amount: revenue[k],
+        cls: movement[k].cls,
+        to: link(movement[k].to),
+      })
+    ),
     {
       _key: "net",
       label:
-        "Total revenue — collected + prepayments − returns − expenses",
+        "Total revenue — collected + prepayments + trade payments − returns − expenses",
       amount: revenue.revenue,
     },
     {
@@ -1457,7 +1468,6 @@ export function AnalyticsShell({
 
         {sampleMode ? (
           <>
-            <SampleBanner />
             {sampleLoading && !sample ? (
               <div className="flex justify-center py-20">
                 <Spinner />

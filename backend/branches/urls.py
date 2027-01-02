@@ -84,6 +84,8 @@ from .views import (
     SupplierAccountListView,
     TradePartyAccountDetailView,
     TradePartyAccountListView,
+    TradePartyPayView,
+    TradePartyTradeInView,
     TillDrawingEditView,
     TillDrawingListCreateView,
     TillSessionCloseView,
@@ -161,6 +163,16 @@ urlpatterns = [
         "trade-accounts/<int:pk>/",
         TradePartyAccountDetailView.as_view(),
         name="trade_account_detail",
+    ),
+    path(
+        "trade-accounts/<int:pk>/trade-in/",
+        TradePartyTradeInView.as_view(),
+        name="trade_account_trade_in",
+    ),
+    path(
+        "trade-accounts/<int:pk>/pay/",
+        TradePartyPayView.as_view(),
+        name="trade_account_pay",
     ),
     path("analytics/", AnalyticsView.as_view(), name="analytics"),
     path(

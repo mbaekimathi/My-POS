@@ -1708,6 +1708,7 @@ _DAILY_FLOW_ROWS = [
     ("sales", "Sales collected", 1),
     ("credits", "Credit payments collected", 1),
     ("prepayments", "Customer prepayments collected", 1),
+    ("trade_payments", "Trade payments collected", 1),
     ("returns", "Returns paid", -1),
     ("expenses", "Expenses paid", -1),
     ("banking", "Banking (Owner drawing)", -1),
@@ -2042,7 +2043,7 @@ def build_daily_report_pdf(report, branch_name=None):
 
     money_in = sum(
         _num(rows.get(k, {}).get(m))
-        for k in ("sales", "credits", "prepayments")
+        for k in ("sales", "credits", "prepayments", "trade_payments")
         for m in modes
     )
     money_out = sum(
@@ -2344,6 +2345,7 @@ def build_daily_report_pdf(report, branch_name=None):
         report["credit_receipts"],
         report["credit_payments"],
         report["prepayments"],
+        report["trade_payments"],
     )
 
     # ---- Pending receipts ----
@@ -2355,7 +2357,7 @@ def build_daily_report_pdf(report, branch_name=None):
             li(
                 _esc(s["receipt_no"]),
                 meta(
-                    s.get("client_name"),
+                    s.get("client_name") or s.get("trade_party_name"),
                     f"served by {s.get('served_by_name') or '—'}",
                     _fmt_time(s.get("created_at")),
                     f"total {_fmt_num(s.get('total'))}",
@@ -2388,7 +2390,7 @@ def build_daily_report_pdf(report, branch_name=None):
             li(
                 title,
                 meta(
-                    s.get("client_name"),
+                    s.get("client_name") or s.get("trade_party_name"),
                     _fmt_time(s.get("created_at")),
                     f"total {_fmt_num(s.get('total'))}",
                     f"collected {_fmt_num(s.get('amount_paid'))}",
@@ -2459,6 +2461,28 @@ def build_daily_report_pdf(report, branch_name=None):
         desc="advance payments for future orders",
     )
 
+    # ---- Trade payments ----
+    section(
+        "Trade payments",
+        len(report["trade_payments"]),
+        sum(_num(rows["trade_payments"].get(m)) for m in modes),
+        [
+            li(
+                _esc(p.get("trade_party_name") or "—"),
+                meta(
+                    p.get("branch_name"),
+                    mode_labels.get(p["mode"], p["mode"]),
+                    p.get("mpesa_code"),
+                    p.get("note"),
+                    _fmt_time(p.get("created_at")),
+                ),
+                _fmt_num(p.get("amount")),
+            )
+            for p in report["trade_payments"]
+        ],
+        desc="traders settling stock taken on trade",
+    )
+
     part(
         "Paid out",
         report["returns"],
@@ -2477,7 +2501,7 @@ def build_daily_report_pdf(report, branch_name=None):
                 + f'  <font size="6.8" color="{_h(SLATE_LIGHT)}">'
                 f"{_esc(s.get('kind') or '—')}</font>",
                 meta(
-                    s.get("client_name"),
+                    s.get("client_name") or s.get("trade_party_name"),
                     f"cancelled by {s.get('cancelled_by_name') or '—'}",
                     _fmt_time(s.get("cancelled_at")),
                 ),
@@ -2591,6 +2615,7 @@ _TILL_MONEY_IN = [
     ("credits_collected", "Credit receipts paid", "CREDIT"),
     ("credits", "Credit payments", "CREDIT"),
     ("prepayments", "Prepayments", None),
+    ("trade_payments", "Trade payments", None),
 ]
 # Revenue costs only — banking is a cash transfer out of the drawer
 # (still company money), so it renders between Revenue and Expected.
@@ -4930,7 +4955,6 @@ def build_kra_report_pdf(payload, sections=None, branch_name=None):
         ),
     ]
 
-    sample = bool(payload.get("sample"))
     context = " · ".join(
         p
         for p in (
@@ -4941,12 +4965,7 @@ def build_kra_report_pdf(payload, sections=None, branch_name=None):
         )
         if p
     )
-    context_note = (
-        "GENERATED SAMPLE — illustrative generated data, "
-        "not a statutory record"
-        if sample
-        else "figures in KES · records retained five years (TPA s.23)"
-    )
+    context_note = "figures in KES · records retained five years (TPA s.23)"
     story = [
         _meta_strip(meta, theme, compact=True),
         Spacer(1, 1.5 * mm),
@@ -5073,10 +5092,9 @@ def build_kra_report_pdf(payload, sections=None, branch_name=None):
     return buf
 
 
-def _kra_export_context(period, branch_name, generated, note):
+def _kra_export_context(period, branch_name, note):
     """Context line under the meta strip — period, branch, prepared
-    stamp and the record note (a GENERATED SAMPLE warning in sample
-    mode, the page's own description otherwise)."""
+    stamp and the record note (the page's own description)."""
     context = " · ".join(
         p
         for p in (
@@ -5086,26 +5104,18 @@ def _kra_export_context(period, branch_name, generated, note):
         )
         if p
     )
-    context_note = (
-        "GENERATED SAMPLE — illustrative generated data, "
-        "not a statutory record"
-        if generated
-        else note
-    )
     return Paragraph(
         f'<font size="6.6" color="{_h(SLATE_LIGHT)}">'
-        f"{_esc(context)} — {_esc(context_note)}.</font>",
+        f"{_esc(context)} — {_esc(note)}.</font>",
         FOOT,
     )
 
 
-def build_kra_sales_pdf(days, *, period, branch_name=None,
-                        generated=False):
+def build_kra_sales_pdf(days, *, period, branch_name=None):
     """The /kra/sales Daily-sales table — date, receipts, cash sales,
     credit sales, gifts and the day's total, with the totals footer the
     page shows. `days` rows carry date/receipts/cash_sales/
-    credit_sales/gift/total. `generated` marks the document a labelled
-    sample."""
+    credit_sales/gift/total."""
     theme = KRA_PLAIN_THEME
     company = (company_profile().get("name") or "").strip()
     heading = f"{company} — DAILY SALES" if company else "DAILY SALES"
@@ -5130,7 +5140,6 @@ def build_kra_sales_pdf(days, *, period, branch_name=None,
         _kra_export_context(
             period,
             branch_name,
-            generated,
             "figures in KES · cash + credit + gifts = total sold",
         ),
         Spacer(1, 4 * mm),
@@ -5211,12 +5220,11 @@ def build_kra_sales_pdf(days, *, period, branch_name=None,
 
 
 def build_kra_receipts_pdf(rows, *, period, branch_name=None,
-                           generated=False, truncated=False):
+                           truncated=False):
     """The /kra/receipts list — the period's receipt register (number,
     date & time, amount, status, tax) with amount/tax totals in the
-    footer. `rows` are the normalised export dicts; `generated` marks
-    the document a labelled sample, `truncated` notes the row cap cut
-    the list."""
+    footer. `rows` are the normalised export dicts; `truncated` notes
+    the row cap cut the list."""
     theme = KRA_PLAIN_THEME
     company = (company_profile().get("name") or "").strip()
     heading = f"{company} — RECEIPTS" if company else "RECEIPTS"
@@ -5242,7 +5250,6 @@ def build_kra_receipts_pdf(rows, *, period, branch_name=None,
         _kra_export_context(
             period,
             branch_name,
-            generated,
             "figures in KES · voided receipts excluded from owed",
         ),
         Spacer(1, 4 * mm),

@@ -698,14 +698,9 @@ export default function ReceiptDetailModal({
                     </p>
                   )}
                 </div>
-                <p className="mt-2 bg-slate-900 py-1 text-center text-[12px] font-extrabold uppercase tracking-[0.25em] text-white">
+                <p className="mt-2 py-1 text-center text-[12px] font-extrabold uppercase tracking-[0.25em]">
                   {receiptTitle(sale)}
                 </p>
-                {sale.generated && (
-                  <p className="mt-1.5 text-center">
-                    <Badge tone="violet">Generated sample</Badge>
-                  </p>
-                )}
                 <div className="mt-2 space-y-px text-[12px]">
                   {!sale.verification_code && (
                     <>
@@ -727,13 +722,13 @@ export default function ReceiptDetailModal({
                       </div>
                     </>
                   )}
-                  {sale.client_name && (
+                  {(sale.client_name || sale.trade_party_name) && (
                     <div className="flex items-baseline justify-between gap-2">
                       <span className="shrink-0 font-extrabold uppercase text-slate-900">
-                        Client
+                        {sale.client_name ? "Client" : "Trader"}
                       </span>
                       <span className="font-extrabold">
-                        {sale.client_name}
+                        {sale.client_name || sale.trade_party_name}
                       </span>
                     </div>
                   )}

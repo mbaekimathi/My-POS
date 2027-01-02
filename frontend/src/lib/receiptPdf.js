@@ -132,13 +132,15 @@ export async function buildReceiptPdf(el) {
       const imgX = 2;
       const imgW = Math.min(wMm, pageW - imgX - 12);
       const imgH = imgW * (hMm / wMm);
-      // Receipts must always feed vertically — jsPDF normalizes a
-      // format array to the orientation (portrait = tall side last),
-      // so a short copy (staff slip) wider than tall would come out
-      // rotated. Pad the page to at least the paper width and keep it
-      // portrait; the driver still cuts at page end.
-      const pageH = Math.max(imgH + margin * 2, pageW);
-      const orient = "p";
+      // The slip ends where the copy's content ends — the page is the
+      // raster's real height, so the driver cuts right after the last
+      // line with no blank tail. jsPDF normalizes a format array to
+      // the orientation (portrait = tall side last), so a copy shorter
+      // than the roll width is added as landscape — the page box keeps
+      // the paper's width instead of being swapped tall-and-narrow,
+      // and the raster lands unrotated.
+      const pageH = imgH + margin * 2;
+      const orient = pageH < pageW ? "l" : "p";
       if (!doc) {
         doc = new jsPDF({
           unit: "mm",

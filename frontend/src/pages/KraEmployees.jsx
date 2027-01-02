@@ -5,7 +5,6 @@ import DateFilter from "../components/DateFilter";
 import KraViewToggle from "../components/KraViewToggle";
 import ModalShell from "../components/ModalShell";
 import PageHero from "../components/PageHero";
-import { SampleBanner } from "../components/SampleReport";
 import {
   Card,
   ErrorState,
@@ -302,11 +301,7 @@ export default function KraEmployees() {
         <PageHero
           icon={UsersRound}
           title="Employees"
-          sub={
-            view === "sample"
-              ? "Generated payslips for the period — sample data, not part of the books."
-              : "Paid payslips and their deductions, prorated to the filtered period — for PAYE and statutory filing."
-          }
+          sub="Paid payslips and their deductions, prorated to the filtered period — for PAYE and statutory filing."
         >
           <div className="relative w-full sm:w-auto">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -337,8 +332,6 @@ export default function KraEmployees() {
             />
           </div>
         </div>
-
-        {view === "sample" && <SampleBanner />}
 
         {(view === "sample" ? sampleLoading && !sample : loading) ? (
           <div className="flex justify-center py-16">

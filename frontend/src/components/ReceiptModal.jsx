@@ -84,7 +84,7 @@ function ReceiptCopy({ sale, branch, rc, copy, label, reprinted, payThrough }) {
           </p>
         )}
       </div>
-      <p className="mt-2 bg-slate-900 py-1 text-center text-[12px] font-extrabold uppercase tracking-[0.25em] text-white">
+      <p className="mt-2 py-1 text-center text-[12px] font-extrabold uppercase tracking-[0.25em]">
         {receiptTitle(sale)}
       </p>
       <div className="mt-2 space-y-px text-[12px]">
@@ -102,10 +102,14 @@ function ReceiptCopy({ sale, branch, rc, copy, label, reprinted, payThrough }) {
             </div>
           </>
         )}
-        {sale.client_name && (
+        {(sale.client_name || sale.trade_party_name) && (
           <div className={metaRow}>
-            <span className={metaLabel}>Client</span>
-            <span className="font-extrabold">{sale.client_name}</span>
+            <span className={metaLabel}>
+              {sale.client_name ? "Client" : "Trader"}
+            </span>
+            <span className="font-extrabold">
+              {sale.client_name || sale.trade_party_name}
+            </span>
           </div>
         )}
         {sale.client_phone && (
@@ -335,7 +339,7 @@ function DeliveryCopy({ sale, delivery, branch, rc }) {
           </p>
         )}
       </div>
-      <p className="mt-2 bg-slate-900 py-1 text-center text-[12px] font-extrabold uppercase tracking-[0.25em] text-white">
+      <p className="mt-2 py-1 text-center text-[12px] font-extrabold uppercase tracking-[0.25em]">
         Delivery note
       </p>
       <div className="mt-2 space-y-px text-[12px]">
@@ -349,10 +353,14 @@ function DeliveryCopy({ sale, delivery, branch, rc }) {
             {new Date(sale.created_at).toLocaleString()}
           </span>
         </div>
-        {sale.client_name && (
+        {(sale.client_name || sale.trade_party_name) && (
           <div className={metaRow}>
-            <span className={metaLabel}>Client</span>
-            <span className="font-extrabold">{sale.client_name}</span>
+            <span className={metaLabel}>
+              {sale.client_name ? "Client" : "Trader"}
+            </span>
+            <span className="font-extrabold">
+              {sale.client_name || sale.trade_party_name}
+            </span>
           </div>
         )}
         {sale.client_phone && (

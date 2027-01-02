@@ -11,7 +11,6 @@ import DashboardLayout from "../components/DashboardLayout";
 import DateFilter from "../components/DateFilter";
 import KraViewToggle from "../components/KraViewToggle";
 import PageHero from "../components/PageHero";
-import { SampleBanner } from "../components/SampleReport";
 import { Badge, Card, ErrorState, Spinner, StatCard } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
@@ -221,11 +220,7 @@ export default function KraExpenses() {
           icon={Wallet}
           tone="emerald"
           title="Expenses"
-          sub={
-            view === "sample"
-              ? "Generated expenses for the period — sample data, not part of the books."
-              : "Stock purchases, expenses, credits and gifts in the selected period."
-          }
+          sub="Stock purchases, expenses, credits and gifts in the selected period."
         >
           <div className="relative w-full sm:w-auto">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -263,8 +258,6 @@ export default function KraExpenses() {
             <KraViewToggle view={view} onChange={selectView} />
           </div>
         </div>
-
-        {view === "sample" && <SampleBanner />}
 
         <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <StatCard

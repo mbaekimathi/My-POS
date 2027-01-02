@@ -81,6 +81,7 @@ function combineDays(sales, revenue) {
       total: Number(r.total ?? 0),
       sales_modes: r.sales_modes ?? {},
       prepayments: Number(r.prepayments ?? 0),
+      trade_payments: Number(r.trade_payments ?? 0),
       returns: Number(r.returns ?? 0),
       expenses: Number(r.expenses ?? 0),
       banked: Number(r.banked ?? 0),
@@ -159,7 +160,7 @@ function SalesRevenueVisual({ sales, revenue, drill, kinds }) {
           icon={HandCoins}
           label="Revenue"
           value={fmtNum(revenue.revenue)}
-          sub="Collected + prepayments − returns − expenses"
+          sub="Collected + prepayments + trade payments − returns − expenses"
           tone="violet"
         />
       </div>
@@ -398,6 +399,7 @@ function SalesRevenueRaw({ sales, revenue, drill, query, kinds }) {
     "credits",
     "total",
     "prepayments",
+    "trade_payments",
     "returns",
     "expenses",
     "revenue",
@@ -433,7 +435,7 @@ function SalesRevenueRaw({ sales, revenue, drill, query, kinds }) {
           on("CREDIT") && "Credits paid",
         ]
           .filter(Boolean)
-          .join(" + ")} = Total collected; + Prepayments − Returns − Expenses = Total revenue. An eye in a header unhides that figure's split — under Cash sales, Paid is the day's collected money (= Collected that day, with the channel split), Part-paid / Pending the still-owed value: collected + owed = issued. A * marks M-Pesa bankings estimated from the day's collections. Banked / Drawings / Txn costs are till withdrawals — money moved out of the drawer, not a cost against revenue.`}
+          .join(" + ")} = Total collected; + Prepayments + Trade payments − Returns − Expenses = Total revenue. An eye in a header unhides that figure's split — under Cash sales, Paid is the day's collected money (= Collected that day, with the channel split), Part-paid / Pending the still-owed value: collected + owed = issued. A * marks M-Pesa bankings estimated from the day's collections. Banked / Drawings / Txn costs are till withdrawals — money moved out of the drawer, not a cost against revenue.`}
         tone="from-indigo-600 to-violet-600"
       >
         <RawTable
@@ -593,6 +595,14 @@ function SalesRevenueRaw({ sales, revenue, drill, query, kinds }) {
               className: CLS_COLLECTED,
               to: byDay(drill.report),
               render: num("prepayments"),
+            },
+            {
+              key: "trade_payments",
+              label: "Trade payments",
+              right: true,
+              className: CLS_COLLECTED,
+              to: byDay(drill.report),
+              render: num("trade_payments"),
             },
             {
               key: "returns",

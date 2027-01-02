@@ -48,6 +48,7 @@ const MONEY_IN = [
   ["credits_collected", "Credit receipts paid", 1],
   ["credits", "Credit payments", 1],
   ["prepayments", "Prepayments", 1],
+  ["trade_payments", "Trade payments", 1],
 ];
 
 // Revenue costs — banking is NOT one: moving cash to the bank/owner

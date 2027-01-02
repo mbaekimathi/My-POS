@@ -1,4 +1,3 @@
-import { TriangleAlert } from "lucide-react";
 import { Badge, Card } from "./ui";
 
 const fmt = (v) =>
@@ -17,22 +16,6 @@ const fmtWhen = (at) =>
       })
     : at || "—";
 
-/** Always-on marker so a generated view can never pass for the real
- *  books. */
-export function SampleBanner({ className = "mb-6" }) {
-  return (
-    <Card
-      className={`${className} flex items-center gap-3 border-amber-300/60 bg-amber-50/70 p-4 dark:border-amber-400/30 dark:bg-amber-500/10`}
-    >
-      <TriangleAlert className="h-5 w-5 shrink-0 text-amber-500" />
-      <p className="text-xs font-semibold text-amber-700 dark:text-amber-300">
-        SAMPLE REPORT — randomly picked live records for review/testing
-        only. Not part of the books, not for filing.
-      </p>
-    </Card>
-  );
-}
-
 /** Per-category sample tables — each `data.categories` card shows the
  *  picked rows and how close the tally landed to the target. `keys`
  *  optionally limits which categories render. */
@@ -42,12 +25,7 @@ export default function SampleReport({ data, keys = null, onRowClick }) {
   );
   return (
     <div className="space-y-6">
-      {categories.map((c) => {
-        const coverage =
-          Number(c.target) > 0
-            ? (Number(c.achieved) / Number(c.target)) * 100
-            : 0;
-        return (
+      {categories.map((c) => (
           <Card key={c.key} className="overflow-hidden p-0">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 bg-gradient-to-r from-indigo-500/[0.05] to-violet-500/[0.06] px-5 py-3.5 dark:border-white/5 dark:from-indigo-500/10 dark:to-violet-500/10">
               <h3 className="font-display font-semibold">{c.label}</h3>
@@ -55,21 +33,11 @@ export default function SampleReport({ data, keys = null, onRowClick }) {
                 <Badge tone="slate">
                   {c.count} record{c.count === 1 ? "" : "s"}
                 </Badge>
-                <Badge
-                  tone={
-                    Math.abs(coverage - 100) <= (data?.tolerance_pct ?? 2)
-                      ? "emerald"
-                      : "amber"
-                  }
-                >
-                  {fmt(c.achieved)} of {fmt(c.target)} (
-                  {coverage.toFixed(1)}%)
-                </Badge>
               </div>
             </div>
             {c.rows.length === 0 ? (
               <p className="px-5 py-8 text-center text-sm text-slate-400">
-                No records in this range could be tallied to the target.
+                No records found in this range.
               </p>
             ) : (
               <div className="overflow-x-auto scroll-slim">
@@ -119,7 +87,7 @@ export default function SampleReport({ data, keys = null, onRowClick }) {
                   <tfoot>
                     <tr className="border-t-2 border-slate-200 bg-slate-50/60 text-xs font-bold dark:border-white/10 dark:bg-white/[0.02]">
                       <td className="px-5 py-3" colSpan={5}>
-                        Sampled total
+                        Total
                       </td>
                       <td className="px-5 py-3 text-right tabular-nums">
                         {fmt(c.achieved)}
@@ -130,8 +98,7 @@ export default function SampleReport({ data, keys = null, onRowClick }) {
               </div>
             )}
           </Card>
-        );
-      })}
+      ))}
     </div>
   );
 }

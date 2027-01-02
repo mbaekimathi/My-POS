@@ -384,8 +384,8 @@ without a client borrows a real client's id/name/phone so buyer
 details stay complete. Rows are
 stamped across the window's days inside business hours and carry the
 same payload shape as `GeneratedReceipt` rows (`generated: true`,
-`KR-0001…` numbering **per day** — the counter restarts at 1 every
-new day, so the same number repeats on different days) — but nothing
+`S01…` numbering — the receipt's position first → latest across the
+filtered set) — but nothing
 is persisted, so each row's `receipt` embeds its full `detail`
 payload and `Receipts.jsx` passes it to `ReceiptDetailModal`'s
 `inlineSale` prop instead of fetching `/kra/generated/<id>/`.
@@ -402,12 +402,12 @@ What it renders per page:
 
 - `/kra` — the **same Accounts table layout** as actual, built from
   the sampled rows (sales/collections debits vs expenses/stock/payroll/
-  tax credits), under the SAMPLE banner.
+  tax credits) — no generated/sample marking.
 - `/kra/receipts` — `Receipts` `sampleView` renders the picked
   receipts through the **same** list UI as actual (mobile cards +
   desktop table, kind/status/conflict/search filters applied
-  client-side, `ReceiptDetailModal` on row click); only the SAMPLE
-  banner and hero sub-label differ. The KRA route's `etimsInvoice`
+  client-side, `ReceiptDetailModal` on row click) — rendered
+  unmarked. The KRA route's `etimsInvoice`
   prop also slims the desktop table to the five report columns —
   receipt no, date & time, amount, status, tax (VAT-inclusive split
   amount + rate; `SaleSummarySerializer` carries `tax_amount` like
@@ -417,7 +417,7 @@ What it renders per page:
   stock purchases / expenses / credit sales / gifts tables) built from
   the sample categories — `stock`→`purchase` rows,
   `expenses`→`expense` rows, `sales` rows with `kind==="CREDIT"`→
-  `receipt`, `gifts`→`receipt` — under the SAMPLE banner.
+  `receipt`, `gifts`→`receipt` — rendered unmarked.
 - `/kra/sales` — `AnalyticsShell` `sampleView` + `renderSample`
   props: instead of `SampleReport`, generated mode folds the sample's
   `sales`+`gifts` rows into the real `sales` analytics shape
@@ -436,7 +436,7 @@ What it renders per page:
   sample categories.
 - `/kra/employees` — the **same payslips table + deductions modal** as
   actual, fed from the `payroll` category's nested `payslip` rows
-  (`PayslipListSerializer` payloads) under the SAMPLE banner; the
+  (`PayslipListSerializer` payloads) rendered unmarked; the
   client-side proration applies identically in both modes.
 
 **KRA page exports (Open / Share / Download / Print)** — `/kra/sales`
@@ -455,13 +455,15 @@ cancelled rows included as VOIDED). The receipts export also honours
 the page's own `?kind=`/`?q=`/`?status=`/`?conflict=` filters and
 caps at 2000 rows. Builders: `build_kra_sales_pdf` /
 `build_kra_receipts_pdf` in `inventory/pdf.py` (same KRA_PLAIN_THEME
-monochrome layout as the books PDF, GENERATED SAMPLE note in sample
-mode). `AnalyticsShell` gained a `pdf={{endpoint, name}}` prop that
+monochrome layout as the books PDF — no generated/sample marking).
+`AnalyticsShell` gained a `pdf={{endpoint, name}}` prop that
 renders the actions row in its filter card with the live
 range/branch/status/view params.
 
-`components/SampleReport.jsx` exports `SampleReport` + `SampleBanner`
-(the unavoidable "SAMPLE — not for filing" marker); the targets/tolerance
+`components/SampleReport.jsx` exports `SampleReport` — the generated
+views render unmarked (no banner, badge or "sample" wording; the
+toggle buttons are the only place the word "Generated" appears); the
+targets/tolerance
 come from the `kra/data-settings` page (`sample.target`,
 `sample.tolerance` and per-category `sample.targets` in POS defaults —
 `?target=` still overrides per-request).
@@ -523,20 +525,18 @@ real `Sale` books; when the filtered window holds generated rows the
 sample view's sales/gifts categories ARE the generated set (all of
 it, not a `_pick` subset), each row's `receipt`/`detail` payload
 shaped like `SaleSummarySerializer`/`SaleSerializer` plus
-`generated: true`. Receipt numbers are `KR-0001…` — the receipt's
-position first → latest inside its business day (`receipt_day()` —
-`gen_date` for scheduler rows, the stamped day for synthesized ones),
-so the counter restarts at 1 every new day and the same number
-repeats on different days; assigned in `KraSampleView` (rows are
+`generated: true`. Receipt numbers are `S01…` — the receipt's
+position first → latest across the filtered set (one continuous
+sequence, no per-day restart); assigned in `KraSampleView` (rows are
 ordered `created_at, pk` ascending);
 `GET /api/kra/generated/<id>/` (`KraGeneratedReceiptView`,
 `SectionAccess("accounts")`, branch-scoped) returns that payload and
-reproduces the same per-day sequence number under the same
+reproduces the same sequence number under the same
 `?from=&to=&branch=` params — `Receipts.jsx` passes it through
 `ReceiptDetailModal`'s `detailUrl` prop with those params appended,
 and `generated` hides every mutation control (confirm payment,
-kind/status change, cancel, eTIMS invoice) plus shows a "Generated
-sample" badge on the receipt paper.
+kind/status change, cancel, eTIMS invoice) — the paper renders
+unmarked.
 The eTIMS card stores `etims.*` in POS defaults —
 `environment` (sandbox/production), `base_url`, `consumer_key`,
 `consumer_secret`, `tin`, `bhf_id`, `dvc_srl_no`, `cmc_key` — the

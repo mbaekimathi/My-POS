@@ -1229,11 +1229,11 @@ export default function BranchReceipts() {
                     </div>
                     <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-slate-400">
                       <span>{fmtDT(s.created_at)}</span>
-                      {(s.client_name || s.client_phone) && (
+                      {(s.client_name || s.client_phone || s.trade_party_name) && (
                         <>
                           <span aria-hidden="true">·</span>
                           <span className="truncate">
-                            {[s.client_name, s.client_phone]
+                            {[s.client_name || s.trade_party_name, s.client_phone]
                               .filter(Boolean)
                               .join(" · ")}
                           </span>
@@ -1392,10 +1392,10 @@ export default function BranchReceipts() {
                           </div>
                         </td>
                         <td className="px-4 py-3.5">
-                          {s.client_name ? (
+                          {s.client_name || s.trade_party_name ? (
                             <div className="min-w-0">
                               <p className="truncate font-medium">
-                                {s.client_name}
+                                {s.client_name || s.trade_party_name}
                               </p>
                               {s.client_phone && (
                                 <p className="truncate text-xs text-slate-400">

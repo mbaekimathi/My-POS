@@ -30,6 +30,7 @@ const COLUMNS = [
   ["expenses_total", "Expenses"],
   ["stock_bought_total", "Stock bought"],
   ["prepayments_total", "Prepayments"],
+  ["trade_payments_total", "Trade payments"],
 ];
 
 // The daily-reports day list — used by the standalone reports page and
