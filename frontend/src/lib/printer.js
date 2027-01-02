@@ -1043,11 +1043,12 @@ export function printReceiptHtml() {
     // the first (padding-top) and last (padding-bottom) pages only.
     const pad = 2;
     // Each copy's page is its own measured height (+2mm tail) so the
-    // driver cuts where the content ends — a short copy declares a
-    // wide-short (landscape) sheet rather than padding blank paper to
-    // a portrait sheet.
+    // driver cuts where the content ends. The height never drops below
+    // the roll width — a `size: 80mm 60mm` page is landscape and the
+    // driver renders the copy rotated/horizontal instead of a
+    // vertical slip.
     const mm = (px, extra = 0) =>
-      ((px * 25.4) / 96 + 2 + extra).toFixed(1);
+      Math.max((px * 25.4) / 96 + 2 + extra, paper).toFixed(1);
     let tag = document.getElementById("receipt-page-style");
     if (!tag) {
       tag = document.createElement("style");
