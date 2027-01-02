@@ -34,6 +34,7 @@ import {
   featureKeyForPath,
   useFeatureSections,
 } from "../lib/sections";
+import AdminPulse from "./AdminPulse";
 import Logo from "./Logo";
 import ProfileMenu from "./ProfileMenu";
 import StoreRequestBell from "./StoreRequestBell";
@@ -433,6 +434,11 @@ export default function DashboardLayout({ nav, footerNav, title, header, headerA
           {showMenuHint ? <MenuHint /> : children}
         </main>
       </div>
+      {/* Admin command centre — the floating Pulse button + overlay.
+          ADMIN/IT_SUPPORT only; other roles never render it. */}
+      {(user?.role === "ADMIN" || user?.role === "IT_SUPPORT") && (
+        <AdminPulse />
+      )}
     </div>
   );
 }

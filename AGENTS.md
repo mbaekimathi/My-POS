@@ -223,6 +223,104 @@ per provider: Africa's Talking `GET {base}/version1/user`, Twilio
 (`_balance_cache`) so page refreshes can't burst the gateway.
 Nav links are built with `roleBase(user)` — always use it rather than
 hardcoding paths.
+**Pulse** is the admin assistant — ADMIN/IT_SUPPORT only — and ships
+twice from one `PulseChat` component (`components/PulseChat.jsx`):
+as a right-side chat drawer from the floating Radar button
+(`components/AdminPulse.jsx`, mounted by `DashboardLayout`), and as a
+**separately installable app** at `/chat.html` — a second Vite entry
+(`input.chat` in vite.config.js) with its own
+`manifest-pulse.webmanifest` (`id`/`start_url` `/chat.html`, so it
+installs as its own icon next to the main app). It shares the session
+(localStorage `ma_*`), the `sw.js` service worker (which caches the
+chat shell under its own path — bump VERSION together with the main
+one) and has its own embedded 6-digit-code sign-in; the header shows
+the health dot, an Install button (`canPromptInstall`), a "Full app"
+link and a **Share** button — `navigator.share` on the `/chat.html`
+URL where supported, clipboard copy (then a `prompt()` fallback)
+otherwise, so one admin can hand the install link to another, who
+signs in with their own code + password. The drawer's "Pop out"
+link opens `/chat.html`.
+
+The button's status dot polls `GET /api/pulse/?light=1`
+(`{attention, tone}`) every ~90 s, skipping hidden tabs. The full
+`GET /api/pulse/` (`PulseView`, `IsAdminOrItSupport`) still answers
+vitals/spark/branches/attention/brief for dashboards, but the product
+surface is the chat: `POST /api/pulse/chat/` `{message, scope,
+from, to}` → `{reply, chips, scope, range, tables}`
+(`PulseChatView`) — a
+**step-by-step guided overview** behind a **pinned scope and a
+pinned period**. `tables` is a list of `{title, columns, rows,
+footer, action}` blocks — every cell pre-formatted text — that
+`PulseChat`'s `Bubble` renders as mini-tables under the reply
+(first column `sticky left-0` so it floats over horizontal
+scroll, the rest right-aligned tabular-nums; `footer` renders a
+bold totals `<tfoot>` row; `action` = `{label, send}` draws a
+drill link under the card). A row may be `{cells: [...], send:
+"..."}` — rendered tappable, sends that message (debtor rows send
+`owes <client>` for the per-client drill). The step answers put
+their per-shop/per-client detail in them instead of dot-joined
+sentences. `scope` is `null` (nothing picked → the reply is
+the picker: "All shops" or a branch name), `"all"` (general) or a
+branch id (that shop's view until "menu"). `from`/`to` are ISO
+dates — one day when they match, a multi-day span otherwise — sent
+by the `RangePicker` popover under the message list (tap a day then
+the last day — same day twice = single day, hover previews the
+span); a period word in the message ("this week") overrides the
+pin for that answer and re-pins it via the echoed `range`, so the
+picker stays in sync. "menu" re-opens the picker and resets both
+pins to all-shops/today. Callers that omit `scope` behave
+statelessly as before (treated as "all"). The onboarding is a
+strict three-stage flow — **scope → period → steps**: after the
+scope pick the reply asks for the period with chips
+**Today / 📅 Pick dates… / Month / Year** — Today resolves
+client-side into a date pin (never sent); "📅 Pick dates…" opens
+the `RangePicker` (the chip clicks the picker's button via
+`buttonRef`); "Month"/"Year" open small `MonthPicker`/`YearPicker`
+popovers (month grid with year nav, future months disabled; year
+list) that pin the whole span ("1 Jan – 31 Dec 2026"); only then
+do the step chips appear. Chips
+send labels like "2 · Any problems?" and a leading digit on a short
+message (≤40 ch) picks the step directly; the step's words or topic
+keywords route the same way. The steps:
+
+1. **How did we do?** — headline (sold/collected + vs-prev-window
+   delta) then a per-shop block: sold total+receipts, money in,
+   credit issued, gifts, quotes, deliveries done/created — quiet
+   shops listed at the end. Also the fallback for anything
+   unrecognised.
+2. **Any problems?** — money owed (all-time open credit via the
+   paid-subquery + top-5 debtor clients, rows drill to `owes
+   <client>`), low stock per branch, **pending receipts** (SALE
+   receipts unconfirmed + no payments, all-time — `pending_qs`)
+   per shop, then cancelled receipts and refunded stock-outs
+   (`StockMovement` STOCK_OUT `money_returned`) in the window, plus
+   the rest of `_pulse_attention()` (tills, SMS, deliveries,
+   stock_conflict, eTIMS) as "Also flagged" notes. Each table
+   carries a drill `action` (All debtors → / List items → /
+   List receipts →).
+3. **Money out** — stock bought (`StockMovement` STOCK_IN valued at
+   `_STOCK_BOUGHT_AMOUNT`, per branch + `paid=False` still owed to
+   suppliers), expenses (+ biggest descriptions), till drawings.
+4. **Top sellers** — `SaleLine` grouped by `item_name`, ranked by
+   line value, qty + UoM shown.
+5. **Money in** — collections by channel (`SalePayment.mode`) and
+   per shop.
+
+Drill intents keep it conversational: "who owes" (debtor ranking
+with oldest-receipt age), "owes <client>" (one client's open
+credit receipts — `debtor_detail_reply`, iexact→icontains match),
+"low stock items"/"stock list" (the actual StoreItems, worst
+first, cap 30), "pending receipts" (per-receipt list, newest 15),
+"items <ref>"/"receipt <ref>" (one receipt's `SaleLine` rows —
+`receipt_items_reply`, parses `KIND-00042` → kind prefix + pk;
+receipt cells in the debtor/pending/cancelled tables carry
+`send` so tapping a row drills in), "cancelled/returns",
+deliveries, stock levels, tills, SMS,
+expenses, credit (in-window issued + owed), receipts by kind. The frontend (`PulseChat.jsx`) holds the scope
+in state and posts it with every message — a `silent` send option
+fetches the picker on mount without a user bubble. Period words
+(yesterday / week = last 7 days / month) set the window; deltas
+compare against an equal-length previous span.
 The `profile` page is self-service: `PATCH /api/auth/me/` (`MeView` →
 `MeUpdateSerializer`, multipart when a photo is attached) edits
 first/last name, email, phone, the 6-digit `login_code` and
@@ -3650,7 +3748,18 @@ Bump the `VERSION` const in `sw.js` when changing precached assets.
   `{"rows": [...], "payment_totals": {...}}` — slim rows
   (`SaleSummarySerializer`, `paid` annotated — no nested
   lines/payments/verification code) plus per-mode money-in totals over
-  the filtered payable receipts (SALE/CREDIT, non-cancelled) — every
+  the filtered payable receipts (SALE/CREDIT, non-cancelled). Each row
+  also carries `till` — injected post-serialisation:
+  `{id, owner, open}` for the covering till
+  (`_covering_till` — the session whose books the receipt lands in,
+  sold-while-closed receipts carried into the next till; `owner` is
+  `opened_by`, falling back to the receipt's `served_by` when the
+  session opener wasn't recorded),
+  `{floating: true}` when no till ever covers it, or `null` for
+  GIFT/QUOTATION rows and branches with `till.enabled` off
+  (`till_required`) — the receipts table's Till column renders it as
+  `owner + Till #id · Open/Closed`, an amber "No till" badge for
+  floating, "—" for null — every
   recorded payment counts: confirmed contributes fully, partial its
   portion, pending nothing; gifts/quotations can't hold payments so
   they never add. All `SalePayment.Mode` keys are zero-filled and

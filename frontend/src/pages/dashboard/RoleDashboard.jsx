@@ -110,18 +110,6 @@ export default function RoleDashboard({ role }) {
                 <CompanyTrends />
               </div>
             )}
-            {canAccessSection(user, "deliveries") &&
-              featureEnabled(feats, "deliveries") && (
-              <div className="mx-auto grid max-w-4xl gap-4 pt-4 sm:grid-cols-2">
-                <SectionLinkCard
-                  to={`${roleBase(user)}/deliveries`}
-                  icon={Bike}
-                  title="Deliveries"
-                  sub="Dispatched orders, riders and journey times."
-                  tone="from-sky-500 to-indigo-600 shadow-sky-600/25"
-                />
-              </div>
-            )}
           </>
         )}
       </DashboardLayout>

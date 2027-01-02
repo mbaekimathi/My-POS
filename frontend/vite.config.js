@@ -7,6 +7,12 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   build: {
     rollupOptions: {
+      input: {
+        // Second entry: the standalone Pulse chat app (chat.html +
+        // manifest-pulse.webmanifest install as their own icon).
+        main: "index.html",
+        chat: "chat.html",
+      },
       output: {
         // Split third-party libs from app code — the vendor chunk is
         // cached across deploys and page chunks stay small.

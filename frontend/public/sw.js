@@ -1,6 +1,6 @@
 // My Accountant service worker — makes the app installable and keeps the
 // app shell working offline. API calls always go to the network.
-const VERSION = "v5";
+const VERSION = "v6";
 const SHELL_CACHE = `ma-shell-${VERSION}`;
 const RUNTIME_CACHE = `ma-runtime-${VERSION}`;
 
@@ -14,7 +14,9 @@ const DEV =
 const SHELL = [
   "/",
   "/index.html",
+  "/chat.html",
   "/manifest.webmanifest",
+  "/manifest-pulse.webmanifest",
   "/favicon.svg",
   "/apple-touch-icon.png",
   "/icons/icon-192.png",
@@ -64,17 +66,21 @@ self.addEventListener("fetch", (event) => {
   if (DEV) return;
 
   // SPA navigations: network-first, offline fallback to the cached shell.
+  // The Pulse chat entry caches under its own path so an installed Pulse
+  // opens the chat shell offline, not the main app.
   if (request.mode === "navigate") {
+    const shellKey =
+      url.pathname === "/chat.html" ? "/chat.html" : "/index.html";
     event.respondWith(
       fetch(request)
         .then((response) => {
           const copy = response.clone();
           caches
             .open(SHELL_CACHE)
-            .then((cache) => cache.put("/index.html", copy));
+            .then((cache) => cache.put(shellKey, copy));
           return response;
         })
-        .catch(() => caches.match("/index.html")),
+        .catch(() => caches.match(shellKey)),
     );
     return;
   }

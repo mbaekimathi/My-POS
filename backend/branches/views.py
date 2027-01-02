@@ -28,6 +28,7 @@ from django.db.models import (
     OuterRef,
     Q,
     Max,
+    Min,
     Subquery,
     Sum,
     Value,
@@ -4201,13 +4202,48 @@ class ReceiptListView(APIView):
         has_more = len(page) > self.PAGE_SIZE
         page = page[: self.PAGE_SIZE]
         if serializer_class is SaleSummarySerializer:
+            rows = serializer_class(page, many=True).data
+            # Till column — which session's books each receipt lands
+            # in: the covering till (sold while no till was open →
+            # carried into the next one to close). Only for SALE/CREDIT
+            # receipts on branches that use tills (`till.enabled` POS
+            # setting); everything else gets null → the page shows "—".
+            tills = _till_map({s.branch_id for s in page})
+            uses_till = {}
+            for sale, row in zip(page, rows):
+                bid = sale.branch_id
+                if bid not in uses_till:
+                    uses_till[bid] = till_required(sale.branch)
+                if not uses_till[bid] or sale.kind not in (
+                    Sale.Kind.SALE,
+                    Sale.Kind.CREDIT,
+                ):
+                    row["till"] = None
+                    continue
+                covering = _covering_till(
+                    tills, bid, sale.created_at
+                )
+                owner = (
+                    covering.opened_by or sale.served_by
+                ) if covering else None
+                row["till"] = (
+                    {
+                        "id": covering.id,
+                        "owner": (
+                            owner.full_name if owner else None
+                        ),
+                        "open": covering.is_open,
+                    }
+                    if covering
+                    else {"floating": True}
+                )
             if offset:
                 # The totals are filter-scoped (whole filtered set, not
                 # the page) — page 1 already carried them; later pages
                 # skip the recompute.
                 return Response(
                     {
-                        "rows": serializer_class(page, many=True).data,
+                        "rows": rows,
                         "has_more": has_more,
                     }
                 )
@@ -4356,7 +4392,7 @@ class ReceiptListView(APIView):
             )
             return Response(
                 {
-                    "rows": serializer_class(page, many=True).data,
+                    "rows": rows,
                     "has_more": has_more,
                     "payment_totals": {
                         "receipts": (
@@ -10048,6 +10084,1996 @@ class CompanyTrendsView(APIView):
                     "stock_in": total(stock_in),
                     "stock_out": total(stock_out),
                 },
+            }
+        )
+
+
+# Pulse thresholds — shared by the overlay feed and the chat answers.
+# A close counted this far off zero is an urgent flag, not a wobble.
+PULSE_VARIANCE_RED = Decimal("1000")
+# Variance check reaches back this far — yesterday's close is the
+# one a morning check-in most needs to see.
+PULSE_VARIANCE_DAYS = 3
+# Idle QUEUED/SENDING rows older than this are stalled — the same
+# threshold the comms list sweeps at.
+PULSE_STUCK_SEND_MINUTES = 5
+
+
+def _pulse_attention(now, day0, live, defaults, branch_names):
+    """The Pulse attention queue — verdicts, not tables.
+
+    Till variances, tills left open overnight, failed/stalled SMS,
+    deliveries awaiting confirmation or out since a previous day,
+    offline-sync stock conflicts, items below their low-stock level
+    and — once eTIMS is configured — live receipts not yet invoiced.
+
+    Returns (attention, branch_health): each item carries a `to` path
+    the frontend prefixes with the role base; branch_health maps
+    branch_id → {issues, status} for the constellation colours.
+    """
+    today = day0.date() if isinstance(day0, datetime.datetime) else day0
+    attention = []
+    branch_health = {}
+
+    def add(kind, tone, title, detail, to=None, branch_id=None):
+        attention.append(
+            {
+                "kind": kind,
+                "tone": tone,
+                "title": title,
+                "detail": detail,
+                "to": to,
+                "branch_id": branch_id,
+            }
+        )
+        if branch_id is not None:
+            h = branch_health.setdefault(
+                branch_id, {"issues": 0, "status": "ok"}
+            )
+            h["issues"] += 1
+            if tone == "rose":
+                h["status"] = "alert"
+            elif h["status"] == "ok":
+                h["status"] = "warn"
+
+    def branch_label(branch):
+        return branch.name if branch else "General till"
+
+    # Tills closed with a variance in the last few days.
+    for s in (
+        TillSession.objects.filter(
+            is_open=False,
+            closed_at__gte=day0
+            - datetime.timedelta(days=PULSE_VARIANCE_DAYS),
+        )
+        .select_related("branch")
+        .order_by("-closed_at")[:50]
+    ):
+        v = s.variance
+        if not v:
+            continue
+        short = v < 0
+        add(
+            "till_variance",
+            "rose" if abs(v) >= PULSE_VARIANCE_RED else "amber",
+            f"{branch_label(s.branch)} closed "
+            f"{'short' if short else 'over'} "
+            f"KES {abs(v):,.0f}",
+            s.variance_reason
+            or (
+                "Counted less than the expected amount."
+                if short
+                else "Counted more than the expected amount."
+            ),
+            f"accounts/till/{s.pk}",
+            s.branch_id,
+        )
+
+    # Tills still open from a previous day — nobody closed the day.
+    for s in TillSession.objects.filter(
+        is_open=True, opened_at__lt=day0
+    ).select_related("branch"):
+        days = (today - timezone.localtime(s.opened_at).date()).days
+        add(
+            "till_open",
+            "amber",
+            f"{branch_label(s.branch)} still open",
+            f"Opened {days} day{'s' if days != 1 else ''} ago and "
+            "never closed.",
+            f"accounts/till/{s.pk}",
+            s.branch_id,
+        )
+
+    # SMS: failures in the last 24 h, and sends stalled past the
+    # sweep threshold (a dead driver leaves rows that only resend).
+    failed = CommunicationLog.objects.filter(
+        status=CommunicationLog.Status.FAILED,
+        updated_at__gte=now - datetime.timedelta(hours=24),
+    ).count()
+    if failed:
+        add(
+            "comms_failed",
+            "rose",
+            f"{failed} SMS failed in the last 24 h",
+            "Open Communications to resend the failed batch.",
+            "communications",
+        )
+    stuck = CommunicationLog.objects.filter(
+        status__in=(
+            CommunicationLog.Status.QUEUED,
+            CommunicationLog.Status.SENDING,
+        ),
+        updated_at__lt=now
+        - datetime.timedelta(minutes=PULSE_STUCK_SEND_MINUTES),
+    ).count()
+    if stuck:
+        add(
+            "comms_stuck",
+            "amber",
+            f"{stuck} SMS send{'s' if stuck != 1 else ''} stalled",
+            "Queued or claimed but not finishing — a resend "
+            "re-drives them.",
+            "communications",
+        )
+
+    # Deliveries: collected money awaiting branch confirmation,
+    # and runs still out from a previous day.
+    pending_del = Delivery.objects.filter(
+        status=Delivery.Status.PENDING
+    ).count()
+    if pending_del:
+        add(
+            "delivery_pending",
+            "amber",
+            f"{pending_del} deliver"
+            f"{'y needs' if pending_del == 1 else 'ies need'} "
+            "confirmation",
+            "Riders collected money the branches haven't confirmed.",
+            "deliveries",
+        )
+    stale_del = Delivery.objects.filter(
+        status=Delivery.Status.EN_ROUTE, started_at__lt=day0
+    ).count()
+    if stale_del:
+        add(
+            "delivery_stale",
+            "amber",
+            f"{stale_del} run{'s' if stale_del != 1 else ''} still "
+            "out from before today",
+            "Started on a previous day and never marked delivered.",
+            "deliveries",
+        )
+
+    # Offline-synced sales that oversold stock — they sit on the
+    # receipts page behind the conflict filter until reviewed.
+    conflicts = Sale.objects.filter(
+        stock_conflict=True, cancelled_at__isnull=True
+    ).count()
+    if conflicts:
+        add(
+            "stock_conflict",
+            "rose",
+            f"{conflicts} synced receipt"
+            f"{'s' if conflicts != 1 else ''} oversold stock",
+            "Offline sales that exceeded stock or reused serials — "
+            "review them on the receipts page.",
+            "accounts/receipts?conflict=1",
+        )
+
+    # Items under their configured low-stock level, grouped per
+    # branch (branch_id None = the main store catalog).
+    for r in (
+        StoreItem.objects.filter(
+            track_stock=True,
+            low_stock_alert=True,
+            low_stock_level__isnull=False,
+            is_suspended=False,
+            stock_qty__lte=F("low_stock_level"),
+        )
+        .values("branch_id")
+        .annotate(n=Count("id"))
+    ):
+        add(
+            "low_stock",
+            "amber",
+            f"{r['n']} item{'s' if r['n'] != 1 else ''} below alert "
+            f"level at {branch_names.get(r['branch_id'], 'a branch')}",
+            "Stock on hand is at or under the item's alert level.",
+            "store-management",
+            r["branch_id"],
+        )
+
+    # eTIMS backlog — only checked once the device credentials are
+    # configured, otherwise every sale would flag forever.
+    et = defaults.get("etims") or {}
+    etims_ready = all(
+        (et.get(k) or "").strip()
+        for k in ("tin", "bhf_id", "cmc_key")
+    )
+    if etims_ready:
+        money_kinds = [Sale.Kind.SALE, Sale.Kind.CREDIT]
+        unsub = live.filter(
+            kind__in=money_kinds,
+            created_at__gte=day0 - datetime.timedelta(days=2),
+            etims_invoice__isnull=True,
+        ).count()
+        if unsub:
+            add(
+                "etims_pending",
+                "amber",
+                f"{unsub} receipt{'s' if unsub != 1 else ''} not "
+                "invoiced to eTIMS",
+                "Live sales from the last 3 days without a KRA "
+                "receipt signature.",
+                "accounts/receipts",
+            )
+
+    # Rose first, amber after — insertion order keeps kinds grouped.
+    attention.sort(key=lambda a: 0 if a["tone"] == "rose" else 1)
+    return attention, branch_health
+
+
+class PulseView(APIView):
+    """One-look command centre for admins — the Pulse overlay's feed.
+
+    Everything is computed for "today so far" against yesterday plus a
+    trailing 7-day trend, so a single click answers how the company is
+    doing, which branch is the shape of the day and what needs
+    attention. `?light=1` trims the response to the worst attention
+    tone + count — the floating button's status dot polls that.
+    """
+
+    permission_classes = [IsAdminOrItSupport]
+
+    def get(self, request):
+        light = request.query_params.get("light") in ("1", "true")
+        now = timezone.localtime()
+        today = now.date()
+        day0 = day_start(today)
+        y0 = day0 - datetime.timedelta(days=1)
+        week0 = day0 - datetime.timedelta(days=6)
+
+        defaults = pos_defaults()
+        all_branches = list(Branch.objects.all())
+        gate = sale_kinds_q(all_branches, defaults)
+        money_kinds = [Sale.Kind.SALE, Sale.Kind.CREDIT]
+        live = (
+            Sale.objects.filter(cancelled_at__isnull=True)
+            .exclude(kind=Sale.Kind.QUOTATION)
+            .filter(gate)
+        )
+        branch_names = {None: "Main store"}
+        branch_names.update({b.id: b.name for b in all_branches})
+
+        attention, branch_health = _pulse_attention(
+            now, day0, live, defaults, branch_names
+        )
+        worst = (
+            "rose"
+            if any(a["tone"] == "rose" for a in attention)
+            else "amber"
+            if attention
+            else "ok"
+        )
+        if light:
+            return Response(
+                {"attention": len(attention), "tone": worst}
+            )
+
+        def dec_sum(qs, field):
+            return qs.aggregate(
+                t=Coalesce(
+                    Sum(field), Decimal("0"), output_field=DecimalField()
+                )
+            )["t"]
+
+        t_sales = live.filter(created_at__gte=day0).aggregate(
+            total=Coalesce(
+                Sum("total"), Decimal("0"), output_field=DecimalField()
+            ),
+            receipts=Count("id"),
+        )
+        y_sales = live.filter(
+            created_at__gte=y0, created_at__lt=day0
+        ).aggregate(
+            total=Coalesce(
+                Sum("total"), Decimal("0"), output_field=DecimalField()
+            ),
+            receipts=Count("id"),
+        )
+        pay_qs = SalePayment.objects.filter(
+            sale__kind__in=money_kinds, sale__cancelled_at__isnull=True
+        )
+        t_pay = dec_sum(pay_qs.filter(created_at__gte=day0), "amount")
+        y_pay = dec_sum(
+            pay_qs.filter(created_at__gte=y0, created_at__lt=day0),
+            "amount",
+        )
+        exp_qs = Expense.objects.all()
+        t_exp = dec_sum(exp_qs.filter(created_at__gte=day0), "amount")
+        y_exp = dec_sum(
+            exp_qs.filter(created_at__gte=y0, created_at__lt=day0),
+            "amount",
+        )
+        open_till_ids = set(
+            TillSession.objects.filter(
+                is_open=True, branch__isnull=False
+            ).values_list("branch_id", flat=True)
+        )
+        active_del = Delivery.objects.filter(
+            status__in=(
+                Delivery.Status.EN_ROUTE,
+                Delivery.Status.PENDING,
+            )
+        ).count()
+
+        # 7-day trend series — one number per metric per day.
+        labels = [
+            (week0 + datetime.timedelta(days=i)).isoformat()
+            for i in range(7)
+        ]
+
+        def series(rows):
+            m = {r["day"].isoformat(): r["t"] for r in rows}
+            return [str(m.get(d, Decimal("0"))) for d in labels]
+
+        sales_rows = (
+            live.filter(created_at__gte=week0)
+            .annotate(day=TruncDate("created_at"))
+            .values("day")
+            .annotate(t=Sum("total"))
+        )
+        pay_rows = (
+            pay_qs.filter(created_at__gte=week0)
+            .annotate(day=TruncDate("created_at"))
+            .values("day")
+            .annotate(t=Sum("amount"))
+        )
+        exp_rows = (
+            exp_qs.filter(created_at__gte=week0)
+            .annotate(day=TruncDate("created_at"))
+            .values("day")
+            .annotate(t=Sum("amount"))
+        )
+
+        # The constellation — today's sales per branch plus the health
+        # the attention items pinned on it.
+        per_branch = {
+            r["branch_id"]: r
+            for r in live.filter(created_at__gte=day0)
+            .values("branch_id")
+            .annotate(total=Sum("total"), receipts=Count("id"))
+        }
+        branches_out = []
+        for b in all_branches:
+            r = per_branch.get(b.id) or {}
+            h = branch_health.get(b.id) or {"issues": 0, "status": "ok"}
+            branches_out.append(
+                {
+                    "id": b.id,
+                    "name": b.name,
+                    "location": b.location,
+                    "sales": str(r.get("total") or Decimal("0")),
+                    "receipts": r.get("receipts") or 0,
+                    "open_till": b.id in open_till_ids,
+                    "suspended": b.is_suspended,
+                    "issues": h["issues"],
+                    "status": "ok" if b.is_suspended else h["status"],
+                }
+            )
+
+        def vital(t_now, t_prev):
+            t_now = Decimal(t_now or 0)
+            t_prev = Decimal(t_prev or 0)
+            delta = None
+            if t_prev > 0:
+                delta = float((t_now - t_prev) / t_prev * 100)
+            return {
+                "today": str(t_now),
+                "yesterday": str(t_prev),
+                "delta_pct": delta,
+            }
+
+        delta = None
+        if y_sales["total"] > 0:
+            delta = float(
+                (t_sales["total"] - y_sales["total"])
+                / y_sales["total"]
+                * 100
+            )
+        brief = (
+            f"Today so far: KES {t_sales['total']:,.0f} across "
+            f"{t_sales['receipts']} receipt"
+            f"{'s' if t_sales['receipts'] != 1 else ''}"
+        )
+        if delta is not None:
+            brief += f" — {delta:+.0f}% vs yesterday"
+        brief += f". {len(open_till_ids)} till{'s' if len(open_till_ids) != 1 else ''} open."
+        if attention:
+            urgent = sum(1 for a in attention if a["tone"] == "rose")
+            brief += (
+                f" {len(attention)} item"
+                f"{'s' if len(attention) != 1 else ''} need"
+                f"{'s' if len(attention) == 1 else ''} you"
+                + (f" ({urgent} urgent)." if urgent else ".")
+            )
+        else:
+            brief += " Nothing needs you."
+
+        return Response(
+            {
+                "generated_at": now.isoformat(),
+                "vitals": {
+                    "sales": vital(t_sales["total"], y_sales["total"]),
+                    "collected": vital(t_pay, y_pay),
+                    "expenses": vital(t_exp, y_exp),
+                    "receipts": vital(
+                        t_sales["receipts"], y_sales["receipts"]
+                    ),
+                    "open_tills": len(open_till_ids),
+                    "deliveries_active": active_del,
+                },
+                "spark": {
+                    "labels": labels,
+                    "sales": series(sales_rows),
+                    "collected": series(pay_rows),
+                    "expenses": series(exp_rows),
+                },
+                "branches": branches_out,
+                "attention": attention,
+                "tone": worst,
+                "brief": brief,
+            }
+        )
+
+
+class PulseChatView(APIView):
+    """The standalone Pulse chat app — a step-by-step guided overview.
+
+    POST {message} → {reply, chips}. The conversation is a numbered
+    walk-through of the business: **1 · Today** (per-shop breakdown —
+    sales, money in, credit, gifts, quotes and deliveries), **2 ·
+    Problems** (money owed, low stock, returns and cancelled receipts
+    plus the rest of the attention queue), **3 · Money out** (stock
+    bought, expenses, till drawings), **4 · Top sellers** and **5 ·
+    Money in** (collections by channel and shop). A leading digit, the
+    step's own words or the matching topic keywords all route to the
+    step; a branch name scopes any answer to that shop and a period
+    word (today — default, yesterday, this week, this month) sets the
+    window. `chips` are tap-to-send follow-ups the client renders
+    under the reply.
+    """
+
+    permission_classes = [IsAdminOrItSupport]
+
+    MENU_CHIPS = [
+        "1 · How did we do?",
+        "2 · Any problems?",
+        "3 · Money out",
+        "4 · Top sellers",
+        "5 · Money in",
+    ]
+
+    def post(self, request):
+        msg = (request.data.get("message") or "").strip()
+        if not msg:
+            raise ValidationError({"detail": "Say something first."})
+        text = msg.lower()
+        now = timezone.localtime()
+        today = now.date()
+        day0 = day_start(today)
+
+        defaults = pos_defaults()
+        all_branches = list(Branch.objects.all())
+        live = (
+            Sale.objects.filter(cancelled_at__isnull=True)
+            .exclude(kind=Sale.Kind.QUOTATION)
+            .filter(sale_kinds_q(all_branches, defaults))
+        )
+        money_kinds = [Sale.Kind.SALE, Sale.Kind.CREDIT]
+        branch_names = {None: "Main store"}
+        branch_names.update({b.id: b.name for b in all_branches})
+
+        # ---- scope ---------------------------------------------------------
+        # The client pins a scope: "all" = every shop, a branch id = that
+        # shop's view until "menu" re-opens the picker, null = none chosen
+        # yet (the reply then IS the picker). A branch name typed into a
+        # message switches the pinned scope — echoed back as `scope`.
+        scope_raw = request.data.get("scope")
+        if "scope" not in request.data:
+            scope_raw = "all"  # stateless callers behave as before
+        scope_branch = None
+        if isinstance(scope_raw, int) or (
+            isinstance(scope_raw, str) and scope_raw.isdigit()
+        ):
+            sid = int(scope_raw)
+            scope_branch = next(
+                (b for b in all_branches if b.id == sid), None
+            )
+
+        # ---- branch mention ----------------------------------------------
+        detected = None
+        detected_bare = False
+        for b in all_branches:
+            names = {b.name.lower()}
+            if b.name.lower().endswith(" branch"):
+                names.add(b.name.lower()[: -len(" branch")])
+            if b.location:
+                names.add(b.location.lower())
+            if any(len(n) >= 3 and n in text for n in names):
+                detected = b
+                detected_bare = text.strip(" .?!") in names
+                break
+
+        branch = detected or scope_branch
+
+        # ---- period ------------------------------------------------------
+        # Three sources, in order: a period word in the message ("this
+        # week") wins and re-pins the range, else the client's pinned
+        # {from, to} dates (one day when they match), else today. The
+        # resolved span is echoed back as `range` so the pickers sync.
+        # The comparison window is always the same-length span ending
+        # where the asked one starts — "today so far" compares to the
+        # same hours yesterday, a fair pace check.
+        def _parse_day(v):
+            try:
+                return datetime.date.fromisoformat(str(v)[:10])
+            except (TypeError, ValueError):
+                return None
+
+        def day_label(d, with_year=True):
+            s = f"{d.day} {d.strftime('%b')}"
+            return s + d.strftime(" %Y") if with_year else s
+
+        pinned = _parse_day(request.data.get("from")), _parse_day(
+            request.data.get("to")
+        )
+        if "yesterday" in text:
+            d_from = d_to = today - datetime.timedelta(days=1)
+            label, period_word = "Yesterday", "yesterday"
+            prev_label = "the day before"
+        elif "week" in text or "7 day" in text:
+            d_from, d_to = today - datetime.timedelta(days=6), today
+            label, period_word = "The last 7 days", "in the last 7 days"
+            prev_label = "the 7 days before"
+        elif "month" in text:
+            d_from, d_to = today.replace(day=1), today
+            label, period_word = "This month", "this month"
+            prev_label = "the same span last month"
+        elif "year" in text:
+            d_from, d_to = today.replace(month=1, day=1), today
+            label, period_word = "This year", "this year"
+            prev_label = "the same span last year"
+        elif all(pinned):
+            d_from, d_to = sorted(pinned)
+            if d_from == d_to:
+                label = day_label(d_from)
+                period_word = f"on {label}"
+            else:
+                label = (
+                    f"{day_label(d_from, with_year=False)} – "
+                    f"{day_label(d_to)}"
+                )
+                period_word = label
+            prev_label = "the same span before"
+        else:
+            d_from = d_to = today
+            label, period_word = "Today so far", "today"
+            prev_label = "the same time yesterday"
+
+        start = day_start(d_from)
+        end = min(day_start(d_to) + datetime.timedelta(days=1), now)
+        span = end - start
+        prev_start = start - span
+        range_out = {"from": d_from.isoformat(), "to": d_to.isoformat()}
+
+        def window(qs, field="created_at"):
+            return qs.filter(
+                **{f"{field}__gte": start, f"{field}__lte": end}
+            )
+
+        def prev_window(qs, field="created_at"):
+            return qs.filter(
+                **{
+                    f"{field}__gte": prev_start,
+                    f"{field}__lt": start,
+                }
+            )
+
+        scoped = window(live)
+        prev = prev_window(live)
+        if branch:
+            scoped = scoped.filter(branch=branch)
+            prev = prev.filter(branch=branch)
+
+        def kes(v):
+            return f"KES {Decimal(v or 0):,.0f}"
+
+        def num(v):
+            return f"{Decimal(v or 0):,.0f}"
+
+        def plural(n, word, words=None):
+            return word if n == 1 else (words or word + "s")
+
+        def dec_sum(qs, field):
+            return qs.aggregate(
+                t=Coalesce(
+                    Sum(field), Decimal("0"), output_field=DecimalField()
+                )
+            )["t"]
+
+        def sales_agg(qs):
+            return qs.aggregate(
+                t=Coalesce(
+                    Sum("total"),
+                    Decimal("0"),
+                    output_field=DecimalField(),
+                ),
+                n=Count("id"),
+            )
+
+        def delta_str(cur, old):
+            if not old:
+                return ""
+            d = float((cur - old) / old * 100)
+            return f" — {d:+.0f}% vs {prev_label}"
+
+        def pay_qs():
+            qs = SalePayment.objects.filter(
+                sale__kind__in=money_kinds,
+                sale__cancelled_at__isnull=True,
+            )
+            if branch:
+                qs = qs.filter(sale__branch=branch)
+            return qs
+
+        def exp_qs():
+            qs = Expense.objects.all()
+            if branch:
+                qs = qs.filter(branch=branch)
+            return qs
+
+        def del_qs():
+            qs = Delivery.objects.all()
+            if branch:
+                qs = qs.filter(branch=branch)
+            return qs
+
+        def quote_qs():
+            qs = Sale.objects.filter(
+                kind=Sale.Kind.QUOTATION, cancelled_at__isnull=True
+            )
+            if branch:
+                qs = qs.filter(branch=branch)
+            return qs
+
+        def stock_in_qs():
+            qs = StockMovement.objects.filter(
+                kind=StockMovement.Kind.STOCK_IN
+            )
+            if branch:
+                qs = qs.filter(item__branch=branch)
+            return qs
+
+        def cancelled_qs():
+            qs = Sale.objects.filter(
+                cancelled_at__gte=start, cancelled_at__lte=end
+            )
+            if branch:
+                qs = qs.filter(branch=branch)
+            return qs
+
+        def returns_qs():
+            # Stock-outs where money was handed back — the system's
+            # "customer return" record.
+            qs = StockMovement.objects.filter(
+                kind=StockMovement.Kind.STOCK_OUT, money_returned=True
+            )
+            if branch:
+                qs = qs.filter(item__branch=branch)
+            return qs
+
+        def pending_qs():
+            # Sale receipts rung up but never closed — unconfirmed and
+            # carrying no payment at all. An all-time position, like
+            # money owed.
+            qs = Sale.objects.filter(
+                kind=Sale.Kind.SALE,
+                cancelled_at__isnull=True,
+                confirmed_at__isnull=True,
+                payments__isnull=True,
+            )
+            if branch:
+                qs = qs.filter(branch=branch)
+            return qs
+
+        def drawing_qs():
+            qs = TillDrawing.objects.all()
+            if branch:
+                qs = qs.filter(branch=branch)
+            return qs
+
+        def low_stock_rows():
+            qs = StoreItem.objects.filter(
+                track_stock=True,
+                low_stock_alert=True,
+                low_stock_level__isnull=False,
+                is_suspended=False,
+                stock_qty__lte=F("low_stock_level"),
+            )
+            if branch:
+                qs = qs.filter(branch=branch)
+            return list(qs.values("branch_id").annotate(n=Count("id")))
+
+        paid_sq = (
+            SalePayment.objects.filter(sale=OuterRef("pk"))
+            .values("sale")
+            .annotate(t=Sum("amount"))
+            .values("t")
+        )
+
+        def open_credit_qs():
+            # Credit receipts still carrying a balance — all time, not
+            # just the asked window: outstanding is a position.
+            qs = Sale.objects.filter(
+                kind=Sale.Kind.CREDIT, cancelled_at__isnull=True
+            )
+            if branch:
+                qs = qs.filter(branch=branch)
+            return qs.annotate(
+                paid=Coalesce(
+                    Subquery(paid_sq, output_field=DecimalField()),
+                    Decimal("0"),
+                    output_field=DecimalField(),
+                )
+            ).filter(total__gt=F("paid"))
+
+        scope_name = branch.name if branch else "all shops"
+        chips = []
+        # Structured rows the client renders as mini-tables under the
+        # reply — {title, columns, rows}; every cell is pre-formatted
+        # text so the panel just draws it.
+        tables = []
+
+        def has(*words):
+            return any(w in text for w in words)
+
+        # ---- step routing -------------------------------------------------
+        # Chips send labels like "2 · Any problems?" — a leading digit on a
+        # short message picks the step directly.
+        step = None
+        m = re.match(r"^\s*([1-5])\b", text)
+        if m and len(text) <= 40:
+            step = int(m.group(1))
+
+        # ---- the guided replies -------------------------------------------
+
+        def picker_reply():
+            names = " · ".join(b.name for b in all_branches)
+            return (
+                "First — where are we looking?\n"
+                "• All shops — the whole business at once\n"
+                "• Or a shop — every answer stays on it "
+                "until you pick Menu."
+                + (f"\nShops: {names}." if names else "")
+            )
+
+        picker_chips = ["All shops"] + [b.name for b in all_branches]
+
+        # Quick periods — the client turns these chips into date pins
+        # locally (or opens the calendar); typed equivalents resolve as
+        # normal period words anyway.
+        PERIOD_CHIPS = [
+            "Today",
+            "📅 Pick dates…",
+            "Month",
+            "Year",
+        ]
+
+        def period_reply():
+            """Step 0 of the guided flow — scope is picked, now the
+            window, then the steps follow."""
+            where = branch.name if branch else "All shops"
+            return (
+                f"{where} — got it.\n"
+                "Now the period: tap a quick one below, or open the "
+                "calendar for custom dates."
+            )
+
+        def steps_reply():
+            where = branch.name if branch else "all shops"
+            return (
+                f"Showing {where} — pick a step:\n"
+                "1 · How did we do? — sales, money in, credit, "
+                "gifts, quotes & deliveries\n"
+                "2 · Any problems? — money owed, low stock, "
+                "returns & cancelled receipts\n"
+                "3 · Money out — stock bought, expenses & "
+                "till drawings\n"
+                "4 · Top sellers — what's moving\n"
+                "5 · Money in — collections by channel"
+                + ("" if branch else " & shop")
+                + "\n\nName another shop to switch, or "
+                "\"menu\" to start over."
+            )
+
+        def breakdown_reply():
+            """Step 1 — the day's picture per shop."""
+            cur = sales_agg(scoped)
+            collected = dec_sum(window(pay_qs()), "amount")
+            reply = (
+                f"{label} at {scope_name}"
+                f"{delta_str(cur['t'], sales_agg(prev)['t'])}:"
+            )
+
+            # Per-branch tallies: kind totals, money in, quotes and
+            # delivery runs created in the window.
+            kind_totals = {}
+            for r in (
+                scoped.values("branch_id", "kind")
+                .annotate(t=Sum("total"), n=Count("id"))
+            ):
+                kind_totals.setdefault(r["branch_id"], {})[r["kind"]] = r
+            pay_map = {
+                r["sale__branch_id"]: r["t"]
+                for r in window(pay_qs())
+                .values("sale__branch_id")
+                .annotate(t=Sum("amount"))
+            }
+            quote_map = {
+                r["branch_id"]: r["n"]
+                for r in window(quote_qs())
+                .values("branch_id")
+                .annotate(n=Count("id"))
+            }
+            del_map = {
+                r["branch_id"]: (r["done"], r["n"])
+                for r in window(del_qs())
+                .values("branch_id")
+                .annotate(
+                    n=Count("id"),
+                    done=Count(
+                        "id", filter=Q(status=Delivery.Status.DELIVERED)
+                    ),
+                )
+            }
+
+            order = [b.id for b in all_branches] if not branch else [branch.id]
+            for bid in (
+                list(kind_totals) + list(pay_map)
+                + list(quote_map) + list(del_map)
+            ):
+                if bid not in order:
+                    order.append(bid)
+
+            zero = Decimal("0")
+            rows = []
+            tot_sold_t, tot_sold_n = zero, 0
+            tot_credit_t, tot_credit_n = zero, 0
+            tot_gifts = tot_quotes = tot_dd = tot_dn = 0
+            for bid in order:
+                kt = kind_totals.get(bid, {})
+                sale_r = kt.get(Sale.Kind.SALE) or {}
+                credit_r = kt.get(Sale.Kind.CREDIT) or {}
+                gift_r = kt.get(Sale.Kind.GIFT) or {}
+                got = pay_map.get(bid) or Decimal("0")
+                quotes = quote_map.get(bid, 0)
+                dd, dn = del_map.get(bid, (0, 0))
+                name = branch_names.get(bid, "a shop")
+                if not (
+                    sale_r.get("n") or credit_r.get("n")
+                    or gift_r.get("n") or quotes or dn or got
+                ):
+                    rows.append([name, "—", "—", "—", "—", "—", "—"])
+                    continue
+                tot_sold_t += sale_r.get("t") or zero
+                tot_sold_n += sale_r.get("n", 0)
+                tot_credit_t += credit_r.get("t") or zero
+                tot_credit_n += credit_r.get("n", 0)
+                tot_gifts += gift_r.get("n", 0)
+                tot_quotes += quotes
+                tot_dd += dd
+                tot_dn += dn
+                rows.append(
+                    [
+                        name,
+                        f"{num(sale_r.get('t'))} ({sale_r.get('n', 0)})",
+                        num(got),
+                        (
+                            f"{num(credit_r.get('t'))} ({credit_r['n']})"
+                            if credit_r.get("n")
+                            else "—"
+                        ),
+                        str(gift_r["n"]) if gift_r.get("n") else "—",
+                        str(quotes) if quotes else "—",
+                        f"{dd}/{dn}" if dn else "—",
+                    ]
+                )
+
+            if rows:
+                tables.append(
+                    {
+                        "title": f"Per shop — {label}",
+                        "columns": [
+                            "Shop", "Sold ·rcpts", "In", "Credit ·rcpts",
+                            "Gifts", "Quotes", "Deliv.",
+                        ],
+                        "rows": rows,
+                        "footer": [
+                            "Total",
+                            f"{num(tot_sold_t)} ({tot_sold_n})",
+                            num(collected),
+                            (
+                                f"{num(tot_credit_t)} ({tot_credit_n})"
+                                if tot_credit_n
+                                else "—"
+                            ),
+                            str(tot_gifts) if tot_gifts else "—",
+                            str(tot_quotes) if tot_quotes else "—",
+                            f"{tot_dd}/{tot_dn}",
+                        ],
+                    }
+                )
+            return reply
+
+        def problems_reply():
+            """Step 2 — what needs attention."""
+            open_credit = open_credit_qs()
+            owed = open_credit.aggregate(
+                o=Coalesce(
+                    Sum(F("total") - F("paid")),
+                    Decimal("0"),
+                    output_field=DecimalField(),
+                ),
+                n=Count("id"),
+            )
+            if owed["n"]:
+                top = list(
+                    open_credit.values("client__name")
+                    .annotate(
+                        owed=Sum(F("total") - F("paid")),
+                        n=Count("id"),
+                    )
+                    .order_by("-owed")[:5]
+                )
+                tables.append(
+                    {
+                        "title": (
+                            f"Money owed — {kes(owed['o'])} on "
+                            f"{owed['n']} "
+                            f"{plural(owed['n'], 'credit receipt')}"
+                        ),
+                        "columns": ["Client", "Owed", "Rcpts"],
+                        "rows": [
+                            {
+                                "cells": [
+                                    r["client__name"] or "Walk-in",
+                                    num(r["owed"]),
+                                    str(r["n"]),
+                                ],
+                                **(
+                                    {"send": f"owes {r['client__name']}"}
+                                    if r["client__name"]
+                                    else {}
+                                ),
+                            }
+                            for r in top
+                        ],
+                        "footer": [
+                            "Total",
+                            num(owed["o"]),
+                            str(owed["n"]),
+                        ],
+                        "action": {
+                            "label": "All debtors →",
+                            "send": "who owes us?",
+                        },
+                    }
+                )
+
+            rows = low_stock_rows()
+            if rows:
+                total = sum(r["n"] for r in rows)
+                tables.append(
+                    {
+                        "title": (
+                            f"Low stock — {total} "
+                            f"{plural(total, 'item')} at/below alert"
+                        ),
+                        "columns": ["Shop", "Items"],
+                        "rows": [
+                            [
+                                branch_names.get(
+                                    r["branch_id"], "Main store"
+                                ),
+                                str(r["n"]),
+                            ]
+                            for r in rows
+                        ],
+                        "footer": ["Total", str(total)],
+                        "action": {
+                            "label": "List items →",
+                            "send": "low stock items",
+                        },
+                    }
+                )
+
+            pend = list(
+                pending_qs()
+                .values("branch_id")
+                .annotate(n=Count("id"), t=Sum("total"))
+                .order_by("-t")
+            )
+            if pend:
+                pn = sum(r["n"] for r in pend)
+                pt = sum((r["t"] or Decimal("0") for r in pend), Decimal("0"))
+                tables.append(
+                    {
+                        "title": (
+                            f"Pending receipts — {pn} "
+                            f"{plural(pn, 'receipt')} worth {kes(pt)}"
+                        ),
+                        "columns": ["Shop", "Rcpts", "Worth"],
+                        "rows": [
+                            [
+                                branch_names.get(
+                                    r["branch_id"], "Main store"
+                                ),
+                                str(r["n"]),
+                                num(r["t"]),
+                            ]
+                            for r in pend
+                        ],
+                        "footer": ["Total", str(pn), num(pt)],
+                        "action": {
+                            "label": "List receipts →",
+                            "send": "pending receipts",
+                        },
+                    }
+                )
+
+            notes = []
+            cxl = cancelled_qs().aggregate(
+                n=Count("id"),
+                t=Coalesce(
+                    Sum("total"), Decimal("0"),
+                    output_field=DecimalField(),
+                ),
+            )
+            if cxl["n"]:
+                notes.append(
+                    f"Cancelled receipts {period_word}: {cxl['n']} "
+                    f"worth {kes(cxl['t'])}"
+                )
+            ret = window(returns_qs()).aggregate(
+                n=Count("id"),
+                t=Coalesce(
+                    Sum("returned_amount"), Decimal("0"),
+                    output_field=DecimalField(),
+                ),
+            )
+            if ret["n"]:
+                notes.append(
+                    f"Returns {period_word}: {ret['n']} refunded "
+                    f"{plural(ret['n'], 'stock-out')} ({kes(ret['t'])} back)"
+                )
+
+            # Everything else the attention queue flags — tills, SMS,
+            # deliveries, stock conflicts, eTIMS. Low stock is already
+            # its own table.
+            attention, _ = _pulse_attention(
+                now, day0, live, defaults, branch_names
+            )
+            if branch:
+                attention = [
+                    a for a in attention if a["branch_id"] == branch.id
+                ]
+            others = [
+                a["title"] for a in attention if a["kind"] != "low_stock"
+            ][:5]
+            if others:
+                notes.append("Also flagged — " + " · ".join(others))
+
+            if not tables and not notes:
+                return f"All clear at {scope_name} — nothing needs you."
+            reply = f"Here's what needs you at {scope_name}:"
+            if notes:
+                reply += "\n" + "\n".join(f"• {n}" for n in notes)
+            return reply
+
+        def money_out_reply():
+            """Step 3 — where the money went."""
+            si = window(stock_in_qs())
+            per_branch = {
+                r["item__branch_id"]: r["t"]
+                for r in si.values("item__branch_id").annotate(
+                    t=Sum(
+                        _STOCK_BOUGHT_AMOUNT,
+                        output_field=DecimalField(),
+                    )
+                )
+            }
+            bought_t = sum(
+                (v for v in per_branch.values() if v), Decimal("0")
+            )
+            bought_n = si.count()
+            unpaid = si.filter(paid=False).aggregate(
+                t=Coalesce(
+                    Sum(
+                        _STOCK_BOUGHT_AMOUNT,
+                        output_field=DecimalField(),
+                    ),
+                    Decimal("0"),
+                    output_field=DecimalField(),
+                )
+            )["t"]
+            exp = window(exp_qs()).aggregate(
+                t=Coalesce(
+                    Sum("amount"), Decimal("0"),
+                    output_field=DecimalField(),
+                ),
+                n=Count("id"),
+            )
+            top = list(
+                window(exp_qs())
+                .values("description")
+                .annotate(t=Sum("amount"))
+                .order_by("-t")[:3]
+            )
+            dr = window(drawing_qs()).aggregate(
+                t=Coalesce(
+                    Sum("amount"), Decimal("0"),
+                    output_field=DecimalField(),
+                ),
+                c=Coalesce(
+                    Sum("transaction_cost"), Decimal("0"),
+                    output_field=DecimalField(),
+                ),
+                n=Count("id"),
+            )
+            drawings_t = dr["t"] + dr["c"]
+            total_out = bought_t + exp["t"] + drawings_t
+
+            if not (bought_n or exp["n"] or dr["n"]):
+                return (
+                    f"No money out {period_word} at {scope_name} — "
+                    "no stock-ins, expenses or till drawings."
+                )
+
+            rows = []
+            if bought_n:
+                detail = (
+                    f"{bought_n} {plural(bought_n, 'stock-in')}"
+                    + (
+                        f" · {kes(unpaid)} still owed"
+                        if unpaid
+                        else ""
+                    )
+                )
+                rows.append(["Stock bought", num(bought_t), detail])
+                if not branch and len(per_branch) > 1:
+                    for k, v in sorted(
+                        per_branch.items(), key=lambda kv: -(kv[1] or 0)
+                    ):
+                        rows.append(
+                            [
+                                f"  · {branch_names.get(k, 'Main store')}",
+                                num(v),
+                                "",
+                            ]
+                        )
+            if exp["n"]:
+                detail = (
+                    f"{exp['n']} "
+                    f"{plural(exp['n'], 'entry', 'entries')}"
+                    + (
+                        " · biggest: "
+                        + ", ".join(
+                            f"{(r['description'] or 'Unlabelled')[:24]}"
+                            for r in top[:2]
+                        )
+                        if top
+                        else ""
+                    )
+                )
+                rows.append(["Expenses", num(exp["t"]), detail])
+            if dr["n"]:
+                rows.append(
+                    [
+                        "Till drawings",
+                        num(drawings_t),
+                        f"{dr['n']} {plural(dr['n'], 'drawing')}",
+                    ]
+                )
+            tables.append(
+                {
+                    "title": f"Money out — {kes(total_out)}",
+                    "columns": ["Where", "Amount", "Detail"],
+                    "rows": rows,
+                    "footer": ["Total", num(total_out), ""],
+                }
+            )
+            return (
+                f"Money out {period_word} at {scope_name} — "
+                f"{kes(total_out)}:"
+            )
+
+        def top_sellers_reply():
+            """Step 4 — what's moving."""
+            rows = list(
+                SaleLine.objects.filter(sale__in=scoped)
+                .values("item_name", "unit_of_measure")
+                .annotate(
+                    q=Sum("qty"),
+                    t=Sum(
+                        F("qty") * F("unit_price"),
+                        output_field=DecimalField(),
+                    ),
+                )
+                .order_by("-t")[:6]
+            )
+            if not rows:
+                return f"Nothing sold {period_word} at {scope_name}."
+            tables.append(
+                {
+                    "title": f"Top sellers — {label}",
+                    "columns": ["#", "Item", "Qty", "Sold"],
+                    "rows": [
+                        [
+                            str(i),
+                            r["item_name"],
+                            f"{float(r['q'] or 0):g} {r['unit_of_measure']}",
+                            num(r["t"]),
+                        ]
+                        for i, r in enumerate(rows, 1)
+                    ],
+                }
+            )
+            return f"Top sellers {period_word} — {scope_name}:"
+
+        def money_in_reply():
+            """Step 5 — collections by channel and shop."""
+            qs = window(pay_qs())
+            t = dec_sum(qs, "amount")
+            p = dec_sum(prev_window(pay_qs()), "amount")
+            reply = (
+                f"{label} collected at {scope_name}: {kes(t)}"
+                f"{delta_str(t, p)}."
+            )
+            by_mode = list(
+                qs.values("mode")
+                .annotate(t=Sum("amount"))
+                .order_by("-t")
+            )
+            if by_mode:
+                tables.append(
+                    {
+                        "title": "By channel",
+                        "columns": ["Channel", "Collected"],
+                        "rows": [
+                            [
+                                r["mode"].replace("_", " ").title(),
+                                num(r["t"]),
+                            ]
+                            for r in by_mode
+                        ],
+                        "footer": ["Total", num(t)],
+                    }
+                )
+            if not branch:
+                rows = list(
+                    qs.values("sale__branch_id")
+                    .annotate(t=Sum("amount"))
+                    .order_by("-t")[:6]
+                )
+                if rows:
+                    tables.append(
+                        {
+                            "title": "By shop",
+                            "columns": ["Shop", "Collected"],
+                            "rows": [
+                                [
+                                    branch_names.get(
+                                        r["sale__branch_id"], "Main store"
+                                    ),
+                                    num(r["t"]),
+                                ]
+                                for r in rows
+                            ],
+                            "footer": ["Total", num(t)],
+                        }
+                    )
+            return reply
+
+        def debtors_reply():
+            """Drill — who still owes us."""
+            open_credit = open_credit_qs()
+            owed = open_credit.aggregate(
+                o=Coalesce(
+                    Sum(F("total") - F("paid")),
+                    Decimal("0"),
+                    output_field=DecimalField(),
+                ),
+                n=Count("id"),
+            )
+            if not owed["n"]:
+                return f"No outstanding credit at {scope_name}."
+            rows = list(
+                open_credit.values("client__name")
+                .annotate(
+                    owed=Sum(F("total") - F("paid")),
+                    n=Count("id"),
+                    oldest=Min("created_at"),
+                )
+                .order_by("-owed")[:6]
+            )
+            t_rows = []
+            for r in rows:
+                age = (
+                    (today - timezone.localtime(r["oldest"]).date()).days
+                    if r["oldest"]
+                    else 0
+                )
+                t_rows.append(
+                    {
+                        "cells": [
+                            r["client__name"] or "Walk-in",
+                            num(r["owed"]),
+                            str(r["n"]),
+                            f"{age}d" if age > 0 else "—",
+                        ],
+                        **(
+                            {"send": f"owes {r['client__name']}"}
+                            if r["client__name"]
+                            else {}
+                        ),
+                    }
+                )
+            tables.append(
+                {
+                    "title": (
+                        f"Money owed — {kes(owed['o'])} on "
+                        f"{owed['n']} {plural(owed['n'], 'receipt')}"
+                    ),
+                    "columns": ["Client", "Owed", "Rcpts", "Oldest"],
+                    "rows": t_rows,
+                    "footer": [
+                        "Total",
+                        num(owed["o"]),
+                        str(owed["n"]),
+                        "",
+                    ],
+                }
+            )
+            return f"Who still owes at {scope_name}:"
+
+        def cancelled_reply():
+            """Drill — voided receipts and refunded stock-outs."""
+            found = False
+            cxl = list(
+                cancelled_qs().select_related("branch")[:8]
+            )
+            if cxl:
+                found = True
+                total = dec_sum(cancelled_qs(), "total")
+                tables.append(
+                    {
+                        "title": (
+                            f"Cancelled {period_word} — "
+                            f"{cancelled_qs().count()} "
+                            f"{plural(len(cxl), 'receipt')} "
+                            f"worth {kes(total)}"
+                        ),
+                        "columns": ["Receipt", "Shop", "Amount"],
+                        "rows": [
+                            {
+                                "cells": [
+                                    s.receipt_label,
+                                    branch_names.get(
+                                        s.branch_id, "a shop"
+                                    ),
+                                    num(s.total),
+                                ],
+                                "send": f"items {s.receipt_no}",
+                            }
+                            for s in cxl
+                        ],
+                        "footer": ["Total", "", num(total)],
+                    }
+                )
+            ret = list(
+                window(returns_qs())
+                .select_related("item", "item__branch")[:8]
+            )
+            if ret:
+                found = True
+                ret_total = window(returns_qs()).aggregate(
+                    t=Coalesce(
+                        Sum("returned_amount"), Decimal("0"),
+                        output_field=DecimalField(),
+                    )
+                )["t"]
+                tables.append(
+                    {
+                        "title": f"Returns {period_word} — money back",
+                        "columns": ["Item", "Qty", "Refunded", "Shop"],
+                        "rows": [
+                            [
+                                s.item.name,
+                                f"{float(s.qty):g}",
+                                num(s.returned_amount),
+                                branch_names.get(
+                                    s.item.branch_id, "a shop"
+                                ),
+                            ]
+                            for s in ret
+                        ],
+                        "footer": ["Total", "", num(ret_total), ""],
+                    }
+                )
+            if not found:
+                return (
+                    f"No cancelled receipts or returns {period_word} "
+                    f"at {scope_name}."
+                )
+            return f"Cancelled & refunded at {scope_name}:"
+
+        def low_stock_items_reply():
+            """Drill — the actual items at/below alert, worst first."""
+            qs = StoreItem.objects.filter(
+                track_stock=True,
+                low_stock_alert=True,
+                low_stock_level__isnull=False,
+                is_suspended=False,
+                stock_qty__lte=F("low_stock_level"),
+            )
+            if branch:
+                qs = qs.filter(branch=branch)
+            total = qs.count()
+            items = list(qs.order_by("stock_qty", "name")[:30])
+            if not items:
+                return f"Stock levels look fine at {scope_name}."
+            tables.append(
+                {
+                    "title": (
+                        f"Low-stock items — {total} at/below alert"
+                    ),
+                    "columns": ["Item", "Shop", "Qty", "Alert"],
+                    "rows": [
+                        [
+                            i.name,
+                            branch_names.get(i.branch_id, "Main store"),
+                            f"{float(i.stock_qty):g}",
+                            f"{float(i.low_stock_level):g}",
+                        ]
+                        for i in items
+                    ],
+                    "footer": ["Total", "", "", str(total)],
+                }
+            )
+            reply = f"Low-stock items at {scope_name}"
+            if total > len(items):
+                reply += f" — worst {len(items)} of {total}"
+            return reply + ":"
+
+        def pending_receipts_reply():
+            """Drill — receipts rung up but never paid or confirmed."""
+            qs = pending_qs().select_related(
+                "client", "branch", "served_by"
+            )
+            total_n = qs.count()
+            items = list(qs[:15])
+            if not items:
+                return f"No pending receipts at {scope_name}."
+            pt = qs.aggregate(
+                t=Coalesce(
+                    Sum("total"), Decimal("0"),
+                    output_field=DecimalField(),
+                )
+            )["t"]
+            tills = _till_map({s.branch_id for s in items})
+            uses_till = {}
+            t_rows = []
+            for s in items:
+                age = (
+                    today - timezone.localtime(s.created_at).date()
+                ).days
+                if s.branch_id not in uses_till:
+                    uses_till[s.branch_id] = till_required(s.branch)
+                if uses_till[s.branch_id]:
+                    covering = _covering_till(
+                        tills, s.branch_id, s.created_at
+                    )
+                    owner = (
+                        covering.opened_by or s.served_by
+                    ) if covering else None
+                    till_cell = (
+                        (
+                            f"Till #{covering.id} · {owner.full_name}"
+                            if owner
+                            else f"Till #{covering.id}"
+                        )
+                        if covering
+                        else "floating"
+                    )
+                else:
+                    till_cell = "—"
+                t_rows.append(
+                    {
+                        "cells": [
+                            s.receipt_label,
+                            branch_names.get(s.branch_id, "a shop"),
+                            s.client.name if s.client else "Walk-in",
+                            (
+                                s.served_by.full_name
+                                if s.served_by
+                                else "—"
+                            ),
+                            till_cell,
+                            num(s.total),
+                            f"{age}d" if age else "today",
+                        ],
+                        "send": f"items {s.receipt_no}",
+                    }
+                )
+            tables.append(
+                {
+                    "title": (
+                        f"Pending receipts — {total_n} "
+                        f"worth {kes(pt)}"
+                    ),
+                    "columns": [
+                        "Receipt", "Shop", "Client", "Employee",
+                        "Till", "Total", "Age",
+                    ],
+                    "rows": t_rows,
+                    "footer": ["Total", "", "", "", "", num(pt), ""],
+                }
+            )
+            reply = f"Pending receipts at {scope_name}"
+            if total_n > len(items):
+                reply += f" — newest {len(items)} of {total_n}"
+            return reply + ":"
+
+        def debtor_detail_reply(name):
+            """Drill — one client's open credit receipts."""
+            name = name.strip(" ?.!").strip()
+            qs = open_credit_qs().filter(client__name__iexact=name)
+            if not qs.exists():
+                qs = open_credit_qs().filter(
+                    client__name__icontains=name
+                )
+            items = list(qs.select_related("client", "branch")[:15])
+            if not items:
+                return f"No open credit for “{name}” at {scope_name}."
+            display = items[0].client.name if items[0].client else name
+            tot = sum(
+                (s.total - s.paid for s in items), Decimal("0")
+            )
+            t_rows = []
+            for s in items:
+                age = (
+                    today - timezone.localtime(s.created_at).date()
+                ).days
+                t_rows.append(
+                    {
+                        "cells": [
+                            s.receipt_label,
+                            branch_names.get(s.branch_id, "a shop"),
+                            timezone.localtime(s.created_at).strftime(
+                                "%d %b"
+                            ),
+                            num(s.total),
+                            num(s.total - s.paid),
+                            f"{age}d" if age else "today",
+                        ],
+                        "send": f"items {s.receipt_no}",
+                    }
+                )
+            tables.append(
+                {
+                    "title": f"{display} — owes {kes(tot)}",
+                    "columns": [
+                        "Receipt", "Shop", "Date", "Total", "Owes",
+                        "Age",
+                    ],
+                    "rows": t_rows,
+                    "footer": [
+                        "Total", "", "", "",
+                        num(tot), "",
+                    ],
+                }
+            )
+            return (
+                f"What {display} owes at {scope_name}:"
+            )
+
+        def receipt_items_reply(ref):
+            """Drill — one receipt's line items ("items CRED-00014")."""
+            m = re.match(r"^([a-z]+)-(\d+)$", ref.strip())
+            if not m:
+                return f"Couldn't read that receipt number ({ref})."
+            sale = (
+                Sale.objects.select_related("branch", "client")
+                .prefetch_related("lines")
+                .filter(pk=int(m.group(2)))
+                .first()
+            )
+            if not sale or sale.kind[:4].lower() != m.group(1):
+                return f"No receipt {ref.upper()} found."
+            if branch and sale.branch_id != branch.id:
+                return f"{sale.receipt_label} isn't at {scope_name}."
+            lines = list(sale.lines.all())
+            status = (
+                "cancelled"
+                if sale.is_cancelled
+                else str(sale.payment_status).title()
+            )
+            tables.append(
+                {
+                    "title": (
+                        f"{sale.receipt_label} — "
+                        f"{sale.client.name if sale.client else 'Walk-in'}"
+                        f" · {status}"
+                    ),
+                    "columns": ["Item", "Qty", "Price", "Total"],
+                    "rows": [
+                        [
+                            l.item_name,
+                            (
+                                f"{float(l.qty or 0):g} "
+                                f"{l.unit_of_measure or ''}"
+                            ).strip(),
+                            num(l.unit_price),
+                            num(
+                                (l.qty or 0) * (l.unit_price or 0)
+                            ),
+                        ]
+                        for l in lines
+                    ],
+                    "footer": ["Total", "", "", num(sale.total)],
+                }
+            )
+            when = timezone.localtime(sale.created_at).strftime(
+                "%d %b %Y, %H:%M"
+            )
+            return (
+                f"{sale.receipt_label} · "
+                f"{branch_names.get(sale.branch_id, 'a shop')} · {when}:"
+            )
+
+        # ---- chips ---------------------------------------------------------
+        def drill_chips():
+            """Follow-ups after a step — the pinned scope rides in the
+            request body, so shop names never re-offer; the scope
+            picker only returns via Menu."""
+            return [
+                "This week", "This month",
+                "2 · Any problems?", "3 · Money out", "Menu",
+            ]
+
+        # ---- scope gate -----------------------------------------------------
+        # "menu" always re-opens the scope picker and clears the pin. With
+        # no pin, a bare "All shops" or a bare branch name picks the scope
+        # and shows the steps; anything else gets the picker instead.
+        is_menu = "menu" in text or text.strip(" .?!") in (
+            "start", "start over", "steps", "options",
+            "guide", "change shop", "change branch",
+            "switch", "back",
+        )
+        scope_out = branch.id if branch else (
+            "all" if scope_raw is not None else None
+        )
+
+        if is_menu:
+            reply = picker_reply()
+            chips = picker_chips
+            scope_out = None
+            range_out = {"from": today.isoformat(), "to": today.isoformat()}
+
+        elif scope_raw is None:
+            if detected_bare:
+                reply = period_reply()
+                chips = PERIOD_CHIPS
+            elif text.strip(" .?!") in (
+                "all shops", "all", "general", "everything",
+                "all branches", "the whole business", "overall",
+            ):
+                reply = period_reply()
+                chips = PERIOD_CHIPS
+                scope_out = "all"
+            else:
+                reply = picker_reply()
+                chips = picker_chips
+                scope_out = None
+
+        # ---- topic routing --------------------------------------------------
+        elif text.strip(" .?!") in (
+            "all shops", "all", "general", "everything",
+            "all branches", "the whole business", "overall",
+        ):
+            # A bare "all shops" while pinned to one shop switches the
+            # pin back to the general view — then the period next.
+            branch = None
+            scope_out = "all"
+            reply = period_reply()
+            chips = PERIOD_CHIPS
+
+        elif step == 2 or has(
+            "problem", "issue", "wrong", "attention", "alert",
+            "worry", "anomal", "red flag",
+        ):
+            reply = problems_reply()
+            chips = [
+                "Pending receipts",
+                "Who owes us?",
+                "Low stock",
+                "Cancelled receipts",
+                "3 · Money out",
+                "Menu",
+            ]
+
+        elif step == 3 or has(
+            "money out", "purchase", "bought", "stock in",
+            "supplier", "outgoing", "spent", "spending",
+        ):
+            reply = money_out_reply()
+            chips = [
+                "Expenses",
+                "1 · How did we do?",
+                "4 · Top sellers",
+                "Menu",
+            ]
+
+        elif step == 4 or has(
+            "top sell", "best sell", "most sold", "sellers",
+            "moving", "popular", "fastest",
+        ):
+            reply = top_sellers_reply()
+            chips = [
+                "This week",
+                "1 · How did we do?",
+                "Menu",
+            ]
+
+        elif step == 5 or has(
+            "money in", "collect", "cash", "revenue", "received",
+            "payment", "mpesa", "m-pesa", "channel", "banked", "money",
+        ):
+            reply = money_in_reply()
+            chips = drill_chips()
+
+        elif re.match(
+            r"^(?:items?|receipt)\s+[a-z]+-\d+", text
+        ):
+            # Row drill from a receipt table — "items CRED-00014".
+            reply = receipt_items_reply(text.split(" ", 1)[1])
+            chips = [
+                "Pending receipts",
+                "Who owes us?",
+                "2 · Any problems?",
+                "Menu",
+            ]
+
+        elif text.startswith(("owes ", "owed ")):
+            # Row drill from a debtors table — "owes <client>".
+            reply = debtor_detail_reply(text.split(" ", 1)[1])
+            chips = ["Who owes us?", "2 · Any problems?", "Menu"]
+
+        elif has("who owe", "debtor", "who hasn't paid", "unpaid credit"):
+            reply = debtors_reply()
+            chips = ["2 · Any problems?", "Menu"]
+
+        elif has("cancel", "void", "return", "refund"):
+            reply = cancelled_reply()
+            chips = ["2 · Any problems?", "Menu"]
+
+        elif has("deliver", "rider", "orders"):
+            by_status = {
+                r["status"]: r["n"]
+                for r in del_qs()
+                .values("status")
+                .annotate(n=Count("id"))
+            }
+            on_road = by_status.get(Delivery.Status.EN_ROUTE, 0)
+            waiting = by_status.get(Delivery.Status.PENDING, 0)
+            done = by_status.get(Delivery.Status.DELIVERED, 0)
+            reply = (
+                f"Deliveries at {scope_name}: {on_road} on the road, "
+                f"{waiting} awaiting confirmation, {done} delivered "
+                "all time."
+            )
+            stale = del_qs().filter(
+                status=Delivery.Status.EN_ROUTE, started_at__lt=day0
+            ).count()
+            if stale:
+                reply += (
+                    f" {stale} {plural(stale, 'run')} started "
+                    "before today and never closed."
+                )
+            chips = drill_chips()
+
+        elif has(
+            "low stock", "low-stock", "stock list", "items low",
+            "reorder list",
+        ):
+            reply = low_stock_items_reply()
+            chips = ["2 · Any problems?", "Menu"]
+
+        elif has("pending"):
+            reply = pending_receipts_reply()
+            chips = ["2 · Any problems?", "Menu"]
+
+        elif has("stock", "inventory", "reorder", "shortage"):
+            rows = low_stock_rows()
+            if rows:
+                total = sum(r["n"] for r in rows)
+                tables.append(
+                    {
+                        "title": "Items at/below alert",
+                        "columns": ["Shop", "Items"],
+                        "rows": [
+                            [
+                                branch_names.get(
+                                    r["branch_id"], "a branch"
+                                ),
+                                str(r["n"]),
+                            ]
+                            for r in rows
+                        ],
+                        "footer": ["Total", str(total)],
+                    }
+                )
+                reply = (
+                    f"{total} {plural(total, 'item')} at or "
+                    f"below alert level at {scope_name}:"
+                )
+            else:
+                reply = f"Stock levels look fine at {scope_name}."
+            chips = ["2 · Any problems?", "Menu"]
+
+        elif has("till", "drawer", "float", "variance"):
+            open_qs = TillSession.objects.filter(is_open=True)
+            if branch:
+                open_qs = open_qs.filter(branch=branch)
+            open_now = list(open_qs.select_related("branch"))
+            names = ", ".join(
+                b.branch.name if b.branch else "General"
+                for b in open_now
+            )
+            closed = (
+                TillSession.objects.filter(
+                    is_open=False,
+                    closed_at__gte=start,
+                    closed_at__lte=end,
+                )
+                .select_related("branch")
+            )
+            if branch:
+                closed = closed.filter(branch=branch)
+            variances = [
+                (s.branch.name if s.branch else "General", s.variance)
+                for s in closed
+                if s.variance
+            ]
+            reply = (
+                f"{len(open_now)} {plural(len(open_now), 'till')} open"
+                + (f" ({names})" if names else "")
+                + f" at {scope_name}."
+            )
+            if variances:
+                reply += " Closes with a variance in the period: " + ", ".join(
+                    f"{n} {'short' if v < 0 else 'over'} {kes(abs(v))}"
+                    for n, v in variances[:5]
+                )
+            else:
+                reply += " No variances in the period."
+            chips = ["2 · Any problems?", "3 · Money out", "Menu"]
+
+        elif has("sms", "message", "broadcast", "communication"):
+            qs = CommunicationLog.objects.filter(
+                created_at__gte=now - datetime.timedelta(hours=24)
+            )
+            if branch:
+                qs = qs.filter(branch=branch)
+            by_status = {
+                r["status"]: r["n"]
+                for r in qs.values("status").annotate(n=Count("id"))
+            }
+            reply = (
+                f"SMS in the last 24 h at {scope_name}: "
+                f"{by_status.get('SENT', 0)} sent, "
+                f"{by_status.get('FAILED', 0)} failed, "
+                f"{by_status.get('QUEUED', 0) + by_status.get('SENDING', 0)} "
+                "in flight, "
+                f"{by_status.get('SKIPPED', 0)} skipped."
+            )
+            if by_status.get("FAILED"):
+                reply += " Resend the failed ones from Communications."
+            chips = ["2 · Any problems?", "Menu"]
+
+        elif has("expense", "cost"):
+            t = dec_sum(window(exp_qs()), "amount")
+            p = dec_sum(prev_window(exp_qs()), "amount")
+            top = list(
+                window(exp_qs())
+                .values("description")
+                .annotate(t=Sum("amount"))
+                .order_by("-t")[:3]
+            )
+            reply = (
+                f"{label} expenses at {scope_name}: {kes(t)}"
+                f"{delta_str(t, p)}."
+            )
+            if top:
+                reply += " Biggest: " + ", ".join(
+                    f"{(r['description'] or 'Unlabelled')[:40]} "
+                    f"({kes(r['t'])})"
+                    for r in top
+                )
+            chips = ["3 · Money out", "Menu"]
+
+        elif has("credit", "owed", "debt", "outstanding", "owe"):
+            credit_sales = window(scoped).filter(kind=Sale.Kind.CREDIT)
+            agg = sales_agg(credit_sales)
+            outstanding = credit_sales.annotate(
+                paid=Coalesce(
+                    Subquery(paid_sq, output_field=DecimalField()),
+                    Decimal("0"),
+                    output_field=DecimalField(),
+                )
+            ).aggregate(
+                o=Coalesce(
+                    Sum(F("total") - F("paid")),
+                    Decimal("0"),
+                    output_field=DecimalField(),
+                )
+            )["o"]
+            reply = (
+                f"{label} credit at {scope_name}: {kes(agg['t'])} issued "
+                f"on {agg['n']} {plural(agg['n'], 'receipt')} — "
+                f"{kes(outstanding)} still owed on them."
+            )
+            chips = ["Who owes us?", "2 · Any problems?", "Menu"]
+
+        elif has("receipt", "transaction", "bill"):
+            agg = sales_agg(scoped)
+            kinds = ", ".join(
+                f"{r['kind'].title()} {r['n']}"
+                for r in scoped.values("kind")
+                .annotate(n=Count("id"))
+                .order_by("-n")
+            )
+            reply = (
+                f"{label} at {scope_name}: {agg['n']} "
+                f"{plural(agg['n'], 'receipt')} worth {kes(agg['t'])}"
+                f"{delta_str(agg['t'], sales_agg(prev)['t'])}."
+            )
+            if kinds:
+                reply += f" By type: {kinds}."
+            chips = drill_chips()
+
+        elif (
+            len(text) < 40
+            and text.split()[:1]
+            and text.split()[0] in ("hi", "hello", "hey", "help")
+        ) or has("what can"):
+            reply = steps_reply()
+            chips = self.MENU_CHIPS + ["Menu"]
+
+        else:
+            # Step 1 (and the default for anything unrecognised) —
+            # the day's picture per shop.
+            reply = breakdown_reply()
+            chips = drill_chips()
+
+        return Response(
+            {
+                "reply": reply,
+                "chips": chips,
+                "scope": scope_out,
+                "range": range_out,
+                "tables": tables,
             }
         )
 

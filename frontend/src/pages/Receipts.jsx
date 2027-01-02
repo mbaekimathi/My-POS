@@ -373,7 +373,9 @@ export default function Receipts({
     const s = searchParams.get("status") || "";
     return ["PENDING", "PARTIAL", "CONFIRMED"].includes(s) ? s : "";
   });
-  const [conflictOnly, setConflictOnly] = useState(false);
+  const [conflictOnly, setConflictOnly] = useState(
+    () => searchParams.get("conflict") === "1"
+  );
   const [q, setQ] = useState("");
   const [qLive, setQLive] = useState("");
   // URL params seed the range for drill-down links (analytics day
@@ -912,6 +914,16 @@ export default function Receipts({
                         <span className="truncate">{r.served_by_name}</span>
                       </>
                     )}
+                    {r.till?.id && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="truncate">
+                          Till #{r.till.id}
+                          {r.till.owner ? ` · ${r.till.owner}` : ""}
+                          {r.till.open ? " · open" : ""}
+                        </span>
+                      </>
+                    )}
                   </div>
                   {r.is_confirmed && (
                     <div className="mt-1 flex items-center gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
@@ -953,7 +965,7 @@ export default function Receipts({
             <div className="hidden overflow-x-auto scroll-slim sm:block">
               <table
                 className={`w-full text-sm ${
-                  etimsInvoice ? "min-w-[42rem]" : "min-w-[68rem]"
+                  etimsInvoice ? "min-w-[42rem]" : "min-w-[76rem]"
                 }`}
               >
                 <thead>
@@ -982,6 +994,9 @@ export default function Receipts({
                     <th className="px-4 py-3">Date &amp; Time</th>
                     {!etimsInvoice && (
                       <th className="px-4 py-3">Employee</th>
+                    )}
+                    {!etimsInvoice && (
+                      <th className="px-4 py-3">Till</th>
                     )}
                     <th className="px-4 py-3 text-right">Amount</th>
                     <th className="px-4 py-3">Status</th>
@@ -1066,6 +1081,27 @@ export default function Receipts({
                       {!etimsInvoice && (
                         <td className="px-4 py-3.5">
                           {r.served_by_name ?? (
+                            <span className="text-slate-300 dark:text-slate-600">
+                              —
+                            </span>
+                          )}
+                        </td>
+                      )}
+                      {!etimsInvoice && (
+                        <td className="px-4 py-3.5">
+                          {r.till?.id ? (
+                            <span className="flex flex-col gap-0.5">
+                              <span className="font-semibold text-slate-700 dark:text-slate-300">
+                                {r.till.owner ?? `Till #${r.till.id}`}
+                              </span>
+                              <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                                {r.till.owner ? `Till #${r.till.id} · ` : ""}
+                                {r.till.open ? "Open" : "Closed"}
+                              </span>
+                            </span>
+                          ) : r.till?.floating ? (
+                            <Badge tone="amber">No till</Badge>
+                          ) : (
                             <span className="text-slate-300 dark:text-slate-600">
                               —
                             </span>

@@ -70,6 +70,8 @@ from .views import (
     PosDefaultsApiTestView,
     PosDefaultsView,
     PosDefaultsVerifyCodeView,
+    PulseChatView,
+    PulseView,
     ReceiptCancelView,
     ReceiptDeliveryView,
     ReceiptDetailView,
@@ -240,6 +242,8 @@ urlpatterns = [
         DeliveryCancelView.as_view(),
         name="delivery_cancel",
     ),
+    path("pulse/", PulseView.as_view(), name="pulse"),
+    path("pulse/chat/", PulseChatView.as_view(), name="pulse_chat"),
     path(
         "communications/",
         CommunicationListView.as_view(),
