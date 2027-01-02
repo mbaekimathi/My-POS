@@ -1,6 +1,7 @@
 import {
   Banknote,
   CalendarClock,
+  CalendarRange,
   Check,
   Clock,
   FileCheck2,
@@ -151,6 +152,15 @@ export default function KraDataSettings() {
   const [genAmtMax, setGenAmtMax] = useState("10000");
   const [lastRun, setLastRun] = useState(null);
   const [running, setRunning] = useState(false);
+  // Month backfill — "Generate month" posts ?from=YYYY-MM-01&to=… the
+  // endpoint fills each day at that day's seeded quota (idempotent).
+  const [backfillMonth, setBackfillMonth] = useState(() => {
+    const d = new Date();
+    d.setDate(1);
+    d.setMonth(d.getMonth() - 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+  });
+  const [backfilling, setBackfilling] = useState(false);
 
   useEffect(() => {
     api("/branches/pos-defaults/")
@@ -530,6 +540,42 @@ export default function KraDataSettings() {
       toast.error(err.message);
     } finally {
       setRunning(false);
+    }
+  };
+
+  // Backfill a whole month — each day fills its full due window at its
+  // own seeded quota; already-filled slots are skipped, so re-running
+  // only tops up what's missing.
+  const runMonth = async () => {
+    if (!canEdit || backfilling || !backfillMonth) return;
+    const [y, m] = backfillMonth.split("-").map(Number);
+    if (!y || !m) return;
+    const last = new Date(y, m, 0).getDate();
+    const monthEnd = `${backfillMonth}-${String(last).padStart(2, "0")}`;
+    const today = new Date();
+    const todayD = `${today.getFullYear()}-${String(
+      today.getMonth() + 1
+    ).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+    // A current/future month only fills up to today — later days have
+    // no due slots yet.
+    const end = monthEnd > todayD ? todayD : monthEnd;
+    setBackfilling(true);
+    try {
+      const res = await api(
+        `/kra/automation/run/?from=${backfillMonth}-01&to=${end}`,
+        { method: "POST" }
+      );
+      toast.success(
+        res.created > 0
+          ? `Generated ${res.created} receipt${res.created === 1 ? "" : "s"} across ${res.days} day${res.days === 1 ? "" : "s"}.`
+          : "Nothing new to generate — that period is already filled."
+      );
+      if (res.enabled === false) setAutoGen(false);
+      setLastRun(new Date().toISOString());
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setBackfilling(false);
     }
   };
 
@@ -1174,6 +1220,34 @@ export default function KraDataSettings() {
                         })}
                       </span>
                     )}
+                  </div>
+                  <div className="mt-3 flex flex-wrap items-end gap-3">
+                    <label className="block">
+                      <span className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                        backfill a month
+                      </span>
+                      <input
+                        type="month"
+                        value={backfillMonth}
+                        disabled={!canEdit || backfilling}
+                        onChange={(e) => setBackfillMonth(e.target.value)}
+                        className="w-36 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold disabled:opacity-60 dark:border-white/10 dark:bg-white/5"
+                      />
+                    </label>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={runMonth}
+                      loading={backfilling}
+                      disabled={!canEdit}
+                    >
+                      <CalendarRange className="h-3.5 w-3.5" /> Generate
+                      month
+                    </Button>
+                    <span className="pb-1 text-xs text-slate-400">
+                      Fills every day of the picked month at that day's
+                      own quota — already-generated slots are skipped.
+                    </span>
                   </div>
                   {cronKey && (
                     <div className="mt-3">

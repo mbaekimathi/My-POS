@@ -513,7 +513,11 @@ baskets containing the recent best sellers (`_sold_items`, a 90-day
 lookback per branch). A branch
 with no sales history falls back to those actually-sold items scaled
 to the slot amount (counter items only when nothing sold at all) —
-and a walk-in borrow pulls a real client's id/name/phone. `?day=YYYY-MM-DD` backfills a past day (whole window due).
+and a walk-in borrow pulls a real client's id/name/phone. `?day=YYYY-MM-DD` backfills a past day (whole window due);
+`?from=&to=` backfills a range — the endpoint loops one day at a time
+(keeps each day's seeded quota/time spread; capped at 370 days) and
+the Data Setting card's **Generate month** picker POSTs a month's
+range.
 Idempotent via the `(gen_date, slot)` unique constraint; there is no
 job queue — schedule the cron URL (shown on the card once enabled;
 the key is minted lazily by `PosDefaultsView.get`) hourly, and

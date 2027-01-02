@@ -13052,9 +13052,13 @@ class KraAutomationRunView(APIView):
     hitting it with the `?key=` cron key stored in the `automation`
     defaults group (shown on the KRA Data Setting page), or staff via
     the "Run now" button (their JWT + accounts section). `?day=YYYY-
-    MM-DD` backfills a specific past day — today by default."""
+    MM-DD` backfills a specific past day — today by default; `?from=
+    &to=` backfills a date range (the Data Setting page's month
+    backfill), one day at a time so every day keeps its own seeded
+    quota and time spread."""
 
     permission_classes = [AllowAny]
+    BACKFILL_MAX_DAYS = 370
 
     def post(self, request):
         key = request.query_params.get("key") or request.headers.get(
@@ -13084,6 +13088,48 @@ class KraAutomationRunView(APIView):
                 raise ValidationError(
                     {"detail": "Invalid day. Use YYYY-MM-DD."}
                 )
+            return Response(run_automation(day=day))
+        start = request.query_params.get("from")
+        end = request.query_params.get("to")
+        if start or end:
+            try:
+                start_d = (
+                    datetime.date.fromisoformat(start) if start else None
+                )
+                end_d = (
+                    datetime.date.fromisoformat(end) if end else None
+                )
+            except ValueError:
+                raise ValidationError(
+                    {"detail": "Invalid range. Use YYYY-MM-DD."}
+                )
+            if not (start_d and end_d) or start_d > end_d:
+                raise ValidationError(
+                    {"detail": "Invalid range — from must be on or before to."}
+                )
+            if (end_d - start_d).days > self.BACKFILL_MAX_DAYS:
+                raise ValidationError(
+                    {"detail": "Backfill is capped at a year per run."}
+                )
+            created = 0
+            days = 0
+            d = start_d
+            while d <= end_d:
+                res = run_automation(day=d)
+                if res.get("enabled") is False:
+                    return Response(res)
+                created += res.get("created") or 0
+                days += 1
+                d += datetime.timedelta(days=1)
+            return Response(
+                {
+                    "enabled": True,
+                    "created": created,
+                    "days": days,
+                    "from": str(start_d),
+                    "to": str(end_d),
+                }
+            )
         return Response(run_automation(day=day))
 
 
