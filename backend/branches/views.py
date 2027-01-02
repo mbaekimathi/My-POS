@@ -10607,6 +10607,31 @@ class PulseChatView(APIView):
 
         branch = detected or scope_branch
 
+        # ---- feature switches -------------------------------------------
+        # Answers only surface what the company still runs: the
+        # `sections` switches gate whole blocks (same rule the nav
+        # follows), and `cart.kinds` — already applied to `live` — gates
+        # the per-kind columns and the credit/gift/quote drills.
+        feat = lambda k: section_enabled(k, defaults)
+        kinds_on = set(scope_sale_kinds(all_branches, defaults, branch))
+        credit_on = feat("accounts_credits") and (
+            Sale.Kind.CREDIT in kinds_on
+        )
+        gift_on = Sale.Kind.GIFT in kinds_on
+        quote_on = Sale.Kind.QUOTATION in kinds_on
+        deliv_on = feat("deliveries")
+        store_on = feat("store_management")
+        receipts_on = feat("accounts_receipts")
+        expenses_on = feat("accounts_expenses")
+        till_on = feat("accounts_till")
+        sellers_on = feat("analytics_items")
+        # Per-branch kind gate for querysets outside `live` (payments,
+        # open credit, pending/cancelled receipts).
+        kind_gate = sale_kinds_q(all_branches, defaults)
+
+        def disabled(what):
+            return f"{what} isn't enabled for this business."
+
         # ---- period ------------------------------------------------------
         # Three sources, in order: a period word in the message ("this
         # week") wins and re-pins the range, else the client's pinned
@@ -10722,6 +10747,8 @@ class PulseChatView(APIView):
             qs = SalePayment.objects.filter(
                 sale__kind__in=money_kinds,
                 sale__cancelled_at__isnull=True,
+            ).filter(
+                sale_kinds_q(all_branches, defaults, prefix="sale__")
             )
             if branch:
                 qs = qs.filter(sale__branch=branch)
@@ -10742,7 +10769,7 @@ class PulseChatView(APIView):
         def quote_qs():
             qs = Sale.objects.filter(
                 kind=Sale.Kind.QUOTATION, cancelled_at__isnull=True
-            )
+            ).filter(kind_gate)
             if branch:
                 qs = qs.filter(branch=branch)
             return qs
@@ -10758,7 +10785,7 @@ class PulseChatView(APIView):
         def cancelled_qs():
             qs = Sale.objects.filter(
                 cancelled_at__gte=start, cancelled_at__lte=end
-            )
+            ).filter(kind_gate)
             if branch:
                 qs = qs.filter(branch=branch)
             return qs
@@ -10782,7 +10809,7 @@ class PulseChatView(APIView):
                 cancelled_at__isnull=True,
                 confirmed_at__isnull=True,
                 payments__isnull=True,
-            )
+            ).filter(kind_gate)
             if branch:
                 qs = qs.filter(branch=branch)
             return qs
@@ -10817,7 +10844,7 @@ class PulseChatView(APIView):
             # just the asked window: outstanding is a position.
             qs = Sale.objects.filter(
                 kind=Sale.Kind.CREDIT, cancelled_at__isnull=True
-            )
+            ).filter(kind_gate)
             if branch:
                 qs = qs.filter(branch=branch)
             return qs.annotate(
@@ -10880,19 +10907,58 @@ class PulseChatView(APIView):
                 "calendar for custom dates."
             )
 
+        def menu_chips():
+            """The numbered step chips minus the steps whose sections
+            are switched off."""
+            menu = ["1 · How did we do?"]
+            if any([credit_on, store_on, receipts_on]):
+                menu.append("2 · Any problems?")
+            if any([store_on, expenses_on, till_on]):
+                menu.append("3 · Money out")
+            if sellers_on:
+                menu.append("4 · Top sellers")
+            menu.append("5 · Money in")
+            return menu
+
         def steps_reply():
             where = branch.name if branch else "all shops"
-            return (
-                f"Showing {where} — pick a step:\n"
-                "1 · How did we do? — sales, money in, credit, "
-                "gifts, quotes & deliveries\n"
-                "2 · Any problems? — money owed, low stock, "
-                "returns & cancelled receipts\n"
-                "3 · Money out — stock bought, expenses & "
-                "till drawings\n"
-                "4 · Top sellers — what's moving\n"
+            bits1 = ["sales", "money in"]
+            if credit_on:
+                bits1.append("credit")
+            if gift_on:
+                bits1.append("gifts")
+            if quote_on:
+                bits1.append("quotes")
+            if deliv_on:
+                bits1.append("deliveries")
+            lines = [f"1 · How did we do? — {', '.join(bits1)}"]
+            bits2 = []
+            if credit_on:
+                bits2.append("money owed")
+            if store_on:
+                bits2.append("low stock")
+            if receipts_on:
+                bits2.append("returns & cancelled receipts")
+            if bits2:
+                lines.append("2 · Any problems? — " + ", ".join(bits2))
+            bits3 = []
+            if store_on:
+                bits3.append("stock bought")
+            if expenses_on:
+                bits3.append("expenses")
+            if till_on:
+                bits3.append("till drawings")
+            if bits3:
+                lines.append("3 · Money out — " + ", ".join(bits3))
+            if sellers_on:
+                lines.append("4 · Top sellers — what's moving")
+            lines.append(
                 "5 · Money in — collections by channel"
                 + ("" if branch else " & shop")
+            )
+            return (
+                f"Showing {where} — pick a step:\n"
+                + "\n".join(lines)
                 + "\n\nName another shop to switch, or "
                 "\"menu\" to start over."
             )
@@ -10946,6 +11012,19 @@ class PulseChatView(APIView):
                 if bid not in order:
                     order.append(bid)
 
+            # Columns follow the feature switches — a disabled kind or
+            # section never gets a column (its data is already absent
+            # from `live` via the kind gate).
+            cols = ["Shop", "Sold ·rcpts", "In"]
+            if credit_on:
+                cols.append("Credit ·rcpts")
+            if gift_on:
+                cols.append("Gifts")
+            if quote_on:
+                cols.append("Quotes")
+            if deliv_on:
+                cols.append("Deliv.")
+
             zero = Decimal("0")
             rows = []
             tot_sold_t, tot_sold_n = zero, 0
@@ -10961,10 +11040,14 @@ class PulseChatView(APIView):
                 dd, dn = del_map.get(bid, (0, 0))
                 name = branch_names.get(bid, "a shop")
                 if not (
-                    sale_r.get("n") or credit_r.get("n")
-                    or gift_r.get("n") or quotes or dn or got
+                    sale_r.get("n")
+                    or (credit_on and credit_r.get("n"))
+                    or (gift_on and gift_r.get("n"))
+                    or (quote_on and quotes)
+                    or (deliv_on and dn)
+                    or got
                 ):
-                    rows.append([name, "—", "—", "—", "—", "—", "—"])
+                    rows.append([name] + ["—"] * (len(cols) - 1))
                     continue
                 tot_sold_t += sale_r.get("t") or zero
                 tot_sold_n += sale_r.get("n", 0)
@@ -10974,189 +11057,208 @@ class PulseChatView(APIView):
                 tot_quotes += quotes
                 tot_dd += dd
                 tot_dn += dn
-                rows.append(
-                    [
-                        name,
-                        f"{num(sale_r.get('t'))} ({sale_r.get('n', 0)})",
-                        num(got),
-                        (
-                            f"{num(credit_r.get('t'))} ({credit_r['n']})"
-                            if credit_r.get("n")
-                            else "—"
-                        ),
-                        str(gift_r["n"]) if gift_r.get("n") else "—",
-                        str(quotes) if quotes else "—",
-                        f"{dd}/{dn}" if dn else "—",
-                    ]
-                )
+                row = [
+                    name,
+                    f"{num(sale_r.get('t'))} ({sale_r.get('n', 0)})",
+                    num(got),
+                ]
+                if credit_on:
+                    row.append(
+                        f"{num(credit_r.get('t'))} ({credit_r['n']})"
+                        if credit_r.get("n")
+                        else "—"
+                    )
+                if gift_on:
+                    row.append(
+                        str(gift_r["n"]) if gift_r.get("n") else "—"
+                    )
+                if quote_on:
+                    row.append(str(quotes) if quotes else "—")
+                if deliv_on:
+                    row.append(f"{dd}/{dn}" if dn else "—")
+                rows.append(row)
 
             if rows:
+                foot = [
+                    "Total",
+                    f"{num(tot_sold_t)} ({tot_sold_n})",
+                    num(collected),
+                ]
+                if credit_on:
+                    foot.append(
+                        f"{num(tot_credit_t)} ({tot_credit_n})"
+                        if tot_credit_n
+                        else "—"
+                    )
+                if gift_on:
+                    foot.append(str(tot_gifts) if tot_gifts else "—")
+                if quote_on:
+                    foot.append(str(tot_quotes) if tot_quotes else "—")
+                if deliv_on:
+                    foot.append(f"{tot_dd}/{tot_dn}")
                 tables.append(
                     {
                         "title": f"Per shop — {label}",
-                        "columns": [
-                            "Shop", "Sold ·rcpts", "In", "Credit ·rcpts",
-                            "Gifts", "Quotes", "Deliv.",
-                        ],
+                        "columns": cols,
                         "rows": rows,
-                        "footer": [
-                            "Total",
-                            f"{num(tot_sold_t)} ({tot_sold_n})",
-                            num(collected),
-                            (
-                                f"{num(tot_credit_t)} ({tot_credit_n})"
-                                if tot_credit_n
-                                else "—"
-                            ),
-                            str(tot_gifts) if tot_gifts else "—",
-                            str(tot_quotes) if tot_quotes else "—",
-                            f"{tot_dd}/{tot_dn}",
-                        ],
+                        "footer": foot,
                     }
                 )
             return reply
 
         def problems_reply():
             """Step 2 — what needs attention."""
-            open_credit = open_credit_qs()
-            owed = open_credit.aggregate(
-                o=Coalesce(
-                    Sum(F("total") - F("paid")),
-                    Decimal("0"),
-                    output_field=DecimalField(),
-                ),
-                n=Count("id"),
-            )
-            if owed["n"]:
-                top = list(
-                    open_credit.values("client__name")
-                    .annotate(
-                        owed=Sum(F("total") - F("paid")),
-                        n=Count("id"),
+            if credit_on:
+                open_credit = open_credit_qs()
+                owed = open_credit.aggregate(
+                    o=Coalesce(
+                        Sum(F("total") - F("paid")),
+                        Decimal("0"),
+                        output_field=DecimalField(),
+                    ),
+                    n=Count("id"),
+                )
+                if owed["n"]:
+                    top = list(
+                        open_credit.values("client__name")
+                        .annotate(
+                            owed=Sum(F("total") - F("paid")),
+                            n=Count("id"),
+                        )
+                        .order_by("-owed")[:5]
                     )
-                    .order_by("-owed")[:5]
-                )
-                tables.append(
-                    {
-                        "title": (
-                            f"Money owed — {kes(owed['o'])} on "
-                            f"{owed['n']} "
-                            f"{plural(owed['n'], 'credit receipt')}"
-                        ),
-                        "columns": ["Client", "Owed", "Rcpts"],
-                        "rows": [
-                            {
-                                "cells": [
-                                    r["client__name"] or "Walk-in",
-                                    num(r["owed"]),
+                    tables.append(
+                        {
+                            "title": (
+                                f"Money owed — {kes(owed['o'])} on "
+                                f"{owed['n']} "
+                                f"{plural(owed['n'], 'credit receipt')}"
+                            ),
+                            "columns": ["Client", "Owed", "Rcpts"],
+                            "rows": [
+                                {
+                                    "cells": [
+                                        r["client__name"] or "Walk-in",
+                                        num(r["owed"]),
+                                        str(r["n"]),
+                                    ],
+                                    **(
+                                        {
+                                            "send": (
+                                                f"owes {r['client__name']}"
+                                            )
+                                        }
+                                        if r["client__name"]
+                                        else {}
+                                    ),
+                                }
+                                for r in top
+                            ],
+                            "footer": [
+                                "Total",
+                                num(owed["o"]),
+                                str(owed["n"]),
+                            ],
+                            "action": {
+                                "label": "All debtors →",
+                                "send": "who owes us?",
+                            },
+                        }
+                    )
+
+            if store_on:
+                rows = low_stock_rows()
+                if rows:
+                    total = sum(r["n"] for r in rows)
+                    tables.append(
+                        {
+                            "title": (
+                                f"Low stock — {total} "
+                                f"{plural(total, 'item')} at/below alert"
+                            ),
+                            "columns": ["Shop", "Items"],
+                            "rows": [
+                                [
+                                    branch_names.get(
+                                        r["branch_id"], "Main store"
+                                    ),
                                     str(r["n"]),
-                                ],
-                                **(
-                                    {"send": f"owes {r['client__name']}"}
-                                    if r["client__name"]
-                                    else {}
-                                ),
-                            }
-                            for r in top
-                        ],
-                        "footer": [
-                            "Total",
-                            num(owed["o"]),
-                            str(owed["n"]),
-                        ],
-                        "action": {
-                            "label": "All debtors →",
-                            "send": "who owes us?",
-                        },
-                    }
-                )
+                                ]
+                                for r in rows
+                            ],
+                            "footer": ["Total", str(total)],
+                            "action": {
+                                "label": "List items →",
+                                "send": "low stock items",
+                            },
+                        }
+                    )
 
-            rows = low_stock_rows()
-            if rows:
-                total = sum(r["n"] for r in rows)
-                tables.append(
-                    {
-                        "title": (
-                            f"Low stock — {total} "
-                            f"{plural(total, 'item')} at/below alert"
-                        ),
-                        "columns": ["Shop", "Items"],
-                        "rows": [
-                            [
-                                branch_names.get(
-                                    r["branch_id"], "Main store"
-                                ),
-                                str(r["n"]),
-                            ]
-                            for r in rows
-                        ],
-                        "footer": ["Total", str(total)],
-                        "action": {
-                            "label": "List items →",
-                            "send": "low stock items",
-                        },
-                    }
+            if receipts_on:
+                pend = list(
+                    pending_qs()
+                    .values("branch_id")
+                    .annotate(n=Count("id"), t=Sum("total"))
+                    .order_by("-t")
                 )
-
-            pend = list(
-                pending_qs()
-                .values("branch_id")
-                .annotate(n=Count("id"), t=Sum("total"))
-                .order_by("-t")
-            )
-            if pend:
-                pn = sum(r["n"] for r in pend)
-                pt = sum((r["t"] or Decimal("0") for r in pend), Decimal("0"))
-                tables.append(
-                    {
-                        "title": (
-                            f"Pending receipts — {pn} "
-                            f"{plural(pn, 'receipt')} worth {kes(pt)}"
-                        ),
-                        "columns": ["Shop", "Rcpts", "Worth"],
-                        "rows": [
-                            [
-                                branch_names.get(
-                                    r["branch_id"], "Main store"
-                                ),
-                                str(r["n"]),
-                                num(r["t"]),
-                            ]
-                            for r in pend
-                        ],
-                        "footer": ["Total", str(pn), num(pt)],
-                        "action": {
-                            "label": "List receipts →",
-                            "send": "pending receipts",
-                        },
-                    }
-                )
+                if pend:
+                    pn = sum(r["n"] for r in pend)
+                    pt = sum(
+                        (r["t"] or Decimal("0") for r in pend),
+                        Decimal("0"),
+                    )
+                    tables.append(
+                        {
+                            "title": (
+                                f"Pending receipts — {pn} "
+                                f"{plural(pn, 'receipt')} worth {kes(pt)}"
+                            ),
+                            "columns": ["Shop", "Rcpts", "Worth"],
+                            "rows": [
+                                [
+                                    branch_names.get(
+                                        r["branch_id"], "Main store"
+                                    ),
+                                    str(r["n"]),
+                                    num(r["t"]),
+                                ]
+                                for r in pend
+                            ],
+                            "footer": ["Total", str(pn), num(pt)],
+                            "action": {
+                                "label": "List receipts →",
+                                "send": "pending receipts",
+                            },
+                        }
+                    )
 
             notes = []
-            cxl = cancelled_qs().aggregate(
-                n=Count("id"),
-                t=Coalesce(
-                    Sum("total"), Decimal("0"),
-                    output_field=DecimalField(),
-                ),
-            )
-            if cxl["n"]:
-                notes.append(
-                    f"Cancelled receipts {period_word}: {cxl['n']} "
-                    f"worth {kes(cxl['t'])}"
+            if receipts_on:
+                cxl = cancelled_qs().aggregate(
+                    n=Count("id"),
+                    t=Coalesce(
+                        Sum("total"), Decimal("0"),
+                        output_field=DecimalField(),
+                    ),
                 )
-            ret = window(returns_qs()).aggregate(
-                n=Count("id"),
-                t=Coalesce(
-                    Sum("returned_amount"), Decimal("0"),
-                    output_field=DecimalField(),
-                ),
-            )
-            if ret["n"]:
-                notes.append(
-                    f"Returns {period_word}: {ret['n']} refunded "
-                    f"{plural(ret['n'], 'stock-out')} ({kes(ret['t'])} back)"
+                if cxl["n"]:
+                    notes.append(
+                        f"Cancelled receipts {period_word}: {cxl['n']} "
+                        f"worth {kes(cxl['t'])}"
+                    )
+                ret = window(returns_qs()).aggregate(
+                    n=Count("id"),
+                    t=Coalesce(
+                        Sum("returned_amount"), Decimal("0"),
+                        output_field=DecimalField(),
+                    ),
                 )
+                if ret["n"]:
+                    notes.append(
+                        f"Returns {period_word}: {ret['n']} refunded "
+                        f"{plural(ret['n'], 'stock-out')} "
+                        f"({kes(ret['t'])} back)"
+                    )
 
             # Everything else the attention queue flags — tills, SMS,
             # deliveries, stock conflicts, eTIMS. Low stock is already
@@ -11168,8 +11270,21 @@ class PulseChatView(APIView):
                 attention = [
                     a for a in attention if a["branch_id"] == branch.id
                 ]
+            # A flag for a switched-off section stays quiet — same rule
+            # as the nav.
+            attention_gate = {
+                "till_variance": till_on,
+                "till_open": till_on,
+                "delivery_pending": deliv_on,
+                "delivery_stale": deliv_on,
+                "stock_conflict": store_on,
+                "low_stock": store_on,
+            }
             others = [
-                a["title"] for a in attention if a["kind"] != "low_stock"
+                a["title"]
+                for a in attention
+                if a["kind"] != "low_stock"
+                and attention_gate.get(a["kind"], True)
             ][:5]
             if others:
                 notes.append("Also flagged — " + " · ".join(others))
@@ -11183,61 +11298,72 @@ class PulseChatView(APIView):
 
         def money_out_reply():
             """Step 3 — where the money went."""
-            si = window(stock_in_qs())
-            per_branch = {
-                r["item__branch_id"]: r["t"]
-                for r in si.values("item__branch_id").annotate(
-                    t=Sum(
-                        _STOCK_BOUGHT_AMOUNT,
+            if not any([store_on, expenses_on, till_on]):
+                return disabled("The money-out sections")
+            per_branch = {}
+            bought_t = Decimal("0")
+            bought_n = 0
+            unpaid = Decimal("0")
+            if store_on:
+                si = window(stock_in_qs())
+                per_branch = {
+                    r["item__branch_id"]: r["t"]
+                    for r in si.values("item__branch_id").annotate(
+                        t=Sum(
+                            _STOCK_BOUGHT_AMOUNT,
+                            output_field=DecimalField(),
+                        )
+                    )
+                }
+                bought_t = sum(
+                    (v for v in per_branch.values() if v), Decimal("0")
+                )
+                bought_n = si.count()
+                unpaid = si.filter(paid=False).aggregate(
+                    t=Coalesce(
+                        Sum(
+                            _STOCK_BOUGHT_AMOUNT,
+                            output_field=DecimalField(),
+                        ),
+                        Decimal("0"),
                         output_field=DecimalField(),
                     )
-                )
-            }
-            bought_t = sum(
-                (v for v in per_branch.values() if v), Decimal("0")
-            )
-            bought_n = si.count()
-            unpaid = si.filter(paid=False).aggregate(
-                t=Coalesce(
-                    Sum(
-                        _STOCK_BOUGHT_AMOUNT,
+                )["t"]
+            exp = {"t": Decimal("0"), "n": 0}
+            top = []
+            if expenses_on:
+                exp = window(exp_qs()).aggregate(
+                    t=Coalesce(
+                        Sum("amount"), Decimal("0"),
                         output_field=DecimalField(),
                     ),
-                    Decimal("0"),
-                    output_field=DecimalField(),
+                    n=Count("id"),
                 )
-            )["t"]
-            exp = window(exp_qs()).aggregate(
-                t=Coalesce(
-                    Sum("amount"), Decimal("0"),
-                    output_field=DecimalField(),
-                ),
-                n=Count("id"),
-            )
-            top = list(
-                window(exp_qs())
-                .values("description")
-                .annotate(t=Sum("amount"))
-                .order_by("-t")[:3]
-            )
-            dr = window(drawing_qs()).aggregate(
-                t=Coalesce(
-                    Sum("amount"), Decimal("0"),
-                    output_field=DecimalField(),
-                ),
-                c=Coalesce(
-                    Sum("transaction_cost"), Decimal("0"),
-                    output_field=DecimalField(),
-                ),
-                n=Count("id"),
-            )
+                top = list(
+                    window(exp_qs())
+                    .values("description")
+                    .annotate(t=Sum("amount"))
+                    .order_by("-t")[:3]
+                )
+            dr = {"t": Decimal("0"), "c": Decimal("0"), "n": 0}
+            if till_on:
+                dr = window(drawing_qs()).aggregate(
+                    t=Coalesce(
+                        Sum("amount"), Decimal("0"),
+                        output_field=DecimalField(),
+                    ),
+                    c=Coalesce(
+                        Sum("transaction_cost"), Decimal("0"),
+                        output_field=DecimalField(),
+                    ),
+                    n=Count("id"),
+                )
             drawings_t = dr["t"] + dr["c"]
             total_out = bought_t + exp["t"] + drawings_t
 
             if not (bought_n or exp["n"] or dr["n"]):
                 return (
-                    f"No money out {period_word} at {scope_name} — "
-                    "no stock-ins, expenses or till drawings."
+                    f"No money out {period_word} at {scope_name}."
                 )
 
             rows = []
@@ -11300,6 +11426,8 @@ class PulseChatView(APIView):
 
         def top_sellers_reply():
             """Step 4 — what's moving."""
+            if not sellers_on:
+                return disabled("Item analytics")
             rows = list(
                 SaleLine.objects.filter(sale__in=scoped)
                 .values("item_name", "unit_of_measure")
@@ -11387,6 +11515,8 @@ class PulseChatView(APIView):
 
         def debtors_reply():
             """Drill — who still owes us."""
+            if not credit_on:
+                return disabled("Credit sales")
             open_credit = open_credit_qs()
             owed = open_credit.aggregate(
                 o=Coalesce(
@@ -11449,6 +11579,8 @@ class PulseChatView(APIView):
 
         def cancelled_reply():
             """Drill — voided receipts and refunded stock-outs."""
+            if not receipts_on:
+                return disabled("The receipts section")
             found = False
             cxl = list(
                 cancelled_qs().select_related("branch")[:8]
@@ -11520,6 +11652,8 @@ class PulseChatView(APIView):
 
         def low_stock_items_reply():
             """Drill — the actual items at/below alert, worst first."""
+            if not store_on:
+                return disabled("Store management")
             qs = StoreItem.objects.filter(
                 track_stock=True,
                 low_stock_alert=True,
@@ -11558,6 +11692,8 @@ class PulseChatView(APIView):
 
         def pending_receipts_reply():
             """Drill — receipts rung up but never paid or confirmed."""
+            if not receipts_on:
+                return disabled("The receipts section")
             qs = pending_qs().select_related(
                 "client", "branch", "served_by"
             )
@@ -11579,7 +11715,9 @@ class PulseChatView(APIView):
                     today - timezone.localtime(s.created_at).date()
                 ).days
                 if s.branch_id not in uses_till:
-                    uses_till[s.branch_id] = till_required(s.branch)
+                    uses_till[s.branch_id] = (
+                        till_required(s.branch) and till_on
+                    )
                 if uses_till[s.branch_id]:
                     covering = _covering_till(
                         tills, s.branch_id, s.created_at
@@ -11637,6 +11775,8 @@ class PulseChatView(APIView):
 
         def debtor_detail_reply(name):
             """Drill — one client's open credit receipts."""
+            if not credit_on:
+                return disabled("Credit sales")
             name = name.strip(" ?.!").strip()
             qs = open_credit_qs().filter(client__name__iexact=name)
             if not qs.exists():
@@ -11690,6 +11830,8 @@ class PulseChatView(APIView):
 
         def receipt_items_reply(ref):
             """Drill — one receipt's line items ("items CRED-00014")."""
+            if not receipts_on:
+                return disabled("The receipts section")
             m = re.match(r"^([a-z]+)-(\d+)$", ref.strip())
             if not m:
                 return f"Couldn't read that receipt number ({ref})."
@@ -11703,6 +11845,10 @@ class PulseChatView(APIView):
                 return f"No receipt {ref.upper()} found."
             if branch and sale.branch_id != branch.id:
                 return f"{sale.receipt_label} isn't at {scope_name}."
+            if sale.kind not in sale_kinds(sale.branch, defaults):
+                return disabled(
+                    f"{sale.get_kind_display().title()} receipts"
+                )
             lines = list(sale.lines.all())
             status = (
                 "cancelled"
@@ -11804,26 +11950,29 @@ class PulseChatView(APIView):
             "worry", "anomal", "red flag",
         ):
             reply = problems_reply()
-            chips = [
-                "Pending receipts",
-                "Who owes us?",
-                "Low stock",
-                "Cancelled receipts",
-                "3 · Money out",
-                "Menu",
-            ]
+            chips = []
+            if receipts_on:
+                chips.append("Pending receipts")
+            if credit_on:
+                chips.append("Who owes us?")
+            if store_on:
+                chips.append("Low stock")
+            if receipts_on:
+                chips.append("Cancelled receipts")
+            chips += ["3 · Money out", "Menu"]
 
         elif step == 3 or has(
             "money out", "purchase", "bought", "stock in",
             "supplier", "outgoing", "spent", "spending",
         ):
             reply = money_out_reply()
-            chips = [
-                "Expenses",
-                "1 · How did we do?",
-                "4 · Top sellers",
-                "Menu",
-            ]
+            chips = []
+            if expenses_on:
+                chips.append("Expenses")
+            chips.append("1 · How did we do?")
+            if sellers_on:
+                chips.append("4 · Top sellers")
+            chips.append("Menu")
 
         elif step == 4 or has(
             "top sell", "best sell", "most sold", "sellers",
@@ -11848,17 +11997,19 @@ class PulseChatView(APIView):
         ):
             # Row drill from a receipt table — "items CRED-00014".
             reply = receipt_items_reply(text.split(" ", 1)[1])
-            chips = [
-                "Pending receipts",
-                "Who owes us?",
-                "2 · Any problems?",
-                "Menu",
-            ]
+            chips = []
+            if receipts_on:
+                chips.append("Pending receipts")
+            if credit_on:
+                chips.append("Who owes us?")
+            chips += ["2 · Any problems?", "Menu"]
 
         elif text.startswith(("owes ", "owed ")):
             # Row drill from a debtors table — "owes <client>".
             reply = debtor_detail_reply(text.split(" ", 1)[1])
-            chips = ["Who owes us?", "2 · Any problems?", "Menu"]
+            chips = (
+                ["Who owes us?"] if credit_on else []
+            ) + ["2 · Any problems?", "Menu"]
 
         elif has("who owe", "debtor", "who hasn't paid", "unpaid credit"):
             reply = debtors_reply()
@@ -11869,29 +12020,33 @@ class PulseChatView(APIView):
             chips = ["2 · Any problems?", "Menu"]
 
         elif has("deliver", "rider", "orders"):
-            by_status = {
-                r["status"]: r["n"]
-                for r in del_qs()
-                .values("status")
-                .annotate(n=Count("id"))
-            }
-            on_road = by_status.get(Delivery.Status.EN_ROUTE, 0)
-            waiting = by_status.get(Delivery.Status.PENDING, 0)
-            done = by_status.get(Delivery.Status.DELIVERED, 0)
-            reply = (
-                f"Deliveries at {scope_name}: {on_road} on the road, "
-                f"{waiting} awaiting confirmation, {done} delivered "
-                "all time."
-            )
-            stale = del_qs().filter(
-                status=Delivery.Status.EN_ROUTE, started_at__lt=day0
-            ).count()
-            if stale:
-                reply += (
-                    f" {stale} {plural(stale, 'run')} started "
-                    "before today and never closed."
+            if not deliv_on:
+                reply = disabled("Deliveries")
+                chips = ["2 · Any problems?", "Menu"]
+            else:
+                by_status = {
+                    r["status"]: r["n"]
+                    for r in del_qs()
+                    .values("status")
+                    .annotate(n=Count("id"))
+                }
+                on_road = by_status.get(Delivery.Status.EN_ROUTE, 0)
+                waiting = by_status.get(Delivery.Status.PENDING, 0)
+                done = by_status.get(Delivery.Status.DELIVERED, 0)
+                reply = (
+                    f"Deliveries at {scope_name}: {on_road} on the "
+                    f"road, {waiting} awaiting confirmation, {done} "
+                    "delivered all time."
                 )
-            chips = drill_chips()
+                stale = del_qs().filter(
+                    status=Delivery.Status.EN_ROUTE, started_at__lt=day0
+                ).count()
+                if stale:
+                    reply += (
+                        f" {stale} {plural(stale, 'run')} started "
+                        "before today and never closed."
+                    )
+                chips = drill_chips()
 
         elif has(
             "low stock", "low-stock", "stock list", "items low",
@@ -11902,6 +12057,12 @@ class PulseChatView(APIView):
 
         elif has("pending"):
             reply = pending_receipts_reply()
+            chips = ["2 · Any problems?", "Menu"]
+
+        elif not store_on and has(
+            "stock", "inventory", "reorder", "shortage"
+        ):
+            reply = disabled("Store management")
             chips = ["2 · Any problems?", "Menu"]
 
         elif has("stock", "inventory", "reorder", "shortage"):
@@ -11933,42 +12094,53 @@ class PulseChatView(APIView):
             chips = ["2 · Any problems?", "Menu"]
 
         elif has("till", "drawer", "float", "variance"):
-            open_qs = TillSession.objects.filter(is_open=True)
-            if branch:
-                open_qs = open_qs.filter(branch=branch)
-            open_now = list(open_qs.select_related("branch"))
-            names = ", ".join(
-                b.branch.name if b.branch else "General"
-                for b in open_now
-            )
-            closed = (
-                TillSession.objects.filter(
-                    is_open=False,
-                    closed_at__gte=start,
-                    closed_at__lte=end,
-                )
-                .select_related("branch")
-            )
-            if branch:
-                closed = closed.filter(branch=branch)
-            variances = [
-                (s.branch.name if s.branch else "General", s.variance)
-                for s in closed
-                if s.variance
-            ]
-            reply = (
-                f"{len(open_now)} {plural(len(open_now), 'till')} open"
-                + (f" ({names})" if names else "")
-                + f" at {scope_name}."
-            )
-            if variances:
-                reply += " Closes with a variance in the period: " + ", ".join(
-                    f"{n} {'short' if v < 0 else 'over'} {kes(abs(v))}"
-                    for n, v in variances[:5]
-                )
+            if not till_on:
+                reply = disabled("Tills")
+                chips = ["2 · Any problems?", "Menu"]
             else:
-                reply += " No variances in the period."
-            chips = ["2 · Any problems?", "3 · Money out", "Menu"]
+                open_qs = TillSession.objects.filter(is_open=True)
+                if branch:
+                    open_qs = open_qs.filter(branch=branch)
+                open_now = list(open_qs.select_related("branch"))
+                names = ", ".join(
+                    b.branch.name if b.branch else "General"
+                    for b in open_now
+                )
+                closed = (
+                    TillSession.objects.filter(
+                        is_open=False,
+                        closed_at__gte=start,
+                        closed_at__lte=end,
+                    )
+                    .select_related("branch")
+                )
+                if branch:
+                    closed = closed.filter(branch=branch)
+                variances = [
+                    (
+                        s.branch.name if s.branch else "General",
+                        s.variance,
+                    )
+                    for s in closed
+                    if s.variance
+                ]
+                reply = (
+                    f"{len(open_now)} {plural(len(open_now), 'till')} open"
+                    + (f" ({names})" if names else "")
+                    + f" at {scope_name}."
+                )
+                if variances:
+                    reply += (
+                        " Closes with a variance in the period: "
+                        + ", ".join(
+                            f"{n} {'short' if v < 0 else 'over'} "
+                            f"{kes(abs(v))}"
+                            for n, v in variances[:5]
+                        )
+                    )
+                else:
+                    reply += " No variances in the period."
+                chips = ["2 · Any problems?", "3 · Money out", "Menu"]
 
         elif has("sms", "message", "broadcast", "communication"):
             qs = CommunicationLog.objects.filter(
@@ -11993,48 +12165,61 @@ class PulseChatView(APIView):
             chips = ["2 · Any problems?", "Menu"]
 
         elif has("expense", "cost"):
-            t = dec_sum(window(exp_qs()), "amount")
-            p = dec_sum(prev_window(exp_qs()), "amount")
-            top = list(
-                window(exp_qs())
-                .values("description")
-                .annotate(t=Sum("amount"))
-                .order_by("-t")[:3]
-            )
-            reply = (
-                f"{label} expenses at {scope_name}: {kes(t)}"
-                f"{delta_str(t, p)}."
-            )
-            if top:
-                reply += " Biggest: " + ", ".join(
-                    f"{(r['description'] or 'Unlabelled')[:40]} "
-                    f"({kes(r['t'])})"
-                    for r in top
+            if not expenses_on:
+                reply = disabled("Expenses")
+                chips = ["3 · Money out", "Menu"]
+            else:
+                t = dec_sum(window(exp_qs()), "amount")
+                p = dec_sum(prev_window(exp_qs()), "amount")
+                top = list(
+                    window(exp_qs())
+                    .values("description")
+                    .annotate(t=Sum("amount"))
+                    .order_by("-t")[:3]
                 )
-            chips = ["3 · Money out", "Menu"]
+                reply = (
+                    f"{label} expenses at {scope_name}: {kes(t)}"
+                    f"{delta_str(t, p)}."
+                )
+                if top:
+                    reply += " Biggest: " + ", ".join(
+                        f"{(r['description'] or 'Unlabelled')[:40]} "
+                        f"({kes(r['t'])})"
+                        for r in top
+                    )
+                chips = ["3 · Money out", "Menu"]
 
         elif has("credit", "owed", "debt", "outstanding", "owe"):
-            credit_sales = window(scoped).filter(kind=Sale.Kind.CREDIT)
-            agg = sales_agg(credit_sales)
-            outstanding = credit_sales.annotate(
-                paid=Coalesce(
-                    Subquery(paid_sq, output_field=DecimalField()),
-                    Decimal("0"),
-                    output_field=DecimalField(),
+            if not credit_on:
+                reply = disabled("Credit sales")
+                chips = ["2 · Any problems?", "Menu"]
+            else:
+                credit_sales = window(scoped).filter(
+                    kind=Sale.Kind.CREDIT
                 )
-            ).aggregate(
-                o=Coalesce(
-                    Sum(F("total") - F("paid")),
-                    Decimal("0"),
-                    output_field=DecimalField(),
+                agg = sales_agg(credit_sales)
+                outstanding = credit_sales.annotate(
+                    paid=Coalesce(
+                        Subquery(paid_sq, output_field=DecimalField()),
+                        Decimal("0"),
+                        output_field=DecimalField(),
+                    )
+                ).aggregate(
+                    o=Coalesce(
+                        Sum(F("total") - F("paid")),
+                        Decimal("0"),
+                        output_field=DecimalField(),
+                    )
+                )["o"]
+                reply = (
+                    f"{label} credit at {scope_name}: "
+                    f"{kes(agg['t'])} issued on {agg['n']} "
+                    f"{plural(agg['n'], 'receipt')} — "
+                    f"{kes(outstanding)} still owed on them."
                 )
-            )["o"]
-            reply = (
-                f"{label} credit at {scope_name}: {kes(agg['t'])} issued "
-                f"on {agg['n']} {plural(agg['n'], 'receipt')} — "
-                f"{kes(outstanding)} still owed on them."
-            )
-            chips = ["Who owes us?", "2 · Any problems?", "Menu"]
+                chips = [
+                    "Who owes us?", "2 · Any problems?", "Menu",
+                ]
 
         elif has("receipt", "transaction", "bill"):
             agg = sales_agg(scoped)
@@ -12059,7 +12244,7 @@ class PulseChatView(APIView):
             and text.split()[0] in ("hi", "hello", "hey", "help")
         ) or has("what can"):
             reply = steps_reply()
-            chips = self.MENU_CHIPS + ["Menu"]
+            chips = menu_chips() + ["Menu"]
 
         else:
             # Step 1 (and the default for anything unrecognised) —

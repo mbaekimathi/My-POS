@@ -306,6 +306,22 @@ keywords route the same way. The steps:
 5. **Money in** — collections by channel (`SalePayment.mode`) and
    per shop.
 
+**Feature gating** — the chat only surfaces what the company still
+runs. Two switches combine: `section_enabled(key, defaults)` gates
+whole blocks (credits → `accounts_credits`, deliveries →
+`deliveries`, low stock/stock bought → `store_management`, pending +
+cancelled receipt tables and the `items <ref>` drill →
+`accounts_receipts`, expenses → `accounts_expenses`, tills →
+`accounts_till`, top sellers → `analytics_items`), and the per-branch
+`cart.kinds` list (`scope_sale_kinds` — credit columns also need
+CREDIT enabled; gifts/quotes columns follow their kinds). `live` is
+already kind-filtered; `pay_qs`/`open_credit_qs`/`pending_qs`/
+`cancelled_qs`/`quote_qs` apply `sale_kinds_q` on top so disabled
+kinds vanish rather than zeroing. Off features drop their columns,
+tables, chips and `_pulse_attention` flags, and direct asks answer
+"<thing> isn't enabled for this business."; `menu_chips()` drops
+whole steps when every block under them is off.
+
 Drill intents keep it conversational: "who owes" (debtor ranking
 with oldest-receipt age), "owes <client>" (one client's open
 credit receipts — `debtor_detail_reply`, iexact→icontains match),
