@@ -163,6 +163,12 @@ class AdminUserUpdateSerializer(serializers.ModelSerializer):
         source="branches",
         required=False,
     )
+    password = serializers.CharField(
+        write_only=True, required=False, allow_blank=True
+    )
+    confirm_password = serializers.CharField(
+        write_only=True, required=False, allow_blank=True
+    )
 
     class Meta:
         model = User
@@ -172,6 +178,7 @@ class AdminUserUpdateSerializer(serializers.ModelSerializer):
             "can_record_payments", "can_edit_till", "can_reprint_receipts",
             "can_change_receipt_kind", "can_export_reports",
             "can_make_sales", "can_give_credit", "can_give_gifts",
+            "password", "confirm_password",
         ]
 
     def validate_role(self, value):
@@ -179,7 +186,17 @@ class AdminUserUpdateSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Allocate a real role, not PENDING.")
         return value
 
+    def validate_password(self, value):
+        if value and (not value.isdigit() or len(value) != 6):
+            raise serializers.ValidationError("Password must be exactly 6 digits.")
+        return value
+
     def validate(self, attrs):
+        password = attrs.get("password")
+        if password and password != attrs.get("confirm_password"):
+            raise serializers.ValidationError(
+                {"confirm_password": "Passwords do not match."}
+            )
         role = attrs.get("role")
         if role and role.startswith("BRANCH_"):
             branches = attrs.get("branches")
@@ -198,3 +215,10 @@ class AdminUserUpdateSerializer(serializers.ModelSerializer):
                     }
                 )
         return attrs
+
+    def update(self, instance, validated_data):
+        password = validated_data.pop("password", None) or None
+        validated_data.pop("confirm_password", None)
+        if password:
+            instance.set_password(password)
+        return super().update(instance, validated_data)

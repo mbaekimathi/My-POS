@@ -40,6 +40,8 @@ export default function EmployeeEditModal({
       role: employee.role === "PENDING" ? "" : employee.role,
       status: employee.status,
       branch_ids: (employee.branches ?? []).map((b) => b.id),
+      password: "",
+      confirm_password: "",
     });
     setError(null);
     setSaving(false);
@@ -73,7 +75,10 @@ export default function EmployeeEditModal({
     form.email.trim() &&
     /^\d{6}$/.test(form.login_code) &&
     form.role &&
-    (!BRANCH_ROLES.has(form.role) || form.branch_ids.length > 0);
+    (!BRANCH_ROLES.has(form.role) || form.branch_ids.length > 0) &&
+    (!form.password ||
+      (/^\d{6}$/.test(form.password) &&
+        form.password === form.confirm_password));
 
   const submit = async (e) => {
     e.preventDefault();
@@ -92,6 +97,12 @@ export default function EmployeeEditModal({
           role: form.role,
           status: form.status,
           branch_ids: form.branch_ids,
+          ...(form.password
+            ? {
+                password: form.password,
+                confirm_password: form.confirm_password,
+              }
+            : {}),
         },
       });
       onSaved?.();
@@ -211,6 +222,44 @@ export default function EmployeeEditModal({
                   ))}
                 </select>
               </div>
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Input
+                label="New password"
+                type="password"
+                inputMode="numeric"
+                maxLength={6}
+                autoComplete="new-password"
+                value={form.password}
+                onChange={(e) =>
+                  setForm((f) => ({
+                    ...f,
+                    password: e.target.value.replace(/\D/g, ""),
+                  }))
+                }
+                hint="Leave blank to keep current"
+              />
+              <Input
+                label="Confirm password"
+                type="password"
+                inputMode="numeric"
+                maxLength={6}
+                autoComplete="new-password"
+                value={form.confirm_password}
+                onChange={(e) =>
+                  setForm((f) => ({
+                    ...f,
+                    confirm_password: e.target.value.replace(/\D/g, ""),
+                  }))
+                }
+                hint={
+                  form.password &&
+                  form.confirm_password &&
+                  form.password !== form.confirm_password
+                    ? "Passwords do not match"
+                    : undefined
+                }
+              />
             </div>
 
             <div className="space-y-1.5">
