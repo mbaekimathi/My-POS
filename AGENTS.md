@@ -246,8 +246,8 @@ The button's status dot polls `GET /api/pulse/?light=1`
 `GET /api/pulse/` (`PulseView`, `IsAdminOrItSupport`) still answers
 vitals/spark/branches/attention/brief for dashboards, but the product
 surface is the chat: `POST /api/pulse/chat/` `{message, scope,
-from, to}` → `{reply, chips, scope, range, tables}`
-(`PulseChatView`) — a
+from, to, till}` → `{reply, chips, scope, range, tables, till,
+filter}` (`PulseChatView`) — a
 **step-by-step guided overview** behind a **pinned scope and a
 pinned period**. `tables` is a list of `{title, columns, rows,
 footer, action}` blocks — every cell pre-formatted text — that
@@ -261,50 +261,77 @@ drill link under the card). A row may be `{cells: [...], send:
 their per-shop/per-client detail in them instead of dot-joined
 sentences. `scope` is `null` (nothing picked → the reply is
 the picker: "All shops" or a branch name), `"all"` (general) or a
-branch id (that shop's view until "menu"). `from`/`to` are ISO
-dates — one day when they match, a multi-day span otherwise — sent
-by the `RangePicker` popover under the message list (tap a day then
+branch id (that shop's view until "menu").
+
+**The period filter is till-aware** — the `filter` echo ("till" /
+"dates") tells the client which pin to send. When the company
+runs tills (the pos-defaults `till.enabled` switch —
+`useTillSessionsEnabled` on the frontend) the period is a till
+session, not calendar dates: `till` is a session pk (pins that
+session's coverage — previous same-branch till's close → its own
+close/`now`, receipts sold while no till was open absorb into it
+— AND re-scopes to its branch, a branchless session = "Main
+store", `branch_id=None`; the kind gates re-resolve for that
+branch), while `""`/`"current"`/omitted = auto: every shop is
+measured under its own current till (open, else most recent) and
+shops that never ran one fall back to today. Internally the
+window is a per-branch `{branch_key: (start, end)}` map —
+`win_map` for the scope, `all_win_map` unscoped (`rank_map` for
+the ranking) — applied by `_windowed()` as one OR'd
+`(field__gte, field__lte)` range per branch key (a branch id,
+`None` = main store, `_ALL` = unscoped), so one queryset still
+covers differently-spanning shops; `window()`/`prev_window()` and
+`scoped`/`prev` wrap it. The comparison window is the same-branch
+till before it (picked/current) or, under dates, the equal-length
+span ending where the asked one starts. With `till.enabled` off
+the filter is the calendar: `from`/`to` are ISO dates — one day
+when they match, a multi-day span otherwise — sent by the
+`RangePicker` popover under the message list (tap a day then
 the last day — same day twice = single day, hover previews the
-span); a period word in the message ("this week") overrides the
-pin for that answer and re-pins it via the echoed `range`, so the
-picker stays in sync. "menu" re-opens the picker and resets both
-pins to all-shops/today. Callers that omit `scope` behave
-statelessly as before (treated as "all"). The onboarding is a
-strict three-stage flow — **scope → period → steps**: after the
-scope pick the reply asks for the period with chips
-**Today / 📅 Pick dates… / Month / Year** — Today resolves
+span). A period word in the message ("this week") overrides
+either pin for that answer and re-pins it via the echoed
+`range`, so the pickers stay in sync. "menu" re-opens the picker
+and resets the pins to all-shops + the current till (or today
+under dates). Callers that omit `scope` behave statelessly as
+before (treated as "all"). The onboarding is a strict
+three-stage flow — **scope → period → steps**: after the scope
+pick the reply asks for the period with `period_chips()` —
+**Current till / Pick till…** under till mode, **Today /
+📅 Pick dates… / Month / Year** under dates. "Current till"
+clears the session pin client-side (`till: ""` = the freshest
+applies); "Pick till…" opens the `TillPicker` popover (fetches
+`GET /api/till/sessions/` — `?branch=` under a scoped shop —
+newest first, rows labelled `branch_name · opened → closed/OPEN`;
+a pick sends `{till: id}` on the next message); "Today" resolves
 client-side into a date pin (never sent); "📅 Pick dates…" opens
 the `RangePicker` (the chip clicks the picker's button via
 `buttonRef`); "Month"/"Year" open small `MonthPicker`/`YearPicker`
 popovers (month grid with year nav, future months disabled; year
 list) that pin the whole span ("1 Jan – 31 Dec 2026"); only then
-do the step chips appear. Chips
-send labels like "2 · Any problems?" and a leading digit on a short
-message (≤40 ch) picks the step directly; the step's words or topic
-keywords route the same way. The steps:
+do the step chips appear. Chips send labels like "2 · What have
+we collected?" and a leading digit on a short message (≤40 ch)
+picks the step directly; the step's words or topic keywords
+route the same way. The steps:
 
-1. **How did we do?** — headline (sold/collected + vs-prev-window
-   delta) then a per-shop block: sold total+receipts, money in,
-   credit issued, gifts, quotes, deliveries done/created — quiet
-   shops listed at the end. Also the fallback for anything
+1. **How did we do?** — all sales: headline (sale + credit +
+   gift total + receipt count + vs-prev-window delta) then a
+   per-shop table with a column per enabled kind ("Sales ·rcpts"
+   / "Credit ·rcpts" / "Gifts ·rcpts") and an "All sales ·rcpts"
+   total; quiet shops show "—". Also the fallback for anything
    unrecognised.
-2. **Any problems?** — money owed (all-time open credit via the
-   paid-subquery + top-5 debtor clients, rows drill to `owes
-   <client>`), low stock per branch, **pending receipts** (SALE
-   receipts unconfirmed + no payments, all-time — `pending_qs`)
-   per shop, then cancelled receipts and refunded stock-outs
-   (`StockMovement` STOCK_OUT `money_returned`) in the window, plus
-   the rest of `_pulse_attention()` (tills, SMS, deliveries,
-   stock_conflict, eTIMS) as "Also flagged" notes. Each table
-   carries a drill `action` (All debtors → / List items → /
-   List receipts →).
-3. **Money out** — stock bought (`StockMovement` STOCK_IN valued at
-   `_STOCK_BOUGHT_AMOUNT`, per branch + `paid=False` still owed to
-   suppliers), expenses (+ biggest descriptions), till drawings.
-4. **Top sellers** — `SaleLine` grouped by `item_name`, ranked by
-   line value, qty + UoM shown.
-5. **Money in** — collections by channel (`SalePayment.mode`) and
-   per shop.
+2. **What have we collected?** — `SalePayment` collections in
+   the window: headline + delta, a "By channel" table
+   (`mode`), and under All shops a top-6 "By shop" table.
+3. **What's not collected?** — money owed but not in: open
+   credit balances (all-time owed, the in-window portion noted
+   in the detail — row drills to "who owes us?"), pending
+   receipts (SALE receipts unconfirmed + no payments — drills to
+   the per-receipt list) and gifts given in the window. One
+   "Not collected — total" table, rows tappable.
+4. **Branch ranking** — every shop ranked by `live` sold total
+   on the unscoped window (`rank_map`), collected shown
+   alongside, the pinned shop marked "←" with its rank called
+   out; spans every shop even under a pinned branch.
 
 **Feature gating** — the chat only surfaces what the company still
 runs. Two switches combine: `section_enabled(key, defaults)` gates
@@ -320,23 +347,29 @@ already kind-filtered; `pay_qs`/`open_credit_qs`/`pending_qs`/
 kinds vanish rather than zeroing. Off features drop their columns,
 tables, chips and `_pulse_attention` flags, and direct asks answer
 "<thing> isn't enabled for this business."; `menu_chips()` drops
-whole steps when every block under them is off.
+step 3 when credit/receipts/gifts are all off and step 4 when
+there are no branches.
 
-Drill intents keep it conversational: "who owes" (debtor ranking
-with oldest-receipt age), "owes <client>" (one client's open
-credit receipts — `debtor_detail_reply`, iexact→icontains match),
-"low stock items"/"stock list" (the actual StoreItems, worst
-first, cap 30), "pending receipts" (per-receipt list, newest 15),
-"items <ref>"/"receipt <ref>" (one receipt's `SaleLine` rows —
-`receipt_items_reply`, parses `KIND-00042` → kind prefix + pk;
-receipt cells in the debtor/pending/cancelled tables carry
-`send` so tapping a row drills in), "cancelled/returns",
-deliveries, stock levels, tills, SMS,
-expenses, credit (in-window issued + owed), receipts by kind. The frontend (`PulseChat.jsx`) holds the scope
+Drill intents keep it conversational — the retired step topics
+still answer as asks: "any problems?" (owed + low stock + pending
++ cancelled + `_pulse_attention` flags), "money out" (stock
+bought, expenses, till drawings) and "top sellers" (`SaleLine`
+grouped by `item_name`, ranked by line value), plus "who owes"
+(debtor ranking with oldest-receipt age), "owes <client>" (one
+client's open credit receipts — `debtor_detail_reply`,
+iexact→icontains match), "low stock items"/"stock list" (the
+actual StoreItems, worst first, cap 30), "pending receipts"
+(per-receipt list, newest 15), "items <ref>"/"receipt <ref>" (one
+receipt's `SaleLine` rows — `receipt_items_reply`, parses
+`KIND-00042` → kind prefix + pk; receipt cells in the
+debtor/pending/cancelled tables carry `send` so tapping a row
+drills in), "cancelled/returns", deliveries, stock levels, tills,
+SMS, expenses, credit (in-window issued + owed), receipts by
+kind. The frontend (`PulseChat.jsx`) holds the scope
 in state and posts it with every message — a `silent` send option
 fetches the picker on mount without a user bubble. Period words
-(yesterday / week = last 7 days / month) set the window; deltas
-compare against an equal-length previous span.
+(yesterday / week = last 7 days / month) set the window under
+either filter mode.
 The `profile` page is self-service: `PATCH /api/auth/me/` (`MeView` →
 `MeUpdateSerializer`, multipart when a photo is attached) edits
 first/last name, email, phone, the 6-digit `login_code` and
@@ -1633,7 +1666,10 @@ short the PDF page is) — a true cut-at-content needs either the direct
 ESC/POS path ("Connect to printer" in POS Settings → raw bytes, `GS V`
 cut, no dialog) or the driver paper set to roll/cut-at-document-end.
 jsPDF normalizes `format:[w,h]` to the orientation (portrait swaps when
-w>h) — pick `orientation` per page so short copies don't get rotated.
+w>h) — every page is emitted portrait with its height clamped to at
+least the roll width, so a short copy (staff slip) can't come out as
+a rotated landscape sheet on the driver. The `@page` fallback clamps
+the same way.
 Callers must `return`/`await printReceipt()` — rasterization needs the
 modal still mounted. The old `@page` sizing stays as fallback: it gives
 each `.receipt-copy` its own named `@page` sized to its real height +

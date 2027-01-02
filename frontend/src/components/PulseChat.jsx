@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
+import { sessionLabel } from "./TillSessionFilter";
 
 const fmtTime = (d) =>
   d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
@@ -15,10 +16,9 @@ const todayStr = () => new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD
 
 const STEP_CHIPS = [
   "1 · How did we do?",
-  "2 · Any problems?",
-  "3 · Money out",
-  "4 · Top sellers",
-  "5 · Money in",
+  "2 · What have we collected?",
+  "3 · What's not collected?",
+  "4 · Branch ranking",
   "Menu",
 ];
 
@@ -354,6 +354,84 @@ function YearPicker({ range, onPick, buttonRef }) {
   );
 }
 
+// Till-session pin — the filter when the company runs tills. Lists
+// the branch's sessions (all of them under an All-shops scope); a
+// pick scopes every answer to that till's coverage window and branch.
+function TillPicker({ scope, onPick, buttonRef }) {
+  const [open, setOpen] = useState(false);
+  const [sessions, setSessions] = useState(null);
+
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    setSessions(null);
+    api(
+      `/till/sessions/${
+        scope && scope !== "all" ? `?branch=${scope}` : ""
+      }`
+    )
+      .then((d) => alive && setSessions(Array.isArray(d) ? d : []))
+      .catch(() => alive && setSessions([]));
+    return () => {
+      alive = false;
+    };
+  }, [open, scope]);
+
+  return (
+    <div className="relative">
+      <button
+        type="button"
+        ref={buttonRef}
+        onClick={() => setOpen((o) => !o)}
+        className="sr-only"
+      >
+        Till
+      </button>
+      {open && (
+        <>
+          <div
+            className="fixed inset-0 z-30"
+            onClick={() => setOpen(false)}
+          />
+          <div className={`${popover} w-72 p-2`}>
+            <p className="px-2 pb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              Pick a till session
+            </p>
+            <div className="scroll-slim max-h-64 overflow-y-auto">
+              {sessions === null ? (
+                <p className="px-2 py-3 text-xs text-slate-400">
+                  Loading…
+                </p>
+              ) : sessions.length === 0 ? (
+                <p className="px-2 py-3 text-xs text-slate-400">
+                  No till sessions yet.
+                </p>
+              ) : (
+                sessions.map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => {
+                      setOpen(false);
+                      onPick(s);
+                    }}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-2 text-left text-[11px] font-semibold text-slate-600 transition-colors hover:bg-indigo-500/10 hover:text-indigo-600 dark:text-slate-300 dark:hover:bg-indigo-500/15 dark:hover:text-indigo-300"
+                  >
+                    <span className="truncate">{sessionLabel(s)}</span>
+                    {s.is_open && (
+                      <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-emerald-500" />
+                    )}
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 function Bubble({ msg, onAction }) {
   const mine = msg.from === "user";
   return (
@@ -493,11 +571,17 @@ export default function PulseChat() {
   // Pinned period — one day when from === to. Sent with every
   // message; a period word in a reply re-pins it via the `range` echo.
   const [range, setRange] = useState({ from: todayStr(), to: todayStr() });
+  // The filter mode the server reports: "till" (the company runs till
+  // sessions — the filter is a session pick) or "dates" (calendar
+  // pins). `till` is the picked session id; "" sent = current till.
+  const [filter, setFilter] = useState("dates");
+  const [till, setTill] = useState(null);
   const scrollRef = useRef(null);
   const inputRef = useRef(null);
   const calBtnRef = useRef(null);
   const monthBtnRef = useRef(null);
   const yearBtnRef = useRef(null);
+  const tillBtnRef = useRef(null);
   const booted = useRef(false);
 
   // Quick-period chips are resolved client-side into date pins — they
@@ -518,11 +602,37 @@ export default function PulseChat() {
     return null;
   };
 
-  // Chip routing: 📅/Month/Year open their pickers, a quick period
-  // pins dates, anything else is a normal message.
+  // Till pick — the session pins the window (and its branch) server-
+  // side; "Current till" clears the pin so the freshest applies.
+  const pickTill = (s) => {
+    setTill(s ? s.id : null);
+    setMessages((m) => [
+      ...m,
+      {
+        from: "bot",
+        text: s
+          ? `Period set: ${sessionLabel(s)}. Pick a step or ask.`
+          : "Period set: the current till. Pick a step or ask.",
+        at: new Date(),
+      },
+    ]);
+    setChips(STEP_CHIPS);
+  };
+
+  // Chip routing: the pickers open their popovers, a quick period
+  // pins dates, the till chips pin a session, anything else is a
+  // normal message.
   const tapChip = (c) => {
     if (c.includes("Pick dates")) {
       calBtnRef.current?.click();
+      return;
+    }
+    if (c.includes("Pick till")) {
+      tillBtnRef.current?.click();
+      return;
+    }
+    if (c === "Current till") {
+      pickTill(null);
       return;
     }
     if (c === "Month") {
@@ -562,7 +672,12 @@ export default function PulseChat() {
       try {
         const d = await api("/pulse/chat/", {
           method: "POST",
-          body: { message: msg, scope, ...range },
+          // Till mode sends the session pin ("" = current till); dates
+          // mode sends the calendar pins.
+          body:
+            filter === "till"
+              ? { message: msg, scope, till: till ?? "" }
+              : { message: msg, scope, ...range },
         });
         setMessages((m) => [
           ...m,
@@ -576,6 +691,8 @@ export default function PulseChat() {
         if (Array.isArray(d.chips)) setChips(d.chips);
         if ("scope" in d) setScope(d.scope ?? null);
         if (d.range) setRange(d.range);
+        if (d.filter) setFilter(d.filter);
+        if ("till" in d) setTill(d.till ?? null);
       } catch (err) {
         setMessages((m) => [
           ...m,
@@ -590,7 +707,7 @@ export default function PulseChat() {
         inputRef.current?.focus();
       }
     },
-    [draft, thinking, scope, range]
+    [draft, thinking, scope, range, filter, till]
   );
 
   // Calendar pick — one day when both match, a multi-day span
@@ -671,6 +788,11 @@ export default function PulseChat() {
           range={range}
           onPick={pickRange}
           buttonRef={yearBtnRef}
+        />
+        <TillPicker
+          scope={scope}
+          onPick={pickTill}
+          buttonRef={tillBtnRef}
         />
       </div>
 
